@@ -370,6 +370,10 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "private self-executing test probe marker, not a backend setting"
+    )]
     fn loaded_product_ignores_the_installation_and_binds_image_bytes() {
         const CHILD: &str = "MOLT_TEST_LOADED_PRODUCT_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -417,6 +421,10 @@ mod tests {
     /// A loader dependency is part of the product: the same bytes at another
     /// path reuse it, and changed bytes at that path do not.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "private self-executing test probe marker, not a backend setting"
+    )]
     fn loaded_product_binds_dependency_bytes_not_their_location() {
         const CHILD: &str = "MOLT_TEST_LOADED_DEPENDENCY_CHILD";
         if std::env::var_os(CHILD).is_some() {

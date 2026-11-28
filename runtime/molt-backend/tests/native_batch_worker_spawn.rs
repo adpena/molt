@@ -631,7 +631,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     assert_eq!(std::fs::read(&warm_output_path).unwrap(), app_bytes);
     assert_eq!(std::fs::read(&other_output_path).unwrap(), app_bytes);
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
     {
         let relocated = tmp.path().join("republished");
         std::fs::copy(backend, &relocated).unwrap();
