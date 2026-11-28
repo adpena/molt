@@ -490,14 +490,89 @@ pub fn split_large_function(
 ) -> Result<(FunctionIR, Vec<FunctionIR>), Box<FunctionIR>> {
     plan_large_function_split(func, max_ops, occupied_function_names).map_err(|refusal| {
         match refusal {
-            SplitRefusal::Body(function) | SplitRefusal::OccupiedSymbol(function) => function,
+            SplitRefusal::Body(function, _) | SplitRefusal::OccupiedSymbol(function) => function,
         }
     })
 }
 
 enum SplitRefusal {
-    Body(Box<FunctionIR>),
+    /// The reason is absent only for a function this pass never plans: a
+    /// protected runtime entry or one within the budget.
+    Body(Box<FunctionIR>, Option<SplitRefusalReason>),
     OccupiedSymbol(Box<FunctionIR>),
+}
+
+/// Why a function above the op budget stays whole. Every backend compiles
+/// such a body in one piece, and code generation grows faster than its size,
+/// so the refusal names its cause in a build diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitRefusalReason {
+    /// The terminal drop phase already ran; its plans own the original CFG.
+    LoweredDropPlan,
+    /// A staged module prologue can publish state and fail before frame entry.
+    StagedModulePrologue,
+    /// Structured or exception regions do not nest.
+    UnbalancedRegions,
+    /// A label is missing, duplicated or its reference has no target.
+    MalformedControl,
+    /// No legal statement boundary leaves every chunk within twice the
+    /// budget. `span` ops from op `start` admit no cut; `opener` is the op
+    /// that begins the span.
+    NoBoundaryWithinLimit {
+        span: usize,
+        start: usize,
+        opener: molt_ir::OpKind,
+    },
+    /// Every statement boundary that would bound a chunk splits a label's
+    /// references from its definition.
+    ControlForbidsCuts,
+    /// A return terminator precedes the end of the body.
+    InteriorReturn,
+    /// No unused label id remains for the transport protocol.
+    LabelSpaceExhausted,
+    /// A cloned suffix pushed a chunk past twice the budget.
+    ChunkOverLimit,
+    /// A chunk would jump to a label it cannot contain or clone.
+    EscapingControl,
+    /// A cloned suffix lost its normal-path skip.
+    CloneInvariant,
+}
+
+/// The largest run of ops that contains no top-level statement boundary:
+/// the region a split cannot enter.
+fn largest_indivisible_span(
+    ops: &[OpIR],
+    top_level: &[bool],
+    max_ops: usize,
+) -> SplitRefusalReason {
+    let boundaries = ops
+        .iter()
+        .enumerate()
+        .filter(|&(idx, op)| top_level[idx] && idx > 0 && op.kind == molt_ir::OpKind::Line)
+        .map(|(idx, _)| idx)
+        .chain(std::iter::once(ops.len()));
+    let mut previous = 0;
+    let (mut span, mut start) = (0, 0);
+    for boundary in boundaries {
+        if boundary - previous > span {
+            (span, start) = (boundary - previous, previous);
+        }
+        previous = boundary;
+    }
+    // Name the first op that leaves top level inside the span: the region a
+    // cut cannot enter. A span that never leaves top level is one statement.
+    let opener = (start..start + span)
+        .find(|&idx| !top_level[idx + 1])
+        .map_or_else(|| ops[start].kind, |idx| ops[idx].kind);
+    if span > max_ops.saturating_mul(2) {
+        SplitRefusalReason::NoBoundaryWithinLimit {
+            span,
+            start,
+            opener,
+        }
+    } else {
+        SplitRefusalReason::ControlForbidsCuts
+    }
 }
 
 fn plan_large_function_split(
@@ -506,11 +581,11 @@ fn plan_large_function_split(
     occupied_function_names: &mut BTreeSet<String>,
 ) -> Result<(FunctionIR, Vec<FunctionIR>), SplitRefusal> {
     if is_protected_runtime_entrypoint(&func.name) {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        return Err(SplitRefusal::Body(Box::new(func), None));
     }
 
     if func.ops.len() <= max_ops {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        return Err(SplitRefusal::Body(Box::new(func), None));
     }
     let execution_context = func.execution_context;
     // Outlining creates owners (the transport container and its element
@@ -518,13 +593,19 @@ fn plan_large_function_split(
     // authorize those new owners. Both backend pipelines partition before the
     // terminal drop phase; reject an already lowered body without changing it.
     if func.ops.iter().any(is_drop_fact_marker_op) {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        return Err(SplitRefusal::Body(
+            Box::new(func),
+            Some(SplitRefusalReason::LoweredDropPlan),
+        ));
     }
     let local_frame_owner = if execution_context == ExecutionContextPolicy::Local {
         let Some(owner) = split_local_frame_owner(&func.ops) else {
             // A staged module prologue can publish state and fail before frame
             // entry. Never hoist entry across it or discard its rollback path.
-            return Err(SplitRefusal::Body(Box::new(func)));
+            return Err(SplitRefusal::Body(
+                Box::new(func),
+                Some(SplitRefusalReason::StagedModulePrologue),
+            ));
         };
         Some(owner)
     } else {
@@ -543,7 +624,10 @@ fn plan_large_function_split(
         .as_ref()
         .map_or(func.ops.as_slice(), |owner| owner.body_ops);
     let Some(top_level) = split_region_boundaries(all_ops) else {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        return Err(SplitRefusal::Body(
+            Box::new(func),
+            Some(SplitRefusalReason::UnbalancedRegions),
+        ));
     };
     let name_index = SplitNameIndex::new(all_ops);
     // A transferred parameter is a binding the stub owns. It travels through
@@ -592,14 +676,23 @@ fn plan_large_function_split(
     for (idx, op) in all_ops.iter().enumerate() {
         if op.kind.is_verifier_label_definition() {
             let Some(id) = op.value else {
-                return Err(SplitRefusal::Body(Box::new(func)));
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::MalformedControl),
+                ));
             };
             if label_positions.insert(id, idx).is_some() {
-                return Err(SplitRefusal::Body(Box::new(func)));
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::MalformedControl),
+                ));
             }
         } else if op.kind.is_verifier_label_reference() {
             let Some(id) = split_control_target(op) else {
-                return Err(SplitRefusal::Body(Box::new(func)));
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::MalformedControl),
+                ));
             };
             let entry = label_refs.entry(id).or_insert((idx, idx));
             entry.0 = entry.0.min(idx);
@@ -702,7 +795,8 @@ fn plan_large_function_split(
     let Some(boundaries) =
         split_boundaries(all_ops.len(), max_ops, statement_boundaries, is_forbidden)
     else {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        let reason = largest_indivisible_span(all_ops, &top_level, max_ops);
+        return Err(SplitRefusal::Body(Box::new(func), Some(reason)));
     };
 
     let chunk_names = (0..boundaries.len() - 1)
@@ -721,7 +815,10 @@ fn plan_large_function_split(
     let body_has_value_returns = all_ops.iter().any(simple_ir_return_has_value);
     for (idx, op) in all_ops.iter().enumerate() {
         if op.kind.is_return_terminator() && idx + 1 != all_ops.len() {
-            return Err(SplitRefusal::Body(Box::new(func)));
+            return Err(SplitRefusal::Body(
+                Box::new(func),
+                Some(SplitRefusalReason::InteriorReturn),
+            ));
         }
     }
     let mut occupied_names = split_collect_names(all_ops, &func.params);
@@ -762,7 +859,10 @@ fn plan_large_function_split(
     let Some(exception_return_label) =
         split_label_id(&mut occupied_labels, &mut next_synthetic_label)
     else {
-        return Err(SplitRefusal::Body(Box::new(func)));
+        return Err(SplitRefusal::Body(
+            Box::new(func),
+            Some(SplitRefusalReason::LabelSpaceExhausted),
+        ));
     };
 
     struct ChunkPlan {
@@ -813,7 +913,10 @@ fn plan_large_function_split(
         if let Some(suffix_start) = suffix_clone_start {
             let Some(skip_label) = split_label_id(&mut occupied_labels, &mut next_synthetic_label)
             else {
-                return Err(SplitRefusal::Body(Box::new(func)));
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::LabelSpaceExhausted),
+                ));
             };
             normal_skip_label_for_cloned_suffix = Some(skip_label);
             chunk_ops.push(OpIR {
@@ -833,14 +936,20 @@ fn plan_large_function_split(
                 .filter_map(|op| op.value)
                 .collect();
             if chunk_ops.len() > max_ops.saturating_mul(2) {
-                return Err(SplitRefusal::Body(Box::new(func)));
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::ChunkOverLimit),
+                ));
             }
         }
 
         if chunk_ops.iter().any(|op| {
             split_control_target(op).is_some_and(|target_id| !chunk_labels.contains(&target_id))
         }) {
-            return Err(SplitRefusal::Body(Box::new(func)));
+            return Err(SplitRefusal::Body(
+                Box::new(func),
+                Some(SplitRefusalReason::EscapingControl),
+            ));
         }
 
         // The replacement stub is the sole Local frame owner. Chunks retain
@@ -885,7 +994,10 @@ fn plan_large_function_split(
                 let Some(insert_idx) = chunk_ops.iter().position(|op| {
                     op.kind == molt_ir::OpKind::Jump && op.value == Some(skip_label)
                 }) else {
-                    return Err(SplitRefusal::Body(Box::new(func)));
+                    return Err(SplitRefusal::Body(
+                        Box::new(func),
+                        Some(SplitRefusalReason::CloneInvariant),
+                    ));
                 };
                 chunk_ops.splice(insert_idx..insert_idx, stores);
             } else {
@@ -1026,7 +1138,10 @@ fn plan_large_function_split(
                 let Some(continue_label) =
                     split_label_id(&mut occupied_labels, &mut next_synthetic_label)
                 else {
-                    return Err(SplitRefusal::Body(Box::new(func)));
+                    return Err(SplitRefusal::Body(
+                        Box::new(func),
+                        Some(SplitRefusalReason::LabelSpaceExhausted),
+                    ));
                 };
                 stub_ops.push(OpIR {
                     kind: molt_ir::OpKind::BrIf,
@@ -1210,8 +1325,14 @@ pub fn split_megafunctions_with_custody(
                 new_functions.push(stub);
                 appended.extend(chunks);
             }
-            Err(SplitRefusal::Body(original)) => {
+            Err(SplitRefusal::Body(original, reason)) => {
                 report(id, SourceSplitOutcome::RefusedBody);
+                if let Some(reason) = reason {
+                    eprintln!(
+                        "MOLT_BACKEND: kept `{}` ({} ops) whole: {reason:?}",
+                        original.name, op_count
+                    );
+                }
                 new_functions.push(*original);
             }
             Err(SplitRefusal::OccupiedSymbol(original)) => new_functions.push(*original),
