@@ -935,7 +935,17 @@ fn plan_large_function_split(
                 .filter(|op| op.kind.is_verifier_label_definition())
                 .filter_map(|op| op.value)
                 .collect();
-            if chunk_ops.len() > max_ops.saturating_mul(2) {
+            // A chunk within the hard limit keeps it with its tail. An
+            // indivisible statement past the limit may carry a tail of at
+            // most one budget.
+            let hard_limit = max_ops.saturating_mul(2);
+            let span = end - start;
+            let limit = if span > hard_limit {
+                span.saturating_add(max_ops)
+            } else {
+                hard_limit
+            };
+            if chunk_ops.len() > limit {
                 return Err(SplitRefusal::Body(
                     Box::new(func),
                     Some(SplitRefusalReason::ChunkOverLimit),

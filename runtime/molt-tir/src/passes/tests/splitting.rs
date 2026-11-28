@@ -393,7 +393,7 @@ fn split_statement_budgets_include_terminal_work_and_transport_prefixes() {
 }
 
 #[test]
-fn split_oversized_terminal_statement_refuses_without_fragmenting_it() {
+fn split_isolates_an_oversized_terminal_statement_without_fragmenting_it() {
     let mut source = adversarial_named_large_function("indivisible_terminal");
     source.ops.pop();
     for index in 0..6 {
@@ -403,12 +403,44 @@ fn split_oversized_terminal_statement_refuses_without_fragmenting_it() {
     }
     source.ops.push(make_op(molt_ir::OpKind::RetVoid));
     let mut occupied = BTreeSet::from([source.name.clone()]);
+    // The statement at line 2 holds eight ops against a hard budget of six.
+    // It has no legal internal cut, so it becomes one chunk; the statement
+    // before it still splits off instead of keeping the whole body.
+    let (_, chunks) = split_large_function(source, 3, &mut occupied)
+        .expect("the bounded prefix still splits from the oversized statement");
+    let defined = |chunk: &FunctionIR| -> Vec<String> {
+        chunk
+            .ops
+            .iter()
+            .filter(|op| op.kind == molt_ir::OpKind::Const)
+            .filter_map(|op| op.out.clone())
+            .filter(|name| name == "first" || name == "second" || name.starts_with("terminal_"))
+            .collect()
+    };
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(defined(&chunks[0]), ["first"]);
+    let mut statement = vec!["second".to_string()];
+    statement.extend((0..6).map(|index| format!("terminal_{index}")));
+    assert_eq!(defined(&chunks[1]), statement, "the statement stays whole");
+}
+
+#[test]
+fn split_refuses_when_one_statement_is_the_whole_body() {
+    let mut source = adversarial_named_large_function("one_statement");
+    // Remove the second line marker: the body is one statement.
+    source.ops.remove(2);
+    for index in 0..6 {
+        source
+            .ops
+            .insert(3, make_const_int(&format!("only_{index}"), 0));
+    }
+    let mut occupied = BTreeSet::from([source.name.clone()]);
     let before_names = occupied.clone();
     let mut before = Vec::new();
     crate::write_function_ir_contract(&source, &molt_ir::FunctionTable::default(), &mut before)
         .unwrap();
     let rejected = split_large_function(source, 3, &mut occupied)
-        .expect_err("one statement larger than the hard budget has no legal internal cut");
+        .expect_err("a single statement has no legal internal cut");
     let mut after = Vec::new();
     crate::write_function_ir_contract(&rejected, &molt_ir::FunctionTable::default(), &mut after)
         .unwrap();
