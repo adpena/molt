@@ -837,8 +837,7 @@ fn split_large_function_clones_shared_suffix_exception_handler() {
             assert_ne!(guard.value, Some(32));
             observed_cloned_suffix_stop_return |=
                 chunk.ops[handler_idx..].windows(2).any(|window| {
-                    window[0].kind == molt_ir::OpKind::ConstBool
-                        && window[0].value == Some(0)
+                    window[0].kind == molt_ir::OpKind::ConstNone
                         && window[0].out.as_ref().is_some_and(|out| {
                             window[1]
                                 .args
@@ -1858,4 +1857,96 @@ fn split_carries_an_interior_empty_return_through_the_status_protocol() {
 fn checked_frame_owners_keep_the_single_exit_rule() {
     let source = void_owner_with_conditional_early_return(ExecutionContextPolicy::Local);
     assert!(split_for_test(source, 3).is_err());
+}
+
+#[test]
+fn status_chunks_freeze_a_boxed_return_so_they_may_unwind() {
+    // A chunk can raise; an unchecked raw scalar return cannot carry an unwind.
+    let source = void_owner_with_conditional_early_return(ExecutionContextPolicy::Inherited);
+    let (_, chunks) = split_for_test(source, 3).expect("split");
+    // A chunk with a stop path returns the boxed empty value there, the value
+    // an unwinding exit also carries. A chunk without one returns only its
+    // continue status and may keep a raw carrier.
+    let stops = |chunk: &FunctionIR| {
+        chunk
+            .ops
+            .iter()
+            .any(|op| op.kind == molt_ir::OpKind::ConstNone)
+    };
+    assert!(chunks.iter().any(stops), "the early return is a stop path");
+    for chunk in chunks.iter().filter(|chunk| stops(chunk)) {
+        let tir = crate::tir::lower_from_simple::lower_to_tir(chunk);
+        let (_, return_type) = crate::representation_plan::native_linkage_types(&tir);
+        assert!(
+            !return_type.is_numeric() && return_type != crate::tir::types::TirType::Bool,
+            "{}: {return_type:?}",
+            chunk.name
+        );
+    }
+}
+
+#[test]
+fn a_statement_marker_before_a_pending_check_is_never_a_cut() {
+    // Line 2 is followed by the check of line 1's last producer. Cutting there
+    // would make the check consume the next chunk's transport failures.
+    let line = |value| OpIR {
+        kind: molt_ir::OpKind::Line,
+        value: Some(value),
+        ..OpIR::new(molt_ir::OpKind::Line)
+    };
+    let check = || OpIR {
+        kind: molt_ir::OpKind::CheckException,
+        value: Some(9),
+        ..OpIR::new(molt_ir::OpKind::CheckException)
+    };
+    let mut ops = vec![line(1), make_const_int("a", 1), make_const_int("b", 2)];
+    ops.push(line(2));
+    ops.push(check());
+    ops.push(make_const_int("c", 3));
+    ops.push(line(3));
+    ops.push(make_const_int("d", 4));
+    ops.push(make_const_int("e", 5));
+    ops.push(OpIR {
+        kind: molt_ir::OpKind::Label,
+        value: Some(9),
+        ..OpIR::new(molt_ir::OpKind::Label)
+    });
+    ops.push(make_op(molt_ir::OpKind::RetVoid));
+    let source = FunctionIR {
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        name: "pending_check_owner".to_string(),
+        execution_context: ExecutionContextPolicy::Inherited,
+        ops,
+        ..FunctionIR::default()
+    };
+    // A budget of five admits line 3 with the cloned exception tail; under the
+    // old rule the planner cut at line 2 instead.
+    let (_, chunks) = split_for_test(source, 5).expect("line 3 is still a legal cut");
+    assert!(chunks.len() >= 2);
+    for chunk in &chunks {
+        let first_source_op = chunk.ops.iter().find(|op| {
+            !matches!(
+                op.kind,
+                molt_ir::OpKind::Index
+                    | molt_ir::OpKind::StoreIndex
+                    | molt_ir::OpKind::Const
+                    | molt_ir::OpKind::ConstNone
+            )
+        });
+        if let Some(first) = first_source_op
+            && first.kind == molt_ir::OpKind::Line
+        {
+            let at = chunk
+                .ops
+                .iter()
+                .position(|op| std::ptr::eq(op, first))
+                .unwrap();
+            assert_ne!(
+                chunk.ops.get(at + 1).map(|op| op.kind),
+                Some(molt_ir::OpKind::CheckException),
+                "{} begins with a check that belongs to the previous statement",
+                chunk.name
+            );
+        }
+    }
 }

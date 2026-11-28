@@ -206,13 +206,26 @@ fn split_status_return_ops(occupied: &mut BTreeSet<String>, should_continue: boo
         },
         occupied,
     );
-    vec![
+    // A chunk runs arbitrary code, so it can unwind. The public pending-state
+    // ABI returns the boxed empty value on unwind; stop uses that same value,
+    // so the frozen return carrier is boxed and never an unchecked raw scalar.
+    // The stub tests the exception first, then the status's truth.
+    let status = if should_continue {
         OpIR {
             kind: molt_ir::OpKind::ConstBool,
-            value: Some(i64::from(should_continue)),
+            value: Some(1),
             out: Some(name.clone()),
             ..OpIR::new(molt_ir::OpKind::ConstBool)
-        },
+        }
+    } else {
+        OpIR {
+            kind: molt_ir::OpKind::ConstNone,
+            out: Some(name.clone()),
+            ..OpIR::new(molt_ir::OpKind::ConstNone)
+        }
+    };
+    vec![
+        status,
         OpIR {
             kind: molt_ir::OpKind::Ret,
             args: Some(vec![name]),
@@ -538,6 +551,19 @@ pub enum SplitRefusalReason {
     CloneInvariant,
 }
 
+/// A top-level statement marker where a chunk may begin. The marker is not a
+/// boundary when the next op checks for a pending exception: that check
+/// belongs to the previous statement's last producer, and a new chunk would
+/// make it consume the transport ops' own failures instead.
+fn is_statement_boundary(ops: &[OpIR], top_level: &[bool], idx: usize) -> bool {
+    top_level[idx]
+        && idx > 0
+        && ops[idx].kind == molt_ir::OpKind::Line
+        && ops
+            .get(idx + 1)
+            .is_none_or(|next| next.kind != molt_ir::OpKind::CheckException)
+}
+
 /// The largest run of ops that contains no top-level statement boundary:
 /// the region a split cannot enter.
 fn largest_indivisible_span(
@@ -545,11 +571,8 @@ fn largest_indivisible_span(
     top_level: &[bool],
     max_ops: usize,
 ) -> SplitRefusalReason {
-    let boundaries = ops
-        .iter()
-        .enumerate()
-        .filter(|&(idx, op)| top_level[idx] && idx > 0 && op.kind == molt_ir::OpKind::Line)
-        .map(|(idx, _)| idx)
+    let boundaries = (0..ops.len())
+        .filter(|&idx| is_statement_boundary(ops, top_level, idx))
         .chain(std::iter::once(ops.len()));
     let mut previous = 0;
     let (mut span, mut start) = (0, 0);
@@ -782,14 +805,13 @@ fn plan_large_function_split(
         chunk_has_external_control_without_safe_clone(chunk_start, sp)
     };
 
-    let statement_boundaries = all_ops.iter().enumerate().filter_map(|(idx, op)| {
-        // Split only at top-level statement boundaries. A raw depth==0 op
-        // index is not sufficient: large class statements emit thousands of
-        // ops (method FuncNew, CLASS_DEF, export, annotation wiring) without
-        // increasing structured-control depth, so splitting at an arbitrary
-        // op boundary can sever one logical statement across chunks.
-        (top_level[idx] && idx > 0 && op.kind == molt_ir::OpKind::Line).then_some(idx)
-    });
+    // Split only at top-level statement boundaries. A raw depth==0 op index is
+    // not sufficient: large class statements emit thousands of ops (method
+    // FuncNew, CLASS_DEF, export, annotation wiring) without increasing
+    // structured-control depth, so splitting at an arbitrary op boundary can
+    // sever one logical statement across chunks.
+    let statement_boundaries =
+        (0..all_ops.len()).filter(|&idx| is_statement_boundary(all_ops, &top_level, idx));
     // One planner owns complete-statement packing and the hard source-op
     // limit. Control admission remains this function's shared authority.
     let Some(boundaries) =
