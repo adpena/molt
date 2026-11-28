@@ -101,7 +101,15 @@ body's terminal TIR reads only its preterminal body, the callee facts that
 `FinalizationCalls` records and the codegen settings. The daemon's
 whole-artifact cache keeps the request identity.
 
-Hosts that cannot establish the loaded image (macOS and Windows today) keep the
+On macOS (`backend_product/macos.rs`), dyld owns one image namespace: index 0
+is the main executable, named by the kernel's vnode path, and every loaded or
+inserted image appears in dyld's list. A file-backed image is attested by
+comparing its mapped Mach-O header and load commands, which dyld maps
+read-only from the file, with the same extent of the architecture's file
+slice; its file bytes are hashed. Shared-cache images contribute the cache
+UUID and their install names.
+
+Hosts that cannot establish the loaded image (Windows today) keep the
 per-installation TIR namespace and bind the executing backend file's SHA256
 and the compiler fingerprint. Each host needs its own enumeration and
 attestation before it joins.
