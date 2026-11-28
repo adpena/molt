@@ -288,8 +288,12 @@ Coverage status and planned additions are tracked in `docs/spec/areas/compat/sur
   effects own representation admission. Integer-overflow replay requires an
   exact-integer body and a callback-free, nonthrowing Boolean guard; annotations
   alone establish neither condition.
-- **Backend megafunction splitting**: when the Cranelift backend splits an
-  oversized `SimpleIR` function, generated chunk functions must preserve the
+- **Backend megafunction splitting**: every backend lane splits an oversized
+  `SimpleIR` function before its first TIR lift, because code generation grows
+  faster than body size (one 135,279-op SQLGlot module chunk spent 203.77 s in
+  LLVM machine code generation). Cuts fall only at complete top-level
+  statements. A body the pass keeps whole prints its typed reason (HF-977).
+  Generated chunk functions must preserve the
   original SSA def-use contract explicitly. Values defined before a split
   boundary and read after it travel through one synthetic split frame; loads use
   the canonical `Index`/`index` op, stores use `StoreIndex`/`store_index`, and
