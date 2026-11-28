@@ -1,4 +1,7 @@
-use super::{admission::WorkerPermit, compile::NativeWorkerOrigin};
+use super::{
+    admission::WorkerPermit,
+    compile::{NativeWorkerOrigin, NativeWorkerReceipt},
+};
 use std::{io, path::Path};
 
 #[cfg(test)]
@@ -66,11 +69,16 @@ pub(super) fn run_native_batch_worker(
             "native worker origin transport failed or exceeded its bound",
         ));
     }
-    let (status, peak_bytes) = wait_with_resident_peak(&mut child).map_err(|err| {
+    let status = child.wait().map_err(|err| {
         io::Error::other(format!("failed to wait for native batch worker: {err}"))
     })?;
-    // Admission reserves the largest peak seen so far; this line lets a build
-    // show how peaks scale with job size before reservations follow it.
+    let receipt: Result<NativeWorkerReceipt, _> = serde_json::from_slice(&receipt);
+    // Admission reserves the largest peak a worker has reported; this line
+    // shows how those peaks scale with job size.
+    let peak_bytes = receipt
+        .as_ref()
+        .ok()
+        .and_then(|receipt| receipt.resident_peak_bytes);
     if let Some(peak) = peak_bytes
         && molt_ir::backend_environment::var(
             molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING,
@@ -93,8 +101,9 @@ pub(super) fn run_native_batch_worker(
             "failed to stream the job to its native batch worker: {err}"
         ))
     })?;
-    let origin: NativeWorkerOrigin = serde_json::from_slice(&receipt)
-        .map_err(|e| io::Error::other(format!("invalid native worker origin: {e}")))?;
+    let origin: NativeWorkerOrigin = receipt
+        .map_err(|e| io::Error::other(format!("invalid native worker origin: {e}")))?
+        .origin;
     origin.validate()?;
     if origin.scope.as_deref() != crate::backend_process::origin::current_scope()
         || origin.process_id != process_id
@@ -118,49 +127,6 @@ pub(super) fn run_native_batch_worker(
         ));
     }
     Ok(origin)
-}
-
-/// Reap `child` and report its resident-set peak, the measurement worker
-/// admission sizes later workers by.
-#[cfg(all(not(test), unix))]
-fn wait_with_resident_peak(
-    child: &mut std::process::Child,
-) -> io::Result<(std::process::ExitStatus, Option<u64>)> {
-    use std::os::unix::process::ExitStatusExt as _;
-    let pid = libc::pid_t::try_from(child.id())
-        .map_err(|_| io::Error::other("worker process id exceeds pid_t"))?;
-    let mut status: libc::c_int = 0;
-    // SAFETY: an all-zero `rusage` is a valid value of the plain C struct.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    loop {
-        // SAFETY: `wait4` writes only into the two out-parameters it is
-        // handed, for the child this invocation spawned and has not reaped.
-        let reaped = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
-        if reaped == pid {
-            break;
-        }
-        let err = io::Error::last_os_error();
-        if reaped == -1 && err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(err);
-    }
-    // `ru_maxrss` is bytes on Darwin and KiB on Linux and the BSDs.
-    let max_rss = u64::try_from(usage.ru_maxrss).unwrap_or(0);
-    let peak = if cfg!(target_vendor = "apple") {
-        max_rss
-    } else {
-        max_rss.saturating_mul(1024)
-    };
-    Ok((std::process::ExitStatus::from_raw(status), Some(peak)))
-}
-
-/// Reap `child`; this platform reports no resident peak for it.
-#[cfg(all(not(test), not(unix)))]
-fn wait_with_resident_peak(
-    child: &mut std::process::Child,
-) -> io::Result<(std::process::ExitStatus, Option<u64>)> {
-    Ok((child.wait()?, None))
 }
 
 #[cfg(test)]

@@ -5,9 +5,12 @@
 //! peak fits in the worker-tree budget beside the workers already running
 //! (`molt_passes::memory_budget::worker_tree_budget_bytes`, the launcher's live
 //! availability after its reserve). The expected peak is the largest
-//! resident peak a worker of this process has reached; before any worker has
-//! finished it is a conservative prior. One worker always runs, so a budget smaller than one
-//! worker slows a build to one worker at a time; it never stalls it.
+//! resident peak a worker of this process has reported in its receipt; before
+//! any worker has finished it is a conservative prior. A worker measures
+//! itself: on Linux the parent's `wait4` peak carries the parent's own
+//! high-water mark across exec, which reserved 2.3 GB for 140 MB workers.
+//! One worker always runs, so a budget smaller than one worker slows a build
+//! to one worker at a time; it never stalls it.
 
 use std::sync::{Condvar, Mutex};
 

@@ -16,6 +16,25 @@ pub(crate) struct NativeWorkerOrigin {
     pub(crate) input: ContentIdentity,
     pub(crate) output: ContentIdentity,
 }
+/// What a worker hands its parent: the origin provenance keeps, and the
+/// worker's own resident peak, which only the parent's admission reads.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeWorkerReceipt {
+    pub(crate) origin: NativeWorkerOrigin,
+    pub(crate) resident_peak_bytes: Option<u64>,
+}
+
+impl NativeWorkerReceipt {
+    /// Measure the peak last, after the job's compile and output publication.
+    pub(crate) fn of(origin: NativeWorkerOrigin) -> Self {
+        Self {
+            origin,
+            resident_peak_bytes: molt_host_process::current_process_peak_rss_bytes(),
+        }
+    }
+}
+
 impl NativeWorkerOrigin {
     pub(crate) fn validate(&self) -> io::Result<()> {
         let digest = |value: &str| {

@@ -22,6 +22,6 @@ pub(crate) use temp::{
     preserve_native_batch_worker_failure_artifacts, remove_native_batch_temp_dir,
 };
 pub(crate) use worker::{
-    NativeWorkerOrigin, compile_native_batch_object_job_file,
+    NativeWorkerOrigin, NativeWorkerReceipt, compile_native_batch_object_job_file,
     run_native_batch_worker_with_failure_artifacts,
 };

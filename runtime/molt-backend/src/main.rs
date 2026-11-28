@@ -99,7 +99,8 @@ fn main() -> io::Result<()> {
             let origin =
                 compile_native_batch_object_job_file(Path::new(job_file), Path::new(output_path))?;
             verify_image()?;
-            serde_json::to_writer(io::stdout().lock(), &origin).map_err(io::Error::other)
+            serde_json::to_writer(io::stdout().lock(), &NativeWorkerReceipt::of(origin))
+                .map_err(io::Error::other)
         }
         BackendCommand::Compile(request) => compile_ir_document(request),
     }

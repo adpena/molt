@@ -1,7 +1,7 @@
 //! Host-tool process budgets, independent of compiler IR and runtime allocations.
 
 mod resident;
-pub use resident::current_process_rss_bytes;
+pub use resident::{current_process_peak_rss_bytes, current_process_rss_bytes};
 
 const GIB_BYTES: u64 = 1024 * 1024 * 1024;
 
