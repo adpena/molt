@@ -37,21 +37,41 @@ impl BackendSemanticTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SemanticBackendIdentity([u8; 32]);
 
+/// Which settings an identity names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SemanticProjection {
+    /// Everything a whole requested artifact depends on, including the reuse
+    /// entry it embeds (the shared stdlib archive key and manifest).
+    Request,
+    /// What a code generator reads while compiling one function. Reuse-only
+    /// transport selects an artifact but never changes how a body compiles;
+    /// it also carries compiler provenance, which a refresh renames. Python's
+    /// `codegen_environment_inputs` is the same projection.
+    Codegen,
+}
+
 impl SemanticBackendIdentity {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
     fn from_lookup<S: AsRef<str>, E>(
+        projection: SemanticProjection,
         keys: impl IntoIterator<Item = BackendEnv>,
         mut lookup: impl FnMut(BackendEnv) -> Result<Option<S>, E>,
     ) -> Result<Self, E> {
-        let mut digest = CompilationCacheKey::new(b"molt-backend-semantic-environment-v1");
+        let mut digest = CompilationCacheKey::new(match projection {
+            SemanticProjection::Request => b"molt-backend-semantic-environment-v1".as_slice(),
+            SemanticProjection::Codegen => b"molt-backend-codegen-environment-v1".as_slice(),
+        });
         // The one code generator target; kept in the digest so native cache
         // identities stay stable.
         digest.field(b"target", b"native");
         for key in keys.into_iter().filter(|key| {
-            key.group().request_scoped() && key.group().semantic_target().is_semantic()
+            let group = key.group();
+            group.request_scoped()
+                && group.semantic_target().is_semantic()
+                && (projection == SemanticProjection::Request || !group.request_reuse_only())
         }) {
             if let Some(value) = lookup(key)? {
                 digest.field(b"name", key.name().as_bytes());
@@ -82,6 +102,7 @@ pub fn daemon_request_env_keys() -> impl Iterator<Item = BackendEnv> {
 pub struct BackendEnvironment {
     values: BTreeMap<BackendEnv, Box<str>>,
     semantics: OnceLock<SemanticBackendIdentity>,
+    codegen: OnceLock<SemanticBackendIdentity>,
     runtime_callable_symbols:
         OnceLock<Arc<crate::runtime_callable_symbols::RuntimeCallableSymbols>>,
 }
@@ -137,13 +158,24 @@ impl BackendEnvironment {
     /// Hash once, only when an eligible keyed job requests it. Borrow the
     /// admitted settings; warm jobs copy only the fixed identity.
     pub fn semantic_identity(&self) -> SemanticBackendIdentity {
-        *self.semantics.get_or_init(|| {
-            let Ok(identity) =
-                SemanticBackendIdentity::from_lookup(self.values.keys().copied(), |key| {
-                    Ok::<_, !>(self.get(key))
-                });
-            identity
-        })
+        *self
+            .semantics
+            .get_or_init(|| self.identity(SemanticProjection::Request))
+    }
+
+    /// The settings one function's compilation reads (see [`SemanticProjection`]).
+    pub fn codegen_identity(&self) -> SemanticBackendIdentity {
+        *self
+            .codegen
+            .get_or_init(|| self.identity(SemanticProjection::Codegen))
+    }
+
+    fn identity(&self, projection: SemanticProjection) -> SemanticBackendIdentity {
+        let Ok(identity) =
+            SemanticBackendIdentity::from_lookup(projection, self.values.keys().copied(), |key| {
+                Ok::<_, !>(self.get(key))
+            });
+        identity
     }
 }
 
@@ -299,7 +331,26 @@ pub fn current_semantic_environment() -> io::Result<SemanticBackendIdentity> {
     {
         return Ok(identity);
     }
-    SemanticBackendIdentity::from_lookup(daemon_request_env_keys(), try_var)
+    SemanticBackendIdentity::from_lookup(
+        SemanticProjection::Request,
+        daemon_request_env_keys(),
+        try_var,
+    )
+}
+
+/// The active request's codegen projection: per-function products key by it,
+/// so a renamed reuse entry (a refreshed compiler) keeps them.
+pub fn current_codegen_environment() -> io::Result<SemanticBackendIdentity> {
+    if let Some(identity) =
+        SCOPE.with(|scope| scope.borrow().as_ref().map(|env| env.codegen_identity()))
+    {
+        return Ok(identity);
+    }
+    SemanticBackendIdentity::from_lookup(
+        SemanticProjection::Codegen,
+        daemon_request_env_keys(),
+        try_var,
+    )
 }
 
 /// Gives a child backend process exactly the current request's settings. In

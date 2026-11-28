@@ -195,9 +195,11 @@ impl<'a> FinalizationCache<'a> {
     pub fn new(store: &'a mut super::cache::CompilationCache, target_contract: &str) -> Self {
         let mut key_prefix = CompilationCacheKey::new(b"molt-terminal-tir-v3");
         key_prefix.field(b"target-contract", target_contract.as_bytes());
-        let semantic_environment = backend_env::current_semantic_environment()
+        // One body's finalization reads codegen settings, never the reuse entry
+        // a whole artifact embeds; a compiler refresh renames that entry.
+        let codegen_environment = backend_env::current_codegen_environment()
             .expect("terminal TIR cache requires valid backend settings");
-        key_prefix.field(b"semantic-environment", semantic_environment.as_bytes());
+        key_prefix.field(b"codegen-environment", codegen_environment.as_bytes());
         Self { store, key_prefix }
     }
 

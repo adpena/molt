@@ -46,6 +46,38 @@ fn request_reuse_values_and_partition_presence_are_not_output_path_identity() {
 }
 
 #[test]
+fn codegen_identity_excludes_only_the_reuse_entry() {
+    let codegen = |value| env(value).codegen_identity();
+    let base = BackendEnvironment::default().codegen_identity();
+    // A refreshed compiler renames the shared stdlib entry, not one body.
+    for value in [
+        serde_json::json!({"MOLT_STDLIB_CACHE_KEY":"before"}),
+        serde_json::json!({"MOLT_STDLIB_CACHE_MANIFEST":"{\"compiler_fingerprint\":\"a\"}"}),
+    ] {
+        assert_eq!(base, codegen(value.clone()));
+        assert_ne!(
+            BackendEnvironment::default().semantic_identity(),
+            env(value).semantic_identity(),
+            "a whole artifact still binds its reuse entry"
+        );
+    }
+    // Every other semantic setting stays codegen input, as in Python's
+    // `codegen_environment_inputs`.
+    for value in [
+        serde_json::json!({"MOLT_DISABLE_SPLIT_FIELD_DEFOREST":""}),
+        serde_json::json!({"MOLT_STDLIB_OBJ":"/stdlib.a"}),
+        serde_json::json!({"MOLT_STDLIB_MODULES":"[]"}),
+        serde_json::json!({"MOLT_ENTRY_MODULE":"app"}),
+        serde_json::json!({"MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256":"selected"}),
+        serde_json::json!({"MOLT_BACKEND_OPT_LEVEL":"speed"}),
+    ] {
+        assert_ne!(base, codegen(value));
+    }
+    // Distinct domains: an empty request never aliases across projections.
+    assert_ne!(base, BackendEnvironment::default().semantic_identity());
+}
+
+#[test]
 fn semantic_identity_is_lazy_cached_and_does_not_change_environment_equality() {
     let admitted = Arc::new(env(serde_json::json!({"MOLT_ENTRY_MODULE":"app"})));
     let same = env(serde_json::json!({"MOLT_ENTRY_MODULE":"app"}));
