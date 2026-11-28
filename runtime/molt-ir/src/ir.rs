@@ -1999,10 +1999,18 @@ mod code_temperature_tests {
         }))
         .unwrap();
         assert_eq!(hot.code_temperature, CodeTemperature::Hot);
-        assert!(serde_json::to_value(&hot).unwrap().get("code_temperature").is_none());
+        assert!(
+            serde_json::to_value(&hot)
+                .unwrap()
+                .get("code_temperature")
+                .is_none()
+        );
         let mut cold = hot.clone();
         cold.code_temperature = CodeTemperature::Cold;
-        assert_eq!(serde_json::to_value(&cold).unwrap()["code_temperature"], "cold");
+        assert_eq!(
+            serde_json::to_value(&cold).unwrap()["code_temperature"],
+            "cold"
+        );
         let table = crate::FunctionTable::default();
         assert_ne!(
             super::FunctionIrContractDigest::of(&hot, &table).unwrap(),

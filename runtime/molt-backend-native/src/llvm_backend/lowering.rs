@@ -329,9 +329,7 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
     backend.builder.position_at_end(physical_entry);
     let parameters: Vec<_> = llvm_fn.get_param_iter().skip(1).collect();
     let params = RefCell::new(Default::default());
-    let state = codegen_builder::LlvmFunctionState::new(
-        func.code_temperature.inline_fast_paths(),
-    );
+    let state = codegen_builder::LlvmFunctionState::new(func.code_temperature.inline_fast_paths());
     let mut codegen = LlvmCodegen {
         words: LlvmWords {
             context: backend.context,
