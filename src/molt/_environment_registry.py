@@ -994,7 +994,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_BACKEND_BATCH_OP_BUDGET",
       "output_neutral": false,
       "owner": "runtime/molt-backend/src/backend_process/native_batch/batching/limits.rs",
-      "summary": "Maximum IR op count per native compile batch for application and stdlib batching; 0 removes the limit and non-numeric values use 8000.",
+      "summary": "Maximum IR op count per native compile batch for application and stdlib batching; run-once code gets four times the budget; 0 removes the limit and non-numeric values use 8000.",
       "values": []
     },
     {

@@ -25,32 +25,51 @@ impl NativeBatchRow for molt_backend::TerminalObjectRow {
     }
 }
 
-/// Existing source-file identity separates compilation units before symbol radix
-/// splitting. An unrelated source cannot repack existing units. Missing source
-/// metadata forms one legitimate group; bounds and traversal ordering remain
-/// owned by the same radix splitter within every group.
+/// Run-once code (`CodeTemperature::Cold`) compiles in objects this many times
+/// the operation budget. Edits recompile hot objects, which keep the budget. On
+/// AArch64 the machine outliner works per object on size-optimized code, so a
+/// split owner's chunks scattered over small objects lose most of its savings:
+/// SQLGlot's binary grew 3.30 MB at 8,000 ops and 1.35 MB at 32,000, with the
+/// largest object at 6.4 s and 7.6 s of LLVM time (HF-977).
+const COLD_OBJECT_BUDGET_FACTOR: usize = 4;
+
+/// Existing source-file identity and code temperature separate compilation
+/// units before symbol radix splitting. An unrelated source cannot repack
+/// existing units, and hot and run-once code never share an object. Missing
+/// source metadata forms one legitimate group; bounds and traversal ordering
+/// remain owned by the same radix splitter within every group.
 pub(crate) fn stable_native_batches<T: NativeBatchRow>(
     functions: Vec<T>,
     max_functions: usize,
     max_ops: usize,
 ) -> Vec<Vec<T>> {
-    let mut sources: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
+    let mut groups: BTreeMap<(Option<String>, bool), Vec<_>> = BTreeMap::new();
     for function in functions {
+        let declaration = function.declaration();
         let mut digest = Sha256::new();
         digest.update(b"native-stdlib-symbol-bucket-v1\0");
-        digest.update(function.declaration().name.as_bytes());
+        digest.update(declaration.name.as_bytes());
         let digest: [u8; 32] = digest.finalize().into();
-        sources
-            .entry(function.declaration().source_file.clone())
-            .or_default()
-            .push((digest, function));
+        let key = (
+            declaration.source_file.clone(),
+            declaration.code_temperature.runs_once(),
+        );
+        groups.entry(key).or_default().push((digest, function));
     }
     let mut batches = Vec::new();
-    for mut ordered in sources.into_values() {
+    for ((_, runs_once), mut ordered) in groups {
         ordered.sort_by(|(a, left), (b, right)| {
             a.cmp(b)
                 .then(left.declaration().name.cmp(&right.declaration().name))
         });
+        let (max_functions, max_ops) = if runs_once {
+            (
+                max_functions.saturating_mul(COLD_OBJECT_BUDGET_FACTOR),
+                max_ops.saturating_mul(COLD_OBJECT_BUDGET_FACTOR),
+            )
+        } else {
+            (max_functions, max_ops)
+        };
         split_bucket(
             ordered,
             0,
@@ -213,6 +232,52 @@ mod tests {
         let empty = stable_native_batches(Vec::<FunctionIR>::new(), 128, 8000);
         assert_eq!(empty.len(), 1);
         assert!(empty[0].is_empty());
+    }
+
+    #[test]
+    fn run_once_code_shares_larger_objects_and_never_mixes_with_hot_code() {
+        // 24 run-once rows of 1,000 ops fit one object only at four times the
+        // budget; the same rows hot need at least three objects of 8,000 ops.
+        let rows = |cold: bool| -> Vec<FunctionIR> {
+            (0..24)
+                .map(|index| {
+                    let mut row = sourced_fixture(
+                        &format!("{}_{index}", if cold { "chunk" } else { "method" }),
+                        Some("parser.py"),
+                        1000,
+                    );
+                    if cold {
+                        row.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+                    }
+                    row
+                })
+                .collect()
+        };
+        let cold = stable_native_batches(rows(true), 64, 8000);
+        assert_eq!(cold.len(), 1, "run-once rows split below four budgets");
+        let hot = stable_native_batches(rows(false), 64, 8000);
+        assert!(hot.len() >= 3);
+        assert!(hot.iter().all(|batch| batch.len() <= 8));
+        let mut mixed = rows(true);
+        mixed.extend(rows(false));
+        let batches = stable_native_batches(mixed, 64, 8000);
+        for batch in &batches {
+            let temperatures: std::collections::BTreeSet<_> = batch
+                .iter()
+                .map(|f| f.code_temperature.runs_once())
+                .collect();
+            assert_eq!(temperatures.len(), 1, "one object mixes hot and run-once code");
+        }
+        assert_eq!(names(batches.clone()).len(), 1 + hot.len());
+        // The larger budget still bounds run-once objects.
+        let mut many = rows(true);
+        many.extend(rows(true).into_iter().map(|mut row| {
+            row.name.push_str("_more");
+            row
+        }));
+        for batch in stable_native_batches(many, 64, 8000) {
+            assert!(batch.iter().map(|f| f.ops.len()).sum::<usize>() <= 32_000);
+        }
     }
 
     #[test]
