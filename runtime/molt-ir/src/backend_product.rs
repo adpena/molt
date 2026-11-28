@@ -54,28 +54,55 @@ impl LoadedBackendProduct {
     }
 }
 
-static PRODUCT: OnceLock<Option<LoadedBackendProduct>> = OnceLock::new();
+/// The loaded product, or why this host could not establish one.
+static PRODUCT: OnceLock<Result<LoadedBackendProduct, String>> = OnceLock::new();
 
 /// Reuse the digest during the process lifetime. Recheck the observation at
 /// the operation boundary before returning a persistent content identity.
 #[derive(Debug)]
-pub struct RevokedBackendProduct;
+pub struct RevokedBackendProduct {
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for RevokedBackendProduct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the executing backend's identity was revoked: {}",
+            self.reason
+        )
+    }
+}
+
+fn product() -> &'static Result<LoadedBackendProduct, String> {
+    PRODUCT.get_or_init(|| {
+        #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+        return platform::Images::capture()
+            .and_then(platform::Images::verify_content)
+            .map_err(|error| error.to_string());
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+        Err("this host keeps the per-installation identity".to_owned())
+    })
+}
 
 pub fn loaded_product() -> Result<Option<&'static LoadedBackendProduct>, RevokedBackendProduct> {
+    let Ok(product) = product() else {
+        return Ok(None);
+    };
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-    {
-        let product =
-            PRODUCT.get_or_init(|| platform::Images::capture().ok()?.verify_content().ok());
-        if product
-            .as_ref()
-            .is_some_and(|product| !product.still_current())
-        {
-            return Err(RevokedBackendProduct);
-        }
-        Ok(product.as_ref())
-    }
+    product
+        .observation
+        .current()
+        .map_err(|reason| RevokedBackendProduct { reason })?;
+    Ok(Some(product))
+}
+
+/// Why a host that can identify its loaded images did not, for diagnostics.
+pub fn loaded_product_refusal() -> Option<&'static str> {
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    return product().as_ref().err().map(String::as_str);
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-    Ok(PRODUCT.get_or_init(|| None).as_ref())
+    None
 }
 
 static CONSTITUENT_CACHE_OWNED_BY_PARENT: AtomicBool = AtomicBool::new(false);

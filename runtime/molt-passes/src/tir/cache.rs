@@ -1335,7 +1335,15 @@ fn revoked_product() -> std::io::Error {
 fn backend_cache_namespace(
     root: &Path,
 ) -> Option<(PathBuf, Option<&'static LoadedBackendProduct>)> {
-    if let Some(product) = molt_ir::backend_product::loaded_product().ok()? {
+    let product = match molt_ir::backend_product::loaded_product() {
+        Ok(product) => product,
+        Err(revoked) => {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("MOLT_BACKEND: TIR cache disabled: {revoked}"));
+            return None;
+        }
+    };
+    if let Some(product) = product {
         let mut key = CompilationCacheKey::new(b"molt-backend-product-cache-directory-v1");
         key.field(
             b"backend-cache-namespace",

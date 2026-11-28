@@ -49,7 +49,7 @@ struct Stamp {
 impl Stamp {
     fn new(metadata: Metadata) -> io::Result<Self> {
         if !metadata.is_file() {
-            return Err(unavailable());
+            return Err(unavailable("an image is not a regular file"));
         }
         Ok(Self {
             dev: metadata.dev(),
@@ -98,7 +98,7 @@ fn read_u32(bytes: &[u8], at: usize, big_endian: bool) -> io::Result<u32> {
     let word: [u8; 4] = bytes
         .get(at..at + 4)
         .and_then(|word| word.try_into().ok())
-        .ok_or_else(unavailable)?;
+        .ok_or_else(|| unavailable("a header field is out of bounds"))?;
     Ok(if big_endian {
         u32::from_be_bytes(word)
     } else {
@@ -126,9 +126,9 @@ fn executable_path() -> io::Result<PathBuf> {
             buffer.len() as u32,
         )
     };
-    let length = usize::try_from(length).map_err(|_| unavailable())?;
+    let length = usize::try_from(length).map_err(|_| unavailable("proc_pidpath failed"))?;
     if length == 0 {
-        return Err(unavailable());
+        return Err(unavailable("proc_pidpath returned no path"));
     }
     buffer.truncate(length);
     Ok(PathBuf::from(OsString::from_vec(buffer)))
@@ -141,7 +141,7 @@ impl Images {
             .collect();
         let epoch = header_addresses();
         if epoch.is_empty() || epoch.contains(&0) {
-            return Err(unavailable());
+            return Err(unavailable("dyld reported no images"));
         }
         let mut images = Vec::new();
         let mut cached = Vec::new();
@@ -151,7 +151,7 @@ impl Images {
             let header =
                 unsafe { std::slice::from_raw_parts(address as *const u8, MACH_HEADER_64_SIZE) };
             if read_u32(header, 0, false)? != MH_MAGIC_64 {
-                return Err(unavailable());
+                return Err(unavailable("a mapped header is not 64-bit Mach-O"));
             }
             let cputype = read_u32(header, 4, false)?;
             let cpusubtype = read_u32(header, 8, false)?;
@@ -160,19 +160,19 @@ impl Images {
             // SAFETY: as above; the image index is below the observed count.
             let name = unsafe { _dyld_get_image_name(index as u32) };
             if name.is_null() {
-                return Err(unavailable());
+                return Err(unavailable("dyld named no image path"));
             }
             // SAFETY: dyld returns a NUL-terminated path owned by the image.
             let name = unsafe { CStr::from_ptr(name) }.to_bytes().to_vec();
             if flags & MH_DYLIB_IN_CACHE != 0 {
                 if index == 0 {
-                    return Err(unavailable());
+                    return Err(unavailable("the executable lies in the shared cache"));
                 }
                 cached.push(name);
                 continue;
             }
             if commands_size > MAX_COMMAND_BYTES {
-                return Err(unavailable());
+                return Err(unavailable("load commands exceed the bound"));
             }
             // SAFETY: as above.
             let commands = unsafe {
@@ -190,7 +190,7 @@ impl Images {
                 PathBuf::from(std::ffi::OsStr::from_bytes(&name))
             };
             if !path.is_absolute() {
-                return Err(unavailable());
+                return Err(unavailable("an image path is relative"));
             }
             let stamp = Stamp::new(fs::metadata(&path)?)?;
             images.push(Image {
@@ -207,12 +207,12 @@ impl Images {
             let mut uuid = [0u8; 16];
             // SAFETY: the out parameter is a 16-byte uuid_t.
             if !unsafe { _dyld_get_shared_cache_uuid(uuid.as_mut_ptr()) } {
-                return Err(unavailable());
+                return Err(unavailable("the shared cache has no UUID"));
             }
             Some(uuid)
         };
         if images.is_empty() || header_addresses() != epoch {
-            return Err(unavailable());
+            return Err(unavailable("the loaded image list changed during capture"));
         }
         Ok(Self {
             images,
@@ -246,12 +246,22 @@ impl Images {
     }
 
     pub(super) fn still_current(&self) -> bool {
-        header_addresses() == self.epoch
-            && self.images.iter().all(|image| {
-                fs::metadata(&image.path)
-                    .and_then(Stamp::new)
-                    .is_ok_and(|stamp| stamp == image.stamp)
-            })
+        self.current().is_ok()
+    }
+
+    /// Why these images no longer describe the running process, if they do not.
+    pub(super) fn current(&self) -> Result<(), &'static str> {
+        if header_addresses() != self.epoch {
+            return Err("the loaded image list changed");
+        }
+        if !self.images.iter().all(|image| {
+            fs::metadata(&image.path)
+                .and_then(Stamp::new)
+                .is_ok_and(|stamp| stamp == image.stamp)
+        }) {
+            return Err("a loaded image file changed");
+        }
+        Ok(())
     }
 
     pub(super) fn matches_executable(&self, path: &Path) -> bool {
@@ -265,13 +275,15 @@ impl Images {
         for image in &self.images {
             let mut file = File::open(&image.path)?;
             if Stamp::new(file.metadata()?)? != image.stamp {
-                return Err(unavailable());
+                return Err(unavailable("an image file changed before hashing"));
             }
             let offset = slice_offset(&file, image.cputype, image.cpusubtype)?;
             let mut commands = vec![0u8; image.commands.len()];
             file.read_exact_at(&mut commands, offset)?;
             if commands != image.commands {
-                return Err(unavailable());
+                return Err(unavailable(
+                    "an image file's load commands differ from the mapped ones",
+                ));
             }
             let mut digest = Sha256::new();
             let mut buffer = [0u8; 64 * 1024];
@@ -283,13 +295,13 @@ impl Images {
                 digest.update(&buffer[..read]);
             }
             if Stamp::new(file.metadata()?)? != image.stamp {
-                return Err(unavailable());
+                return Err(unavailable("an image file changed while hashing"));
             }
             key.field(b"mapped-image", &digest.finalize());
         }
         self.record_cache(&mut key);
         if !self.still_current() {
-            return Err(unavailable());
+            return Err(unavailable("the loaded images changed while hashing"));
         }
         Ok(LoadedBackendProduct {
             identity: key.finish_bytes(),
@@ -310,7 +322,7 @@ fn slice_offset(file: &File, cputype: u32, cpusubtype: u32) -> io::Result<u64> {
     let count = u32::from_be_bytes(magic[4..].try_into().unwrap()) as usize;
     let entry = if fat { 32 } else { 20 };
     if count == 0 || count > 64 {
-        return Err(unavailable());
+        return Err(unavailable("a universal header has an invalid slice count"));
     }
     let mut table = vec![0u8; count * entry];
     file.read_exact_at(&mut table, 8)?;
@@ -327,14 +339,16 @@ fn slice_offset(file: &File, cputype: u32, cpusubtype: u32) -> io::Result<u64> {
             u64::from(read_u32(row, 8, true)?)
         };
         if selected.replace(offset).is_some() {
-            return Err(unavailable());
+            return Err(unavailable("a universal header repeats the architecture"));
         }
     }
-    selected.ok_or_else(unavailable)
+    selected.ok_or_else(|| unavailable("no universal slice matches the mapped architecture"))
 }
 
-fn unavailable() -> io::Error {
-    io::Error::other("dyld and the filesystem cannot identify the same host image")
+fn unavailable(reason: &'static str) -> io::Error {
+    io::Error::other(format!(
+        "dyld and the filesystem cannot identify the same host image: {reason}"
+    ))
 }
 
 #[cfg(test)]
@@ -436,7 +450,31 @@ mod tests {
                 cpusubtype: image.cpusubtype,
                 commands: image.commands.clone(),
             }));
-        assert!(forged.verify_content().is_err());
+        let refusal = forged
+            .verify_content()
+            .err()
+            .expect("forged commands refused");
+        assert!(
+            refusal.to_string().contains("load commands differ"),
+            "{refusal}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A revocation names what changed: the image list or an image file.
+    #[test]
+    fn current_names_what_changed() {
+        let mut images = Images::capture().expect("running image custody");
+        assert_eq!(images.current(), Ok(()));
+        images.epoch.push(usize::MAX);
+        assert_eq!(images.current(), Err("the loaded image list changed"));
+        images.epoch.pop();
+        let dir = std::env::temp_dir().join(format!("molt-product-now-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let copy = dir.join("backend");
+        fs::copy(&images.images[0].path, &copy).unwrap();
+        images.images[0].path = copy;
+        assert_eq!(images.current(), Err("a loaded image file changed"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

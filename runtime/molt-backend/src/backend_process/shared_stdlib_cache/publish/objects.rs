@@ -161,11 +161,18 @@ impl NativeObjectCache {
         // part of the contract.
         fields.remove("cache_key");
         let executable = std::env::current_exe()?;
-        let Ok(product) = molt_ir::backend_product::loaded_product() else {
-            return Ok(None);
+        let product = match molt_ir::backend_product::loaded_product() {
+            Ok(product) => product,
+            Err(revoked) => {
+                eprintln!("MOLT_BACKEND: native object reuse disabled: {revoked}");
+                return Ok(None);
+            }
         };
         let stamp = if let Some(product) = product {
             if !product.matches_executable(&executable) {
+                eprintln!(
+                    "MOLT_BACKEND: native object reuse disabled: the executable is not the loaded image"
+                );
                 return Ok(None);
             }
             fields.remove("compiler_fingerprint");
@@ -179,6 +186,9 @@ impl NativeObjectCache {
             }
             stamp
         } else {
+            if let Some(reason) = molt_ir::backend_product::loaded_product_refusal() {
+                eprintln!("MOLT_BACKEND: native objects keyed by the executable digest: {reason}");
+            }
             let (digest, stamp) = executable_identity(&executable)?;
             fields.insert("executing_backend_sha256".into(), serde_json::json!(digest));
             stamp

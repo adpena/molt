@@ -69,6 +69,19 @@ pub(super) fn run_native_batch_worker(
     let (status, peak_bytes) = wait_with_resident_peak(&mut child).map_err(|err| {
         io::Error::other(format!("failed to wait for native batch worker: {err}"))
     })?;
+    // Admission reserves the largest peak seen so far; this line lets a build
+    // show how peaks scale with job size before reservations follow it.
+    if let Some(peak) = peak_bytes
+        && molt_ir::backend_environment::var(
+            molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING,
+        )
+        .is_ok_and(|value| value == "1")
+    {
+        eprintln!(
+            "MOLT_BACKEND_TIMING: native worker peak {peak} bytes for a {}-byte job",
+            job.len()
+        );
+    }
     permit.finish(peak_bytes);
     if !status.success() {
         return Err(io::Error::other(format!(

@@ -267,12 +267,22 @@ impl Images {
     }
 
     pub(super) fn still_current(&self) -> bool {
-        epoch_now() == Some(self.epoch)
-            && self.images.iter().all(|image| {
-                fs::metadata(&image.path)
-                    .and_then(Stamp::new)
-                    .is_ok_and(|stamp| stamp == image.stamp)
-            })
+        self.current().is_ok()
+    }
+
+    /// Why these images no longer describe the running process, if they do not.
+    pub(super) fn current(&self) -> Result<(), &'static str> {
+        if epoch_now() != Some(self.epoch) {
+            return Err("the loaded image list changed");
+        }
+        if !self.images.iter().all(|image| {
+            fs::metadata(&image.path)
+                .and_then(Stamp::new)
+                .is_ok_and(|stamp| stamp == image.stamp)
+        }) {
+            return Err("a loaded image file changed");
+        }
+        Ok(())
     }
 
     pub(super) fn matches_executable(&self, path: &Path) -> bool {
