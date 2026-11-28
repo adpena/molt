@@ -1149,8 +1149,11 @@ def _execute_backend_compile(
                     cache_setup.stdlib_object_path.parent.mkdir(
                         parents=True, exist_ok=True
                     )
+                # The subprocess backend runs after the frontend, as the daemon
+                # does, and worker admission already bounds its workers by
+                # memory: it takes every CPU the daemon would (HF-977).
                 backend_env.setdefault(
-                    "RAYON_NUM_THREADS", str(max(2, host_capacity.cpu_count() // 2))
+                    "RAYON_NUM_THREADS", str(host_capacity.cpu_count())
                 )
             cmd = _factgraph.backend_command_prefix(
                 backend_bin=backend_bin,
