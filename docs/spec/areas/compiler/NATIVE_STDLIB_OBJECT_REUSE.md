@@ -55,9 +55,10 @@ The object input digest binds the complete named MessagePack job (including
 ordered FunctionIR, extern declarations, literal bits, profile and target) and
 the canonical versioned FunctionIR contract. It also binds every field of the
 admitted shared-stdlib compiler manifest except its whole-program `cache_key`.
-In particular the complete cache variant, compiler fingerprint, exact profile,
-backend selection, runtime callable semantics and canonical codegen environment
-remain exact. The manifest carries the object variant: the build configuration
+In particular the complete cache variant, exact profile, backend selection,
+runtime callable semantics and canonical codegen environment remain exact. The
+compiler is named by the code that executes the job, not by how it was built
+(see "Executing compiler identity"). The manifest carries the object variant: the build configuration
 with the codegen environment projected to the native-worker roles a job reads
 (`native_object_environment_inputs`). The program context (entry module and
 stdlib module set) only selects the functions of each job and never reaches the
@@ -65,12 +66,45 @@ worker, so it stays out of the manifest; whole-program keys and the archive key
 bind it. An import that leaves a constituent's closed job unchanged therefore
 keeps that object. Adding another retained body from the same source can change
 the batch and require recompilation, even when its existing bodies did not
-change. The executing backend file's SHA256 and the effective Cranelift
-target/shared/ISA flags plus host TIR SIMD facts are additional inputs. LLVM
-builds bind the host triple, CPU and features used by its target-machine owner.
-Transport paths and timestamps are never content identity. The existing CLI
-runtime-codegen binding still owns file verification and worker environment
-inheritance; constituent reuse does not relax or replace that admission.
+change. The effective Cranelift target/shared/ISA flags plus host TIR SIMD
+facts are additional inputs. LLVM builds bind the host triple, CPU and features
+used by its target-machine owner. Transport paths and timestamps are never
+content identity. The existing CLI runtime-codegen binding still owns file
+verification and worker environment inheritance; constituent reuse does not
+relax or replace that admission.
+
+## Executing compiler identity
+
+An admission fingerprint names how a compiler was built: its sources, Cargo
+plan and installation. A persistent product depends instead on the code that
+runs. A byte-identical compiler at a new installation or source fingerprint
+(a test-only edit, a relocated store) once invalidated every TIR body and
+native object (HF-976).
+
+On Linux GNU (`molt-ir::backend_product`), the backend hashes the images it has
+mapped: the executable through `/proc/self/exe`, every loader dependency that
+`dl_iterate_phdr` reports, and the vDSO. Each image's `/proc/self/maps` inode
+must match the file whose bytes are hashed; an executable mapping outside the
+loader's census, `LD_AUDIT` or secure-execution mode makes the identity
+unavailable. That loaded-product digest names the TIR cache namespace and
+replaces the compiler fingerprint in the constituent manifest
+(`executing_backend_product`). The digest is computed once per process; before
+publication the backend re-checks the loader epoch and each image's file stamp.
+A native worker receives a stamp token for the parent's images, refuses a
+different loaded image and uses the parent's constituent cache. The request
+manifest still carries compiler provenance to link admission.
+
+Per-function products key by the backend's codegen projection, not the whole
+request identity. The shared stdlib reuse entry (`MOLT_STDLIB_CACHE_KEY` and
+its manifest) selects a whole artifact and names compiler provenance; one
+body's terminal TIR reads only its preterminal body, the callee facts that
+`FinalizationCalls` records and the codegen settings. The daemon's
+whole-artifact cache keeps the request identity.
+
+Hosts that cannot establish the loaded image (macOS and Windows today) keep the
+per-installation TIR namespace and bind the executing backend file's SHA256
+and the compiler fingerprint. Each host needs its own enumeration and
+attestation before it joins.
 
 ## Linkage carriers
 

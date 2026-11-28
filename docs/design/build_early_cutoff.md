@@ -746,6 +746,13 @@ which removed the artifact store.
 5. A directory the build lists records the projection it used (its module
    candidates), not its token, so a new log or editor file beside the entry
    does not invalidate the record; Bazel's `GlobValue` cuts off the same way.
+   Executable search already does this (HF-976): it records each probed name,
+   absent or found, never a directory. A compiler generation runs by absolute
+   path from a content-addressed directory, so publishing a sibling
+   generation no longer refuses the record. A build that starts within the
+   2 s racy window after publishing its compiler still cannot record it:
+   `exec` is an unbound read of the new file. One extra unchanged build pays
+   for that (10.15 s, then 0.28 s, SQLGlot on Linux arm64).
 6. Recent source edits now record through consumed-byte evidence. Remaining
    weak metadata inputs keep the conservative window until their actual
    consuming authority can prove a stronger contract; filesystem precision alone
