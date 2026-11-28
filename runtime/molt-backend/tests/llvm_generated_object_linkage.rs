@@ -21,6 +21,7 @@ fn llvm_object_retains_exact_generated_object_abi_through_dead_strip() {
             frame_locals_exposed: false,
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
+            code_temperature: Default::default(),
         }],
         profile: None,
     };
