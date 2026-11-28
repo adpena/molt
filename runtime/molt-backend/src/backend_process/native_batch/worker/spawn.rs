@@ -1,7 +1,6 @@
-use super::{
-    admission::WorkerPermit,
-    compile::{NativeWorkerOrigin, NativeWorkerReceipt},
-};
+#[cfg(not(test))]
+use super::compile::NativeWorkerReceipt;
+use super::{admission::WorkerPermit, compile::NativeWorkerOrigin};
 use std::{io, path::Path};
 
 #[cfg(test)]

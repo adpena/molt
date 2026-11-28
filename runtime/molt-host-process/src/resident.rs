@@ -115,10 +115,6 @@ pub fn current_process_peak_rss_bytes() -> Option<u64> {
 mod tests {
     /// A child of a large parent reports its own peak, not the parent's.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "private self-executing test probe marker, not a process setting"
-    )]
     fn a_spawned_child_reports_its_own_peak() {
         const CHILD: &str = "MOLT_TEST_PEAK_RSS_CHILD";
         const PARENT_BYTES: usize = 768 * 1024 * 1024;
