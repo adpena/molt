@@ -266,7 +266,11 @@ mod tests {
                 .iter()
                 .map(|f| f.code_temperature.runs_once())
                 .collect();
-            assert_eq!(temperatures.len(), 1, "one object mixes hot and run-once code");
+            assert_eq!(
+                temperatures.len(),
+                1,
+                "one object mixes hot and run-once code"
+            );
         }
         assert_eq!(names(batches.clone()).len(), 1 + hot.len());
         // The larger budget still bounds run-once objects.
