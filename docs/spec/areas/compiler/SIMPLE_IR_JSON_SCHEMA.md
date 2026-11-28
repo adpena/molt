@@ -163,6 +163,13 @@ only the remaining functions; hotness cannot replace semantic entry identity.
 | `ops`         | `OpIR[]`   | yes      | Ordered instruction sequence                          |
 | `param_types` | `string[]?`| no       | Optional type annotations parallel to `params`        |
 | `parameter_custody` | `("borrowed" \| "transferred")[]` | no | Entry custody parallel to `params`; absent means every parameter is borrowed |
+| `code_temperature` | `"hot" \| "cold"` | no | How much machine code the body is worth; absent means `"hot"` |
+
+`code_temperature` is `"cold"` for run-once code: the frontend marks each
+module-body chunk when it creates it, and a megafunction split's chunks and
+stub inherit their owner's value. Cold code is optimized for size, keeps its
+values boxed on the native and WASM backends, and expands fast paths only in
+repeated loop regions. No consumer infers the temperature from a symbol.
 
 The frontend may also emit `borrowed_params` (list of param names eligible for
 Perceus-style borrow elision), but the backend does not require it.

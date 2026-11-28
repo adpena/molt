@@ -292,7 +292,17 @@ Coverage status and planned additions are tracked in `docs/spec/areas/compat/sur
   `SimpleIR` function before its first TIR lift, because code generation grows
   faster than body size (one 135,279-op SQLGlot module chunk spent 203.77 s in
   LLVM machine code generation). Cuts fall only at complete top-level
-  statements. A body the pass keeps whole prints its typed reason (HF-977).
+  statements, and never at a statement marker whose next op checks for a
+  pending exception: that check belongs to the previous statement's producer.
+  A statement with no legal internal cut and more than twice the op budget
+  becomes a chunk of its own; every other chunk stays within the limit. An
+  owner without value returns that is neither a checked frame owner nor
+  resumable may return early: each chunk's empty return becomes a stop status.
+  A chunk can always unwind, so the stop status is the boxed empty value and
+  the frozen return carrier is never an unchecked raw scalar. Chunks and the
+  stub inherit the owner's `code_temperature`, so the pieces of a run-once
+  body stay run-once code. A body the pass keeps whole prints its typed reason
+  (HF-977).
   Generated chunk functions must preserve the
   original SSA def-use contract explicitly. Values defined before a split
   boundary and read after it travel through one synthetic split frame; loads use
