@@ -156,6 +156,7 @@ fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFu
         is_extern: false,
         codegen_partition: ir.codegen_partition,
         frame_locals_exposed: ir.frame_locals_exposed,
+        code_temperature: ir.code_temperature,
         parameter_custody: ir.parameter_custody.clone(),
         execution_context: ir.execution_context,
     };
@@ -339,6 +340,7 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
         return_abi: ir.return_abi,
         name: ir.name.clone(),
         execution_context: ir.execution_context,
+        code_temperature: ir.code_temperature,
         param_names: ir.params.clone(),
         param_types,
         exact_param_types: Vec::new(),

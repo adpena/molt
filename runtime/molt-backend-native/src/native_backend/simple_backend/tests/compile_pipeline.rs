@@ -1219,6 +1219,7 @@ fn native_compiles_canonical_bare_get_attr() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1770,6 +1771,7 @@ fn native_backend_skips_profile_store_imports_when_function_has_no_store_ops() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -1817,6 +1819,7 @@ fn compile_check_exception_target_shape(name: &str, target: Option<i64>) {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -1956,6 +1959,7 @@ fn native_backend_compiles_exception_label_guard_if_without_else() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -2081,6 +2085,7 @@ fn native_backend_compiles_tir_roundtripped_exception_label_guard_if_without_els
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -2193,6 +2198,7 @@ fn native_backend_compiles_tir_roundtripped_nested_loops() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

@@ -1089,6 +1089,9 @@ fn plan_large_function_split(
             is_extern: false,
             codegen_partition: true,
             frame_locals_exposed: false,
+            // A piece of a run-once body runs once: chunks keep the owner's
+            // temperature, so splitting never trades size for speed.
+            code_temperature: func.code_temperature,
             execution_context: chunk_execution_context,
             // A chunk is a transport, never a Python entry: it borrows every
             // parameter, and the stub's calls to it adopt nothing.
@@ -1247,6 +1250,7 @@ fn plan_large_function_split(
         is_extern: false,
         codegen_partition: true,
         frame_locals_exposed: false,
+        code_temperature: func.code_temperature,
         execution_context,
         // The stub is the callable entry: it keeps the source's custody.
         parameter_custody: func.parameter_custody,

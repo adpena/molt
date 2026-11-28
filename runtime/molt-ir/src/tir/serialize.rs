@@ -24,6 +24,8 @@ struct TirFunctionArtifact {
     callee_symbols: Vec<String>,
     return_abi: FunctionReturnAbi,
     execution_context: ExecutionContextPolicy,
+    #[serde(default, skip_serializing_if = "crate::ir::CodeTemperature::is_hot")]
+    code_temperature: crate::ir::CodeTemperature,
     param_names: Vec<String>,
     param_types: Vec<TirType>,
     exact_param_types: Vec<TirType>,
@@ -73,6 +75,8 @@ struct TirFunctionArtifactRef<'a> {
     callee_symbols: Vec<&'a str>,
     return_abi: FunctionReturnAbi,
     execution_context: ExecutionContextPolicy,
+    #[serde(default, skip_serializing_if = "crate::ir::CodeTemperature::is_hot")]
+    code_temperature: crate::ir::CodeTemperature,
     param_names: &'a [String],
     param_types: &'a [TirType],
     exact_param_types: &'a [TirType],
@@ -229,6 +233,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
             name: &function.name,
             return_abi: function.return_abi,
             execution_context: function.execution_context,
+            code_temperature: function.code_temperature,
             param_names: &function.param_names,
             param_types: &function.param_types,
             exact_param_types: &function.exact_param_types,
@@ -291,6 +296,7 @@ impl TirFunctionArtifact {
             name: function.name,
             return_abi: function.return_abi,
             execution_context: function.execution_context,
+            code_temperature: function.code_temperature,
             param_names: function.param_names,
             param_types: function.param_types,
             exact_param_types: function.exact_param_types,
@@ -387,6 +393,7 @@ mod tests {
                 execution_context: Default::default(),
                 codegen_partition: false,
                 frame_locals_exposed: false,
+                code_temperature: Default::default(),
                 parameter_custody: vec![],
             })
             .collect::<Vec<_>>();

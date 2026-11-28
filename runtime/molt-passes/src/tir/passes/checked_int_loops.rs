@@ -129,7 +129,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, final_tir: bool) ->
         ..PassStats::default()
     };
     // Module chunks keep every value boxed (`floor_module_chunk_carriers`).
-    if molt_ir::ir::is_module_chunk_function(&func.name) {
+    if func.code_temperature.runs_once() {
         return stats;
     }
     let forest = am.get::<LoopForest>(func).clone();

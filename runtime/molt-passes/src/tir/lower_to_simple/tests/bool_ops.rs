@@ -54,6 +54,7 @@ fn bool_method_return_preserves_const_bool_value() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         };
@@ -135,6 +136,7 @@ fn not_true_roundtrip_preserves_operand() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

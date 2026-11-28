@@ -86,6 +86,7 @@ fn loop_continue_in_if_compiles() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],

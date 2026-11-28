@@ -77,6 +77,7 @@ fn native_backend_compiles_float_primary_tuple_escape_before_exception_cleanup()
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -125,6 +126,7 @@ fn compile_alias_owner_transfer(alias_kind: OpKind, release_source: bool) {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -248,6 +250,7 @@ fn shared_boxed_text_calls_reach_actual_native_dispatch() {
                 is_extern: false,
                 codegen_partition: false,
                 frame_locals_exposed: false,
+                code_temperature: Default::default(),
                 parameter_custody: Vec::new(),
                 execution_context: Default::default(),
             };
@@ -377,6 +380,7 @@ fn integer_literal_aliases_share_raw_materialization_and_discard_contracts() {
                 is_extern: false,
                 codegen_partition: false,
                 frame_locals_exposed: false,
+                code_temperature: Default::default(),
                 parameter_custody: Vec::new(),
                 execution_context: Default::default(),
             };

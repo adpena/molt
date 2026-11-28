@@ -371,7 +371,7 @@ fn make_op_fixture<'ctx, 'func>(
         diagnostics: RefCell::new(Vec::new()),
         repr_facts: crate::representation_plan::ProducerCarrierPlan::default(),
         state: codegen_builder::LlvmFunctionState::new(
-            molt_ir::ir::CodeTemperature::of_function(&func.name).inline_fast_paths(),
+            func.code_temperature.inline_fast_paths(),
         ),
     }
 }

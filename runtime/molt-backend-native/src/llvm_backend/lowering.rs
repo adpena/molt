@@ -330,7 +330,7 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
     let parameters: Vec<_> = llvm_fn.get_param_iter().skip(1).collect();
     let params = RefCell::new(Default::default());
     let state = codegen_builder::LlvmFunctionState::new(
-        molt_ir::ir::CodeTemperature::of_function(&func.name).inline_fast_paths(),
+        func.code_temperature.inline_fast_paths(),
     );
     let mut codegen = LlvmCodegen {
         words: LlvmWords {
@@ -357,7 +357,7 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
     .map_err(LlvmLoweringError::new)?;
 
     // Cold code is optimized for size (`CodeTemperature`).
-    if molt_ir::ir::CodeTemperature::of_function(&func.name).optimize_for_size() {
+    if func.code_temperature.optimize_for_size() {
         for attribute in ["optsize", "minsize"] {
             let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attribute);
             assert_ne!(kind, 0, "LLVM must support the {attribute} attribute");

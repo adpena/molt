@@ -1755,6 +1755,7 @@ mod tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -1952,6 +1953,7 @@ mod tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -2062,6 +2064,7 @@ mod tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -2175,6 +2178,7 @@ mod tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::Inherited,
         }];

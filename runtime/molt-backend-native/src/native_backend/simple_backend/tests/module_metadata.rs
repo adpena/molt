@@ -230,6 +230,7 @@ fn authored_return_abi_uses_actual_ir_not_name_heuristics() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -256,6 +257,7 @@ fn authored_return_abi_uses_actual_ir_not_name_heuristics() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -287,6 +289,7 @@ fn authored_return_abi_treats_extern_declarations_as_value_returning() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -320,6 +323,7 @@ fn authored_return_abi_preserves_void_extern_declaration_signature() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -360,6 +364,7 @@ fn cranelift_import_declaration_uses_externalized_value_return_signature() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -385,6 +390,7 @@ fn cranelift_import_declaration_uses_externalized_value_return_signature() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -423,6 +429,7 @@ fn authored_return_abi_keeps_actual_signature_for_python_callable_targets() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -441,6 +448,7 @@ fn authored_return_abi_keeps_actual_signature_for_python_callable_targets() {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -473,6 +481,7 @@ fn authored_return_abi_treats_state_machines_as_value_returning() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     }];

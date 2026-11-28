@@ -645,7 +645,7 @@ pub(crate) fn run_late_lowering_with_targets(
     let native = passes::native_call_expansion::run(func).total_changes();
     let identity = passes::value_identity::fold_forwarded_identity(func);
     let expanded = passes::fast_path_expansion::run(func, targets).total_changes();
-    if expanded == 0 && !molt_ir::ir::CodeTemperature::of_function(&func.name).inline_fast_paths() {
+    if expanded == 0 && !func.code_temperature.inline_fast_paths() {
         return native != 0 || identity;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);

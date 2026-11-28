@@ -429,10 +429,13 @@ fn cleanup_merges_a_values_repeated_tag_test() {
 #[test]
 fn identity_follows_a_forwarded_value_in_cold_and_hot_code() {
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
-    for name in ["f", "py.app.__molt_module_chunk_1"] {
+    for temperature in [
+        molt_ir::ir::CodeTemperature::Hot,
+        molt_ir::ir::CodeTemperature::Cold,
+    ] {
         for (predicate, expected) in [(OpCode::Is, true), (OpCode::IsNot, false)] {
             let (mut func, _) = binary(predicate, [TirType::I64, TirType::I64]);
-            func.name = name.into();
+            func.code_temperature = temperature;
             assert!(!crate::tir::pass_manager::run_late_lowering(
                 &mut func, &tti, None
             ));
@@ -474,7 +477,7 @@ fn a_cold_module_chunk_calls_the_runtime_instead_of_inlining_fast_paths() {
         &mut hot, &tti, None
     ));
     let (mut cold, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
-    cold.name = "py.app.__molt_module_chunk_1".into();
+    cold.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     let before = crate::tir::printer::print_function(&cold);
     assert!(!crate::tir::pass_manager::run_late_lowering(
         &mut cold, &tti, None
@@ -485,7 +488,7 @@ fn a_cold_module_chunk_calls_the_runtime_instead_of_inlining_fast_paths() {
 #[test]
 fn cold_call_legalization_honors_the_compiled_target_without_warming_the_block() {
     let (mut func, result) = guarded_call(false);
-    func.name = "py.app.__molt_module_chunk_1".into();
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     let entry = func.entry_block;
     let sum = func.fresh_value();
     let block = func.blocks.get_mut(&entry).unwrap();
@@ -2248,6 +2251,7 @@ fn cold_module_expands_typed_sqrt_only_in_repeated_blocks() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     let entry = func.entry_block;
     let loop_body = func.fresh_block();
     let exit = func.fresh_block();

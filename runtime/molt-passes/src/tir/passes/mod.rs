@@ -213,6 +213,7 @@ mod tests {
             return_abi: molt_ir::FunctionReturnAbi::Void,
             name: "pipeline_shape".into(),
             execution_context: Default::default(),
+            code_temperature: Default::default(),
             param_names: Vec::new(),
             param_types: Vec::new(),
             exact_param_types: Vec::new(),

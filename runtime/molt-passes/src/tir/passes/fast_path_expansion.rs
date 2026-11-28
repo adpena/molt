@@ -109,7 +109,6 @@
 use std::cell::OnceCell;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use molt_ir::ir::CodeTemperature;
 
 use super::PassStats;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
@@ -133,7 +132,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
         name: "fast_path_expansion",
         ..Default::default()
     };
-    let hot = CodeTemperature::of_function(&func.name).inline_fast_paths();
+    let hot = func.code_temperature.inline_fast_paths();
     // The verifier and both emitters admit executable blocks. Structural
     // loop or region labels can survive unreachable-code pruning along
     // with dead ops whose SSA inputs no longer exist.

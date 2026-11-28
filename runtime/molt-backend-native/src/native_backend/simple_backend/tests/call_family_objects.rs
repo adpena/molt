@@ -40,6 +40,7 @@ fn func(name: &str, ops: Vec<OpIR>) -> FunctionIR {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     }
@@ -75,6 +76,7 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
                     // Keep the call boundary under test through the module inliner.
                     codegen_partition: true,
                     frame_locals_exposed: false,
+                    code_temperature: Default::default(),
                     parameter_custody: Vec::new(),
                     ..func("callee_leaf", vec![ret("value")])
                 },
@@ -134,6 +136,7 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
                     params: vec!["value".into()],
                     codegen_partition: true,
                     frame_locals_exposed: false,
+                    code_temperature: Default::default(),
                     parameter_custody: Vec::new(),
                     ..func("internal_target", vec![ret("value")])
                 },

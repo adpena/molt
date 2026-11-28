@@ -507,38 +507,35 @@ impl ParameterCustody {
     }
 }
 
-/// A module-body chunk the frontend splits off (`<module>__molt_module_chunk_<n>`):
-/// cold code that runs once. The native and WASM representation plans keep
-/// every value in it boxed, so the shared value representation floors the
-/// carriers whose boxed word can own a heap object (`representation_facts`).
-pub fn is_module_chunk_function(name: &str) -> bool {
-    name.contains("__molt_module_chunk_")
-}
-
 /// How much machine code a function's body is worth: one policy that every
 /// backend reads, so no backend keeps a private notion of cold code.
 ///
-/// A module-body chunk runs once, at import. Its default is to optimize for
-/// size. The shared late TIR stage can inline fast paths in its repeated
-/// natural-loop regions. The stdlib startup closure is mostly such
-/// chunks (an LLVM wasm32 split app for a 9-line program was 2.07 MB with
-/// them inline, 0.82 MB on the Cranelift-family lanes that already skipped
-/// them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A module-body chunk runs once, at import, and the frontend marks it cold
+/// when it creates it. Its default is to optimize for size, and the native and
+/// WASM representation plans keep every value in it boxed. The shared late TIR
+/// stage can inline fast paths in its repeated natural-loop regions. The stdlib
+/// startup closure is mostly such chunks (an LLVM wasm32 split app for a
+/// 9-line program was 2.07 MB with them inline, 0.82 MB on the Cranelift-family
+/// lanes that already skipped them). A megafunction split's chunks inherit
+/// their owner's temperature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CodeTemperature {
     /// Ordinary code: take every proven inline fast path.
+    #[default]
     Hot,
     /// Run-once code: prefer compact runtime calls and size optimization.
     Cold,
 }
 
 impl CodeTemperature {
-    pub fn of_function(name: &str) -> Self {
-        if is_module_chunk_function(name) {
-            Self::Cold
-        } else {
-            Self::Hot
-        }
+    pub const fn is_hot(&self) -> bool {
+        matches!(self, Self::Hot)
+    }
+
+    /// Whether the body runs once (a module-body chunk or one of its pieces).
+    pub const fn runs_once(self) -> bool {
+        matches!(self, Self::Cold)
     }
 
     /// Whether lowering may expand an operation's value-level fast path
@@ -588,6 +585,9 @@ pub struct FunctionIR {
     /// An observable splice must keep the ordinary activation in either case.
     #[serde(default)]
     pub frame_locals_exposed: bool,
+    /// How much machine code the body is worth (cold: runs once).
+    #[serde(default, skip_serializing_if = "CodeTemperature::is_hot")]
+    pub code_temperature: CodeTemperature,
     /// Reference custody of each entry parameter, aligned with `params`
     /// (design 20 §1.6). Empty means every parameter is borrowed. Otherwise it
     /// names every parameter and at least one `Transferred`: the activation
@@ -1038,6 +1038,7 @@ impl FunctionIR {
             execution_context: self.execution_context,
             codegen_partition: self.codegen_partition,
             frame_locals_exposed: self.frame_locals_exposed,
+            code_temperature: self.code_temperature,
             parameter_custody: self.parameter_custody.clone(),
         })
     }
@@ -1643,6 +1644,11 @@ impl FunctionIR {
             is_extern: optional_bool(obj, "is_extern", ctx)?.unwrap_or(false),
             codegen_partition: optional_bool(obj, "codegen_partition", ctx)?.unwrap_or(false),
             frame_locals_exposed: optional_bool(obj, "frame_locals_exposed", ctx)?.unwrap_or(false),
+            code_temperature: match obj.get("code_temperature") {
+                None | Some(JsonValue::Null) => CodeTemperature::Hot,
+                Some(value) => CodeTemperature::deserialize(value)
+                    .map_err(|error| format!("{ctx}.code_temperature: {error}"))?,
+            },
             parameter_custody: match obj.get("parameter_custody") {
                 None | Some(JsonValue::Null) => Vec::new(),
                 Some(custody) => Vec::<ParameterCustody>::deserialize(custody)
@@ -1978,13 +1984,31 @@ mod code_temperature_tests {
     use super::CodeTemperature;
 
     #[test]
-    fn module_chunks_are_cold_code_for_every_backend() {
-        let cold = CodeTemperature::of_function("py.app.__molt_module_chunk_2");
-        assert_eq!(cold, CodeTemperature::Cold);
-        assert!(!cold.inline_fast_paths() && cold.optimize_for_size());
-        let hot = CodeTemperature::of_function("py.app.work");
+    fn cold_code_is_run_once_size_optimized_code_for_every_backend() {
+        let cold = CodeTemperature::Cold;
+        assert!(!cold.inline_fast_paths() && cold.optimize_for_size() && cold.runs_once());
+        let hot = CodeTemperature::default();
         assert_eq!(hot, CodeTemperature::Hot);
-        assert!(hot.inline_fast_paths() && !hot.optimize_for_size());
+        assert!(hot.inline_fast_paths() && !hot.optimize_for_size() && !hot.runs_once());
+    }
+
+    #[test]
+    fn the_wire_names_cold_code_and_omits_the_hot_default() {
+        let hot: super::FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "work", "return_abi": "void", "params": [], "ops": [], "param_types": null
+        }))
+        .unwrap();
+        assert_eq!(hot.code_temperature, CodeTemperature::Hot);
+        assert!(serde_json::to_value(&hot).unwrap().get("code_temperature").is_none());
+        let mut cold = hot.clone();
+        cold.code_temperature = CodeTemperature::Cold;
+        assert_eq!(serde_json::to_value(&cold).unwrap()["code_temperature"], "cold");
+        let table = crate::FunctionTable::default();
+        assert_ne!(
+            super::FunctionIrContractDigest::of(&hot, &table).unwrap(),
+            super::FunctionIrContractDigest::of(&cold, &table).unwrap(),
+            "temperature changes code generation, so it names a different contract"
+        );
     }
 }
 
@@ -2076,6 +2100,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -2711,6 +2736,7 @@ mod json_parse_tests {
             is_extern: true,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2725,6 +2751,7 @@ mod json_parse_tests {
             is_extern: true,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Inherited,
         };
@@ -2759,6 +2786,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2809,6 +2837,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -4208,6 +4237,7 @@ mod json_parse_tests {
                 name: "__molt_chunk_v1_ordinary_name".into(),
                 codegen_partition: partitioned,
                 frame_locals_exposed: exposed,
+                code_temperature: Default::default(),
                 ops: vec![OpIR {
                     kind: crate::OpKind::RetVoid,
                     ..crate::OpIR::new(crate::OpKind::RetVoid)

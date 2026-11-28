@@ -398,6 +398,7 @@ mod tests {
             execution_context: Default::default(),
             codegen_partition: false,
             frame_locals_exposed: false,
+            code_temperature: Default::default(),
             parameter_custody: vec![],
         }
     }

@@ -32,6 +32,10 @@ pub struct TirFunction {
     /// every SimpleIR relift.
     #[serde(default)]
     pub execution_context: ExecutionContextPolicy,
+    /// How much machine code the body is worth, carried from its `FunctionIR`
+    /// through cached TIR and every relift.
+    #[serde(default)]
+    pub code_temperature: crate::ir::CodeTemperature,
     /// Original parameter names, aligned 1:1 with `param_types` and the entry
     /// block arguments. These are preserved through the TIR round-trip so
     /// backends do not have to recover parameter identity from synthetic
@@ -190,6 +194,7 @@ impl TirFunction {
             name,
             return_abi,
             execution_context: ExecutionContextPolicy::None,
+            code_temperature: Default::default(),
             param_names: param_types
                 .iter()
                 .enumerate()

@@ -63,6 +63,7 @@ fn make_func(name: &str, params: &[&str], ops: Vec<OpIR>) -> FunctionIR {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     }
@@ -1006,6 +1007,7 @@ fn param_types_from_annotation() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1054,6 +1056,7 @@ fn compound_param_types_from_annotation() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1087,6 +1090,7 @@ fn abi_i64_param_type_is_not_a_semantic_int_fact() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1118,6 +1122,7 @@ fn exception_region_drop_marker_round_trips_without_full_drop_gate() {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

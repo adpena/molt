@@ -763,6 +763,9 @@ class SerializationMixin(
                 inspect_source_module_publication(func_entry, metadata)
             if name in self.module_chunk_symbols:
                 func_entry["execution_context"] = "inherited"
+                # A module-body chunk runs once: the backend optimizes it for
+                # size and keeps its values boxed (`CodeTemperature::Cold`).
+                func_entry["code_temperature"] = "cold"
             elif any(op.get("kind") == WireKinds.TRACE_ENTER_SLOT for op in json_ops):
                 func_entry["execution_context"] = "local"
             # Before 3.13 an observer can close a suspended generator through
