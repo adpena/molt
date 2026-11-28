@@ -528,6 +528,8 @@ class TestWasmOptReduction:
         assert output.read_bytes().startswith(b"\x00asm\x01\x00\x00\x00")
         assert _export_names(output) == {"kept"}
 
+    # Its fixture builds a linked Wasm program (about 2 minutes).
+    @pytest.mark.slow
     @pytest.mark.skipif(
         find_wasm_opt() is None,
         reason="wasm-opt not installed (Binaryen)",
@@ -557,6 +559,8 @@ class TestWasmOptReduction:
         assert code, "Optimised module has no code section"
         assert code[0].size > 0, "Code section is empty after optimisation"
 
+    # Its fixture builds a linked Wasm program (about 2 minutes).
+    @pytest.mark.slow
     @pytest.mark.skipif(
         find_wasm_opt() is None,
         reason="wasm-opt not installed (Binaryen)",
@@ -954,6 +958,8 @@ class TestWasmOptAtomicPublication:
 class TestWasmSectionOrdering:
     """WASM spec requires sections in ascending ID order (custom can appear anywhere)."""
 
+    # Its fixture builds a linked Wasm program (about 2 minutes).
+    @pytest.mark.slow
     def test_required_sections_present(self, hello_wasm_path: Path) -> None:
         """A Molt WASM module should have at least type, function, code sections."""
         sections = parse_sections(hello_wasm_path)
@@ -974,6 +980,8 @@ class TestWasmSectionOrdering:
 class TestDataSegmentDedup:
     """Verify that the linked module carries no duplicated data."""
 
+    # Its fixture builds a linked Wasm program (about 2 minutes).
+    @pytest.mark.slow
     def test_data_section_not_bloated(self, hello_wasm_path: Path) -> None:
         """Data section should be a reasonable fraction of the module."""
         total = hello_wasm_path.stat().st_size
@@ -987,6 +995,8 @@ class TestDataSegmentDedup:
             "possible deduplication failure"
         )
 
+    # Its fixture builds a linked Wasm program (about 2 minutes).
+    @pytest.mark.slow
     def test_two_similar_programs_share_runtime_data(
         self, hello_wasm_path: Path, simple_ret_wasm_path: Path
     ) -> None:
