@@ -813,12 +813,24 @@ fn plan_large_function_split(
     // A value-ABI function may now contain only empty returns; the stub retains
     // func.return_abi even when its chunks use the no-payload status protocol.
     let body_has_value_returns = all_ops.iter().any(simple_ir_return_has_value);
-    for (idx, op) in all_ops.iter().enumerate() {
-        if op.kind.is_return_terminator() && idx + 1 != all_ops.len() {
-            return Err(SplitRefusal::Body(
-                Box::new(func),
-                Some(SplitRefusalReason::InteriorReturn),
-            ));
+    // Every chunk of an owner without value returns speaks the status
+    // protocol: each empty return becomes a stop status and the stub returns
+    // at once, so an interior empty return needs no other transport. Value
+    // returns, resumable bodies and checked frame owners keep the stricter
+    // single-exit rule.
+    let status_transport_covers_interior_returns = !body_has_value_returns
+        && execution_context != ExecutionContextPolicy::Local
+        && !all_ops
+            .iter()
+            .any(|op| op.kind == molt_ir::OpKind::StateSwitch);
+    if !status_transport_covers_interior_returns {
+        for (idx, op) in all_ops.iter().enumerate() {
+            if op.kind.is_return_terminator() && idx + 1 != all_ops.len() {
+                return Err(SplitRefusal::Body(
+                    Box::new(func),
+                    Some(SplitRefusalReason::InteriorReturn),
+                ));
+            }
         }
     }
     let mut occupied_names = split_collect_names(all_ops, &func.params);

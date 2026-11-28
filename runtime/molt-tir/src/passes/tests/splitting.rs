@@ -1770,3 +1770,92 @@ fn split_keeps_entry_custody_on_the_stub_and_moves_transferred_bindings() {
     })
     .expect("split custody validates");
 }
+
+fn void_owner_with_conditional_early_return(context: ExecutionContextPolicy) -> FunctionIR {
+    let line = |value| OpIR {
+        kind: molt_ir::OpKind::Line,
+        value: Some(value),
+        ..OpIR::new(molt_ir::OpKind::Line)
+    };
+    let label = |value| OpIR {
+        kind: molt_ir::OpKind::Label,
+        value: Some(value),
+        ..OpIR::new(molt_ir::OpKind::Label)
+    };
+    let mut ops = vec![line(1), make_const_int("stop", 0)];
+    // `if stop: return` inside the first statement, as a module chunk lowers it.
+    ops.push(OpIR {
+        kind: molt_ir::OpKind::BrIf,
+        args: Some(vec!["stop".to_string()]),
+        value: Some(7),
+        ..OpIR::new(molt_ir::OpKind::BrIf)
+    });
+    ops.push(OpIR {
+        kind: molt_ir::OpKind::Jump,
+        value: Some(8),
+        ..OpIR::new(molt_ir::OpKind::Jump)
+    });
+    ops.push(label(7));
+    ops.push(make_op(molt_ir::OpKind::RetVoid));
+    ops.push(label(8));
+    for value in 2..=5 {
+        ops.push(line(value));
+        ops.push(make_const_int(&format!("after_{value}"), value));
+    }
+    ops.push(make_op(molt_ir::OpKind::RetVoid));
+    FunctionIR {
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        name: "early_return_owner".to_string(),
+        execution_context: context,
+        ops,
+        ..FunctionIR::default()
+    }
+}
+
+#[test]
+fn split_carries_an_interior_empty_return_through_the_status_protocol() {
+    let source = void_owner_with_conditional_early_return(ExecutionContextPolicy::Inherited);
+    let (stub, chunks) =
+        split_for_test(source, 3).expect("an empty early return rides the status protocol");
+    assert!(chunks.len() >= 2);
+    // Every chunk reports whether the owner continues; the stub returns as
+    // soon as one says stop, so no later statement runs after the return.
+    for chunk in &chunks {
+        assert_eq!(chunk.return_abi, molt_ir::FunctionReturnAbi::Value);
+        assert!(
+            !chunk
+                .ops
+                .iter()
+                .any(|op| op.kind.is_return_terminator() && !simple_ir_return_has_value(op)),
+            "{} keeps an empty return",
+            chunk.name
+        );
+    }
+    let calls = stub
+        .ops
+        .iter()
+        .filter(|op| op.kind == molt_ir::OpKind::CallInternal)
+        .count();
+    let dispatches = stub
+        .ops
+        .iter()
+        .filter(|op| op.kind == molt_ir::OpKind::BrIf)
+        .count();
+    assert_eq!(calls, chunks.len());
+    assert_eq!(dispatches, chunks.len(), "every chunk result is dispatched");
+    crate::validate_simple_ir(&{
+        let mut ir = SimpleIR {
+            functions: std::iter::once(stub).chain(chunks).collect(),
+            profile: None,
+        };
+        ir.resolve_function_references().unwrap();
+        ir
+    })
+    .expect("the status transport preserves the owner ABI");
+}
+
+#[test]
+fn checked_frame_owners_keep_the_single_exit_rule() {
+    let source = void_owner_with_conditional_early_return(ExecutionContextPolicy::Local);
+    assert!(split_for_test(source, 3).is_err());
+}
