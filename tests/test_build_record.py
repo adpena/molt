@@ -928,18 +928,54 @@ def test_a_started_program_records_its_search(tmp_path: Path, transient: Path) -
         input_report._report_program_selection("cc", {"PATH": search}, tmp_path)
     assert ledger.probes[os.fspath(tool)] == (os.path.realpath(tool), stat.S_IFREG)
     assert os.fspath(tool) in ledger.files
-    assert os.fspath(early) in ledger.directories, "a tool added here would win"
-    assert ledger.probes[os.fspath(missing)] is None, "creating it is a change"
+    assert ledger.probes[os.fspath(early / name)] is None, "a tool added here wins"
+    assert ledger.probes[os.fspath(missing / name)] is None, "creating it is a change"
+    # The search reads names, not listings: no searched directory is an input.
+    assert not {os.fspath(early), os.fspath(late)} & set(ledger.directories)
     ledger.started_ns = time.time_ns() + 10 * 10**9
     # Windows also searches cwd. Both products stay outside that input root.
     output = transient / "app"
     output.write_bytes(b"x")
     record, reason = _write(transient, ledger, output)
     assert reason is None and _current(record, output)
+    # An unrelated sibling, such as another published generation, selects
+    # nothing new and leaves the record current.
+    (early / "unrelated").write_bytes(b"")
+    (late / "sibling-generation").mkdir()
+    assert _current(record, output)
     shadow = early / name
     shutil.copyfile(tool, shadow)
     shadow.chmod(0o755)
     assert not _current(record, output)
+
+
+@pytest.mark.usefixtures("fresh_process")
+def test_a_program_started_by_path_records_only_that_name(
+    tmp_path: Path, transient: Path
+) -> None:
+    # A compiler generation runs by absolute path from a content-addressed
+    # directory. Publishing a sibling there cannot select another program.
+    from tests.executable_test_support import native_executable_donor
+
+    generation = tmp_path / "generations" / "0123"
+    generation.mkdir(parents=True)
+    tool = generation / ("tool.exe" if os.name == "nt" else "tool")
+    shutil.copyfile(native_executable_donor(), tool)
+    tool.chmod(0o755)
+    with build_record.recording(transient) as ledger:
+        input_report._report_program_selection(os.fspath(tool), {}, tmp_path)
+    assert os.fspath(tool) in ledger.files
+    assert os.fspath(generation) not in ledger.directories
+    assert os.fspath(generation) not in ledger.racy_inputs()
+    ledger.started_ns = time.time_ns() + 10 * 10**9
+    output = transient / "app"
+    output.write_bytes(b"x")
+    record, reason = _write(transient, ledger, output)
+    assert reason is None and _current(record, output)
+    (generation / "sibling").write_bytes(b"")
+    assert _current(record, output)
+    tool.write_bytes(tool.read_bytes() + b"changed")
+    assert not _current(record, output), "the started image is still an input"
 
 
 def _in_fresh_interpreter(function, *args) -> None:

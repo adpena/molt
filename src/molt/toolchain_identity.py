@@ -322,9 +322,11 @@ def executable_candidates(
 ) -> Iterator[Path]:
     """Yield search-ordered executables without running or modifying any of them.
 
-    While a build records its inputs, each searched directory and each yielded
-    executable is reported to the build record: a program added to an earlier
-    directory, or a retargeted link, selects another executable.
+    While a build records its inputs, each probed name is reported to the build
+    record, absent or found: a program added under an earlier probed name, a
+    retargeted link or a changed mode selects another executable. The search
+    reads names, not listings, so an unrelated entry in a searched directory,
+    such as a newly published sibling generation, does not change the answer.
     """
     if not command or "\x00" in command:
         return
@@ -341,15 +343,16 @@ def executable_candidates(
         directories = executable_search_directories(environment=environment, cwd=cwd)
     names = executable_name_candidates(command, environment=environment)
     for directory in directories:
-        if recording:
-            input_report.report_directory(directory)
         for name in names:
             candidate = directory / name
-            if is_searchable_executable(candidate):
-                selected = lexical_executable_path(candidate)
+            if not is_searchable_executable(candidate):
                 if recording:
-                    input_report.report_data_file(selected)
-                yield selected
+                    input_report.report_data_file(candidate)
+                continue
+            selected = lexical_executable_path(candidate)
+            if recording:
+                input_report.report_data_file(selected)
+            yield selected
 
 
 def find_executable(

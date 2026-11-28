@@ -1269,13 +1269,14 @@ def test_optimizer_selection_uses_explicit_proof_environment(tmp_path, monkeypat
     )
 
 
-def test_optimizer_path_search_reports_every_searched_directory(
+def test_optimizer_path_search_reports_every_probed_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A recording build depends on the PATH search that selected wasm-opt.
 
     An optimizer added to an earlier directory selects another tool, so each
-    searched directory and the selected entry are inputs of the record.
+    probed name and the selected entry are inputs of the record. The search
+    reads names, so no directory listing is.
     """
     import os
     import time
@@ -1300,7 +1301,8 @@ def test_optimizer_path_search_reports_every_searched_directory(
         assert identity.find_wasm_opt(environment=environment) == str(selected)
     finally:
         input_report.remove_sink()
-    assert os.fspath(earlier) in ledger.directories
-    assert os.fspath(selected_dir) in ledger.directories
+    probed = {Path(name).parent: outcome for name, outcome in ledger.probes.items()}
+    assert earlier in probed and probed[earlier] is None, "adding it there is a change"
     assert os.fspath(selected) in ledger.files
-    assert os.fspath(later) not in ledger.directories, "the search stops at a hit"
+    assert later not in probed, "the search stops at a hit"
+    assert not {os.fspath(earlier), os.fspath(selected_dir)} & set(ledger.directories)
