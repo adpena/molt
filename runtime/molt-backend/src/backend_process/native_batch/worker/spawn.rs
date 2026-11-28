@@ -11,6 +11,7 @@ pub(super) fn run_native_batch_worker(
     job: &[u8],
     object_path: &Path,
     permit: WorkerPermit,
+    expected_image: Option<[u8; 32]>,
 ) -> io::Result<NativeWorkerOrigin> {
     use crate::backend_process::input::ContentIdentity;
     use std::io::{Read as _, Write as _};
@@ -28,6 +29,11 @@ pub(super) fn run_native_batch_worker(
         .arg(object_path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
+    if let Some(expected) = expected_image {
+        command
+            .arg("--expected-worker-image")
+            .arg(molt_ir::content_digest::bytes_to_lower_hex(&expected));
+    }
     if let Some(scope) = crate::backend_process::origin::current_scope() {
         command.arg("--emission-scope").arg(scope);
     }
@@ -149,6 +155,7 @@ pub(super) fn run_native_batch_worker(
     job: &[u8],
     object_path: &Path,
     permit: WorkerPermit,
+    _expected_image: Option<[u8; 32]>,
 ) -> io::Result<NativeWorkerOrigin> {
     let origin = compile_native_batch_object_job_bytes(job, object_path);
     permit.finish(None);

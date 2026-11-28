@@ -431,42 +431,52 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     )
     .expect("write stdlib split native batch worker test IR");
 
-    let manifest_for = |cache_key: &str, opt_level: &str| {
+    let manifest = |cache_key: &str, opt_level: &str, provenance: &str| {
         serde_json::json!({
         "schema": "stdlib-manifest-v2-archive", "artifact_kind": "archive", "cache_key": cache_key,
         "cache_variant": format!("profile=test;codegen_env=test-{opt_level}"),
-        "compiler_fingerprint": "test", "target_triple": null,
+        "compiler_fingerprint": provenance, "target_triple": null,
     }).to_string()
     };
-    let run_backend =
-        |destination: &Path, cache_key: &str, opt_level: &str, rc_coalesce_disabled: bool| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_molt-backend"));
-            if rc_coalesce_disabled {
-                // A presence-gated emitter control: its presence alone changes codegen.
-                command.env("MOLT_DISABLE_SPLIT_FIELD_DEFOREST", "");
-            }
-            command
-                .args(["--native-output-kind", "archive"])
-                .arg("--ir-file")
-                .arg(&ir_path)
-                .arg("--output")
-                .arg(destination)
-                .env("MOLT_ENTRY_MODULE", "demo")
-                .env("MOLT_STDLIB_OBJ", archive_for(cache_key))
-                .env("MOLT_STDLIB_CACHE_KEY", cache_key)
-                .env("MOLT_BACKEND_OPT_LEVEL", opt_level)
-                .env(
-                    "MOLT_STDLIB_CACHE_MANIFEST",
-                    manifest_for(cache_key, opt_level),
-                )
-                .env("MOLT_STDLIB_MODULES", "[\"sys\"]")
-                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &runtime_symbols_path)
-                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &runtime_digest)
-                .env("MOLT_BACKEND_BATCH_SIZE", "1")
-                .env("MOLT_BACKEND_BATCH_OP_BUDGET", "8000")
-                .output()
-                .expect("spawn production molt-backend binary")
-        };
+    let manifest_for = |cache_key: &str, opt_level: &str| manifest(cache_key, opt_level, "test");
+    let run_product = |backend: &Path,
+                       destination: &Path,
+                       cache_key: &str,
+                       opt_level: &str,
+                       rc_coalesce_disabled: bool,
+                       provenance: &str| {
+        let mut command = Command::new(backend);
+        if rc_coalesce_disabled {
+            // A presence-gated emitter control: its presence alone changes codegen.
+            command.env("MOLT_DISABLE_SPLIT_FIELD_DEFOREST", "");
+        }
+        command
+            .args(["--native-output-kind", "archive"])
+            .arg("--ir-file")
+            .arg(&ir_path)
+            .arg("--output")
+            .arg(destination)
+            .env("MOLT_ENTRY_MODULE", "demo")
+            .env("MOLT_STDLIB_OBJ", archive_for(cache_key))
+            .env("MOLT_STDLIB_CACHE_KEY", cache_key)
+            .env("MOLT_BACKEND_OPT_LEVEL", opt_level)
+            .env(
+                "MOLT_STDLIB_CACHE_MANIFEST",
+                manifest(cache_key, opt_level, provenance),
+            )
+            .env("MOLT_BACKEND_COMPILER_FINGERPRINT", provenance)
+            .env("MOLT_STDLIB_MODULES", "[\"sys\"]")
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &runtime_symbols_path)
+            .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &runtime_digest)
+            .env("MOLT_BACKEND_BATCH_SIZE", "1")
+            .env("MOLT_BACKEND_BATCH_OP_BUDGET", "8000")
+            .output()
+            .expect("spawn production molt-backend binary")
+    };
+    let backend = Path::new(env!("CARGO_BIN_EXE_molt-backend"));
+    let run_backend = |destination: &Path, cache_key: &str, opt_level: &str, disabled: bool| {
+        run_product(backend, destination, cache_key, opt_level, disabled, "test")
+    };
     let output = run_backend(&output_path, initial_key.as_str(), "speed", false);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -620,6 +630,39 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     let app_bytes = std::fs::read(&output_path).unwrap();
     assert_eq!(std::fs::read(&warm_output_path).unwrap(), app_bytes);
     assert_eq!(std::fs::read(&other_output_path).unwrap(), app_bytes);
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let relocated = tmp.path().join("republished");
+        std::fs::copy(backend, &relocated).unwrap();
+        let refreshed_path = tmp.path().join("refreshed.a");
+        let refreshed_key = "8".repeat(64);
+        let refreshed = run_product(
+            &relocated,
+            &refreshed_path,
+            &refreshed_key,
+            "speed",
+            false,
+            "fixture-only-refresh",
+        );
+        let stderr = String::from_utf8_lossy(&refreshed.stderr);
+        assert!(refreshed.status.success(), "{stderr}");
+        assert!(stderr.contains("stdlib archive reuse: content"), "{stderr}");
+        assert!(
+            stderr.contains(
+                "application archive plan reuse (6 objects, no terminal TIR preparation)"
+            ),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read(refreshed_path).unwrap(), app_bytes);
+        assert_eq!(
+            std::fs::read_to_string(archive_for(&refreshed_key).with_extension("manifest.json"))
+                .unwrap()
+                .trim(),
+            manifest(&refreshed_key, "speed", "fixture-only-refresh")
+        );
+        assert_eq!(content_entries(), 1);
+    }
 
     // Retention can retire an object independently of the plan. Find one
     // application object by its actual archive bytes, then simulate eviction.

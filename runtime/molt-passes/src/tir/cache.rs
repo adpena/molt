@@ -32,6 +32,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_product::LoadedBackendProduct;
 use molt_ir::content_digest::CompilationCacheKey;
 use sha2::{Digest, Sha256};
 
@@ -87,7 +88,11 @@ const DEFAULT_MEMORY_CACHE_TOTAL_DIVISOR: usize = 512;
 
 enum NamespaceDisposition {
     Explicit,
-    Managed { active: Option<File> },
+    Managed {
+        active: Option<File>,
+        product: Option<&'static LoadedBackendProduct>,
+    },
+    Revoked,
 }
 
 /// Content-addressed cache for compiled TIR functions.
@@ -215,7 +220,14 @@ impl CompilationCache {
     /// process whose own environment and current directory do not name its
     /// cache (the JIT runner's are the program's).
     pub fn open_backend_namespace_under(root: PathBuf) -> Self {
-        Self::open_managed(backend_cache_dir_under(&root))
+        match backend_cache_namespace(&root) {
+            Some((directory, product)) => Self::open_managed(directory, product),
+            None => {
+                let mut cache = Self::open(root);
+                cache.disposition = NamespaceDisposition::Revoked;
+                cache
+            }
+        }
     }
 
     /// Open artifacts keyed by a shared producer contract and an optional
@@ -228,12 +240,16 @@ impl CompilationCache {
         Some(Self::open_managed(
             root.join(&MANAGED_LAYOUT.directory)
                 .join(identity.finish_hex()),
+            None,
         ))
     }
 
-    fn open_managed(directory: PathBuf) -> Self {
+    fn open_managed(directory: PathBuf, product: Option<&'static LoadedBackendProduct>) -> Self {
         let mut cache = Self::open(directory);
-        cache.disposition = NamespaceDisposition::Managed { active: None };
+        cache.disposition = NamespaceDisposition::Managed {
+            active: None,
+            product,
+        };
         cache
     }
 
@@ -272,9 +288,15 @@ impl CompilationCache {
     /// Readers and publishers share it. A scheduled exclusive trim is a cache miss.
     /// Only the process that created the namespace may publish its disposition.
     fn activate_managed(&mut self, create: bool) -> std::io::Result<()> {
-        let NamespaceDisposition::Managed { active } = &mut self.disposition else {
-            return Ok(());
+        let (active, product) = match &mut self.disposition {
+            NamespaceDisposition::Managed { active, product } => (active, product),
+            NamespaceDisposition::Explicit => return Ok(()),
+            NamespaceDisposition::Revoked => return Err(revoked_product()),
         };
+        if create && product.is_some_and(|product| !product.still_current()) {
+            self.disposition = NamespaceDisposition::Revoked;
+            return Err(revoked_product());
+        }
         if active.is_some() {
             return Ok(());
         }
@@ -1290,6 +1312,9 @@ fn retire_cache_file(path: &std::path::Path) -> Result<(), String> {
 /// is no persistent cache: the backend never falls back to its current
 /// directory, which for a daemon is the compiler checkout (HF-443).
 fn backend_cache_root() -> Option<PathBuf> {
+    if molt_ir::backend_product::parent_owns_constituent_cache() {
+        return None;
+    }
     backend_env::var_os(BackendEnv::MOLT_CACHE)
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
@@ -1297,14 +1322,31 @@ fn backend_cache_root() -> Option<PathBuf> {
 
 /// Resolve the canonical cache namespace for the current backend binary.
 ///
-/// The namespace lives under [`backend_cache_root`] and is salted with the
-/// current executable path, mtime and build identity, so cached optimized IR
-/// is invalidated automatically when the backend binary changes.
+/// A verified loaded product can reuse optimized IR across installations.
+/// Unsupported hosts keep the existing per-installation namespace.
 pub fn backend_cache_dir() -> Option<PathBuf> {
-    backend_cache_root().map(|root| backend_cache_dir_under(&root))
+    backend_cache_root().and_then(|root| backend_cache_namespace(&root).map(|(path, _)| path))
 }
 
-fn backend_cache_dir_under(root: &Path) -> PathBuf {
+fn revoked_product() -> std::io::Error {
+    std::io::Error::other("loaded backend product changed during compilation")
+}
+
+fn backend_cache_namespace(
+    root: &Path,
+) -> Option<(PathBuf, Option<&'static LoadedBackendProduct>)> {
+    if let Some(product) = molt_ir::backend_product::loaded_product().ok()? {
+        let mut key = CompilationCacheKey::new(b"molt-backend-product-cache-directory-v1");
+        key.field(
+            b"backend-cache-namespace",
+            BACKEND_CACHE_NAMESPACE_VERSION.as_bytes(),
+        );
+        key.field(b"loaded-product", product.identity());
+        return Some((
+            root.join(&MANAGED_LAYOUT.directory).join(key.finish_hex()),
+            Some(product),
+        ));
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let mtime = std::fs::metadata(&exe)
         .and_then(|m| m.modified())
@@ -1313,7 +1355,10 @@ fn backend_cache_dir_under(root: &Path) -> PathBuf {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let build_identity = backend_build_identity(&exe);
-    backend_cache_dir_for(root, &exe, mtime, &build_identity)
+    Some((
+        backend_cache_dir_for(root, &exe, mtime, &build_identity),
+        None,
+    ))
 }
 
 /// Resolve the backend cache namespace for an explicit root/executable/mtime.

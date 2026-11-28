@@ -75,12 +75,30 @@ fn main() -> io::Result<()> {
         #[cfg(feature = "native-backend")]
         BackendCommand::NativeBatchJob {
             job_file,
+            expected_image,
             output_path,
             emission_scope,
         } => {
             backend_process::origin::initialize_scope(emission_scope)?;
+            let verify_image = || {
+                if let Some(expected) = expected_image
+                    && molt_ir::backend_product::loaded_image_observation().is_none_or(|actual| {
+                        molt_ir::content_digest::bytes_to_lower_hex(&actual) != expected
+                    })
+                {
+                    return Err(io::Error::other(
+                        "native batch worker loaded a different host image",
+                    ));
+                }
+                Ok(())
+            };
+            verify_image()?;
+            if expected_image.is_some() {
+                molt_ir::backend_product::use_parent_constituent_cache();
+            }
             let origin =
                 compile_native_batch_object_job_file(Path::new(job_file), Path::new(output_path))?;
+            verify_image()?;
             serde_json::to_writer(io::stdout().lock(), &origin).map_err(io::Error::other)
         }
         BackendCommand::Compile(request) => compile_ir_document(request),

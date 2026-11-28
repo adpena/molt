@@ -35,6 +35,7 @@ pub(crate) struct NativeObjectCache {
     /// key (HF-852), so publication re-checks the stamp first.
     executable: PathBuf,
     stamp: ExecutableStamp,
+    product: Option<&'static molt_ir::backend_product::LoadedBackendProduct>,
 }
 
 /// A file's identity cheap enough to compare on every publication: a rebuild
@@ -154,16 +155,34 @@ impl NativeObjectCache {
             );
             return Ok(None);
         }
-        // Only the whole-program payload key is replaced by the complete job
-        // identity. Preserve every remaining manifest field, including future
-        // fields, exact profiles, compiler and canonical codegen environment.
+        // The request manifest still owns its provenance and full program
+        // scope at link admission. Constituent inputs bind the complete job
+        // and the verified code executing it. Unknown manifest fields remain
+        // part of the contract.
         fields.remove("cache_key");
         let executable = std::env::current_exe()?;
-        let (executable_sha256, stamp) = executable_identity(&executable)?;
-        fields.insert(
-            "executing_backend_sha256".into(),
-            serde_json::json!(executable_sha256),
-        );
+        let Ok(product) = molt_ir::backend_product::loaded_product() else {
+            return Ok(None);
+        };
+        let stamp = if let Some(product) = product {
+            if !product.matches_executable(&executable) {
+                return Ok(None);
+            }
+            fields.remove("compiler_fingerprint");
+            fields.insert(
+                "executing_backend_product".into(),
+                serde_json::json!(bytes_to_lower_hex(product.identity())),
+            );
+            let stamp = ExecutableStamp::of(&executable)?;
+            if !product.matches_executable(&executable) {
+                return Ok(None);
+            }
+            stamp
+        } else {
+            let (digest, stamp) = executable_identity(&executable)?;
+            fields.insert("executing_backend_sha256".into(), serde_json::json!(digest));
+            stamp
+        };
         fields.insert(
             "effective_codegen".into(),
             molt_backend::SimpleBackend::object_codegen_identity(target),
@@ -173,7 +192,13 @@ impl NativeObjectCache {
             authority,
             executable,
             stamp,
+            product,
         }))
+    }
+
+    pub(crate) fn worker_observation(&self) -> Option<[u8; 32]> {
+        self.product
+            .and_then(|product| product.worker_observation())
     }
 
     /// The content identity of the archive assembled from constituents with
@@ -186,7 +211,10 @@ impl NativeObjectCache {
     /// Whether the backend executable is still the one the key binds. A
     /// build whose binary was replaced keeps its outputs but caches none.
     pub(crate) fn executable_unchanged(&self) -> io::Result<bool> {
-        let unchanged = ExecutableStamp::of(&self.executable)? == self.stamp;
+        let unchanged = ExecutableStamp::of(&self.executable)? == self.stamp
+            && self.product.is_none_or(|product| {
+                product.matches_executable(&self.executable) && product.still_current()
+            });
         if !unchanged {
             eprintln!(
                 "MOLT_BACKEND: backend executable {} changed during this build; its stdlib outputs are not cached",

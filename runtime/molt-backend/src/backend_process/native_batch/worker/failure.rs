@@ -11,13 +11,14 @@ pub(crate) fn run_native_batch_worker_with_failure_artifacts(
     job: NativeBatchObjectJob,
     job_name: &str,
     object_path: &Path,
+    expected_image: Option<[u8; 32]>,
 ) -> io::Result<NativeWorkerOrigin> {
     // Queued batches hold only their typed job until admission. The same
     // reservation covers serialization, transfer and the worker itself.
     let permit = WorkerPermit::acquire();
     let encoded = job.encode()?;
     drop(job);
-    match run_native_batch_worker(&encoded, object_path, permit) {
+    match run_native_batch_worker(&encoded, object_path, permit, expected_image) {
         Ok(origin) => Ok(origin),
         Err(err) => {
             let original_error = format!("{label} job '{job_name}': {err}");

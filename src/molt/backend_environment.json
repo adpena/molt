@@ -47,8 +47,8 @@
     },
     "build_identity": {
       "request_scoped": false,
-      "semantic_target": "native",
-      "native_worker": true,
+      "semantic_target": "none",
+      "native_worker": false,
       "projection": "raw",
       "diagnostic_bypass": false,
       "keys": [

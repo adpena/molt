@@ -26,6 +26,7 @@ pub(crate) enum BackendCommand<'a> {
     #[cfg(feature = "native-backend")]
     NativeBatchJob {
         job_file: &'a str,
+        expected_image: Option<&'a str>,
         emission_scope: Option<&'a str>,
         output_path: &'a str,
     },

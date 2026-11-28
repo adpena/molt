@@ -15,6 +15,7 @@ fn cache() -> NativeObjectCache {
         authority: serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"}),
         executable: std::env::current_exe().unwrap(),
         stamp: ExecutableStamp::of(&std::env::current_exe().unwrap()).unwrap(),
+        product: None,
     }
 }
 
@@ -185,6 +186,7 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
             authority: changed_authority,
             executable: cache.executable.clone(),
             stamp: cache.stamp,
+            product: cache.product,
         };
         assert_ne!(
             original_key,

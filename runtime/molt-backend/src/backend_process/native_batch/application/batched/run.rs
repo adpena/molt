@@ -37,6 +37,7 @@ pub(super) fn run_native_application_batches(
                 spec.job,
                 &spec.job_name,
                 &spec.object_path,
+                cache.and_then(|cache| cache.worker_observation()),
             )?;
             let origin = if let (Some(cache), Some(key)) = (cache, spec.input_key.as_ref()) {
                 cache.publish(key, &spec.object_path, &origin)?

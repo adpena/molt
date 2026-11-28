@@ -103,6 +103,7 @@ impl PlannedStdlibArchive {
                 job,
                 name,
                 output,
+                cache.and_then(NativeObjectCache::worker_observation),
             )
         })
     }

@@ -13,6 +13,7 @@ enum BackendOption {
     Daemon,
     Socket,
     NativeBatchJobFile,
+    ExpectedWorkerImage,
     Target,
     Output,
     IrFile,
@@ -25,13 +26,14 @@ enum BackendOption {
 }
 
 impl BackendOption {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Features,
         Self::CaptureOrigin,
         Self::EmissionScope,
         Self::Daemon,
         Self::Socket,
         Self::NativeBatchJobFile,
+        Self::ExpectedWorkerImage,
         Self::Target,
         Self::Output,
         Self::IrFile,
@@ -51,6 +53,7 @@ impl BackendOption {
             Self::Daemon => "--daemon",
             Self::Socket => "--socket",
             Self::NativeBatchJobFile => "--native-batch-job-file",
+            Self::ExpectedWorkerImage => "--expected-worker-image",
             Self::Target => "--target",
             Self::Output => "--output",
             Self::IrFile => "--ir-file",
@@ -153,13 +156,23 @@ impl<'a> BackendCommand<'a> {
         if let Some(job_file) = supplied.get(BackendOption::NativeBatchJobFile) {
             supplied.only(
                 BackendOption::NativeBatchJobFile,
-                &[BackendOption::Output, BackendOption::EmissionScope],
+                &[
+                    BackendOption::Output,
+                    BackendOption::EmissionScope,
+                    BackendOption::ExpectedWorkerImage,
+                ],
             )?;
             return native_batch_command(
                 job_file,
                 supplied.get(BackendOption::Output),
                 supplied.get(BackendOption::EmissionScope),
+                supplied.get(BackendOption::ExpectedWorkerImage),
             );
+        }
+        if supplied.has(BackendOption::ExpectedWorkerImage) {
+            return Err(invalid(
+                "--expected-worker-image requires --native-batch-job-file",
+            ));
         }
         if supplied.has(BackendOption::Socket) {
             return Err(invalid("--socket requires --daemon"));
@@ -192,9 +205,11 @@ fn native_batch_command<'a>(
     job_file: &'a str,
     output_path: Option<&'a str>,
     emission_scope: Option<&'a str>,
+    expected_image: Option<&'a str>,
 ) -> io::Result<BackendCommand<'a>> {
     Ok(BackendCommand::NativeBatchJob {
         job_file,
+        expected_image,
         emission_scope,
         output_path: output_path
             .ok_or_else(|| invalid("--native-batch-job-file requires --output"))?,
@@ -204,6 +219,7 @@ fn native_batch_command<'a>(
 #[cfg(not(feature = "native-backend"))]
 fn native_batch_command<'a>(
     _: &'a str,
+    _: Option<&'a str>,
     _: Option<&'a str>,
     _: Option<&'a str>,
 ) -> io::Result<BackendCommand<'a>> {
@@ -476,6 +492,7 @@ mod tests {
                 assert_eq!(
                     parsed.expect("batch job"),
                     BackendCommand::NativeBatchJob {
+                        expected_image: None,
                         job_file: "job.msgpack",
                         emission_scope: None,
                         output_path: "job.o",
