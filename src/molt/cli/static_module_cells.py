@@ -1302,27 +1302,28 @@ def prove_init_once_calls(
     position, views = _init_once_views(functions, module_functions)
     from molt.cli.frontend_integration import on_demand_initialized_modules
 
-    imported: dict[tuple[str, str], tuple[str, int] | str | None] = {}
+    origins: dict[tuple[str, str], InitOnce | None] = {}
     on_demand = (
         on_demand_initialized_modules(dependencies) if dependencies else frozenset()
     )
 
-    def intrinsic_origin(key: tuple[str, str]) -> tuple[str, int] | str | None:
-        # Resolve only cells actually called, memoizing shared reexport tails.
+    def origin(key: tuple[str, str]) -> InitOnce | None:
+        """The InitOnce row a cell's object comes from: the cell's own row,
+        or, through each completed canonical from-import (``from m import
+        f``), the row of the cell it copies. Resolves only cells actually
+        called, memoizing shared reexport tails."""
         path: set[tuple[str, str]] = set()
         result = None
         while key not in path:
-            if key in imported:
-                result = imported[key]
+            if key in origins:
+                result = origins[key]
                 break
             path.add(key)
             owner, name = key
             row = plan.init_once.get(owner, {}).get(name)
             if row is None:
                 break
-            if row.value_kind == "intrinsic":
-                result = row.intrinsic_abi
-                break
+            result = row
             if initializers is None or namespaces is None or dependencies is None:
                 break
             source = _imported_cell(
@@ -1332,7 +1333,7 @@ def prove_init_once_calls(
                 break
             key = source
         for visited in path:
-            imported[visited] = result
+            origins[visited] = result
         return result
 
     diagnostics: list[str] = []
@@ -1368,11 +1369,15 @@ def prove_init_once_calls(
                 if read is None:
                     continue
                 cell_module, global_name = read
-                fact = plan.init_once.get(cell_module, {}).get(global_name)
+                fact = origin(read)
                 abi = None
                 if kind == "call_func":
                     if fact is not None:
-                        abi = intrinsic_origin(read)
+                        abi = (
+                            fact.intrinsic_abi
+                            if fact.value_kind == "intrinsic"
+                            else None
+                        )
                     elif cell_module == module:
                         abi = plan.guarded_intrinsics.get(module, {}).get(global_name)
                 if abi is not None:

@@ -289,14 +289,14 @@ def test_the_typed_import_names_the_module_its_result_is(user: dict[str, Any]) -
         ({"math": _math_body(conditional=True)}, "conditional"),
         ({"math": _math_body(twice=True)}, "2 times"),
         ({"user": _user(arity=2)}, "arity"),
-        ({"user": _user(import_name="cmath")}, "other than import math"),
+        ({"user": _user(import_name="cmath")}, "holds cmath, not math"),
         # `from math import x` binds math itself only when it names math.
         (
             {"user": _user(import_name="cmath", fromlist=("x",))},
-            "other than import math",
+            "holds cmath, not math",
         ),
         # A relative import's target depends on the executing frame.
-        ({"user": _user(level=1)}, "other than import math"),
+        ({"user": _user(level=1)}, "bound by something other than an import"),
         (
             {
                 "closures": {
@@ -718,3 +718,137 @@ def test_carried_chain_control_is_used_by_identity_and_matches_recomputation() -
     replaced = {**chunk, "ops": [{"kind": "ret_void"}]}
     rebuilt = InitChain("math", [init, replaced], controls)
     assert rebuilt.functions[chunk["name"]].graph.block_end(0) == 1
+
+
+def _from_import_chunk(
+    module: str, binding: str, package: str, member: str, extra: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """``module``'s body: ``from package import member as binding``, then
+    ``extra`` ops."""
+    return {
+        "name": f"{module.replace('.', '_')}__molt_module_chunk_1",
+        "params": [M],
+        "ops": [
+            {"kind": "const_str", "out": "pn", "s_value": package},
+            {
+                "kind": "import_name",
+                "s_value": package,
+                "value": 0,
+                "fromlist": [member],
+                "import_form": "dunder",
+                "args": ["pn", "g", "none", "tup", "lvl"],
+                "out": "pkg",
+            },
+            {"kind": "const_str", "out": "mem", "s_value": member},
+            {"kind": "module_import_from", "args": ["pkg", "mem"], "out": "value"},
+            {"kind": "const_str", "out": "bn", "s_value": binding},
+            {"kind": "module_set_attr", "args": [M, "bn", "value"], "out": "none"},
+            *extra,
+        ],
+    }
+
+
+def _attribute_read(binding: str, name: str) -> list[dict[str, Any]]:
+    """``binding.name`` with no frontend module guess."""
+    return [
+        {"kind": "const_str", "out": "rb", "s_value": binding},
+        {"kind": "module_get_global", "args": [M, "rb"], "out": "recv"},
+        {
+            "kind": "get_attr_generic_obj",
+            "args": ["recv"],
+            "s_value": name,
+            "out": "callee",
+        },
+    ]
+
+
+def _bind_program(
+    bodies: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    functions: list[dict[str, Any]] = []
+    module_functions: dict[str, list[dict[str, Any]]] = {}
+    for module, chunk in bodies.items():
+        init = _init(module, chunk)
+        functions += [init, chunk]
+        module_functions[module] = [init, chunk]
+    facts = {module: ModuleNamespaceFacts(frozenset(), _premise()) for module in bodies}
+    closures = {module: frozenset(bodies) - {"user"} | {module} for module in bodies}
+    diagnostics, _ = bind_closed_world_calls(
+        functions, module_functions, facts, closures, NO_IMPORT_REDIRECTS
+    )
+    return {
+        module: functions[2 * index + 1] for index, module in enumerate(bodies)
+    }, diagnostics
+
+
+def _read_module(body: dict[str, Any]) -> str | None:
+    (read,) = [op for op in body["ops"] if op.get("out") == "callee"]
+    return read.get("foreign_global")
+
+
+def _empty_body(module: str) -> dict[str, Any]:
+    return {
+        "name": f"{module.replace('.', '_')}__molt_module_chunk_1",
+        "params": [M],
+        "ops": [],
+    }
+
+
+def test_a_from_imported_submodule_is_the_module_its_attribute_reads() -> None:
+    # `from pkg import sub` binds the submodule the import system set on pkg.
+    bodies, diagnostics = _bind_program(
+        {
+            "pkg": _empty_body("pkg"),
+            "pkg.sub": _empty_body("pkg.sub"),
+            "user": _from_import_chunk(
+                "user", "sub", "pkg", "sub", _attribute_read("sub", "helper")
+            ),
+        }
+    )
+    assert diagnostics == []
+    assert _read_module(bodies["user"]) == "pkg.sub"
+
+
+def test_a_package_alias_of_a_submodule_resolves_through_the_package() -> None:
+    # sqlglot: the package binds `exp` to its submodule `expressions`, and a
+    # user's `from pkg import exp` reads that binding.
+    bodies, diagnostics = _bind_program(
+        {
+            "pkg": _from_import_chunk("pkg", "exp", "pkg", "expressions", []),
+            "pkg.expressions": _empty_body("pkg.expressions"),
+            "user": _from_import_chunk(
+                "user", "exp", "pkg", "exp", _attribute_read("exp", "Column")
+            ),
+        }
+    )
+    assert diagnostics == []
+    assert _read_module(bodies["user"]) == "pkg.expressions"
+
+
+def test_a_name_the_package_binds_itself_is_not_its_submodule() -> None:
+    # pkg binds `sub` to a value of its own: no module, so no foreign read.
+    own = [
+        {"kind": "const", "out": "v", "value": 1},
+        {"kind": "const_str", "out": "sn", "s_value": "sub"},
+        {"kind": "module_set_attr", "args": [M, "sn", "v"], "out": "none"},
+    ]
+    bodies, diagnostics = _bind_program(
+        {
+            "pkg": {**_empty_body("pkg"), "ops": own},
+            "pkg.sub": _empty_body("pkg.sub"),
+            "user": _from_import_chunk(
+                "user", "sub", "pkg", "sub", _attribute_read("sub", "helper")
+            ),
+        }
+    )
+    assert _read_module(bodies["user"]) is None
+    # A name outside the program is no submodule either.
+    bodies, _ = _bind_program(
+        {
+            "pkg": _empty_body("pkg"),
+            "user": _from_import_chunk(
+                "user", "sub", "pkg", "sub", _attribute_read("sub", "helper")
+            ),
+        }
+    )
+    assert _read_module(bodies["user"]) is None

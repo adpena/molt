@@ -1810,3 +1810,110 @@ def test_late_method_eligibility_annotates_only_the_one_run_once_maker(
                 *(["mod"] if eligible else []),
             ]
     assert not any(op["kind"] == "static_cell_set" for f in funcs for op in f["ops"])
+
+
+@pytest.mark.parametrize("refusal", [None, "provider write", "cycle"])
+def test_a_from_imported_function_call_is_proven_against_its_source_cell(
+    refusal: str | None,
+) -> None:
+    """``from source import helper as h`` copies source's InitOnce(function)
+    cell once, after source's body ran: the reader's cell holds that one
+    function object, so a call of it is a proven call of ``source__helper``
+    (HF-670, HF-845)."""
+    from molt.cli.static_module_cells import prove_init_once_calls
+
+    helper_new = {
+        "kind": "func_new",
+        "s_value": "source__helper",
+        "value": 1,
+        "direct_shape": True,
+        "out": "f_helper",
+        "source_line": 3,
+    }
+    provider = _function(
+        "pyinit.source",
+        _const("nm", "source"),
+        {"kind": "module_new", "args": ["nm"], "out": "m"},
+        helper_new,
+        *_store("helper", "f_helper", 3),
+    )
+    init = _function(
+        "pyinit.mod",
+        _const("nm", "mod"),
+        {"kind": "module_new", "args": ["nm"], "out": "m"},
+        {
+            "kind": "import_name",
+            "import_form": "dunder",
+            "value": 0,
+            "fromlist": ["helper"],
+            "s_value": "source",
+            "out": "provider",
+        },
+        _const("key", "helper"),
+        {"kind": "module_import_from", "args": ["provider", "key"], "out": "f_h"},
+        *_store("h", "f_h", 4),
+        _func_new("mod__caller", "f_caller", 5),
+        *_store("caller", "f_caller", 5),
+        {"kind": "ret_void"},
+    )
+    caller = _function(
+        "mod__caller",
+        *_read("h", "callee", 20, "none"),
+        {
+            "kind": "call_guarded",
+            "s_value": "source__helper",
+            "args": ["callee", "a0"],
+            "argument_custody": ["transferred", "transferred"],
+            "out": "r",
+            "source_line": 20,
+        },
+    )
+    helper = _function("source__helper")
+    helper["parameter_custody"] = ["transferred"]
+    modules = {"mod": [init, caller], "source": [provider, helper]}
+    functions = [provider, helper, init, caller]
+    namespaces = {
+        "mod": _facts(initializer_bindings=frozenset({"h", "caller"})),
+        "source": _facts(
+            initializer_bindings=frozenset({"helper"}),
+            own_names=frozenset({"helper"})
+            if refusal == "provider write"
+            else frozenset(),
+        ),
+    }
+    layouts = {
+        m: module_global_layout(f.initializer_bindings) for m, f in namespaces.items()
+    }
+    initializers = {m: summarize_module_initializer(m, fs) for m, fs in modules.items()}
+    dependencies = {"mod": {"mod", "source"}, "source": {"source"}}
+    if refusal == "cycle":
+        dependencies["source"].add("mod")
+    plan, _ = plan_module_cells(
+        modules,
+        namespaces,
+        layouts,
+        set(modules),
+        NO_IMPORT_REDIRECTS,
+        program_functions=functions,
+        dep_closures=dependencies,
+        initializers=initializers,
+    )
+    stamp_global_slots(
+        functions,
+        modules,
+        layouts,
+        set(modules),
+        plan.modules,
+        plan.guard_masks,
+        plan.init_dominated,
+    )
+    prove_init_once_calls(
+        functions,
+        modules,
+        plan,
+        initializers=initializers,
+        namespaces=namespaces,
+        dependencies=dependencies,
+    )
+    (call,) = [op for op in functions[-1]["ops"] if op.get("out") == "r"]
+    assert call.get("proven_target", False) is (refusal is None), call

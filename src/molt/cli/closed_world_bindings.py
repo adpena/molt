@@ -51,6 +51,7 @@ from molt.cli.chain_control import (
     chain_control,
     module_body_functions,
 )
+from molt.frontend.lowering.op_kinds_generated import WireOpKind
 
 # The frontend's guess of the module an attribute read's receiver names
 # (``m.f`` with ``m`` an import binding). Consumed here; never on the wire.
@@ -60,6 +61,8 @@ MODULE_ATTRIBUTE_FIELD = "module_attribute"
 # ``stamp_global_slots`` turns it into a read of ``M``'s static cell when
 # ``M`` keeps one for ``f`` (HF-845), and consumes it; never on the wire.
 FOREIGN_GLOBAL_FIELD = "foreign_global"
+# The wire kind of a by-name attribute read (``obj.name``).
+_ATTRIBUTE_READ: WireOpKind = "get_attr_generic_obj"
 
 _INTRINSIC_RESOLVERS = frozenset(
     compiled_symbols.module_function_symbol(module, "require_intrinsic")
@@ -103,6 +106,13 @@ class ModuleNamespaceFacts:
 
     def stable_reason(self, name: str) -> str | None:
         return python_namespace_stability_reason(self.own_names, self.premise, name)
+
+
+@dataclass(frozen=True, slots=True)
+class Refused:
+    """Why a closed-world fact is not proven; the build diagnostic's text."""
+
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +302,11 @@ class ModuleInitializerFacts:
     body: tuple[Mapping[str, object], ...]
     # Control facts the body's lowering records carried, by function identity.
     controls: Mapping[int, ChainControl] = field(default_factory=dict)
+    # ``module_import_from`` results that name a submodule if the import
+    # system's binding of it on its parent stands: ``from p import m`` and
+    # ``import p.m as m`` both read ``p.m`` -> ``"p.m"``. A candidate only;
+    # ``ClosedWorldBinder._submodule_reason`` decides whether it holds.
+    submodule_imports: dict[tuple[str, str], str] = field(default_factory=dict)
 
     @cached_property
     def chain(self) -> InitChain:
@@ -362,6 +377,7 @@ def summarize_module_initializer(
     star = False
     builtins: dict[tuple[str, str], str] = {}
     imports: dict[tuple[str, str], str] = {}
+    submodules: dict[tuple[str, str], str] = {}
     producers: dict[tuple[str, str], Mapping[str, Any]] = {}
     callable_publications: dict[str, list[CallablePublication]] = {}
     body = tuple(module_body_functions(module, funcs))
@@ -386,6 +402,18 @@ def summarize_module_initializer(
                     class_makers[out] = index
                 if imported := imported_module_of(op):
                     imports[(name_of_function, out)] = imported
+                elif (
+                    kind == "module_import_from"
+                    and len(args) == 2
+                    and args[1] in constants
+                    and (
+                        parent := imports.get((name_of_function, args[0]))
+                        or submodules.get((name_of_function, args[0]))
+                    )
+                ):
+                    submodules[(name_of_function, out)] = (
+                        f"{parent}.{constants[args[1]]}"
+                    )
                 symbol = op.get("s_value")
                 if kind in FUNCTION_MAKERS and isinstance(symbol, str):
                     point = (name_of_function, index)
@@ -443,6 +471,7 @@ def summarize_module_initializer(
             for func in body
             if (control := (controls or {}).get(id(func))) is not None
         },
+        submodules,
     )
 
 
@@ -460,6 +489,7 @@ class ClosedWorldBinder:
         self.import_redirects = import_redirects
         self.diagnostics: list[str] = []
         self._intrinsic_candidates: dict[str, dict[str, tuple[str, int]]] = {}
+        self._bound: dict[tuple[str, str], str | Refused] = {}
 
     def _body(self, module: str) -> ModuleInitializerFacts:
         return self.initializers.get(module, _EMPTY_INITIALIZER)
@@ -488,22 +518,98 @@ class ClosedWorldBinder:
             return f"{module}'s binding of {name} is not the publication of {intrinsic}"
         return None
 
-    def _receiver(self, user: str, binding: str, module: str) -> str | None:
-        """F3: why the global ``binding`` of ``user`` may not be ``module``."""
+    def _submodule_reason(self, module: str) -> str | None:
+        """Why ``IMPORT_FROM`` of ``module``'s last name from its parent may
+        not yield ``module`` itself, or None.
+
+        Importing ``p.m`` binds ``m`` on ``p`` to the module, and IMPORT_FROM
+        reads that binding (falling back to ``sys.modules["p.m"]``). It stands
+        when ``p.m`` is a module of the closed world and nothing else binds
+        ``m`` in ``p``: neither ``p``'s own body, nor a star import, nor a
+        writer the namespace premise knows."""
+        parent, _, leaf = module.rpartition(".")
+        if module not in self.initializers or parent not in self.initializers:
+            return f"{module} is not a module of the program"
+        reason = self._facts(parent).stable_reason(leaf)
+        if reason is not None:
+            return f"{parent}.{leaf} may be rebound: {reason}"
+        body = self._body(parent)
+        if body.star:
+            return f"{parent}'s body star-imports, which may rebind {leaf}"
+        if leaf in body.stores or leaf in body.deletes:
+            return f"{parent}'s body binds {leaf} itself"
+        return None
+
+    def _bound_module(self, user: str, binding: str, depth: int = 0) -> str | Refused:
+        key = (user, binding)
+        if (known := self._bound.get(key)) is None:
+            known = self._bound[key] = self._resolve_bound_module(user, binding, depth)
+        return known
+
+    def _resolve_bound_module(
+        self, user: str, binding: str, depth: int
+    ) -> str | Refused:
+        """The module the global ``binding`` of ``user`` holds after
+        ``user``'s initialization, or why that is not proven.
+
+        Each store of the binding must be an import whose module is static:
+        ``import m`` or a from-list ``import_name`` (``import_results``), or
+        an ``IMPORT_FROM`` of ``p``'s name ``l``. That reads ``p``'s own
+        binding of ``l`` when ``p``'s body binds it (an alias such as
+        sqlglot's ``from sqlglot import expressions as exp``, resolved here
+        the same way), else the submodule ``p.l`` the import system bound
+        (``_submodule_reason``)."""
         reason = self._facts(user).stable_reason(binding)
         if reason is not None:
-            return f"{user}.{binding} may be rebound: {reason}"
-        if "." in module:
-            return f"{module} is a dotted import"
+            return Refused(f"{user}.{binding} may be rebound: {reason}")
         body = self._body(user)
         if binding in body.deletes:
-            return f"{user} deletes {binding}"
+            return Refused(f"{user} deletes {binding}")
+        if body.star:
+            return Refused(f"{user}'s body star-imports, which may rebind {binding}")
         rows = body.stores.get(binding, [])
-        if not rows or any(
-            body.import_results.get((row.function, row.value or "")) != module
-            for row in rows
-        ):
-            return f"{user}.{binding} is bound by something other than import {module}"
+        if not rows:
+            return Refused(f"{user}'s body never binds {binding}")
+        if depth > len(self.initializers):
+            return Refused(f"{user}.{binding} aliases itself")
+        found: set[str] = set()
+        for row in rows:
+            key = (row.function, row.value or "")
+            if (module := body.import_results.get(key)) is not None:
+                found.add(module)
+                continue
+            candidate = body.submodule_imports.get(key)
+            if candidate is None:
+                return Refused(
+                    f"{user}.{binding} is bound by something other than an import"
+                )
+            parent, _, leaf = candidate.rpartition(".")
+            if writers := self.import_redirects.redirect(parent):
+                return Refused(
+                    f"import {parent} may be redirected: "
+                    f"{', '.join(map(str, writers[:3]))}"
+                )
+            if leaf in self._body(parent).stores:
+                aliased = self._bound_module(parent, leaf, depth + 1)
+                if isinstance(aliased, Refused):
+                    return aliased
+                found.add(aliased)
+            elif (reason := self._submodule_reason(candidate)) is not None:
+                return Refused(reason)
+            else:
+                found.add(candidate)
+        if len(found) != 1:
+            return Refused(f"{user}.{binding} binds {len(found)} different modules")
+        (module,) = found
+        return module
+
+    def _receiver(self, user: str, binding: str, module: str) -> str | None:
+        """F3: why the global ``binding`` of ``user`` may not be ``module``."""
+        bound = self._bound_module(user, binding)
+        if isinstance(bound, Refused):
+            return bound.reason
+        if bound != module:
+            return f"{user}.{binding} holds {bound}, not {module}"
         premise = self._facts(user).premise
         if premise is None:
             return f"{user} has no namespace premise"
@@ -530,7 +636,10 @@ class ClosedWorldBinder:
         Every op loses the frontend's module guess."""
         ops = func.get("ops", ())
         replaced = self._runtime_call_candidates(user, func)
-        if not any(MODULE_ATTRIBUTE_FIELD in op for op in ops):
+        if not any(
+            MODULE_ATTRIBUTE_FIELD in op or op.get("kind") == _ATTRIBUTE_READ
+            for op in ops
+        ):
             return (
                 {**func, "ops": [replaced.get(id(op), op) for op in ops]}
                 if replaced
@@ -554,6 +663,15 @@ class ClosedWorldBinder:
         }
         for op in ops:
             module = op.get(MODULE_ATTRIBUTE_FIELD)
+            if module is None and op.get("kind") == _ATTRIBUTE_READ:
+                # The frontend cannot see a module through an alias another
+                # module binds (``from sqlglot import exp``); the import facts
+                # of the whole program can.
+                binding = _receiver_binding(op, defs, own_modules)
+                bound = (
+                    self._bound_module(user, binding) if binding is not None else None
+                )
+                module = bound if isinstance(bound, str) else None
             if module is None:
                 continue
             stripped = {k: v for k, v in op.items() if k != MODULE_ATTRIBUTE_FIELD}
