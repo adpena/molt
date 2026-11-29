@@ -27,7 +27,14 @@ below 30 ms. No Python design reaches it; the discovery lane measured the floor 
    Rust implementation lands with the deletion of its Python producer, in the same change. There
    is never a second implementation of a query, a fallback to the old one, or a flag that selects
    between them. A query moves only after every query it reads has moved, so a Rust answer never
-   waits on Python. Phases end when their last query moves; no phase has a big switch.
+   waits on Python. Phases end when their last query moves; no phase has a big switch. Queries
+   that read each other (a strongly connected component of the dependency graph) move as one
+   query, in one switch that wires the Rust answers and deletes the Python. Its Rust parts do not
+   wait for the switch: each lands on main as soon as it reproduces its recorded vectors in a
+   crate-local differential test, with no product consumer, so the lane never holds unlanded work
+   and each part reports its own measured factor. Measured 2026-11-29: discovery's binding
+   analysis (262 s), demand solver (185.5 s) and scan records (58.9 s) of SQLGlot's 553 s cold
+   discovery form one such component; nothing outside it moves the target.
 2. **One boundary, crossed once per build, priced by what Python still reads.** The Rust compiler
    process (the `molt-backend` binary and daemon) owns the query database. The Python CLI sends
    one request per build naming the entry and target, and receives one content-addressed result
