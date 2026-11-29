@@ -37,7 +37,12 @@ from molt.cli.models import (
     _CompleteImportScan,
 )
 from molt.compiler_analysis.python_imports import _ImportDiscoveryProjection
-from molt.compiler_analysis.python_import_scan import SourceImportPurpose
+from molt.compiler_analysis.python_import_scan import (
+    ScanPremiseReads,
+    SourceImportPurpose,
+    collect_scan_premise_reads,
+    replay_scan_premise_reads,
+)
 from molt.compiler_analysis.python_namespace_graph import (
     PythonModulePublications,
     PythonNamespacePremise,
@@ -708,9 +713,10 @@ class _ModuleResolutionCache:
     ) = None
     module_name_context_cache: dict[Path, str] = field(default_factory=dict)
     stdlib_path_cache: dict[tuple[Path, Path], bool] = field(default_factory=dict)
-    graph_import_scan_cache: dict[_ImportScanCacheKey, _ImportDiscoveryProjection] = (
-        field(default_factory=dict)
-    )
+    # Each projection keeps the premise answers its scan read (HF-938 M1).
+    graph_import_scan_cache: dict[
+        _ImportScanCacheKey, tuple[_ImportDiscoveryProjection, ScanPremiseReads]
+    ] = field(default_factory=dict)
     path_stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
     path_stat_error_cache: dict[Path, OSError] = field(default_factory=dict)
     cpython_test_root_cache: Path | None = None
@@ -1147,30 +1153,29 @@ class _ModuleResolutionCache:
             purpose,
         )
         cached = self.graph_import_scan_cache.get(cache_key)
-        if cached is not None:
-            from molt.compiler_analysis.python_import_scan import SCAN_PREMISE_READS
-
-            if (log := SCAN_PREMISE_READS.get()) is not None:
-                # A served result logged no reads: nothing can verify it.
-                log.usable = False
-            return cached
-        owner_kwargs = {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
-        result = collector(
-            tree,
-            module_name,
-            is_package,
-            import_scan_mode=import_scan_mode,
-            source_owner=source_owner,
-            source_arguments=source_arguments,
-            target_python=target_python,
-            target_sys_platform=self.target_sys_platform,
-            ast_digest_admission=ast_digest_admission,
-            namespace_premise=namespace_premise,
-            purpose=purpose,
-            **owner_kwargs,
-        )
-        self.graph_import_scan_cache[cache_key] = result
-        return result
+        if cached is None:
+            owner_kwargs = (
+                {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
+            )
+            with collect_scan_premise_reads(namespace_premise) as freeze:
+                result = collector(
+                    tree,
+                    module_name,
+                    is_package,
+                    import_scan_mode=import_scan_mode,
+                    source_owner=source_owner,
+                    source_arguments=source_arguments,
+                    target_python=target_python,
+                    target_sys_platform=self.target_sys_platform,
+                    ast_digest_admission=ast_digest_admission,
+                    namespace_premise=namespace_premise,
+                    purpose=purpose,
+                    **owner_kwargs,
+                )
+            cached = self.graph_import_scan_cache[cache_key] = (result, freeze())
+        # A served result still read these premise answers.
+        replay_scan_premise_reads(cached[1])
+        return cached[0]
 
 
 def _has_namespace_dir(
