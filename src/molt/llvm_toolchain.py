@@ -2348,9 +2348,29 @@ def verify_llvm_toolchain_prefix(
                 raise LlvmToolchainConfigError(
                     f"managed LLVM/MLIR prefix lacks a valid attestation: {path}: {exc}"
                 ) from exc
+            # The checkout's architecture contract is satisfied, not matched:
+            # one shared toolchain serves every checkout whose required targets
+            # (`expected_targets`, checked against llvm-config above) and
+            # projects it carries, so publishing a superset SDK never breaks a
+            # lane on an older or newer contract (HF-989). The attested
+            # contract digest stays provenance only.
+            attested_config = payload.get("build_config")
+            attested_projects = (
+                set(attested_config.get("projects") or ())
+                if isinstance(attested_config, Mapping)
+                else set()
+            )
+            missing_projects = sorted(
+                set(contract.required_projects) - attested_projects
+            )
+            if missing_projects:
+                raise LlvmToolchainConfigError(
+                    f"managed LLVM/MLIR toolchain at {resolved} does not satisfy this "
+                    f"checkout's architecture contract: missing projects "
+                    f"{missing_projects}; rebuild it with `python tools/bootstrap_llvm.py`."
+                )
             expected = {
                 "schema": LLVM_ATTESTATION_SCHEMA,
-                "architecture_contract_sha256": contract.digest,
                 "version": actual_version,
                 "prefix": str(resolved),
                 "llvm_config": str(llvm_config),
@@ -2365,7 +2385,7 @@ def verify_llvm_toolchain_prefix(
                     root, resolved, release, environ=environ, cwd=cwd
                 ),
                 "build_config": {
-                    "projects": sorted(contract.required_projects),
+                    "projects": sorted(attested_projects),
                     "targets": list(built_targets),
                     "build_type": canonical_llvm_build_type(root),
                 },

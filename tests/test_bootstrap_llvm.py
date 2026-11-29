@@ -1548,7 +1548,9 @@ def test_bootstrap_invalid_canonical_prefix_keeps_cold_resource_admission(
         attestation.write_text("{\n", encoding="utf-8")
     elif fault == "tampered-attestation":
         payload = json.loads(attestation.read_text(encoding="utf-8"))
-        payload["architecture_contract_sha256"] = "0" * 64
+        # The contract digest is provenance only (HF-989); tamper a fact the
+        # verifier compares.
+        payload["version"] = "0.0.0"
         attestation.write_text(json.dumps(payload), encoding="utf-8")
     elif fault == "content-drift":
         (paths.prefix / "include/llvm/Test.h").write_text(
