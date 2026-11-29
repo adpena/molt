@@ -8,6 +8,12 @@
 //! before that implementation is deleted.
 
 pub mod admission;
+pub mod lower;
+pub mod module_names;
 pub mod source;
+pub mod symtable;
+pub mod tree;
 
+pub use module_names::{ModuleNames, module_names};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
+pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};
