@@ -349,7 +349,7 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
 ) -> None:
     """The landing queue owns its sandbox; a copy left on a replaced volume
     is storage migration's. Neither is ever drift's to prune."""
-    from molt.custody_layout import landing_sandbox_name
+    from molt.custody_layout import instruction_sandbox_name, landing_sandbox_name
 
     main = tmp_path / "molt-src"
     (main / ".git").mkdir(parents=True)
@@ -357,9 +357,16 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
     name = landing_sandbox_name((main / ".git").resolve())
     current = tmp_path / "artifact" / "worktrees" / name
     replaced = tmp_path / "old-volume" / "worktrees" / name
+    # The instruction signal's sandbox is the landing sandbox's sibling.
+    signal = (
+        tmp_path
+        / "artifact"
+        / "worktrees"
+        / instruction_sandbox_name((main / ".git").resolve())
+    )
     other = tmp_path / "worktrees" / "wt-old"
     wts = [_reg(main, "main")] + [
-        _reg(path, head="c" * 40) for path in (current, replaced, other)
+        _reg(path, head="c" * 40) for path in (current, replaced, signal, other)
     ]
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
     monkeypatch.setattr(dh, "_worktree_exists", lambda _path: True)
@@ -372,8 +379,12 @@ def test_classify_keeps_the_queue_sandbox_on_every_volume(
         main: S.MAIN,
         current: S.SANDBOX,
         replaced: S.SANDBOX,
+        signal: S.SANDBOX,
         other: S.SUPERSEDED,
     }
+    # Between runs the instruction sandbox is detached and idle, like a free
+    # slot, so the live count leaves it out; the landing sandbox stays in.
+    assert dh.live_worktree_count(main) == 4
 
 
 def test_prune_releases_a_landed_slot_and_removes_other_worktrees(

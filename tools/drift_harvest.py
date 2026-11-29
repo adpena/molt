@@ -63,6 +63,7 @@ from molt.custody_layout import (  # noqa: E402
     family_worktrees_root,
     WorktreeRegistration,
     git_directories,
+    instruction_sandbox_name,
     landing_sandbox_name,
     lane_slot_index,
     parse_worktree_porcelain,
@@ -238,18 +239,35 @@ def _slot_path(wt: WorktreeRegistration, slots_root: Path | None) -> bool:
     return lane_slot_index(wt.path, slots_root) is not None
 
 
-def _sandbox_name(worktrees: list[WorktreeRegistration]) -> str | None:
-    """The landing queue's sandbox name. The queue owns that worktree, on the
-    current volume or a replaced one; storage migration retires the replaced one."""
+def _sandbox_names(worktrees: list[WorktreeRegistration]) -> frozenset[str]:
+    """The queue-owned sandbox names: the landing sandbox and the instruction
+    signal's sandbox (its sibling). The queue owns both worktrees, on the
+    current volume or a replaced one; storage migration retires a replaced one."""
     if not worktrees:
-        return None
+        return frozenset()
     directories = git_directories(worktrees[0].path)
-    return None if directories is None else landing_sandbox_name(directories[1])
+    if directories is None:
+        return frozenset()
+    common = directories[1]
+    return frozenset({landing_sandbox_name(common), instruction_sandbox_name(common)})
+
+
+def _idle_instruction_sandbox(
+    wt: WorktreeRegistration, worktrees: list[WorktreeRegistration]
+) -> bool:
+    """The instruction sandbox between runs: detached, like a free slot."""
+    directories = git_directories(worktrees[0].path) if worktrees else None
+    return (
+        directories is not None
+        and wt.branch is None
+        and wt.path.name == instruction_sandbox_name(directories[1])
+    )
 
 
 def live_worktree_count(root: Path) -> int:
     """Count what the SPRAWL gate counts: registered worktrees still on disk,
-    except free lane slots (detached at a slot path).
+    except free lane slots (detached at a slot path) and the idle instruction
+    sandbox (detached between signal runs).
 
     This reads one ``git worktree list``; it skips the per-worktree status and
     patch-id probes that ``classify`` needs, so a session-start digest can
@@ -262,6 +280,7 @@ def live_worktree_count(root: Path) -> int:
         for wt in worktrees
         if _worktree_exists(wt.path)
         and not (wt.branch is None and _slot_path(wt, slots_root))
+        and not _idle_instruction_sandbox(wt, worktrees)
     )
 
 
@@ -269,7 +288,7 @@ def _classify_one(
     wt: WorktreeRegistration,
     *,
     main: bool,
-    sandbox: str | None,
+    sandboxes: frozenset[str],
     slots_root: Path | None,
     root: Path,
     cutoff: float,
@@ -282,7 +301,7 @@ def _classify_one(
         return Worktree(wt, WorktreeState.STALE)
     if main:
         return Worktree(wt, WorktreeState.MAIN)
-    if wt.path.name == sandbox:
+    if wt.path.name in sandboxes:
         return Worktree(wt, WorktreeState.SANDBOX)
     if wt.branch is None and _slot_path(wt, slots_root):
         dirty = _dirty_count(wt.path)
@@ -312,7 +331,7 @@ def _classify_one(
 def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
     worktrees = _worktrees(root)
     slots_root = _slot_root(worktrees)
-    sandbox = _sandbox_name(worktrees)
+    sandboxes = _sandbox_names(worktrees)
     cutoff = now - fresh_hours * 3600
 
     def one(indexed: tuple[int, WorktreeRegistration]) -> Worktree:
@@ -320,7 +339,7 @@ def classify(fresh_hours: float, now: float, *, root: Path) -> list[Worktree]:
         return _classify_one(
             wt,
             main=index == 0,  # Git lists the main checkout first
-            sandbox=sandbox,
+            sandboxes=sandboxes,
             slots_root=slots_root,
             root=root,
             cutoff=cutoff,
