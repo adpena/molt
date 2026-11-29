@@ -2219,6 +2219,10 @@ pub(crate) struct CollectStats {
     /// includes retained garbage and does not establish fixed-point progress.
     pub(crate) retired: usize,
     pub(crate) collected: usize,
+    /// The completed collection found no unreachable candidate, so it ran no
+    /// weakref callback or finalizer and changed no owner: a repeat over an
+    /// unchanged object graph finds nothing either.
+    pub(crate) quiescent: bool,
     /// This collection's own statistics, which the stop callbacks report.
     pub(crate) collection: GenerationStats,
     #[cfg(test)]
@@ -2242,6 +2246,7 @@ impl CollectStats {
         Self {
             retired: 0,
             collected: collection.collected as usize,
+            quiescent: false,
             collection,
             #[cfg(test)]
             survivors,
@@ -2268,6 +2273,7 @@ impl CollectStats {
         Self {
             retired: 0,
             collected: 0,
+            quiescent: false,
             collection: GenerationStats::default(),
             #[cfg(test)]
             survivors: 0,
@@ -3606,14 +3612,14 @@ fn invoke_gc_callbacks(
     phase: &'static [u8],
     generation: u8,
     collection: &GenerationStats,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let callbacks_bits = crate::runtime_state(py).gc.existing_api_root_bits(py, true);
     if callbacks_bits == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let Some(callbacks_ptr) = crate::obj_from_bits(callbacks_bits).as_ptr() else {
         crate::dec_ref_bits(py, callbacks_bits);
-        return Ok(());
+        return Ok(false);
     };
     scratch.api_targets.clear();
     let callback_count =
@@ -3632,7 +3638,7 @@ fn invoke_gc_callbacks(
     }
     crate::dec_ref_bits(py, callbacks_bits);
     if scratch.api_targets.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let phase_ptr = crate::alloc_string(py, phase);
@@ -3670,7 +3676,7 @@ fn invoke_gc_callbacks(
     }
     crate::dec_ref_bits(py, phase_bits);
     crate::dec_ref_bits(py, info_bits);
-    Ok(())
+    Ok(true)
 }
 
 fn completed_collection(
@@ -3779,15 +3785,18 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             .gc_last_failure
             .store(0, AtomicOrdering::Release);
         let mut scratch = GcScratch::acquire();
-        if let Err(message) = invoke_gc_callbacks(
+        let start_callbacks_ran = match invoke_gc_callbacks(
             py,
             &mut scratch,
             b"start",
             generation,
             &GenerationStats::default(),
         ) {
-            return CollectStats::failure(py, GcCollectStatus::ResourceError(message));
-        }
+            Ok(ran) => ran,
+            Err(message) => {
+                return CollectStats::failure(py, GcCollectStatus::ResourceError(message));
+            }
+        };
         // CPython reads the clock after the start callbacks.
         let started = std::time::Instant::now();
         let mut outcome = (|| {
@@ -4056,6 +4065,7 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             completed_collection(py, generation, started, collected, scanned, survivors)
         })();
         let completed = outcome.status == GcCollectStatus::Completed;
+        let found_unreachable = !scratch.first_unreachable.is_empty();
         let ended_before_release = if completed {
             arm_retirement_watch(py, &scratch)
         } else {
@@ -4072,7 +4082,12 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                 );
             }
         }
-        let _ = invoke_gc_callbacks(py, &mut scratch, b"stop", generation, &outcome.collection);
+        let stop_callbacks_ran =
+            invoke_gc_callbacks(py, &mut scratch, b"stop", generation, &outcome.collection)
+                .unwrap_or(true);
+        // A gc callback is Python code that may change any owner.
+        outcome.quiescent =
+            completed && !found_unreachable && !start_callbacks_ran && !stop_callbacks_ran;
         outcome
     }
 }
@@ -4262,6 +4277,36 @@ mod tests {
                     assert!(!exception_pending(py));
                 });
             }
+        });
+    }
+
+    /// Teardown skips a collection only after a quiescent one (HF-747), so a
+    /// collection that finds garbage must never report quiescent, and one
+    /// over an unchanged graph must.
+    #[test]
+    #[cfg(not(feature = "free-threaded"))]
+    fn collection_is_quiescent_only_when_nothing_was_unreachable() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+        crate::with_gil_entry_nopanic!(py, {
+            let settled = unsafe { collect_cycles(py) };
+            assert_eq!(settled.status, GcCollectStatus::Completed);
+            assert!(settled.quiescent);
+            let list = alloc_list(py, &[]);
+            let bits = MoltObject::from_ptr(list).bits();
+            assert!(crate::object::ops_list::list_append(
+                py,
+                bits,
+                bits,
+                std::ptr::null_mut()
+            ));
+            dec_ref_bits(py, bits);
+            let found = unsafe { collect_cycles(py) };
+            assert_eq!(found.status, GcCollectStatus::Completed);
+            assert_eq!(found.retired, 1);
+            assert!(!found.quiescent);
+            let again = unsafe { collect_cycles(py) };
+            assert_eq!(again.retired, 0);
+            assert!(again.quiescent);
         });
     }
 

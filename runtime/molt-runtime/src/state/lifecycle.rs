@@ -308,7 +308,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     // collector. Preserve the first collection before pending-call callbacks.
     // A failed/no-op collector cannot supply progress to the owner fixed point.
     let mut cycle_collection_available = true;
-    collect_cycles_for_teardown(_py, &mut cycle_collection_available);
+    let _ = collect_cycles_for_teardown(_py, &mut cycle_collection_available);
     // Pending-call admission and its ring are process-static. An isolate owns
     // its native thread state, not the primary runtime's pending callbacks.
     if crate::state::runtime_state::owns_process_cpython_state(state) {
@@ -349,19 +349,37 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     let mut class_origin = None;
     trace_shutdown("drain_shutdown_owner_thread_state");
     molt_cpython_abi::api::object::detach_runtime_execution_thread();
+    // Whether the last collection saw the current owner graph and found
+    // nothing unreachable. Everything since the first collection (pending
+    // calls, atexit, root retirement) changed the graph.
+    let mut graph_settled = false;
     loop {
         let mut drain = || {
-            // Collect cycles released by the preceding runtime/C TLS pass.
-            // Drain owners AFTER collection: even a zero-collected finalizer
-            // can resurrect into a module, cache, or either thread-state domain.
-            let mut changed = collect_cycles_for_teardown(_py, &mut cycle_collection_available);
-            changed |= retirement.include(_py, runtime_class_roots(_py, state));
-            changed |= clear_runtime_callback_roots(_py, state, &mut modules);
-            if let Some(origin) = class_origin {
-                changed |= retirement.clear_contents(_py, origin);
+            // Drain owners first, then collect the cycles they released. A
+            // collection over a graph that no owner, collection or C edge has
+            // changed since a settled collection finds nothing (HF-747).
+            let mut changed =
+                clear_teardown_owners(_py, state, &mut retirement, &mut modules, class_origin);
+            if changed || !graph_settled {
+                let collection = collect_cycles_for_teardown(_py, &mut cycle_collection_available);
+                graph_settled = collection.settled;
+                changed |= collection.progress;
+                if !collection.settled {
+                    // Even a zero-collected finalizer can resurrect into a
+                    // module, cache, or either thread-state domain.
+                    changed |= clear_teardown_owners(
+                        _py,
+                        state,
+                        &mut retirement,
+                        &mut modules,
+                        class_origin,
+                    );
+                }
             }
-            changed |= clear_thread_local_state(_py);
-            changed |= clear_runtime_names(_py, state);
+            // The drain destroys pending C managed edges after this pass.
+            if molt_cpython_abi::api::object::current_thread_state_has_managed_edges() {
+                graph_settled = false;
+            }
             changed
         };
         // Keep one actual C record through the whole fixed point. Its queue is
@@ -374,6 +392,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
         // Projection release can publish fresh owners, so repeat both domains
         // before advancing module retirement or destroying class metadata.
         if retirement.retire_projections(_py, &drained) {
+            graph_settled = false;
             continue;
         }
         if modules.advance() {
@@ -456,39 +475,78 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     trace_shutdown("done");
 }
 
+/// One pass over every owner the teardown fixed point drains: canonical class
+/// pins, callback roots and modules, the current class phase's contents,
+/// thread-local caches and runtime names. Returns whether any owner changed.
+fn clear_teardown_owners<'py>(
+    py: &'py PyToken<'py>,
+    state: &RuntimeState,
+    retirement: &mut RuntimeClassRetirement<'py>,
+    modules: &mut ModuleRetirement<'_, '_>,
+    class_origin: Option<ClassOrigin>,
+) -> bool {
+    let mut changed = retirement.include(py, runtime_class_roots(py, state));
+    changed |= clear_runtime_callback_roots(py, state, modules);
+    if let Some(origin) = class_origin {
+        changed |= retirement.clear_contents(py, origin);
+    }
+    changed |= clear_thread_local_state(py);
+    changed | clear_runtime_names(py, state)
+}
+
+/// What one teardown collection established about the owner graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TeardownCollection {
+    /// Unreachable objects left the tracked cohort: fixed-point progress.
+    progress: bool,
+    /// Nothing was unreachable, or the collector is off for the rest of
+    /// teardown: a repeat over an unchanged graph would find nothing.
+    settled: bool,
+}
+
+impl TeardownCollection {
+    const UNAVAILABLE: Self = Self {
+        progress: false,
+        settled: true,
+    };
+}
+
 /// Keep shutdown collection inside the callback-capable owner transaction.
 /// Only completed reclamation is progress; failure/no-op outcomes are reported
 /// once and disable further attempts in this teardown. The normal retirement
 /// assertions still reject live native allocations before registry reset.
-fn collect_cycles_for_teardown(py: &PyToken<'_>, available: &mut bool) -> bool {
+fn collect_cycles_for_teardown(py: &PyToken<'_>, available: &mut bool) -> TeardownCollection {
     if !*available {
-        return false;
+        return TeardownCollection::UNAVAILABLE;
     }
     trace_shutdown("collect_cycles");
     let outcome = unsafe { crate::object::gc::collect_cycles(py) };
     use crate::object::gc::GcCollectStatus;
     match outcome.status {
-        GcCollectStatus::Completed => outcome.retired != 0,
+        GcCollectStatus::Completed => TeardownCollection {
+            progress: outcome.retired != 0,
+            settled: outcome.quiescent,
+        },
         GcCollectStatus::ReentrantNoop => {
             *available = false;
             eprintln!(
                 "molt gc: shutdown collection skipped while another collection is active; no retry during teardown"
             );
-            false
+            TeardownCollection::UNAVAILABLE
         }
         GcCollectStatus::UnsupportedConcurrency => {
             *available = false;
             eprintln!(
                 "molt gc: shutdown collection unsupported without a free-threaded stop-the-world epoch"
             );
-            false
+            TeardownCollection::UNAVAILABLE
         }
         failure @ (GcCollectStatus::ResourceError(_) | GcCollectStatus::CallbackError(_)) => {
             *available = false;
             eprintln!(
                 "molt gc: shutdown collection failed closed: {failure:?}; no retry during teardown"
             );
-            false
+            TeardownCollection::UNAVAILABLE
         }
     }
 }

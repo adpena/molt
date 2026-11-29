@@ -4600,7 +4600,9 @@ fn retire_empty_current_thread_state() {
     drop(record);
 }
 
-fn current_thread_state_has_managed_edges() -> bool {
+/// Whether this thread's C record holds managed edges (its state dictionary or
+/// current error) that the next drain pass destroys.
+pub fn current_thread_state_has_managed_edges() -> bool {
     MOLT_THREAD_STATE.with(|slot| {
         slot.borrow()
             .as_deref()
