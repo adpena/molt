@@ -49,16 +49,22 @@ import re
 import shlex
 import time
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tools import molt_dev
 
 from molt import checkout_provisioning
 from molt.checkout_state import is_checkout_state_lock_file
 from molt.custody_layout import (
+    LANE_BRANCH_PREFIX,
     BUNDLES_DIRNAME,
     LANE_SLOT_LIMIT,
     family_worktrees_root,
+    WorktreeRegistration,
     lane_slot_index,
     lane_slot_path,
+    parse_worktree_porcelain,
 )
 from molt.path_custody import host_path_is_within
 from molt.portable_paths import portable_path_component
@@ -72,12 +78,12 @@ from tools.molt_dev_common import (
     _run_fast_captured_command,
     _say,
     _step,
+    _warn,
 )  # noqa: E402
 from tools import dag_dispatch, drift_harvest, molt_dev_controller, molt_dev_retire
 from tools.molt_dev_change_ids import landing_representation
 from tools.git_identity import immutable_git_environment
 
-LANE_BRANCH_PREFIX = "lane/"
 TASK_PREFIX = "lane-"
 # Lower-case, so two slugs never name one directory on a case-insensitive
 # filesystem, and one Git ref component.
@@ -134,18 +140,16 @@ def lane_environment(environ: Mapping[str, str]) -> ProcessEnvironment:
     )
 
 
-def _worktrees(git: Any) -> list[dict[str, Any]]:
-    from tools.agent_coordination import parse_worktree_porcelain
-
+def _worktrees(git: molt_dev.Git) -> list[WorktreeRegistration]:
     return parse_worktree_porcelain(
         git._run(["worktree", "list", "--porcelain"]).stdout
     )
 
 
-def _lane_worktree(worktrees: list[dict[str, Any]], branch: str) -> Path | None:
+def _lane_worktree(worktrees: list[WorktreeRegistration], branch: str) -> Path | None:
     for record in worktrees:
-        if record["branch"] == branch and not record["detached"]:
-            return Path(record["path"])
+        if record.branch == branch:
+            return record.path
     return None
 
 
@@ -171,10 +175,10 @@ def _dirty_paths(git: Any, ignore_globs: tuple[str, ...]) -> list[str]:
     )
 
 
-def _main_checkout(worktrees: list[dict[str, Any]]) -> Path:
+def _main_checkout(worktrees: list[WorktreeRegistration]) -> Path:
     if not worktrees:
         raise DriverError("git worktree list named no main worktree")
-    return Path(worktrees[0]["path"])
+    return worktrees[0].path
 
 
 def _default_root(main: Path) -> Path:
@@ -484,17 +488,17 @@ def validate_lane_handoff(
         raise DriverError(
             f"{branch} advanced or disappeared after enrollment; reconcile its tip"
         )
-    registrations = [row for row in worktrees if row["branch"] == branch]
+    registrations = [row for row in worktrees if row.branch == branch]
     if len(registrations) != 1:
         raise DriverError(
             f"{branch} has {len(registrations)} registrations; shared custody must be reconciled"
         )
     listed = registrations[0]
-    if Path(listed["path"]).resolve() != worktree.resolve():
+    if listed.path.resolve() != worktree.resolve():
         raise DriverError(
             f"{branch} no longer occupies its enrolled worktree {worktree}"
         )
-    if listed["locked"]:
+    if listed.locked:
         raise DriverError(f"{worktree} is locked; its owner must release custody first")
     done: tuple[checkout_provisioning.Ensured, ...] = ()
     if provision:
@@ -576,7 +580,8 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
     idle = [
         row
         for row in drift_harvest.classify(IDLE_LANE_HOURS, now, root=repo)
-        if row["state"] in ("SIGNAL", "SUPERSEDED")
+        if row.state
+        in (drift_harvest.WorktreeState.SIGNAL, drift_harvest.WorktreeState.SUPERSEDED)
     ]
     lines = [
         f"{live} live worktrees: a new lane would pass the limit of {limit}. "
@@ -584,8 +589,8 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
         "verified bundle."
     ]
     lines += [
-        f"  idle over {IDLE_LANE_HOURS:.0f} h ({row['state'].lower()}): "
-        f"{row['branch'] or '(detached)'} {row['path']}"
+        f"  idle over {IDLE_LANE_HOURS:.0f} h ({row.state.value.lower()}): "
+        f"{row.branch or '(detached)'} {row.path}"
         for row in idle
     ]
     return "\n".join(lines)
@@ -665,20 +670,20 @@ def _choose_slot(
     for row in sorted(
         worktrees,
         key=lambda row: (
-            Path(row["path"]).resolve() != preferred_repo,
-            str(row["path"]),
+            row.path.resolve() != preferred_repo,
+            str(row.path),
         ),
     ):
-        path = Path(row["path"])
+        path = row.path
         index = lane_slot_index(path, root)
         if index is None:
             continue
         taken.add(index)
-        if row["locked"] or row["prunable"]:
-            reason = "locked" if row["locked"] else "prunable"
+        if row.locked or row.prunable:
+            reason = "locked" if row.locked else "prunable"
             skipped.append(f"{path} ({reason} registration)")
             continue
-        if not row["detached"]:
+        if not row.detached:
             continue
         dirty = _dirty_paths(_driver().Git(path), ignore_globs)
         if dirty:
@@ -723,9 +728,7 @@ def _undo_lane_start(
         )
 
     resolved = worktree.resolve()
-    registered = any(
-        Path(record["path"]).resolve() == resolved for record in _worktrees(git)
-    )
+    registered = any(record.path.resolve() == resolved for record in _worktrees(git))
     removed: list[str] = []
     kept: list[str] = []
     if reused:
@@ -958,6 +961,13 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
             )
         refusal = work_in_progress_refusal(repo, now=time.time())
         if refusal is not None:
+            # Landed work may hold the slots; retire it before refusing.
+            for line in reconcile_lanes(
+                repo, remote=args.remote, branch=args.branch, now=time.time()
+            ):
+                _warn(f"reconcile: {line}")
+            refusal = work_in_progress_refusal(repo, now=time.time())
+        if refusal is not None:
             raise DriverError(refusal)
 
         _step(f"fetch {args.remote}/{args.branch}")
@@ -1129,8 +1139,7 @@ def _verify_retirement_absence(
     if (
         (not slot and (worktree.exists() or worktree.is_symlink()))
         or any(
-            row["branch"] == branch
-            or (not slot and Path(row["path"]).resolve() == worktree)
+            row.branch == branch or (not slot and row.path.resolve() == worktree)
             for row in _worktrees(git)
         )
         or _ref_sha(git, ref) is not None
@@ -1247,7 +1256,7 @@ def _retire_lane(
     if worktree is not None:
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
     elif recorded_worktree.exists() and not any(
-        Path(record["path"]).resolve() == recorded_worktree for record in worktrees
+        record.path.resolve() == recorded_worktree for record in worktrees
     ):
         # A registered path is another lane's reused slot or a released one;
         # only an unregistered directory is a stray this retirement must not
@@ -1365,6 +1374,102 @@ def _retire_lane(
     _verify_retirement_absence(git, branch, recorded_worktree, args.remote, slot=slot)
     _complete_retirement(main, slug, retirement)
     return EXIT_OK
+
+
+# --------------------------------------------------------------------------
+# reconcile
+# --------------------------------------------------------------------------
+
+#: A worktree with a commit or a change this recent is live work; the
+#: reconcile leaves it however landed it looks.
+RECONCILE_FRESH_HOURS = 24.0
+
+
+def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list[str]:
+    """Retire everything that landed by any route; return what needs an owner.
+
+    The landing runner retires the lane it lands. Work also reaches main by
+    other routes (a fast landing from a lane's worktree, a combined branch,
+    another lane's merge) and leaves a running record, a held slot or a stray
+    worktree behind. This sweep runs after every landing and before a refused
+    `lane start`:
+
+    - a managed lane whose commits are all on main retires through `lane
+      retire` (clean worktree required; the record closes as landed);
+    - an interrupted retirement finishes from its recorded intent;
+    - an unmanaged worktree that is SUPERSEDED and idle past
+      ``RECONCILE_FRESH_HOURS`` retires through `drift_harvest.prune`;
+    - a managed lane unlanded and idle past ``IDLE_LANE_HOURS`` is named.
+
+    Nothing unlanded, dirty or fresh is touched. Each refusal and each aged
+    unlanded worktree comes back as one line for the integrator.
+    """
+    from tools.coordination_records import load_records
+
+    driver = _driver()
+    git = driver.Git(repo)
+    git.fetch(remote, branch)
+    upstream = f"{remote}/{branch}"
+    main = _main_checkout(_worktrees(git))
+    needs_owner: list[str] = []
+    for record in load_records(main):
+        lane = record.payload.get("lane")
+        if not record.active or not isinstance(lane, dict):
+            continue
+        lane_ref = str(lane.get("branch") or "")
+        if not lane_ref.startswith(LANE_BRANCH_PREFIX):
+            continue
+        slug = lane_ref.removeprefix(LANE_BRANCH_PREFIX)
+        tip = _ref_sha(git, f"refs/heads/{lane_ref}")
+        interrupted = tip is None and isinstance(
+            record.payload.get("lane_retirement"), dict
+        )
+        if not interrupted:
+            if tip is None:
+                needs_owner.append(
+                    f"{record.path}: running record with no {lane_ref} branch"
+                )
+                continue
+            committed = int(git._run(["log", "-1", "--format=%ct", tip]).stdout)
+            if committed >= now - RECONCILE_FRESH_HOURS * 3600:
+                continue
+            if not landing_representation(git, tip, upstream).landed:
+                idle_hours = (now - committed) / 3600
+                if idle_hours > IDLE_LANE_HOURS:
+                    needs_owner.append(
+                        f"{lane_ref} unlanded, idle {idle_hours:.0f} h: land it, "
+                        f"or `lane retire {slug} --abandon` keeps a verified bundle"
+                    )
+                continue
+        retire = driver.build_parser().parse_args(
+            [
+                "lane",
+                "retire",
+                slug,
+                "--repo",
+                str(repo),
+                "--remote",
+                remote,
+                "--branch",
+                branch,
+            ]
+        )
+        try:
+            if cmd_lane_retire(retire) != EXIT_OK:
+                raise DriverError("lane retire refused; see its output above")
+        except (DriverError, OSError) as exc:
+            needs_owner.append(f"{lane_ref} landed but kept: {exc}")
+    rows = drift_harvest.classify(RECONCILE_FRESH_HOURS, now, root=repo)
+    if any(row.state is drift_harvest.WorktreeState.SUPERSEDED for row in rows):
+        drift_harvest.prune(repo, rows)
+        rows = drift_harvest.classify(RECONCILE_FRESH_HOURS, now, root=repo)
+    needs_owner += drift_harvest.gate(
+        rows,
+        now,
+        max_worktrees=drift_harvest.MAX_LIVE_WORKTREES,
+        max_signal_age_hours=IDLE_LANE_HOURS,
+    )
+    return needs_owner
 
 
 # --------------------------------------------------------------------------

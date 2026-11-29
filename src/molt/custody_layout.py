@@ -39,6 +39,9 @@ BUNDLES_DIRNAME = "drift-bundles"
 # The SPRAWL threshold (M67): at most this many live worktrees, and `lane
 # start` refuses a lane that would pass it (owner, 2026-10-22: 12).
 LIVE_WORKTREE_LIMIT = 12
+# Managed lanes live under this branch namespace; `lane retire` alone retires
+# them, because it also closes their coordination record.
+LANE_BRANCH_PREFIX = "lane/"
 
 # Storage identity is closed here, including the existing checkout-state subset.
 # Layout consumers project this authority; they must not register private roots.
@@ -498,6 +501,47 @@ def _read_git_path(path: Path) -> str:
     return os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))
 
 
+@dataclass(frozen=True)
+class WorktreeRegistration:
+    """One entry of `git worktree list --porcelain`. A detached HEAD has no
+    branch (``branch is None``); a reason is empty when Git gives none."""
+
+    path: Path
+    head: str | None = None
+    branch: str | None = None
+    detached: bool = False
+    locked: bool = False
+    locked_reason: str = ""
+    prunable: bool = False
+    prunable_reason: str = ""
+
+
+def parse_worktree_porcelain(text: str) -> list[WorktreeRegistration]:
+    """The one parser of `git worktree list --porcelain` output."""
+    registrations: list[WorktreeRegistration] = []
+    for block in re.split(r"\r?\n\r?\n", text.strip()):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if not fields.get("worktree"):
+            continue
+        branch = fields.get("branch")
+        registrations.append(
+            WorktreeRegistration(
+                path=Path(fields["worktree"]),
+                head=fields.get("HEAD"),
+                branch=None if branch is None else branch.removeprefix("refs/heads/"),
+                detached="detached" in fields,
+                locked="locked" in fields,
+                locked_reason=fields.get("locked", ""),
+                prunable="prunable" in fields,
+                prunable_reason=fields.get("prunable", ""),
+            )
+        )
+    return registrations
+
+
 def git_directories(repo_root: Path) -> tuple[Path, Path] | None:
     """Read the checkout's Git/common directories without launching Git.
 
@@ -642,6 +686,12 @@ def family_worktrees_root(main_checkout: str | Path) -> Path | None:
     return root.parent / WORKTREES_DIRNAME
 
 
+def landing_sandbox_name(common_dir: Path) -> str:
+    """The sandbox directory name; one per repository on every volume, so a
+    sandbox left on a replaced volume keeps its name."""
+    return f"landing-sandbox-{repository_storage_key(common_dir)}"
+
+
 def landing_sandbox_path(
     common_dir: str | Path,
     *,
@@ -656,8 +706,7 @@ def landing_sandbox_path(
     """
     common = Path(common_dir).expanduser().resolve()
     external = artifact.resolve(strict=False)
-    repository_key = repository_storage_key(common)
-    candidate = external / WORKTREES_DIRNAME / f"landing-sandbox-{repository_key}"
+    candidate = external / WORKTREES_DIRNAME / landing_sandbox_name(common)
     selected = candidate.resolve(strict=False)
     if selected != candidate:
         raise ValueError(

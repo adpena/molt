@@ -136,8 +136,39 @@ defect is corrected to CPython's behavior, not reproduced.
 | Phase | Open rows to account for (2026-11-28) |
 |---|---|
 | Discovery and binding analysis | HF-938, HF-926, HF-285, HF-226, HF-181, HF-693, HF-700, HF-791, HF-841, HF-900, HF-901, HF-971 |
-| Frontend lowering | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
-| No-change check and driver | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
+| Frontend lowering (HF-981) | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
+| No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
+
+## Building for the far road
+
+The Rust compiler is written for uses that do not exist yet. Each constraint below costs little now
+and is expensive to retrofit:
+
+1. **A query database, not a pipeline.** Every phase is a demand-driven, memoized query over typed,
+   content-addressed inputs (the Salsa model ty uses). The same engine then serves batch builds,
+   edits, a language server, notebooks, build-system plugins and a development JIT, without a second
+   implementation of any phase.
+2. **Deterministic and hermetic.** Output depends only on recorded inputs; iteration orders are
+   fixed by content, never by hash seed or thread timing. That makes caches shareable across
+   machines, builds reproducible and provenance verifiable.
+3. **Library first.** The CLI is one client of compiler crates with stable typed interfaces; no
+   phase reads process-global state or the environment except through the typed request.
+4. **Send and Sync throughout.** No global mutable state and no reliance on a single thread, so the
+   compiler runs phases in parallel, serves many requests in one daemon and stays correct in a
+   free-threaded world (HF-980).
+5. **Typed identity and arenas.** Interned typed ids for modules, bindings, functions and sites;
+   arenas instead of reference-counted graphs; no string-keyed maps of Python-shaped data.
+6. **Explanations as data.** Every refused optimization and every guard records a typed reason with
+   a stable id (the rule that a lost fact says why). Users, the language server and AI coding agents
+   read the same reasons to change a program so it compiles to faster code.
+7. **Target-parametric value representation.** Boxing and pointer tagging are a target fact, not a
+   constant: arm64e pointer authentication, memory tagging (MTE), CHERI capabilities and the
+   WebAssembly GC proposal each constrain which bits a tagged value may use.
+8. **Versioned grammar and semantics.** Python minors arrive yearly (3.16 and later); the parser pin,
+   the verified subset and target facts move by data, with differential proof per minor.
+9. **IR that tools and models can operate on.** Stable, versioned, serializable IR with checked
+   rewrites (HF-204), so learned heuristics and AI agents can propose optimizations that the
+   compiler verifies instead of trusts.
 
 ## Invariants
 

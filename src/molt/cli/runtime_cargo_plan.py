@@ -1919,7 +1919,11 @@ def resolve_runtime_cargo_plan(
                 role, root=root, env=environment, target=target, host_target=host_target
             )
             value = None if selected_c_tool is None else os.fspath(selected_c_tool)
-        if role == "linker" and value is None and target == host_target:
+        if (
+            role == "linker"
+            and value is None
+            and runtime_tool_selection.host_tools_serve_target(target, host_target)
+        ):
             value = next(
                 (
                     name

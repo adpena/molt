@@ -610,7 +610,22 @@ next-key` cannot hand out a key twice. `land` refuses a ledger lane with
 stop editing it until the request closes. Its canonical lane record, exact
 worktree and tip must match. The runner automatically retires the managed lane
 through `lane retire` after publication. Ordinary branches and detached
-checkouts remain intact; a lane-prefixed branch without managed custody is refused. A runner starts through
+checkouts remain intact; a lane-prefixed branch without managed custody is refused.
+
+After every publication the runner then reconciles the whole repository
+(`molt_dev_lanes.reconcile_lanes`), because work also reaches main by other
+routes (a fast landing from a lane's worktree, a combined branch, another
+lane's merge). It retires each managed lane whose commits are all on main
+through `lane retire`, finishes each interrupted retirement from its recorded
+intent, and retires each unmanaged superseded worktree through
+`drift_harvest.prune`, which keeps a slot warm (detached at main) and removes
+any other worktree. It touches nothing unlanded, dirty, or with a commit in the
+last 24 hours. It warns once per item that needs an owner: a landed lane it
+had to keep, a managed lane unlanded and idle past 48 hours, aged unlanded
+signal, or a live count past the SPRAWL limit. The landing is already
+published, so a failed sweep only warns. `lane start` runs the same sweep
+before it refuses at the limit. The landing sandbox, the main checkout and
+managed lanes are never `drift_harvest`'s to prune. A runner starts through
 the detached-run protocol below, under a unique name, from the main worktree,
 which outlives every lane it retires; the runner's OS file lock, not the
 process table, decides which runner works.

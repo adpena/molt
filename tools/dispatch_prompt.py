@@ -34,7 +34,6 @@ class DispatchBounds:
     owned_paths: tuple[str, ...]
     reserved_paths: tuple[str, ...]
     proof_commands: tuple[str, ...]
-    budget_minutes: int
     stop_when: str
 
     def __post_init__(self) -> None:
@@ -48,8 +47,6 @@ class DispatchBounds:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be explicit and nonempty")
-        if type(self.budget_minutes) is not int or self.budget_minutes <= 0:
-            raise ValueError("budget_minutes must be a positive integer")
         for name in ("owned_paths", "reserved_paths", "proof_commands"):
             value = getattr(self, name)
             if not isinstance(value, tuple) or any(
@@ -101,11 +98,15 @@ class DispatchBounds:
                 "this is not an allowlist or a requirement to run unaffected families.",
                 f"Additional proof commands: {json.dumps(self.proof_commands)}",
                 "Only the named proof owner may launch proof commands; other workers inspect receipts.",
-                f"Work budget: {self.budget_minutes} minutes",
                 f"Stop condition: {self.stop_when}",
-                "Return at the deliverable or budget, whichever comes first. Close any owned commands canonically.",
-                "Return only for a reserved path, an unsettled semantic decision or the budget "
-                "when the deliverable remains incomplete; report overturn evidence under the stop condition.",
+                "There is no time budget: work until the deliverable is landed, or a reserved "
+                "path or an unsettled semantic decision needs the integrator. Context limits "
+                "are not a stop; the harness summarizes and you continue.",
+                "Check in: send the integration owner a short progress report at each "
+                "milestone (a commit, a measurement, a gate or proof result, a blocker) so it "
+                "can steer; then keep working without waiting for a reply unless you asked a "
+                "question. Close any owned commands canonically and report overturn evidence "
+                "under the stop condition.",
                 "Steps that need no approval: retrying a failed or timed-out command that is safe "
                 "to repeat, rerunning gates after a fix, fixing failures and regressions your "
                 "change exposes, re-measuring, merging origin/main into your lane, and choosing "
