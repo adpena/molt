@@ -999,7 +999,7 @@ def test_guarded_protocol_daemon_transfer_and_failure_cleanup(
             start_new_session=True, env=persistent_daemon_env(os.environ),
             stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         identity=custody.backend_daemon_identity_for_pid(proc.pid,socket_path=socket,
-            project_root=root,cargo_profile='dev-fast',config_digest='c'*64,backend_bin=Path(sys.executable))
+            project_root=root,cargo_profile='dev-fast',slot_digest=None, config_digest='c'*64,backend_bin=Path(sys.executable))
         assert identity.started_at_ns is not None
         custody.write_backend_daemon_identity(custody.backend_daemon_root_from_env(os.environ,project_root=root)/'protocol.identity.json',identity)
         if os.environ['OWNED_PROTOCOL_ACKNOWLEDGE']:
@@ -2145,6 +2145,7 @@ def test_verified_busy_or_ready_reuse_requires_receiver_ack(
             owned.socket_path,
             cargo_profile="dev-fast",
             project_root=tmp_path,
+            slot_digest=None,
             config_digest=owned.config_digest,
             startup_timeout=0.1,
             json_output=True,

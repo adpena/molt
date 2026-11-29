@@ -797,6 +797,7 @@ def test_callable_dispatch_and_all_cache_tiers_are_operation_owned(
         cache_key=first_cache.cache_key,
         function_cache_key=first_cache.function_cache_key,
         cache_setup=first_cache,
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest=None,
         entry_module="__main__",
         program=BackendIrProgram({"functions": []}, FunctionDigests()),

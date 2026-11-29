@@ -21,6 +21,7 @@ from molt.backend_environment import (
     CodegenSelection,
     prepare_backend_debug_artifact_dir,
 )
+from molt.backend_daemon_custody import BackendDaemonSlotDigest
 from molt.backend_executable_names import CodegenBackend
 from molt.backend_protocol import BACKEND_IR_LEASE_FORMAT
 from molt.cli import backend_binary as _backend_binary
@@ -50,6 +51,7 @@ from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.backend_execution import (
     _backend_bin_path,
     _backend_daemon_config_digest,
+    _backend_daemon_slot_digest,
     _backend_request_environment,
     _backend_environment_with_compiler_fingerprint,
     _backend_daemon_identity_path,
@@ -137,6 +139,7 @@ class _PreparedBackendDispatch:
     daemon_socket: Path | None
     daemon_ready: bool
     backend_daemon_config_digest: str | None
+    backend_daemon_slot_digest: BackendDaemonSlotDigest | None
 
 
 @dataclass(frozen=True)
@@ -678,6 +681,7 @@ def _start_backend_daemon_under_lock(
     cargo_profile: str,
     project_root: Path,
     config_digest: str | None,
+    slot_digest: BackendDaemonSlotDigest | None,
     startup_timeout: float | None,
     json_output: bool,
     warnings: list[str],
@@ -697,6 +701,7 @@ def _start_backend_daemon_under_lock(
                 cargo_profile=cargo_profile,
                 project_root=project_root,
                 config_digest=config_digest,
+                slot_digest=slot_digest,
                 startup_timeout=startup_timeout,
                 json_output=json_output,
                 warnings=warnings,
@@ -807,6 +812,7 @@ def _prepare_backend_dispatch(
     daemon_socket: Path | None = None
     daemon_ready = False
     daemon_config_digest = backend_daemon_config_digest
+    daemon_slot_digest: BackendDaemonSlotDigest | None = None
     if start_daemon and _backend_daemon_enabled():
         try:
             daemon_config_digest = _backend_daemon_config_digest(
@@ -815,6 +821,13 @@ def _prepare_backend_dispatch(
                 env=backend_env,
                 backend_bin=backend_bin,
                 backend_binary_observation=backend_binary_observation,
+                target_triple=target_triple,
+                backend_features=backend_features,
+            )
+            daemon_slot_digest = _backend_daemon_slot_digest(
+                molt_root,
+                backend_cargo_profile,
+                env=backend_env,
                 target_triple=target_triple,
                 backend_features=backend_features,
             )
@@ -834,6 +847,7 @@ def _prepare_backend_dispatch(
             cargo_profile=backend_cargo_profile,
             project_root=molt_root,
             config_digest=daemon_config_digest,
+            slot_digest=daemon_slot_digest,
             startup_timeout=startup_timeout,
             json_output=json_output,
             warnings=warnings,
@@ -849,6 +863,7 @@ def _prepare_backend_dispatch(
         daemon_socket=daemon_socket,
         daemon_ready=daemon_ready,
         backend_daemon_config_digest=daemon_config_digest,
+        backend_daemon_slot_digest=daemon_slot_digest,
     ), None
 
 
@@ -870,6 +885,7 @@ def _execute_backend_compile(
     function_cache_key: str | None,
     cache_setup: _BackendCacheSetup,
     backend_daemon_config_digest: str | None,
+    backend_daemon_slot_digest: BackendDaemonSlotDigest | None,
     entry_module: str,
     program: BackendIrProgram,
     json_output: bool,
@@ -1067,6 +1083,7 @@ def _execute_backend_compile(
                     cargo_profile=backend_cargo_profile,
                     project_root=molt_root,
                     config_digest=backend_daemon_config_digest,
+                    slot_digest=backend_daemon_slot_digest,
                     startup_timeout=restart_timeout,
                     json_output=json_output,
                     warnings=warnings,
@@ -1499,6 +1516,9 @@ def _prepare_backend_compile(
                     cache_setup=cache_setup,
                     backend_daemon_config_digest=(
                         prepared_backend_dispatch.backend_daemon_config_digest
+                    ),
+                    backend_daemon_slot_digest=(
+                        prepared_backend_dispatch.backend_daemon_slot_digest
                     ),
                     entry_module=entry_module,
                     program=program,

@@ -2995,9 +2995,6 @@ def test_backend_binary_identity_and_daemon_selection_reject_preserved_metadata_
     backend_bin = tmp_path / "molt-backend"
     backend_bin.write_bytes(b"old-binary")
     before = identify_backend_binary(backend_bin)
-    monkeypatch.setattr(
-        BACKEND_EXECUTION, "_cache_tooling_fingerprint", lambda: "tooling"
-    )
     daemon_before = BACKEND_EXECUTION._backend_daemon_config_digest(
         tmp_path,
         "release",

@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, BinaryIO, Collection, Mapping, cast, NamedTuple
+from typing import Any, BinaryIO, Callable, Collection, Mapping, cast, NamedTuple
 import uuid
 
 from molt.backend_environment import (
@@ -70,7 +70,7 @@ from molt.backend_daemon_paths import (
     _unix_socket_path_exceeds_limit,
 )
 from molt.cli.backend_daemon_startup import _backend_daemon_spawn_probe_timeout
-from molt.cli.cache_fingerprints import _cache_fingerprint, _cache_tooling_fingerprint
+from molt.cli.cache_fingerprints import _cache_fingerprint
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.cli.compiler_identity import (
     CompilerIdentityError,
@@ -110,7 +110,7 @@ class _BackendDaemonCompileResult(NamedTuple):
 _BACKEND_CODEGEN_ENV_DIGEST_SCHEMA_VERSION = 8
 
 
-_DAEMON_CONFIG_DIGEST_SCHEMA_VERSION = 11
+_DAEMON_CONFIG_DIGEST_SCHEMA_VERSION = 12
 
 
 @typed_cache(maxsize=256)
@@ -314,6 +314,62 @@ def _native_object_codegen_env_digest(env: Mapping[str, str]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _backend_daemon_slot_payload(
+    source: Mapping[str, str],
+    project_root: Path,
+    cargo_profile: str,
+    *,
+    target_triple: str | None,
+    backend_features: tuple[str, ...],
+) -> dict[str, object]:
+    """The inputs that choose which daemon a build talks to, except the
+    compiler. Two daemons with these inputs equal and different compilers are
+    generations of one slot; only the newest serves (HF-998).
+
+    The frontend's own source is not an input: the daemon runs none of it, and
+    every artifact key it caches binds the IR payload it compiles."""
+    return {
+        "project_root": str(project_root.resolve()),
+        "cargo_profile": cargo_profile,
+        "process_environment": daemon_process_environment_inputs(source),
+        "backend_features": sorted(backend_features),
+        "emission_scope": validate_emission_scope(source.get("MOLT_EMISSION_SCOPE")),
+        "suite_daemon_lease": source.get("MOLT_BACKEND_DAEMON_SUITE_LEASE", ""),
+        "target_triple": target_triple,
+    }
+
+
+def _backend_daemon_slot_digest(
+    project_root: Path,
+    cargo_profile: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    target_triple: str | None = None,
+    backend_features: tuple[str, ...] = _DEFAULT_BACKEND_FEATURES,
+) -> _daemon_custody.BackendDaemonSlotDigest:
+    """The slot one live daemon serves: the slot inputs plus the session that
+    owns the daemon's socket. A successor retires every older generation of
+    its slot once it answers ready.
+
+    Raises: CompilerIdentityError when an input is invalid."""
+    source = backend_process_environment(os.environ if env is None else env)
+    try:
+        payload = {
+            "schema": _DAEMON_CONFIG_DIGEST_SCHEMA_VERSION,
+            "slot": _backend_daemon_slot_payload(
+                source,
+                project_root,
+                cargo_profile,
+                target_triple=target_triple,
+                backend_features=backend_features,
+            ),
+            "session_id": _molt_session_id() or "",
+        }
+    except ValueError as exc:
+        raise CompilerIdentityError(f"Daemon slot identity: {exc}") from exc
+    return _daemon_custody.BackendDaemonSlotDigest(canonical_json_sha256(payload))
+
+
 def _backend_daemon_config_digest(
     project_root: Path,
     cargo_profile: str,
@@ -357,19 +413,16 @@ def _backend_daemon_config_digest(
                 cargo_profile=cargo_profile,
                 rust_cpu=RustCpuPolicy.BASELINE,
             )
-        payload = {
+        payload: dict[str, object] = {
             "schema": _DAEMON_CONFIG_DIGEST_SCHEMA_VERSION,
-            "project_root": str(project_root.resolve()),
-            "cargo_profile": cargo_profile,
-            "process_environment": daemon_process_environment_inputs(source),
-            "backend_features": sorted(backend_features),
-            "backend_compiler_fingerprint": compiler,
-            "emission_scope": validate_emission_scope(
-                source.get("MOLT_EMISSION_SCOPE")
+            "slot": _backend_daemon_slot_payload(
+                source,
+                project_root,
+                cargo_profile,
+                target_triple=target_triple,
+                backend_features=backend_features,
             ),
-            "suite_daemon_lease": source.get("MOLT_BACKEND_DAEMON_SUITE_LEASE", ""),
-            "frontend_tooling_fingerprint": _cache_tooling_fingerprint(),
-            "target_triple": target_triple,
+            "backend_compiler_fingerprint": compiler,
         }
         if backend_bin is not None:
             observation = (
@@ -704,6 +757,7 @@ def _backend_daemon_identity_for_pid(
     project_root: Path,
     cargo_profile: str,
     config_digest: str | None,
+    slot_digest: _daemon_custody.BackendDaemonSlotDigest | None,
     backend_bin: Path,
     environ: Mapping[str, str] | None = None,
 ) -> _BackendDaemonIdentity:
@@ -713,6 +767,7 @@ def _backend_daemon_identity_for_pid(
         project_root=project_root,
         cargo_profile=cargo_profile,
         config_digest=config_digest,
+        slot_digest=slot_digest,
         backend_bin=backend_bin,
         process_command=_backend_daemon_process_command,
         environ=environ,
@@ -726,6 +781,7 @@ def _backend_daemon_identity_from_health(
     project_root: Path,
     cargo_profile: str,
     config_digest: str | None,
+    slot_digest: _daemon_custody.BackendDaemonSlotDigest | None,
     backend_bin: Path,
     environ: Mapping[str, str] | None = None,
 ) -> _BackendDaemonIdentity | None:
@@ -735,6 +791,7 @@ def _backend_daemon_identity_from_health(
         project_root=project_root,
         cargo_profile=cargo_profile,
         config_digest=config_digest,
+        slot_digest=slot_digest,
         backend_bin=backend_bin,
         process_command=_backend_daemon_process_command,
         environ=environ,
@@ -1178,22 +1235,24 @@ def retire_backend_daemon(socket_path: Path, *, timeout: float | None) -> bool:
     return health is not None and health.get("retiring") is True
 
 
-def retire_project_backend_daemons(
-    project_root: Path, env: Mapping[str, str], *, timeout: float = 2.0
+def _retire_recorded_backend_daemons(
+    daemon_root: Path,
+    project_root: Path,
+    select: Callable[[_BackendDaemonIdentity], bool],
+    *,
+    timeout: float,
 ) -> tuple[int, ...]:
-    """Ask each live daemon that serves ``project_root`` to retire.
-
-    A retired checkout's daemons would otherwise hold their memory until their
-    idle timeout. Retirement drains, so a build still connected completes.
-    Returns the pids that acknowledged.
-    """
+    """Ask each live daemon recorded under ``daemon_root`` that serves
+    ``project_root`` and that ``select`` names to retire. Retirement drains,
+    so a build still connected completes; nothing is signalled. Returns the
+    pids that acknowledged."""
     root = project_root.resolve()
-    daemon_root = _daemon_custody.backend_daemon_root_from_env(env, project_root=root)
     retired: list[int] = []
     for record in _daemon_custody.iter_backend_daemon_identity_records(daemon_root):
         identity = record.identity
         if (
             identity.project_root.resolve() != root
+            or not select(identity)
             # A daemon without its socket is already retiring.
             or not identity.socket_path.exists()
             or not _backend_daemon_identity_is_verified(
@@ -1204,6 +1263,49 @@ def retire_project_backend_daemons(
         if retire_backend_daemon(identity.socket_path, timeout=timeout):
             retired.append(identity.pid)
     return tuple(retired)
+
+
+def retire_project_backend_daemons(
+    project_root: Path, env: Mapping[str, str], *, timeout: float = 2.0
+) -> tuple[int, ...]:
+    """Ask each live daemon that serves ``project_root`` to retire.
+
+    A retired checkout's daemons would otherwise hold their memory until their
+    idle timeout. Returns the pids that acknowledged.
+    """
+    root = project_root.resolve()
+    return _retire_recorded_backend_daemons(
+        _daemon_custody.backend_daemon_root_from_env(env, project_root=root),
+        root,
+        lambda _identity: True,
+        timeout=timeout,
+    )
+
+
+def _retire_superseded_backend_daemons(
+    daemon_root: Path,
+    project_root: Path,
+    *,
+    slot_digest: _daemon_custody.BackendDaemonSlotDigest,
+    successor_config_digest: str,
+    timeout: float = 0.5,
+) -> tuple[int, ...]:
+    """Retire the older generations of a slot whose successor answered ready.
+
+    Requires: the successor with ``successor_config_digest`` answers ready.
+    Ensures: every other verified daemon recorded with ``slot_digest`` was
+    asked to retire (it drains). A record without a slot belongs to none and
+    is left to its idle timeout. Returns the pids that acknowledged; a daemon
+    that does not answer is skipped."""
+    return _retire_recorded_backend_daemons(
+        daemon_root,
+        project_root,
+        lambda identity: (
+            identity.slot_digest == slot_digest
+            and identity.config_digest != successor_config_digest
+        ),
+        timeout=timeout,
+    )
 
 
 def _backend_daemon_wait_until_ready(
@@ -1253,6 +1355,7 @@ def _start_backend_daemon(
     cargo_profile: str,
     project_root: Path,
     config_digest: str | None,
+    slot_digest: _daemon_custody.BackendDaemonSlotDigest | None,
     startup_timeout: float | None,
     json_output: bool,
     warnings: list[str],
@@ -1399,6 +1502,7 @@ def _start_backend_daemon(
                         project_root=project_root,
                         cargo_profile=cargo_profile,
                         config_digest=config_digest,
+                        slot_digest=slot_digest,
                         backend_bin=backend_bin,
                         environ=backend_env,
                     )
@@ -1509,6 +1613,7 @@ def _start_backend_daemon(
                         project_root=project_root,
                         cargo_profile=cargo_profile,
                         config_digest=config_digest,
+                        slot_digest=slot_digest,
                         backend_bin=backend_bin,
                         environ=daemon_env,
                     ),
@@ -1533,6 +1638,15 @@ def _start_backend_daemon(
             probe_timeout=None,
         )
         if ready:
+            if slot_digest is not None and config_digest:
+                # A new generation of this slot serves now (I4): its
+                # predecessors would idle with their memory until timeout.
+                _retire_superseded_backend_daemons(
+                    identity_path.parent,
+                    project_root,
+                    slot_digest=slot_digest,
+                    successor_config_digest=config_digest,
+                )
             return publish_ready_custody()
         probe_window = _backend_daemon_spawn_probe_timeout(startup_wait)
         # Surface concrete subprocess status instead of a bare timeout. If the

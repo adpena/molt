@@ -263,6 +263,7 @@ ARTIFACT_STATE = importlib.import_module("molt.cli.artifact_state")
 ATOMIC_IO = importlib.import_module("molt.cli.atomic_io")
 BACKEND_CACHE = importlib.import_module("molt.cli.backend_cache")
 BACKEND_EXECUTION = importlib.import_module("molt.cli.backend_execution")
+BACKEND_DAEMON_CUSTODY = importlib.import_module("molt.backend_daemon_custody")
 BACKEND_IR = importlib.import_module("molt.cli.backend_ir")
 CACHE_FINGERPRINTS = importlib.import_module("molt.cli.cache_fingerprints")
 CACHE_KEYS = importlib.import_module("molt.cli.cache_keys")
@@ -20470,6 +20471,7 @@ def _test_backend_daemon_identity(
     backend_bin: Path | None = None,
     cargo_profile: str = "dev-fast",
     config_digest: str | None = None,
+    slot_digest: str | None = None,
 ) -> BACKEND_EXECUTION._BackendDaemonIdentity:
     return BACKEND_EXECUTION._BackendDaemonIdentity(
         pid=pid,
@@ -20477,6 +20479,9 @@ def _test_backend_daemon_identity(
         project_root=project_root,
         cargo_profile=cargo_profile,
         config_digest=config_digest,
+        slot_digest=None
+        if slot_digest is None
+        else BACKEND_DAEMON_CUSTODY.BackendDaemonSlotDigest(slot_digest),
         backend_bin=backend_bin or project_root / "target" / "debug" / "molt-backend",
         created_at=1_700_000_000.0,
         started_at_ns=1_700_000_000_000_000_000 + pid,
@@ -22041,6 +22046,7 @@ def test_start_backend_daemon_leaves_warming_process_running(
             socket_path,
             cargo_profile="dev-fast",
             project_root=tmp_path,
+            slot_digest=None,
             config_digest=None,
             startup_timeout=2.0,
             backend_env={},  # Fake process owns no outer guard scratch or suite lease.
@@ -22163,6 +22169,7 @@ def test_start_backend_daemon_trusts_verified_busy_socket_with_live_pid(
             socket_path,
             cargo_profile="dev-fast",
             project_root=tmp_path,
+            slot_digest=None,
             config_digest=None,
             startup_timeout=2.0,
             backend_env={},  # Fake process owns no outer guard scratch or suite lease.
@@ -22237,6 +22244,7 @@ def test_start_backend_daemon_never_stops_a_socketless_daemon(
         socket_path,
         cargo_profile="dev-fast",
         project_root=tmp_path,
+        slot_digest=None,
         config_digest=None,
         startup_timeout=2.0,
         backend_env={},  # Fake process owns no outer guard scratch or suite lease.
@@ -22327,6 +22335,7 @@ def test_start_backend_daemon_ignores_foreign_socket_dir_entries(
                 socket_path,
                 cargo_profile="dev-fast",
                 project_root=tmp_path,
+                slot_digest=None,
                 config_digest=None,
                 startup_timeout=2.0,
                 backend_env={},  # Fake process owns no outer guard scratch or suite lease.
@@ -22436,6 +22445,7 @@ def test_start_backend_daemon_refuses_to_kill_unverified_stale_identity(
             socket_path,
             cargo_profile="dev-fast",
             project_root=project_root,
+            slot_digest=None,
             config_digest=None,
             startup_timeout=2.0,
             backend_env={},  # Fake process owns no outer guard scratch or suite lease.
@@ -28323,6 +28333,7 @@ def test_native_backend_compile_routes_stdlib_object_env(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest=None,
         program=BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
         json_output=False,
@@ -28427,6 +28438,7 @@ def test_native_backend_compile_overrides_stale_ambient_partition_env(
             cache_hit_tier=None,
             stdlib_modules_json='["builtins","sys"]',
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest=None,
         program=BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
         json_output=False,
@@ -28527,6 +28539,7 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
             cache_hit_tier=None,
             stdlib_modules_json=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest=None,
         program=BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
         json_output=False,
@@ -28686,6 +28699,7 @@ def test_backend_compile_stages_one_shot_output_into_cache(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest=None,
         entry_module="pkg.app",
         program=program,
@@ -28832,6 +28846,7 @@ def test_execute_backend_compile_defers_full_daemon_request_encode_until_probe_m
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -28975,6 +28990,7 @@ def test_execute_backend_compile_keeps_probe_path_across_daemon_restart(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -29106,6 +29122,7 @@ def test_execute_backend_compile_does_not_retry_after_full_daemon_request(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -29218,6 +29235,7 @@ def test_execute_backend_compile_fails_closed_after_daemon_failure(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -29328,6 +29346,7 @@ def test_execute_backend_compile_verbose_prints_only_fresh_daemon_log(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -29419,6 +29438,7 @@ def test_execute_backend_compile_rejects_unsynced_daemon_output_skip(
             cache_hit=False,
             cache_hit_tier=None,
         ),
+        backend_daemon_slot_digest=None,
         backend_daemon_config_digest="digest123",
         entry_module="pkg.app",
         program=BackendIrProgram(
@@ -29939,27 +29959,83 @@ def test_backend_daemon_config_digest_tracks_compiler_content_fingerprints(
     monkeypatch.setattr(
         BACKEND_EXECUTION, "_cache_fingerprint", lambda **_kwargs: "compiler-a"
     )
-    monkeypatch.setattr(
-        BACKEND_EXECUTION, "_cache_tooling_fingerprint", lambda: "tooling-a"
-    )
-
     digest_a = BACKEND_EXECUTION._backend_daemon_config_digest(tmp_path, "dev-fast")
+    slot_a = BACKEND_EXECUTION._backend_daemon_slot_digest(tmp_path, "dev-fast")
 
     monkeypatch.setattr(
         BACKEND_EXECUTION, "_cache_fingerprint", lambda **_kwargs: "compiler-b"
     )
     digest_b = BACKEND_EXECUTION._backend_daemon_config_digest(tmp_path, "dev-fast")
 
-    monkeypatch.setattr(
-        BACKEND_EXECUTION, "_cache_fingerprint", lambda **_kwargs: "compiler-b"
-    )
-    monkeypatch.setattr(
-        BACKEND_EXECUTION, "_cache_tooling_fingerprint", lambda: "tooling-b"
-    )
-    digest_c = BACKEND_EXECUTION._backend_daemon_config_digest(tmp_path, "dev-fast")
-
+    # A new compiler is a new generation of the same slot.
     assert digest_a != digest_b
-    assert digest_b != digest_c
+    assert BACKEND_EXECUTION._backend_daemon_slot_digest(tmp_path, "dev-fast") == slot_a
+
+
+def test_backend_daemon_identity_ignores_frontend_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # The daemon runs no frontend code and every artifact key it caches binds
+    # the IR payload, so a frontend edit must not start a new daemon (HF-998).
+    import molt.cli.cache_fingerprints as cache_fingerprints
+
+    monkeypatch.setattr(
+        BACKEND_EXECUTION, "_cache_fingerprint", lambda **_kwargs: "compiler"
+    )
+    monkeypatch.setattr(cache_fingerprints, "_cache_tooling_fingerprint", lambda: "a")
+    before = (
+        BACKEND_EXECUTION._backend_daemon_config_digest(tmp_path, "dev-fast"),
+        BACKEND_EXECUTION._backend_daemon_slot_digest(tmp_path, "dev-fast"),
+    )
+    monkeypatch.setattr(cache_fingerprints, "_cache_tooling_fingerprint", lambda: "b")
+    after = (
+        BACKEND_EXECUTION._backend_daemon_config_digest(tmp_path, "dev-fast"),
+        BACKEND_EXECUTION._backend_daemon_slot_digest(tmp_path, "dev-fast"),
+    )
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["profile", "features", "target", "suite_lease", "session"],
+)
+def test_backend_daemon_slot_separates_concurrent_daemons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    # Daemons that may serve at the same time (another profile, feature set,
+    # target, test-suite lease or session) are different slots, so a
+    # successor never retires them.
+    monkeypatch.setenv("MOLT_SESSION_ID", "session-a")
+
+    def slot(
+        *,
+        profile: str = "dev-fast",
+        env: Mapping[str, str] | None = None,
+        target: str | None = None,
+        features: tuple[str, ...] = ("native-backend",),
+    ) -> str:
+        return BACKEND_EXECUTION._backend_daemon_slot_digest(
+            tmp_path,
+            profile,
+            env={} if env is None else env,
+            target_triple=target,
+            backend_features=features,
+        )
+
+    base = slot()
+    if change == "profile":
+        other = slot(profile="release")
+    elif change == "features":
+        other = slot(features=("native-backend", "free-threaded"))
+    elif change == "target":
+        other = slot(target="wasm32-wasip1")
+    elif change == "suite_lease":
+        other = slot(env={"MOLT_BACKEND_DAEMON_SUITE_LEASE": "/lease"})
+    else:
+        monkeypatch.setenv("MOLT_SESSION_ID", "session-b")
+        other = slot()
+    assert other != base
 
 
 def test_backend_daemon_config_digest_custodies_backend_features(
@@ -29974,9 +30050,6 @@ def test_backend_daemon_config_digest_custodies_backend_features(
         return "compiler-" + ",".join(features)
 
     monkeypatch.setattr(BACKEND_EXECUTION, "_cache_fingerprint", fingerprint)
-    monkeypatch.setattr(
-        BACKEND_EXECUTION, "_cache_tooling_fingerprint", lambda: "tooling"
-    )
     default = BACKEND_EXECUTION._backend_daemon_config_digest(
         tmp_path,
         "dev-fast",
@@ -30142,6 +30215,7 @@ def test_start_backend_daemon_rejects_overlong_unix_socket_paths(
         socket_path,
         cargo_profile="dev-fast",
         project_root=tmp_path,
+        slot_digest=None,
         config_digest=None,
         startup_timeout=2.0,
         json_output=True,
@@ -33677,6 +33751,7 @@ def test_backend_daemon_identity_from_health_requires_spawn_digest(
             socket_path=socket_path,
             project_root=tmp_path,
             cargo_profile="dev-fast",
+            slot_digest=None,
             config_digest="new-digest",
             backend_bin=backend_bin,
         )
@@ -33688,6 +33763,7 @@ def test_backend_daemon_identity_from_health_requires_spawn_digest(
         socket_path=socket_path,
         project_root=tmp_path,
         cargo_profile="dev-fast",
+        slot_digest=None,
         config_digest="new-digest",
         backend_bin=backend_bin,
     )
@@ -33713,7 +33789,10 @@ def test_backend_daemon_ping_health_backcompat_without_health(
 
 @pytest.mark.parametrize(
     ("protocol_version", "ready"),
-    [(BACKEND_DAEMON_PROTOCOL_VERSION, True), (BACKEND_DAEMON_PROTOCOL_VERSION + 1, False)],
+    [
+        (BACKEND_DAEMON_PROTOCOL_VERSION, True),
+        (BACKEND_DAEMON_PROTOCOL_VERSION + 1, False),
+    ],
 )
 def test_backend_daemon_is_ready_only_at_its_clients_protocol_version(
     monkeypatch: pytest.MonkeyPatch, protocol_version: int, ready: bool
@@ -33724,7 +33803,11 @@ def test_backend_daemon_is_ready_only_at_its_clients_protocol_version(
         BACKEND_EXECUTION,
         "_backend_daemon_request",
         lambda socket_path, payload, timeout: (
-            {"ok": True, "pong": True, "health": {"protocol_version": protocol_version}},
+            {
+                "ok": True,
+                "pong": True,
+                "health": {"protocol_version": protocol_version},
+            },
             None,
         ),
     )
@@ -33779,6 +33862,67 @@ def test_retire_project_backend_daemons_retires_only_that_checkouts_live_daemons
 
     assert pids == (1,)
     assert retired == [tmp_path / "1.sock"]
+
+
+def test_a_ready_successor_retires_only_older_generations_of_its_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "checkout"
+    daemon_root = tmp_path / "state" / "backend_daemon"
+    daemon_root.mkdir(parents=True)
+
+    def record(
+        pid: int, *, slot: str | None, config: str, root: Path = project
+    ) -> None:
+        socket_path = tmp_path / f"{pid}.sock"
+        socket_path.write_text("", encoding="utf-8")
+        BACKEND_EXECUTION._write_backend_daemon_identity(
+            daemon_root / f"molt-backend.dev-fast.{pid}.identity.json",
+            _test_backend_daemon_identity(
+                pid,
+                socket_path=socket_path,
+                project_root=root,
+                config_digest=config,
+                slot_digest=slot,
+            ),
+        )
+
+    record(1, slot="slot-a", config="old")  # superseded: retired
+    record(2, slot="slot-a", config="new")  # the successor itself
+    record(3, slot="slot-b", config="old")  # another slot: concurrent daemon
+    record(4, slot=None, config="old")  # written before slots: idle rule
+    record(5, slot="slot-a", config="old", root=tmp_path / "other")
+    monkeypatch.setattr(
+        BACKEND_EXECUTION,
+        "_backend_daemon_identity_is_verified",
+        lambda identity, **kwargs: True,
+    )
+    retired: list[Path] = []
+
+    def retire(socket_path: Path, *, timeout: float | None) -> bool:
+        retired.append(socket_path)
+        return True
+
+    monkeypatch.setattr(BACKEND_EXECUTION, "retire_backend_daemon", retire)
+
+    pids = BACKEND_EXECUTION._retire_superseded_backend_daemons(
+        daemon_root,
+        project,
+        slot_digest=BACKEND_DAEMON_CUSTODY.BackendDaemonSlotDigest("slot-a"),
+        successor_config_digest="new",
+    )
+
+    assert pids == (1,)
+    assert retired == [tmp_path / "1.sock"]
+
+
+def test_daemon_identity_round_trips_its_slot(tmp_path: Path) -> None:
+    path = tmp_path / "molt-backend.dev-fast.1.identity.json"
+    identity = _test_backend_daemon_identity(
+        1, socket_path=tmp_path / "1.sock", project_root=tmp_path, slot_digest="s"
+    )
+    BACKEND_EXECUTION._write_backend_daemon_identity(path, identity)
+    assert BACKEND_EXECUTION._read_backend_daemon_identity(path) == identity
 
 
 @pytest.mark.parametrize(

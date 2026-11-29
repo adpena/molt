@@ -448,9 +448,6 @@ def test_stdlib_constituent_authority_binds_object_inputs_not_program_context(
 def _daemon_digest(tmp_path, monkeypatch, env):
     from molt.cli import backend_execution
 
-    monkeypatch.setattr(
-        backend_execution, "_cache_tooling_fingerprint", lambda: "tooling"
-    )
     return backend_execution._backend_daemon_config_digest(
         tmp_path, "dev-fast", env=env
     )

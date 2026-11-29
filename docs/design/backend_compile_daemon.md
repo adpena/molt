@@ -62,6 +62,18 @@ checks if unusable. An explicit directory needs no default path resolution.
   (`cache_context_binds_the_active_environment_not_the_asserted_namespace`). A request-scoped value
   in the digest starts one daemon per value: from 2026-10-17 to 2026-10-22 the entry module did, and
   one lane's differential run held 105 idle daemons with 9.0 GB of RSS at once (HF-462).
+- The digest splits in two (HF-998). The slot payload (`_backend_daemon_slot_payload`: checkout,
+  cargo profile, process-scoped environment, backend features, emission scope, suite lease, target)
+  names what a daemon serves; the compiler fingerprint and backend binary name its generation. The
+  frontend's own source is not an input: the daemon runs none of it, and every artifact key it
+  caches binds the IR payload (`backend_cache_setup`), so a CLI edit keeps the warm daemon. Until
+  2026-11-29 the digest bound `frontend_tooling_fingerprint`, and two edits of one test file left
+  three 1.1 GB daemons. The identity record carries the slot digest (slot payload plus the session
+  that owns the socket). When a spawned daemon answers ready, it asks every other verified daemon of
+  its slot with another config digest to retire (`_retire_superseded_backend_daemons`); they drain
+  and exit. Daemons that may serve at the same time (another profile, feature set, target, suite
+  lease or session) are other slots and are never touched. A record without a slot digest is left
+  to its idle timeout.
 - Each compiler crate's `clippy.toml` disallows `std::env::var` and `std::env::var_os`. A
   process-level read outside the catalog states its reason with `#[expect(clippy::disallowed_methods)]`;
   test builds may read the process environment.

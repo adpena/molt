@@ -10,13 +10,18 @@ import shlex
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, NewType
 
 from molt.dx import session_artifact_component
 from molt.build_state_layout import project_build_state_root
 from molt.backend_executable_names import is_backend_executable_name
 
 IDENTITY_SCHEMA = "molt.backend_daemon.identity.v2"
+
+# The SHA-256 hex of the inputs that choose a daemon, except its compiler
+# (``backend_execution._backend_daemon_slot_digest``). One live daemon serves
+# each slot: a successor retires the older generations of its slot.
+BackendDaemonSlotDigest = NewType("BackendDaemonSlotDigest", str)
 
 HealthProbe = Callable[[Path, float | None], tuple[bool, Mapping[str, Any] | None]]
 ProcessCommand = str | tuple[str, ...]
@@ -37,6 +42,9 @@ class BackendDaemonIdentity:
     started_at_ns: int | None = None
     backend_sha256: str | None = None
     suite_lease: str | None = None
+    # None in records written before slots: such a daemon belongs to no slot,
+    # so no successor retires it; it leaves through its idle timeout.
+    slot_digest: BackendDaemonSlotDigest | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,7 @@ def backend_daemon_identity_payload(
         "started_at_ns": identity.started_at_ns,
         "backend_sha256": identity.backend_sha256,
         "suite_lease": identity.suite_lease,
+        "slot_digest": identity.slot_digest,
     }
 
 
@@ -123,6 +132,9 @@ def read_backend_daemon_identity(identity_path: Path) -> BackendDaemonIdentity |
         else None,
         suite_lease=payload.get("suite_lease")
         if isinstance(payload.get("suite_lease"), str)
+        else None,
+        slot_digest=BackendDaemonSlotDigest(raw_slot)
+        if isinstance(raw_slot := payload.get("slot_digest"), str) and raw_slot
         else None,
     )
 
@@ -497,6 +509,7 @@ def backend_daemon_identity_for_pid(
     project_root: Path,
     cargo_profile: str,
     config_digest: str | None,
+    slot_digest: BackendDaemonSlotDigest | None,
     backend_bin: Path,
     process_command: ProcessCommandProbe | None = None,
     environ: Mapping[str, str] | None = None,
@@ -521,6 +534,7 @@ def backend_daemon_identity_for_pid(
             "MOLT_BACKEND_DAEMON_SUITE_LEASE"
         )
         or None,
+        slot_digest=slot_digest,
     )
 
 
@@ -531,6 +545,7 @@ def backend_daemon_identity_from_health(
     project_root: Path,
     cargo_profile: str,
     config_digest: str | None,
+    slot_digest: BackendDaemonSlotDigest | None,
     backend_bin: Path,
     process_command: ProcessCommandProbe | None = None,
     environ: Mapping[str, str] | None = None,
@@ -550,6 +565,7 @@ def backend_daemon_identity_from_health(
         project_root=project_root,
         cargo_profile=cargo_profile,
         config_digest=config_digest,
+        slot_digest=slot_digest,
         backend_bin=backend_bin,
         process_command=process_command,
         environ=environ,

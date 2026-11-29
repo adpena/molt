@@ -191,6 +191,7 @@ def test_backend_daemon_identity_from_health_requires_spawn_generation(
             socket_path=identity.socket_path,
             project_root=identity.project_root,
             cargo_profile=identity.cargo_profile,
+            slot_digest=None,
             config_digest=identity.config_digest,
             backend_bin=identity.backend_bin,
         )
@@ -202,6 +203,7 @@ def test_backend_daemon_identity_from_health_requires_spawn_generation(
         socket_path=identity.socket_path,
         project_root=identity.project_root,
         cargo_profile=identity.cargo_profile,
+        slot_digest=None,
         config_digest=identity.config_digest,
         backend_bin=identity.backend_bin,
     )
@@ -453,6 +455,7 @@ try:
         socket_path=socket_path,
         project_root=scratch,
         cargo_profile="dev-fast",
+        slot_digest=None,
         config_digest=None,
         backend_bin=backend_bin,
     )
