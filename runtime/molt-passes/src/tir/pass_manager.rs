@@ -645,12 +645,13 @@ pub(crate) fn run_late_lowering_with_targets(
     let native = passes::native_call_expansion::run(func).total_changes();
     let identity = passes::value_identity::fold_forwarded_identity(func);
     let expanded = passes::fast_path_expansion::run(func, targets).total_changes();
+    let placed = passes::fast_path_expansion::mark_iter_steps(func).total_changes();
     if expanded == 0 && !func.code_temperature.inline_fast_paths() {
-        return native != 0 || identity;
+        return native != 0 || identity || placed != 0;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);
     if expanded == 0 {
-        return native != 0 || identity || scalar_edges != 0;
+        return native != 0 || identity || placed != 0 || scalar_edges != 0;
     }
     let mut cleanup: Vec<Box<dyn TirPass>> =
         vec![pass("gvn", OpsOnly, |f, am, _tti| passes::gvn::run(f, am))];
