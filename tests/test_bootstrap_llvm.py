@@ -67,10 +67,14 @@ def test_bootstrap_command_projects_the_module_authority() -> None:
 
 
 def test_default_llvm_targets_follow_host_architecture() -> None:
-    assert bootstrap_llvm._default_llvm_targets("AMD64") == "X86;WebAssembly"
-    assert bootstrap_llvm._default_llvm_targets("x86_64") == "X86;WebAssembly"
-    assert bootstrap_llvm._default_llvm_targets("ARM64") == "AArch64;WebAssembly"
-    assert bootstrap_llvm._default_llvm_targets("aarch64") == "AArch64;WebAssembly"
+    # The host's code generator first, then both native cross targets
+    # (HF-988) and WebAssembly.
+    x86 = "X86;AArch64;WebAssembly"
+    arm = "AArch64;X86;WebAssembly"
+    assert bootstrap_llvm._default_llvm_targets("AMD64") == x86
+    assert bootstrap_llvm._default_llvm_targets("x86_64") == x86
+    assert bootstrap_llvm._default_llvm_targets("ARM64") == arm
+    assert bootstrap_llvm._default_llvm_targets("aarch64") == arm
 
 
 @pytest.mark.parametrize(
@@ -89,7 +93,8 @@ def test_default_llvm_targets_follow_host_architecture() -> None:
 def test_default_llvm_targets_cover_supported_host_families(
     machine: str, target: str
 ) -> None:
-    assert bootstrap_llvm._default_llvm_targets(machine) == f"{target};WebAssembly"
+    expected = ";".join(dict.fromkeys((target, "AArch64", "X86", "WebAssembly")))
+    assert bootstrap_llvm._default_llvm_targets(machine) == expected
 
 
 def test_default_llvm_targets_fail_closed_for_unknown_architecture() -> None:
@@ -1543,7 +1548,9 @@ def test_bootstrap_invalid_canonical_prefix_keeps_cold_resource_admission(
         attestation.write_text("{\n", encoding="utf-8")
     elif fault == "tampered-attestation":
         payload = json.loads(attestation.read_text(encoding="utf-8"))
-        payload["architecture_contract_sha256"] = "0" * 64
+        # The contract digest is provenance only (HF-989); tamper a fact the
+        # verifier compares.
+        payload["version"] = "0.0.0"
         attestation.write_text(json.dumps(payload), encoding="utf-8")
     elif fault == "content-drift":
         (paths.prefix / "include/llvm/Test.h").write_text(

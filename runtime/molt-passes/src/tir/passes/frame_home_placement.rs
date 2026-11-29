@@ -428,7 +428,10 @@ impl<'a> Planner<'a> {
         repr: &'a Representation,
         split_polls: bool,
     ) -> Self {
-        let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+        // A join of builtin scalars (a generator slot that holds `None`
+        // before its first item and an int after) releases no finalizer.
+        let mut exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+        crate::tir::type_refine::with_builtin_scalar_joins(func, &mut exact);
         let labels = dominators::exception_label_to_block(func);
         let work_only_polls = if split_polls {
             super::check_exception_elim::polls_without_pending_exception(func, &labels)

@@ -57,7 +57,11 @@ def profile_binding_problems(
     if cross_target is not None:
         if expected.target != "native":
             return [f"cross target {cross_target} needs a native lane, not {backend}"]
-        selected["backend"] = selected["target"] = cross_target
+        # The native (Cranelift) lane names its deployment by the triple; the
+        # LLVM lane keeps backend "llvm" and records the triple as its target.
+        if selected["backend"] == "native":
+            selected["backend"] = cross_target
+        selected["target"] = cross_target
     return [
         f"selected {key}: expected {value!r}, observed {facts.get(key)!r}"
         for key, value in selected.items()

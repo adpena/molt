@@ -1807,3 +1807,30 @@ def test_perfscore_preserves_canonical_llvm_selection_without_injecting_a_prefix
     env = measure._perfscore_build_env(NATIVE_LLVM, "release-fast")
     assert env[selector] == selected
     assert pin.env_var not in env
+
+
+def test_a_cross_built_lane_binds_its_triple_on_both_backends() -> None:
+    """The Cranelift (native) lane names its deployment by the triple; the
+    LLVM lane keeps backend "llvm" and records the triple as its target."""
+    from tools.perf_scoreboard_build_profiles import (
+        profile_binding_problems,
+        profile_selection_for_backend,
+    )
+
+    triple = "x86_64-apple-darwin"
+    for backend, observed_backend in (("native", triple), ("llvm", "llvm")):
+        lane = profile_selection_for_backend(backend, "release-output")
+        facts = {**lane.as_record(), "backend": observed_backend, "target": triple}
+        observation = {"selected_profiles": facts}
+        assert (
+            profile_binding_problems(
+                observation,
+                backend=backend,
+                profile=lane.runtime_profile,
+                cross_target=triple,
+            )
+            == []
+        )
+        assert profile_binding_problems(
+            observation, backend=backend, profile=lane.runtime_profile
+        )

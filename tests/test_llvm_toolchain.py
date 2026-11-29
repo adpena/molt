@@ -894,6 +894,33 @@ def test_debian_installer_identity_is_manifest_owned(tmp_path: Path) -> None:
     # The action never downloads or unpacks an SDK archive in shell.
     assert "wasi_sdk_url" not in projected
     assert "wasi_sysroot" not in projected
+    # The source-built SDK is cached by its pinned identity (HF-987).
+    pin = llvm_toolchain.required_llvm_backend_pin(ROOT)
+    assert pin is not None
+    managed = llvm_toolchain.managed_llvm_paths(ROOT, pin)
+    assert f"sdk_prefix={managed.prefix}\n" in projected
+    key = llvm_toolchain.llvm_sdk_cache_key(ROOT, pin)
+    assert f"sdk_cache_key={key}\n" in projected
+    assert key.startswith(f"llvm-sdk-{pin.default_release}-")
+
+
+def test_the_sdk_cache_key_moves_with_every_identity_input(tmp_path: Path) -> None:
+    """A changed release manifest, architecture contract or provisioner is a
+    new SDK; an unchanged one reuses the cached prefix."""
+    pin = llvm_toolchain.required_llvm_backend_pin(ROOT)
+    assert pin is not None
+    root = tmp_path / "root"
+    for relative in llvm_toolchain.LLVM_SDK_IDENTITY_INPUTS:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes((ROOT / relative).read_bytes())
+    base = llvm_toolchain.llvm_sdk_cache_key(root, pin)
+    assert base == llvm_toolchain.llvm_sdk_cache_key(ROOT, pin)
+    for relative in llvm_toolchain.LLVM_SDK_IDENTITY_INPUTS:
+        original = (root / relative).read_bytes()
+        (root / relative).write_bytes(original + b"\n# changed\n")
+        assert llvm_toolchain.llvm_sdk_cache_key(root, pin) != base, relative
+        (root / relative).write_bytes(original)
+    assert llvm_toolchain.llvm_sdk_cache_key(root, pin) == base
 
 
 @pytest.mark.parametrize(
@@ -2220,6 +2247,43 @@ def test_canonical_prefix_accepts_supported_target_superset(
     )
 
     assert verification.targets == ("AArch64", "WebAssembly", "X86")
+
+
+def test_a_superset_toolchain_serves_every_contract_it_satisfies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One shared toolchain serves an older and a newer contract (HF-989):
+    an attested prefix with an extra target verifies against a contract that
+    does not require it, and a contract requiring a target it lacks refuses.
+    A digest-equality check broke every main-based build on 2026-11-29."""
+    from dataclasses import replace as replace_contract
+
+    prefix = tmp_path / "llvm"
+    _write_complete_llvm_prefix(prefix)
+    _mock_tool_process_versions(monkeypatch)
+    _mock_llvm_config(prefix, monkeypatch, targets="AArch64 WebAssembly X86")
+    verification = verify_llvm_toolchain_prefix(
+        ROOT, prefix, expected_targets=("AArch64", "X86", "WebAssembly")
+    )
+    write_llvm_toolchain_attestation(
+        ROOT, verification, projects=("clang", "lld", "mlir", "polly")
+    )
+    current = llvm_toolchain.load_llvm_architecture_contract(ROOT)
+
+    def contract_with(*targets: str) -> None:
+        other = replace_contract(current, required_targets=targets, digest="0" * 64)
+        monkeypatch.setattr(
+            llvm_toolchain, "load_llvm_architecture_contract", lambda _root: other
+        )
+
+    contract_with("WebAssembly")  # an older contract: X86 and AArch64 are extra
+    verified = verify_llvm_toolchain_prefix(
+        ROOT, prefix, expected_targets=("WebAssembly",), require_attestation=True
+    )
+    assert verified.targets == ("AArch64", "WebAssembly", "X86")
+    contract_with("RISCV", "WebAssembly")  # a contract this toolchain lacks
+    with pytest.raises(LlvmToolchainConfigError, match="missing required targets"):
+        verify_llvm_toolchain_prefix(ROOT, prefix, require_attestation=True)
 
 
 def test_managed_attestation_rejects_live_asset_drift(

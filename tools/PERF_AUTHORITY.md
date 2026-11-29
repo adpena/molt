@@ -87,8 +87,10 @@ host's managed CPython 3.12.16, all as `(I(K)-I(0))/ops`. Axes are
 `<program>/<subject>/<phase>`. C and CPython axes are references: recorded,
 projected, never RED. `instructions cbar` prints the newest view
 (`cbar/<identity>.md`), regenerated from each record; the repository keeps no
-copy. LLVM prints "not measured on macmini" until the pinned LLVM SDK targets
-X86; wasm32 is not measured.
+copy. Both Molt backends are measured: the pinned LLVM SDK targets AArch64
+and X86 on every host (HF-988), so LLVM cross-builds `x86_64-apple-darwin` as
+Cranelift does (the `loop` cell: 10.0 instructions per iteration on LLVM, 20.0
+on Cranelift). wasm32 is not measured.
 
 **Compile latency (HF-222 F2).** A full hourly run also builds
 `tests/benchmarks/bench_etl_orders.py` through `tools/dx_build_timer.py`

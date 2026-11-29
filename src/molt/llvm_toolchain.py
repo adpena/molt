@@ -1245,6 +1245,27 @@ def managed_llvm_prefix(
     return managed_llvm_paths(root, pin, environ=environ, cwd=cwd).prefix
 
 
+# The bytes that decide a source-built SDK: the release manifest (source and
+# checksum), the architecture contract (targets and projects) and the
+# provisioner (its CMake contract and build steps).
+LLVM_SDK_IDENTITY_INPUTS = (
+    "config/llvm_toolchain_releases.toml",
+    "config/llvm_toolchain_arches.toml",
+    "tools/bootstrap_llvm.py",
+)
+
+
+def llvm_sdk_cache_key(root: Path, pin: LlvmBackendPin) -> str:
+    """The CI cache key of this host's source-built SDK: its release, host
+    platform and architecture, and the digest of every input that decides its
+    bytes. A changed input is a new key; nothing is rebuilt per run."""
+    digest = hashlib.sha256()
+    for relative in LLVM_SDK_IDENTITY_INPUTS:
+        digest.update(relative.encode() + b"\0" + (root / relative).read_bytes())
+    host = f"{platform.system().lower()}-{platform.machine().lower()}"
+    return f"llvm-sdk-{pin.default_release}-{host}-{digest.hexdigest()[:24]}"
+
+
 def managed_llvm_paths(
     root: Path,
     pin: LlvmBackendPin | None = None,
@@ -2327,9 +2348,29 @@ def verify_llvm_toolchain_prefix(
                 raise LlvmToolchainConfigError(
                     f"managed LLVM/MLIR prefix lacks a valid attestation: {path}: {exc}"
                 ) from exc
+            # The checkout's architecture contract is satisfied, not matched:
+            # one shared toolchain serves every checkout whose required targets
+            # (`expected_targets`, checked against llvm-config above) and
+            # projects it carries, so publishing a superset SDK never breaks a
+            # lane on an older or newer contract (HF-989). The attested
+            # contract digest stays provenance only.
+            attested_config = payload.get("build_config")
+            attested_projects = (
+                set(attested_config.get("projects") or ())
+                if isinstance(attested_config, Mapping)
+                else set()
+            )
+            missing_projects = sorted(
+                set(contract.required_projects) - attested_projects
+            )
+            if missing_projects:
+                raise LlvmToolchainConfigError(
+                    f"managed LLVM/MLIR toolchain at {resolved} does not satisfy this "
+                    f"checkout's architecture contract: missing projects "
+                    f"{missing_projects}; rebuild it with `python tools/bootstrap_llvm.py`."
+                )
             expected = {
                 "schema": LLVM_ATTESTATION_SCHEMA,
-                "architecture_contract_sha256": contract.digest,
                 "version": actual_version,
                 "prefix": str(resolved),
                 "llvm_config": str(llvm_config),
@@ -2344,7 +2385,7 @@ def verify_llvm_toolchain_prefix(
                     root, resolved, release, environ=environ, cwd=cwd
                 ),
                 "build_config": {
-                    "projects": sorted(contract.required_projects),
+                    "projects": sorted(attested_projects),
                     "targets": list(built_targets),
                     "build_type": canonical_llvm_build_type(root),
                 },
@@ -3270,6 +3311,9 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(f"wasi_sdk_version={wasi.sdk_version}\n")
             fh.write(f"wasi_sdk_llvm_version={wasi.llvm_version}\n")
             fh.write(f"wasi_sdk_cache_key=wasi-sdk-{wasi.id}-{wasi.sha256}\n")
+            managed = managed_llvm_paths(args.root, pin)
+            fh.write(f"sdk_prefix={managed.prefix}\n")
+            fh.write(f"sdk_cache_key={llvm_sdk_cache_key(args.root, pin)}\n")
 
     wasm_verification: WasmCiToolchainVerification | None = None
     if args.verify_wasm:
