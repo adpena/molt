@@ -435,8 +435,11 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
     ],
 )
 def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
-    tmp_path, monkeypatch, outcome, _instruction_signal_requests
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    _instruction_signal_requests: list[Path],
+) -> None:
     from tools import molt_dev_queue as queue
     from tools.molt_dev_gates import GateCancellation
 
