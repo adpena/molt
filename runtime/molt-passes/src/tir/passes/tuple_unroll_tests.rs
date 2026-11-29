@@ -168,6 +168,13 @@ fn source(func: &TirFunction, defs: &HashMap<ValueId, TirOp>, mut value: ValueId
             && op.operands.len() == 1
         {
             value = op.operands[0];
+        } else if let Some(op) = defs.get(&value)
+            && op.opcode == OpCode::UnpackSequence
+            && let Some(position) = op.results.iter().position(|&r| r == value)
+            && let Some(tuple) = defs.get(&op.operands[0])
+            && tuple.opcode == OpCode::BuildTuple
+        {
+            value = tuple.operands[position];
         } else if let Some(&input) = inputs.get(&value) {
             value = input;
         } else {
@@ -298,4 +305,31 @@ fn a_tuple_the_function_does_not_build_keeps_its_loop() {
     let before = crate::tir::printer::print_function(&func);
     run(&mut func);
     assert_eq!(crate::tir::printer::print_function(&func), before);
+}
+
+#[test]
+fn each_copy_reads_its_item_from_an_unpack_of_the_live_tuple() {
+    // A tuple builder absorbs its items' references: a copy must take its
+    // item from the tuple while the tuple lives, never from the builder's
+    // operand after the tuple may be gone.
+    let Fixture { mut func, .. } = tuple_loop(&[10, 20], None);
+    run(&mut func);
+    crate::tir::verify::verify_function(&func).expect("unrolled body verifies");
+    let unpacks: Vec<&TirOp> = func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.opcode == OpCode::UnpackSequence)
+        .collect();
+    assert_eq!(unpacks.len(), 1);
+    assert_eq!(unpacks[0].results.len(), 2);
+    assert!(unpacks[0].has_nothrow_proof());
+    let copies_of_items = func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.opcode == OpCode::Copy && op.operands.len() == 1)
+        .filter(|op| unpacks[0].results.contains(&op.operands[0]))
+        .count();
+    assert_eq!(copies_of_items, 2, "each item copy reads an unpack result");
 }

@@ -280,6 +280,52 @@ fn unroll(func: &mut TirFunction, plan: &Plan) -> Result<usize, Refusal> {
     outcome
 }
 
+/// Insert `(u_0, .., u_n) = UnpackSequence(t)` right after the `GetIter`
+/// that made `iterator` (and after the frame bracket that closes around it),
+/// and return the `u_k`. `t` is the tuple the function built from `items`, so
+/// the unpack cannot raise or run Python: it carries the nothrow proof.
+fn unpack_items(func: &mut TirFunction, iterator: ValueId, items: &[ValueId]) -> Vec<ValueId> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let (block, index, tuple) = func
+        .blocks
+        .iter()
+        .find_map(|(&id, body)| {
+            body.ops
+                .iter()
+                .position(|op| op.results == [iterator])
+                .map(|index| (id, index, body.ops[index].operands[0]))
+        })
+        .expect("a step loop's iterator has a constructor");
+    let results: Vec<ValueId> = items
+        .iter()
+        .map(|item| {
+            let result = func.fresh_value();
+            if let Some(ty) = func.value_types.get(item).cloned() {
+                func.value_types.insert(result, ty);
+            }
+            result
+        })
+        .collect();
+    let mut unpack = TirOp::new(OpCode::UnpackSequence, vec![tuple], results.clone());
+    unpack.attrs.insert(
+        "value".into(),
+        AttrValue::Int(i64::try_from(items.len()).expect("a bounded tuple")),
+    );
+    unpack.mark_nothrow_proof();
+    let ops = &mut func.blocks.get_mut(&block).expect("constructor block").ops;
+    let mut at = index + 1;
+    while ops.get(at).is_some_and(|op| {
+        op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFramePop)
+    }) {
+        at += 1;
+    }
+    unpack.source_span = ops[index].source_span;
+    ops.insert(at, unpack);
+    results
+}
+
 fn unroll_from(
     func: &mut TirFunction,
     snapshot: &TirFunction,
@@ -289,6 +335,11 @@ fn unroll_from(
     let mut blocks: Vec<BlockId> = plan.region.iter().copied().collect();
     blocks.sort_unstable();
     let count = plan.items.len();
+    // The copies read their items from one unpack of the live tuple, placed
+    // where the iterator is made: a tuple builder absorbs its items'
+    // references, so an item is alive only while the tuple is, and the
+    // unpack hands each copy a reference of its own (as the step did).
+    let items = unpack_items(func, step.iterator, &plan.items);
     let copies: Vec<RegionClone> = (0..=count)
         .map(|_| RegionClone::install(func, snapshot, &blocks))
         .collect();
@@ -307,7 +358,7 @@ fn unroll_from(
             .ops;
         replacements.record(&ops[step.step_index]);
         let span = ops[step.step_index].source_span;
-        let produced = match plan.items.get(k) {
+        let produced = match items.get(k) {
             Some(&value) => TirOp::new(OpCode::Copy, vec![value], vec![item]),
             None => TirOp::new(OpCode::ConstNone, vec![], vec![item]),
         };
