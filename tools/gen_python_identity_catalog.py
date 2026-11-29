@@ -19,7 +19,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools.generator_io import generator_main  # noqa: E402
+from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
 from tools.intrinsic_manifest import parse_intrinsic_manifest  # noqa: E402
 from tools.public_objects import (  # noqa: E402
     PublicConstructor,
@@ -1266,7 +1266,9 @@ def render_discovery_rust(schema: Schema) -> str:
 def render_all(schema: Schema) -> dict[Path, str]:
     outputs = {
         OUT_PYTHON: render_python(schema),
-        OUT_DISCOVERY: render_discovery_rust(schema),
+        OUT_DISCOVERY: rustfmt_source(
+            render_discovery_rust(schema), label="identity catalog Rust"
+        ),
     }
     for name, fields in schema.native_initializers:
         lines = [
@@ -1279,7 +1281,9 @@ def render_all(schema: Schema) -> dict[Path, str]:
         )
         lines.append("}\n")
         lines.append(f"pub(super) const INIT_SPEC_FIELDS: usize = {len(fields)};\n")
-        outputs[OUT_INIT_SPEC] = "".join(lines)
+        outputs[OUT_INIT_SPEC] = rustfmt_source(
+            "".join(lines), label="initializer spec Rust"
+        )
     return outputs
 
 
