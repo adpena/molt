@@ -11337,6 +11337,7 @@ def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
     another host or `local`; no inventory or no default host runs here."""
     import subprocess
 
+    from molt import process_guard
     from tools import trunk_landing
 
     tools = tmp_path / "tools"
@@ -11354,7 +11355,7 @@ def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
         probes.append(argv)
         return subprocess.CompletedProcess(argv, probe_rc, b"", b"")
 
-    monkeypatch.setattr(trunk_landing.subprocess, "run", probe)
+    monkeypatch.setattr(process_guard, "run_completed_command", probe)
     trunk_landing._default_gate_host.cache_clear()
     env = {trunk_landing.HOST_SETTING: explicit} if explicit else {}
     assert trunk_landing.gate_host(tmp_path, env) == expected

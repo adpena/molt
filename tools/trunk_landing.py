@@ -73,8 +73,11 @@ def _default_gate_host(inventory: Path) -> str | None:
         return None
     host = hosts[0]
     destination = f"{host.user}@{host.hostname}" if host.user else str(host.hostname)
+    from molt.process_guard import run_completed_command
+
     try:
-        probe = subprocess.run(
+        # A bounded metadata probe: the typed-argv boundary owns the child.
+        probe = run_completed_command(
             [
                 "ssh",
                 "-o",
@@ -89,6 +92,7 @@ def _default_gate_host(inventory: Path) -> str | None:
             capture_output=True,
             timeout=REACHABILITY_TIMEOUT_S + 5,
             check=False,
+            memory_guard_prefix=None,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(
