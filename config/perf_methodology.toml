@@ -90,7 +90,7 @@ schema = "molt-perf-methodology-v1"
 # CPU seconds of the waited build tree; HF-222 F2), and every remote count holds
 # the counting host's own lockf. Earlier records keep their identity.
 version = 179
-content_sha256 = "0e6ba1c78e00c71543311672ea820653589a7ec6d98b67f665c23715a30c3a3a"
+content_sha256 = "4d8aa576525a2214469cdcac6ffec54748e6f008c8fdff85b1dc005fc561b3a1"
 
 [[methodology]]
 path = "tools/safe_run.py"

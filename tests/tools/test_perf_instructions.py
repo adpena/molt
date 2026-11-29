@@ -1054,3 +1054,20 @@ def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
     store.put(_record(measured, [_axis("x/cranelift/whole", (1000,) * 5)]))
     base = store.nearest_measured_ancestor(repo, head, DIGEST)
     assert base is not None and base["commit"] == measured
+
+
+def test_primitive_programs_live_at_one_checkout_relative_path(tmp_path: Path) -> None:
+    """A program's admitted entry must not name a per-run directory, or no
+    two records ever compare."""
+    from tools.bench_evidence import admit_benchmark_workload
+
+    primitive = next(p for p in pi.PRIMITIVES if p.name == "loop")
+    programs = pi.ROOT / pi.PROGRAMS_DIR
+    programs.mkdir(parents=True, exist_ok=True)
+    script = programs / "loop.py"
+    script.write_text(primitive.program(), encoding="utf-8")
+    with admit_benchmark_workload(
+        script, project_root=pi.ROOT, run_args=["1000000"], molt_args=[]
+    ) as admitted:
+        entry = admitted.record["entry"]
+    assert entry == f"{pi.PROGRAMS_DIR.as_posix()}/loop.py"

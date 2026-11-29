@@ -85,6 +85,8 @@ if TYPE_CHECKING:
 RECORD_SCHEMA = "molt.instruction-record.v2"
 VERDICT_SCHEMA = "molt.perf-verdict.v1"
 MIN_REPEATS = 5
+# Where primitive programs are written, relative to the checkout (ignored).
+PROGRAMS_DIR = Path("proof-receipts/instruction-programs")
 CPYTHON_VERSION = (3, 12, 16)
 CPYTHON_SELECTOR = ".".join(map(str, CPYTHON_VERSION))
 # The base is the nearest measured first-parent ancestor inside this window.
@@ -1636,7 +1638,11 @@ def measure_record(
                 "path": counting_python,
                 "sha256": digest,
             }
-        programs = out / "programs"
+        # One fixed place inside the checkout: a program's admitted entry is
+        # then the same relative path in every run and every checkout, so its
+        # workload identity compares across records (a per-run temporary
+        # directory made every axis NEW, 2026-11-29).
+        programs = ROOT / PROGRAMS_DIR
         programs.mkdir(parents=True, exist_ok=True)
         for workload in selected:
             if workload.primitive is not None:
