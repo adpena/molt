@@ -170,8 +170,9 @@ def _python_type(type_: str) -> str:
     return _SCALARS[type_][1] if type_ in _SCALARS else type_
 
 
-def _camel(variant: str) -> str:
-    return "".join(part.capitalize() for part in variant.split("_"))
+def _camel(snake: str) -> str:
+    """Spell a schema's snake_case text in CamelCase (schema input, not an identity)."""
+    return "".join(part.capitalize() for part in snake.split("_"))
 
 
 def _doc_lines(doc: str, prefix: str) -> list[str]:

@@ -3350,6 +3350,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_DISCOVERY_PRODUCER",
+      "output_neutral": false,
+      "owner": "runtime/molt-discovery/src/lib.rs",
+      "summary": "Cargo build-script output, not a process variable: runtime/molt-discovery/build.rs sets it at compile time to the SHA-256 of the crate's Cargo.toml, build.rs and src/ tree, and molt_discovery::PRODUCER embeds it; the syntax-facts store keys every record by it, so a changed producer never reads an older producer's records.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "dev",
       "kind": "string",
