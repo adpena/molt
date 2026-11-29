@@ -33,7 +33,7 @@ bench_struct 0.115, bench_itertools_tee 0.136, bench_gc_pressure 0.163, bench_ge
 | 2 thread-record state | partial | nested entry borrows custody, pending-exception byte inline (92f85fbfca, 821ca692c2); the recursion charge of every compiled Python call is inline from one generator (`thread_record::generate_recursion_*`), and the four runtime recursion entries are deleted (de182f8720, section 4.2); compiled code runs on a 1 GiB lazily committed program stack on every thread (d2d2ebd5d1, section 4.2); the per-thread exception state (handler and active stacks, baseline, last exception, raise flags) lives in the thread record, and activation enter/exit, depth alignment and the exception-stack ABI entries reach it through the execution context with no thread-local read (generator profile: `_tlv_get_addr` 67 samples, almost all exception state, before) | attached execution context (lane hf198-attached-context); SP stack guard in the prologue | HF-198, HF-205, HF-442 |
 | 3 compile-time binding | partial | direct runtime calls (2c9c0c1493); typed literal IDs (1752480285); literal-table design (1f72bfa18a); module global slot tables and compiled global slot reads and stores on Cranelift, LLVM and WASM (lane module-slots; section 4.5); closed-world module attribute calls: a proven `m.f(args)` is one direct intrinsic call, `bench_math_numeric` -89.5% instructions on LLVM, -86.9% on Cranelift (section 4.5a); module globals as static cells for cell-eligible modules: a store is an inline swap, no runtime call, `bench_math_numeric` a further -62.1% on LLVM and -44.2% on Cranelift, `bench_method_defaults` -50.5% and -33.0% (section 4.5a); init-dominated cell reads are one load: `bench_math_numeric` a further -19.3% on LLVM and -17.2% on Cranelift (HF-846 slice 1, section 4.5a); list item reads and stores inline on every backend from one generator: `fannkuch_redux.py 9` -17.2% instructions on LLVM, -10.4% on Cranelift (section 4.5a, "List items"); a proven builtin called with plain positional arguments is one direct runtime call, no function object, name lookup or binder: `bench_itertools_tee` -81.4% instructions on LLVM; a proven pair loop steps and unpacks in one call with no new tuple: an `enumerate` loop -31.0%, phase C of `bench_dict_comprehension` -20.1% instructions on LLVM (section 4.5a, "Pair loops") | guarded call promotion design (HF-773 slice D); the late-TIR float `sqrt` (HF-843); compiled foreign cell sites (HF-845); stdlib cell eligibility (HF-844) | HF-507, HF-79, HF-200 |
 | 4 inline caches | partial | method sites on Cranelift, LLVM and WASM: an inline class-version guard against a per-site record, a direct call of the recorded entry with up to two trailing defaults, `molt_load_method` and the thread-local method cache deleted (section 4.5, "Implementation (method sites)"); closed-world constructor sites: a proven `C(args)` allocates inline and enters the compiled `__init__` directly, `bench_struct` -73.5% instructions on LLVM, -73.3% on Cranelift (section 4.5, "Implementation (constructor sites)"); a proven field read or store is machine code on Cranelift and LLVM from one generator, `molt_codegen_abi::field_slot` (section 4.5, "Implementation (field slots)") ; constructor results stay exact when no code can assign `__class__` (`bench_struct` -29.4% on LLVM, -27.8% on Cranelift; section 4.5, "Exact construction results"); a property read on an exact receiver is the field load or a direct getter call, and `@property` and operators on instances no longer expose a class (`bench_descriptor_property` -98.6% on LLVM, -97.3% on Cranelift; section 4.5, "Closed-world properties"); a method call binds its receiver, and a method whose every entry binds an instance of one class compiles with an exact `self`, whose field accesses need no guard (`method_call` -79.1% instructions on LLVM, -70.0% on Cranelift; `78_whole_program_type_flow.md` 5.6); each sealed class carries a lifecycle plan, a plain instance holding no pointer frees outside the bounded-release frame, and an exact `object()` is never GC-tracked (`bench_struct` -39.3% instructions on LLVM, -37.7% on Cranelift; section 4.5, "Implementation (object lifecycle)", S1); a plain class allocates from its plan with no re-validation (`bench_struct` a further -54.2% on LLVM, -52.3% on Cranelift; S2); compiled code allocates and frees a plain instance inline and tracks a heap-class instance through the runtime's GC record (`bench_struct` a further -39.2% on LLVM; S3, S4); a proven `C()` compiles its plan in, and `type(x)` and the `object` reference are header and thread-record loads (`object()` probe -28.2% on LLVM, `bench_struct` -13.1%; S4b, S5); an instance holding references frees inline, its fields' references dropping first (`Pair` probe -67.3% on LLVM, -60.2% on Cranelift; S6); a class declaring empty `__slots__` constructs inline (`Plain()` loop -94.4% on LLVM; S7); an unproven `for` loop over an exact list, tuple or unit-step range steps inline from one generator (`bench_generator_chain` -34.6% on LLVM; section 4.5a, "Sequence iterator steps") | direct calls of methods resolved at compile time and inlining them (closed-world objects lane, HF-847; `GuardedFieldGet/Set` stay runtime calls where `self` is not exact); an identity test `type(x) is C` exposes `C` and keeps its class call (HF-971) | HF-202, HF-206 |
-| 5 exceptions | partial | faster raise path (2c9c0c1493); normal try completion split from dispatch (87036f1ea6); builtin exception slot rendering (38dd361449); builtin handler class-code matching (S0); local transfer to shared dispatch (430daa171e); lazy-args rendering and exact-string integer parsing (stage 5, "Rendering and parsing in a handler"); shared builtin constructor projections and inline integer arguments (stage 5, "Typed constructor arguments") | static local clause selection, lazy state, scalar replacement (S1-S3); handler-entry push (I2) | HF-561, HF-207, HF-906 |
+| 5 exceptions | partial | faster raise path (2c9c0c1493); normal try completion split from dispatch (87036f1ea6); builtin exception slot rendering (38dd361449); builtin handler class-code matching (S0); local transfer to shared dispatch (430daa171e); lazy-args rendering and exact-string integer parsing (stage 5, "Rendering and parsing in a handler"); shared builtin constructor projections and inline integer arguments (stage 5, "Typed constructor arguments"); a caught local raise stays virtual until an observer needs it: `bench_exception_heavy` 2,731 -> 310 instructions per iteration on LLVM (C: 318), 2,819 -> 385 on Cranelift (stage 5, "Virtual local exceptions") | handler-entry push (I2); typed readers for `repr(e)`, `e.args`, `type(e)`, `isinstance` | HF-561, HF-207, HF-906 |
 | 6 unboxed loop carriers | partial | counted loops whose bodies branch get raw induction variables (2ddc51c3dc: `for i in range(N)` with an `if` in the body, LLVM 14.57G -> 2.09G instructions over 30M iterations, Cranelift 6.98G -> 5.06G); exact-int accumulators in any loop body are full-range raw carriers through loop versioning with exact transfer (`checked_int_loops`, HF-857 slice 1: the same loop 2.09G -> 1.72G, no tag guard or reference count left in the fast loop); an innermost loop writes its frame homes and location word only where a reader can run, home stores that box nothing are nothrow and lose their checks (`frame_home_placement`, section 4.7: `while_counter` 32.0 -> 17.0 instructions per iteration on LLVM); a loop over a function-built tuple runs one body per item and a range loop is counted by its iterator's producer, so a fused `chain(range(a), range(b))` runs counted inner loops (`bench_generator_chain` 262 -> 103 instructions per element on LLVM; section 4.5a, "Fused tuple loops and range loops by producer"); an accumulator that enters a loop boxed is tested once at the entry and the fast loop carries its payload (103 -> 35 with the builtin-iterator bracket pruning and the retired spliced poll; section 4.5a, "Fused counted loops") | frame homes a release of an `int \| None` binding keeps in the fused loop | HF-229, HF-857, HF-866, HF-847 |
 | 7 TIR inlining | partial | proven guarded calls are static call-graph edges, and a body no observer can reach links no frame record, so the inliner splices a nothrow type-flow clone on LLVM (`78_whole_program_type_flow.md` 5.5) | inline frames for callees that can raise (HF-824); Cranelift (late stage, HF-821) | HF-773, HF-824 |
 
@@ -3158,6 +3158,48 @@ instruction counts with byte-identical output to CPython 3.15.2 `-I`.
 
 Typed fields saves 7.6% on Cranelift and 7.7% on LLVM. Constructors still
 allocate exceptions, so S3 and the CPython instruction target remain open.
+
+#### Virtual local exceptions (HF-561, 2026-11-28)
+
+A raise its own function catches, of a static base-layout builtin built by
+its tag constructor, no longer allocates. `local_raise_transfer/virtualize.rs`
+runs in late TIR (after fast-path expansion, before drop insertion) on every
+target that lowers final TIR. The raise closes its try region and branches to
+a clone of the handler continuation's dominator subtree, passing the
+constructor operand instead of the exception. In the clone the exception is
+`(class, operand, raise location)`, and its readers answer by CPython's rules:
+the clause match folds through the generated builtin hierarchy
+(`is_builtin_subclass`, from `runtime/exception_kinds.toml`); `str(e)` of a
+class whose str slot is `BaseException_str` is `str(arg)` (`''` for none);
+the fused `int(str(e))` is `int(str(arg))`; truth is True and tag tests are
+False. `int(str(x))` itself gained a general fast-path arm: an inline int
+returns `x` (at most 15 digits, no Python code, exact round trip).
+
+The handled-state publication, the clause body's bracket level and the home
+store of `e` are deferred. Before any other reader, any operation that can
+raise or run Python, and any heap boxing, the clone builds the exception as the
+raise would have (constructor, traceback entry at the raise location, context
+chain) and restarts the original handler, which then runs from its start with
+the real object. A restart is sound only after replayable operations, and a
+value the clone receives must leave every exit alive or be proven immediate by
+a tag test on the path, so no finalizer runs while the handled state is
+unpublished. A site that fails either rule keeps its eager code;
+`MOLT_TIR_TRACE_FUNC` prints why. Generators and coroutines keep their eager
+handlers: a suspension inside a handler carries the handled state across
+resumes, which a restartable clone cannot model.
+
+Interleaved A/B, release, macOS arm64, `/usr/bin/time -l` instructions
+retired, base `02a3c3e838`, three pairs, output identical to CPython:
+
+| Workload | LLVM base -> head | Cranelift base -> head | C (clang -O2) |
+| --- | ---: | ---: | ---: |
+| `bench_exception_heavy` total | 5,537-5,557 M -> 698-700 M | 5,713-5,734 M -> 848-849 M | - |
+| per iteration (startup 78.7 M subtracted) | 2,731 -> 310 | 2,819 -> 385 | 318 |
+
+The remaining cost per iteration is the try's own handled-state push and pop
+(250 instructions, I2) and the loop. `repr(e)`, `e.args`, `type(e)` and
+`isinstance(e, C)` still materialize: their operations carry the class or the
+attribute as a spelled name, so answering them first needs typed forms.
 
 ### Stage 6: scalar loops and observation-point locals
 

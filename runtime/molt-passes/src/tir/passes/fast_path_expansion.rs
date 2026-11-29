@@ -356,12 +356,12 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     let vr = super::value_range::compute_with_scalar_facts(&facts);
     let repr = crate::representation_facts::repr_by_value_from(&facts, Some(&vr));
     let exact = facts.types();
+    let unbased = unbased_int_flags(func);
     let allowed = |op: &TirOp, optional| optional || requires_expansion(op);
     if !pending.iter().any(|(block, _, optional)| {
-        func.blocks[block]
-            .ops
-            .iter()
-            .any(|op| allowed(op, *optional) && expansion_of(op, &repr, exact, targets).is_some())
+        func.blocks[block].ops.iter().any(|op| {
+            allowed(op, *optional) && expansion_of(op, &repr, exact, targets, &unbased).is_some()
+        })
     }) {
         return stats;
     }
@@ -386,7 +386,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     for (block, _, optional) in pending {
         let plan = |op: &TirOp| {
             allowed(op, optional)
-                .then(|| expansion_of(op, &repr, exact, targets))
+                .then(|| expansion_of(op, &repr, exact, targets, &unbased))
                 .flatten()
         };
         let Some((index, mut expansion)) = func.blocks[&block]
@@ -432,6 +432,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
                 }
                 Expansion::FloatSqrt { operand } => expand_float_sqrt(func, current, op, operand),
                 Expansion::Truthiness => expand_truthiness(func, current, op),
+                Expansion::RenderedInt => expand_rendered_int(func, current, op),
                 Expansion::PackedAccess(access) => expand_packed_access(func, current, op, access),
                 Expansion::CapturedCall {
                     closure: Some(closure),
@@ -489,7 +490,10 @@ fn requires_expansion(op: &TirOp) -> bool {
 }
 
 fn may_expand(op: &TirOp, targets: &GuardedTargets) -> bool {
-    if packed_access(op).is_some() || sqrt_call_operand(op).is_some() {
+    if packed_access(op).is_some()
+        || sqrt_call_operand(op).is_some()
+        || op.origin == Some(molt_ir::OpKind::IntFromStrOfObj)
+    {
         return true;
     }
     match opcode_fast_path_expansion_rule_table(op.opcode) {
@@ -583,6 +587,8 @@ enum Expansion {
         operand: NumOperand,
     },
     Truthiness,
+    /// `int(str(x))` with no base: an inline int arm yields `x` itself.
+    RenderedInt,
     PackedAccess(PackedAccess),
     /// Call through a function object. `closure` is known when the target
     /// is proven. A speculative direct arm only accepts closure-free entries.
@@ -885,12 +891,17 @@ fn expansion_of(
     repr: &HashMap<ValueId, Repr>,
     exact: &HashMap<ValueId, TirType>,
     targets: &GuardedTargets,
+    unbased: &HashSet<ValueId>,
 ) -> Option<Expansion> {
     if !op.has_valid_shape() || op.results.len() != 1 {
         return None;
     }
     if let Some(access) = packed_access(op) {
         return Some(Expansion::PackedAccess(access));
+    }
+    if let Some(value) = rendered_int_operand(op, unbased) {
+        return matches!(num_operand(repr, value, false), Some(NumOperand::Boxed))
+            .then_some(Expansion::RenderedInt);
     }
     // Runtime identity is decoded and verified at ingest; annotations alone
     // do not prove the carrier of an exact semantic float.
@@ -2246,6 +2257,77 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Block
     func.blocks.insert(
         slow,
         new_block(slow, vec![slow_op], branch(join, slow_truth)),
+    );
+    finish(func, join, result, vec![], Terminator::Unwind);
+    join
+}
+
+/// The `False` constants a fused `int(str(x))` may name as its "base given"
+/// flag. Only a constant proves the call passed no base.
+fn unbased_int_flags(func: &TirFunction) -> HashSet<ValueId> {
+    func.blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| {
+            op.opcode == OpCode::ConstBool
+                && matches!(op.attrs.get("value"), Some(AttrValue::Bool(false)))
+        })
+        .flat_map(|op| op.results.iter().copied())
+        .collect()
+}
+
+/// The operand of a fused `int(str(x))` (`IntFromStrOfObj`) that passes no
+/// base, the only form whose result is `x` for an inline int.
+pub(crate) fn rendered_int_operand(op: &TirOp, unbased: &HashSet<ValueId>) -> Option<ValueId> {
+    let [value, _base, has_base] = op.operands[..] else {
+        return None;
+    };
+    (op.opcode == OpCode::Copy
+        && op.origin == Some(molt_ir::OpKind::IntFromStrOfObj)
+        && op.results.len() == 1
+        && unbased.contains(&has_base))
+    .then_some(value)
+}
+
+/// `int(str(x))`, no base, round trips an inline int exactly: its decimal
+/// form has at most 15 digits (far under the 4300-digit conversion limit),
+/// `int.__str__` and the decimal parse call no Python code, and `bool`,
+/// subclasses and heap ints are not inline ints. The arm yields `x`; every
+/// other operand keeps the runtime call, which owns the general conversion
+/// and its errors.
+///
+/// ```text
+///   %r = IntFromStrOfObj %x, %base, %false
+/// becomes
+///   %t = IsInlineInt %x ; cond_br %t, ^join(%x), ^slow
+/// ^slow: %r2 = IntFromStrOfObj %x, %base, %false ; br ^join(%r2)
+/// ^join(%r): the rest of the block
+/// ```
+fn expand_rendered_int(func: &mut TirFunction, block: BlockId, op: TirOp) -> BlockId {
+    let value = op.operands[0];
+    let result = op.results[0];
+    let span = op.source_span;
+    let slow = func.fresh_block();
+    let join = func.fresh_block();
+    let inline = fresh_typed(func, TirType::Bool);
+    end_block(
+        func,
+        block,
+        vec![new_op(OpCode::IsInlineInt, vec![value], vec![inline], span)],
+        Terminator::CondBranch {
+            cond: inline,
+            then_block: join,
+            then_args: vec![value],
+            else_block: slow,
+            else_args: Vec::new(),
+        },
+    );
+    let mut slow_op = op;
+    let slow_result = fresh_typed(func, TirType::DynBox);
+    slow_op.results = vec![slow_result];
+    func.blocks.insert(
+        slow,
+        new_block(slow, vec![slow_op], branch(join, slow_result)),
     );
     finish(func, join, result, vec![], Terminator::Unwind);
     join
