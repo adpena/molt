@@ -1245,6 +1245,27 @@ def managed_llvm_prefix(
     return managed_llvm_paths(root, pin, environ=environ, cwd=cwd).prefix
 
 
+# The bytes that decide a source-built SDK: the release manifest (source and
+# checksum), the architecture contract (targets and projects) and the
+# provisioner (its CMake contract and build steps).
+LLVM_SDK_IDENTITY_INPUTS = (
+    "config/llvm_toolchain_releases.toml",
+    "config/llvm_toolchain_arches.toml",
+    "tools/bootstrap_llvm.py",
+)
+
+
+def llvm_sdk_cache_key(root: Path, pin: LlvmBackendPin) -> str:
+    """The CI cache key of this host's source-built SDK: its release, host
+    platform and architecture, and the digest of every input that decides its
+    bytes. A changed input is a new key; nothing is rebuilt per run."""
+    digest = hashlib.sha256()
+    for relative in LLVM_SDK_IDENTITY_INPUTS:
+        digest.update(relative.encode() + b"\0" + (root / relative).read_bytes())
+    host = f"{platform.system().lower()}-{platform.machine().lower()}"
+    return f"llvm-sdk-{pin.default_release}-{host}-{digest.hexdigest()[:24]}"
+
+
 def managed_llvm_paths(
     root: Path,
     pin: LlvmBackendPin | None = None,
@@ -3270,6 +3291,9 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(f"wasi_sdk_version={wasi.sdk_version}\n")
             fh.write(f"wasi_sdk_llvm_version={wasi.llvm_version}\n")
             fh.write(f"wasi_sdk_cache_key=wasi-sdk-{wasi.id}-{wasi.sha256}\n")
+            managed = managed_llvm_paths(args.root, pin)
+            fh.write(f"sdk_prefix={managed.prefix}\n")
+            fh.write(f"sdk_cache_key={llvm_sdk_cache_key(args.root, pin)}\n")
 
     wasm_verification: WasmCiToolchainVerification | None = None
     if args.verify_wasm:
