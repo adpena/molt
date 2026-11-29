@@ -31,6 +31,7 @@ pub mod gvn;
 pub mod inliner;
 pub mod ip_summary;
 pub mod iter_devirt;
+mod iterator_loop;
 pub mod licm;
 pub mod liveness;
 pub mod local_raise_transfer;
@@ -57,6 +58,7 @@ pub mod slice_reverse;
 pub(crate) mod spliced_frame;
 pub mod sroa;
 pub mod strength_reduction;
+pub mod tuple_unroll;
 pub mod type_flow;
 pub mod typed_slot_access;
 pub mod unboxing;
@@ -244,6 +246,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "tuple_unroll",
                 "range_devirt",
                 "local_raise_transfer",
                 "iter_devirt",

@@ -182,6 +182,9 @@ impl NativeObjectCache {
             );
             let stamp = ExecutableStamp::of(&executable)?;
             if !product.matches_executable(&executable) {
+                eprintln!(
+                    "MOLT_BACKEND: native object reuse disabled: the executable changed while its stamp was taken"
+                );
                 return Ok(None);
             }
             stamp
@@ -197,6 +200,18 @@ impl NativeObjectCache {
             "effective_codegen".into(),
             molt_backend::SimpleBackend::object_codegen_identity(target),
         );
+        // Every object key binds this identity, so two builds that print
+        // different lines here share no object; the line makes such a miss
+        // explainable instead of silent.
+        let basis = match (
+            fields.get("executing_backend_product"),
+            fields.get("executing_backend_sha256"),
+        ) {
+            (Some(product), _) => format!("backend product {}", product.as_str().unwrap_or("?")),
+            (None, Some(digest)) => format!("executable digest {}", digest.as_str().unwrap_or("?")),
+            (None, None) => "no executable identity".to_owned(),
+        };
+        eprintln!("MOLT_BACKEND: native objects keyed by {basis}");
         Ok(Some(Self {
             cache_root: stdlib_archive_cache_root(archive)?,
             authority,

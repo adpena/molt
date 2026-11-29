@@ -353,6 +353,24 @@ def _request_instruction_signal(repo: Path) -> None:
         _warn(f"instruction signal not started: {exc}")
 
 
+def _reconcile(args: argparse.Namespace, repo: Path) -> None:
+    """Retire what landed by any route, once per new main head.
+
+    Postsubmit runs after every fast and queued landing and reaches this only
+    for a head it has not qualified, so the sweep runs once per landing and
+    never on an idle wake. Main is already published: a failed sweep warns.
+    """
+    from tools import molt_dev_lanes
+
+    try:
+        for line in molt_dev_lanes.reconcile_lanes(
+            repo, remote=args.remote, branch=args.branch, now=time.time()
+        ):
+            _warn(f"reconcile: {line}")
+    except (DriverError, OSError, RuntimeError) as exc:
+        _warn(f"reconcile after landing failed: {exc}")
+
+
 def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitStatus:
     from tools.molt_dev_gates import GateCancellation, recorded_flaky_tests
 
@@ -374,6 +392,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             return PostsubmitStatus.CANCELLED
     if pending(paths):
         return PostsubmitStatus.CANCELLED
+    _reconcile(args, git.repo)
     sandbox = _sandbox_git(paths, git, head)
     drv._assert_integration_source(sandbox, sandbox.head_sha())
     if sandbox.head_sha() != head:
@@ -1698,15 +1717,6 @@ def _after_landing(
                 )
                 _warn(detail)
         record_result(paths, request, status=status, landed=landed, detail=detail)
-    # Work that reached main by other routes retires here too; the landing is
-    # already published, so a failed sweep only warns.
-    try:
-        for line in molt_dev_lanes.reconcile_lanes(
-            sandbox, remote=args.remote, branch=args.branch, now=time.time()
-        ):
-            _warn(f"reconcile: {line}")
-    except (DriverError, OSError, RuntimeError) as exc:
-        _warn(f"reconcile after landing failed: {exc}")
     return True
 
 
