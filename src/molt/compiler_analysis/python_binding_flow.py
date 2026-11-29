@@ -19,6 +19,7 @@ from bisect import bisect_left
 from collections import OrderedDict, deque
 from collections.abc import (
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -545,6 +546,22 @@ class _ForeignNamespaceReads:
     tainted_at_exit: bool
     has_empty_module_expiry: bool
 
+    def admits_revision(
+        self,
+        added: frozenset[str],
+        removed: frozenset[str],
+        slot_names: Collection[str],
+    ) -> bool:
+        """Whether a foreign-writer revision touches only slots the transfer
+        never looked up, so the facts project into the revised layout."""
+        return (
+            not self.has_empty_module_expiry
+            and self.names.isdisjoint(added | removed)
+            and removed <= self.foreign_only_slots
+            and "__getattr__" not in removed
+            and all(f"0:{name}" not in slot_names for name in added)
+        )
+
 
 def _project_binding_slots(
     facts: PythonBindingFacts,
@@ -584,19 +601,11 @@ class _BindingAnalysis:
     ) -> _BindingAnalysis | None:
         """Project slots the transfer never looked up into their revised layout."""
         reads = self.foreign_namespace_reads
-        if (
-            reads is None
-            or reads.has_empty_module_expiry
-            or not reads.names.isdisjoint(added | removed)
-            or not removed <= reads.foreign_only_slots
-            or "__getattr__" in removed
-        ):
-            return None
         slots = self.facts.slot_names
+        if reads is None or not reads.admits_revision(added, removed, slots):
+            return None
         additions = {name: f"0:{name}" for name in added}
         retired = {f"0:{name}" for name in removed}
-        if not set(additions.values()).isdisjoint(slots):
-            return None
         # Source declarations came first, followed by sorted callback slots.
         # Later allocations keep their relative order in the revised layout.
         callback_layout = tuple(
@@ -11965,6 +11974,104 @@ def _cached_binding_index(
     )
 
 
+def _premise_revision(
+    prior: PythonBindingFlowPolicy,
+    policy: PythonBindingFlowPolicy,
+    opaque_reads: PythonOpaqueActivationReads | None,
+    foreign_reads: _ForeignNamespaceReads | None,
+    slot_names: Collection[str],
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    """The foreign names a premise revision adds and removes, when facts
+    computed under ``prior`` serve ``policy`` (HF-938): None otherwise.
+
+    The single authority for premise reuse. The core cache projects a prior
+    analysis by it and a source scan's early cutoff checks it without any
+    analysis (``PythonBindingPremiseRead.holds_under``).
+    """
+    if prior == policy:
+        return frozenset(), frozenset()
+    opaque = policy.opaque_activation_sources
+    if opaque is None or opaque_reads is None:
+        return None
+    # A deterministic transfer observes the same branches while every
+    # consumed activation query agrees. Named changes may alter unused
+    # namespace slots. All other input families keep their exact identity.
+    prior = replace(prior, opaque_activation_sources=opaque)
+    if not opaque_reads.unchanged_under(frozenset(opaque)):
+        return None
+    if prior == policy:
+        return frozenset(), frozenset()
+    former, current = (
+        prior.foreign_namespace_writes,
+        policy.foreign_namespace_writes,
+    )
+    if (
+        policy.foreign_namespace_universe is None
+        or former is None
+        or current is None
+        or replace(prior, foreign_namespace_writes=current) != policy
+    ):
+        return None
+    current_names = frozenset(current)
+    removed = frozenset(former) - current_names
+    # Removing the last named writer could empty the callback domain and
+    # change epoch transitions even when the slot itself was never read.
+    if removed and not current_names:
+        return None
+    added = current_names.difference(former)
+    if foreign_reads is None or not foreign_reads.admits_revision(
+        added, removed, slot_names
+    ):
+        return None
+    return added, removed
+
+
+@dataclass(frozen=True, slots=True)
+class PythonBindingPremiseRead:
+    """What one binding fixpoint read of its namespace premise (HF-938 M1).
+
+    ``policy`` is the flow policy the facts answer. The facts serve another
+    policy exactly when ``_premise_revision`` admits it: the same activation
+    answers, and foreign-writer changes only in slots the transfer never
+    looked up. A revision that adds ``__getattr__`` can bind a module export
+    hook, so the check refuses it even where the cache projects the facts.
+    """
+
+    policy: PythonBindingFlowPolicy
+    opaque_reads: PythonOpaqueActivationReads | None
+    foreign_reads: _ForeignNamespaceReads | None
+    slot_names: frozenset[str]
+
+    def holds_under(self, policy: PythonBindingFlowPolicy) -> bool:
+        revision = _premise_revision(
+            self.policy, policy, self.opaque_reads, self.foreign_reads, self.slot_names
+        )
+        return revision is not None and "__getattr__" not in revision[0]
+
+
+_BINDING_PREMISE_READS: ContextVar[list[PythonBindingPremiseRead] | None] = ContextVar(
+    "_BINDING_PREMISE_READS", default=None
+)
+
+
+@contextmanager
+def record_binding_premise_reads() -> Generator[list[PythonBindingPremiseRead]]:
+    """Collect the premise read of every binding fixpoint this context consumes."""
+    reads: list[PythonBindingPremiseRead] = []
+    token = _BINDING_PREMISE_READS.set(reads)
+    try:
+        yield reads
+    finally:
+        _BINDING_PREMISE_READS.reset(token)
+
+
+def replay_binding_premise_reads(reads: Iterable[PythonBindingPremiseRead]) -> None:
+    """Attribute reads a cached consumer proof made to the recording context."""
+    recorder = _BINDING_PREMISE_READS.get()
+    if recorder is not None:
+        recorder.extend(reads)
+
+
 def _binding_analysis(
     tree: Callable[[], ast.Module],
     source_digest: str,
@@ -11979,47 +12086,40 @@ def _binding_analysis(
     def reuse(
         prior_key: tuple[object, ...], result: _BindingAnalysis
     ) -> _BindingAnalysis | None:
-        if prior_key[:2] != key[:2] or result.facts.opaque_activation_reads is None:
+        if prior_key[:2] != key[:2]:
             return None
-        prior = cast(PythonBindingFlowPolicy, prior_key[2])
-        opaque = policy.opaque_activation_sources
-        assert opaque is not None
-        # A deterministic transfer observes the same branches while every
-        # consumed activation query agrees. Named changes may alter unused
-        # namespace slots. All other input families keep their exact identity.
-        prior = replace(prior, opaque_activation_sources=opaque)
-        if not result.facts.opaque_activation_reads.unchanged_under(frozenset(opaque)):
+        revision = _premise_revision(
+            cast(PythonBindingFlowPolicy, prior_key[2]),
+            policy,
+            result.facts.opaque_activation_reads,
+            result.foreign_namespace_reads,
+            result.facts.slot_names,
+        )
+        if revision is None:
             return None
-        if prior == policy:
+        added, removed = revision
+        if not added and not removed:
             return result
-        former, current = (
-            prior.foreign_namespace_writes,
-            policy.foreign_namespace_writes,
-        )
-        if (
-            policy.foreign_namespace_universe is None
-            or former is None
-            or current is None
-            or replace(prior, foreign_namespace_writes=current) != policy
-        ):
-            return None
-        current_names = frozenset(current)
-        removed = frozenset(former) - current_names
-        # Removing the last named writer could empty the callback domain and
-        # change epoch transitions even when the slot itself was never read.
-        if removed and not current_names:
-            return None
-        return result.with_revised_foreign_slots(
-            current_names.difference(former), removed
-        )
+        return result.with_revised_foreign_slots(added, removed)
 
-    return _CORE_CACHE.get_or_compute(
+    result = _CORE_CACHE.get_or_compute(
         key,
         lambda: _Analyzer(policy, source_digest).analyze(
             tree(), ast_digest_admission=ast_digest_admission
         ),
         reuse=reuse if policy.opaque_activation_sources is not None else None,
     )
+    reads = _BINDING_PREMISE_READS.get()
+    if reads is not None:
+        reads.append(
+            PythonBindingPremiseRead(
+                policy,
+                result.facts.opaque_activation_reads,
+                result.foreign_namespace_reads,
+                frozenset(result.facts.slot_names),
+            )
+        )
+    return result
 
 
 def analyze_python_binding_facts(

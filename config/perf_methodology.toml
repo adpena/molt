@@ -86,8 +86,8 @@ schema = "molt-perf-methodology-v1"
 # x86_64-apple-darwin, cross-built here), axes become <program>/<subject>/<phase>
 # with C and CPython reference subjects for the C-bar, and a Perf-Regression
 # trailer declares an expected regression. Earlier records keep their identity.
-version = 177
-content_sha256 = "164f67bc6fcbdcb29548c7371acd997396f42124e57fb22df72267ee7de6249c"
+version = 178
+content_sha256 = "4808fff8fa73879c236d80cbef2ce7bfac39f02f166c2abf1e85b3d078b2eddc"
 
 [[methodology]]
 path = "tools/safe_run.py"
