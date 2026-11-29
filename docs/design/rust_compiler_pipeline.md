@@ -125,9 +125,24 @@ Work on translating code into Rust with language models, and on Python analyzers
   per-module results computed from source and dependency summaries. The Rust code is written to
   that structure; the vectors, not the Python shape, decide equivalence.
 
+## Each migration closes debt
+
+A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
+its design accounts for every open ledger row touching that phase: closed by the new design (how,
+with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
+roadmap items that the new structure makes cheap land with it. A recorded test vector that captures a
+defect is corrected to CPython's behavior, not reproduced.
+
+| Phase | Open rows to account for (2026-11-28) |
+|---|---|
+| Discovery and binding analysis | HF-938, HF-926, HF-285, HF-226, HF-181, HF-693, HF-700, HF-791, HF-841, HF-900, HF-901, HF-971 |
+| Frontend lowering | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
+| No-change check and driver | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
+
 ## Invariants
 
 - One implementation per phase; deletion lands with replacement.
+- Every open row touching a migrated phase is closed or explicitly owned when the phase lands.
 - Equal outputs: every moved phase passes a differential that compares its outputs (module graph,
   scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
   before the Python code is deleted.
