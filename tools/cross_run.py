@@ -340,6 +340,9 @@ class Host:
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
     proof_build_gb: int = 20
+    # The host every gate runs on unless MOLT_LANDING_GATE_HOST names another
+    # (tools/trunk_landing.gate_host); at most one host sets it.
+    default_gate: bool = False
     launcher: DetachedLauncher | None = None
     proof_cells: tuple[str, ...] = ()
     proof_cargo_output_root: str | None = None
@@ -412,6 +415,7 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
             proof_build_gb=entry.get("proof_build_gb", 20),
+            default_gate=bool(entry.get("default_gate", False)),
             launcher=DetachedLauncher(entry["launcher"])
             if "launcher" in entry
             else None,

@@ -841,6 +841,9 @@ def pytest_configure(config: pytest.Config) -> None:
     _assert_pytest_memory_guard_active(config)
     _ensure_pytest_process_scope()
     _keep_hypothesis_storage_in_scratch()
+    # Tests exercise landing code on this host: a test that wants the farm
+    # names it, so the inventory's default gate host never receives test work.
+    os.environ.setdefault("MOLT_LANDING_GATE_HOST", "local")
     _SESSION_ENVIRONMENT.clear()
     _SESSION_ENVIRONMENT.update(os.environ)
 

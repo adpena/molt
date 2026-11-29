@@ -31,7 +31,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import json
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -508,9 +507,9 @@ def precheck_landing(
             carried=carried,
             postsubmit_only=postsubmit_only,
         )
-    from tools.trunk_landing import HOST_SETTING
+    from tools.trunk_landing import gate_host
 
-    farm_host = os.environ.get(HOST_SETTING, "").strip()
+    farm_host = gate_host(repo) or ""
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
         # commit and returns its gate logs in the same layout. A gate bound only

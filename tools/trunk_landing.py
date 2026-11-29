@@ -7,8 +7,9 @@ The ordinary landing executor owns gate guards, admission and failure classifica
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
+import functools
 import hashlib
 import json
 import os
@@ -34,6 +35,74 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
+# MOLT_LANDING_GATE_HOST=local runs every gate on this host.
+LOCAL_GATES = "local"
+REACHABILITY_TIMEOUT_S = 5
+
+
+def gate_host(repo: Path, environ: Mapping[str, str] | None = None) -> str | None:
+    """The farm host that runs gates, or None to run them here.
+
+    ``MOLT_LANDING_GATE_HOST`` names a host (``local`` runs here). Unset, the
+    inventory's ``default_gate`` host runs them when it answers an SSH probe
+    within ``REACHABILITY_TIMEOUT_S``: remote execution is the default
+    (Bazel's execution platforms), and an unreachable host is an admission
+    decision made before any work, printed, never a retry after a failure.
+    Precheck, postsubmit and the consumer gate all route through here.
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get(HOST_SETTING, "").strip()
+    if explicit:
+        return None if explicit == LOCAL_GATES else explicit
+    return _default_gate_host(repo / "tools/cross_hosts.toml")
+
+
+@functools.cache
+def _default_gate_host(inventory: Path) -> str | None:
+    from tools import cross_run
+
+    if not inventory.is_file():
+        return None  # A checkout without a host inventory has no farm.
+    hosts = [h for h in cross_run.parse_inventory(inventory) if h.default_gate]
+    if len(hosts) > 1:
+        raise DriverError(
+            f"{inventory}: more than one default_gate host: "
+            + ", ".join(h.name for h in hosts)
+        )
+    if not hosts:
+        return None
+    host = hosts[0]
+    destination = f"{host.user}@{host.hostname}" if host.user else str(host.hostname)
+    try:
+        probe = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                f"ConnectTimeout={REACHABILITY_TIMEOUT_S}",
+                "-p",
+                str(host.ssh_port),
+                destination,
+                "exit",
+            ],
+            capture_output=True,
+            timeout=REACHABILITY_TIMEOUT_S + 5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"gates: {host.name} unreachable ({exc}); running gates here",
+            file=sys.stderr,
+        )
+        return None
+    if probe.returncode != 0:
+        print(
+            f"gates: {host.name} unreachable (ssh rc {probe.returncode}); running gates here",
+            file=sys.stderr,
+        )
+        return None
+    return host.name
 
 
 def gate_records(gates) -> list[dict]:
@@ -288,7 +357,8 @@ def execute(record: dict, output: Path) -> int:
             raise DriverError("remote landing source tree differs")
         config = GateConfig.load(repo / "tools/proof_plan.toml")
         env = dict(os.environ)
-        env.pop(HOST_SETTING, None)
+        # The farm host runs its gates itself; it never routes them onward.
+        env[HOST_SETTING] = LOCAL_GATES
         prepared = config.prepare(
             gates,
             baseline=env,

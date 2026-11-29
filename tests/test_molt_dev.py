@@ -11313,6 +11313,73 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         trunk_landing.admit_result(receipt, request)
 
 
+@pytest.mark.parametrize(
+    ("explicit", "probe_rc", "inventory", "expected"),
+    [
+        ("local", 0, "default", None),
+        ("other-host", 0, "default", "other-host"),
+        ("", 0, "default", "farm-a"),
+        ("", 255, "default", None),
+        ("", 0, "none", None),
+        ("", 0, "missing", None),
+    ],
+)
+def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: str,
+    probe_rc: int,
+    inventory: str,
+    expected: str | None,
+) -> None:
+    """Remote execution is the default: unset, gates go to the inventory's
+    default_gate host if it answers an SSH probe; MOLT_LANDING_GATE_HOST names
+    another host or `local`; no inventory or no default host runs here."""
+    import subprocess
+
+    from tools import trunk_landing
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    if inventory != "missing":
+        flag = "default_gate = true\n" if inventory == "default" else ""
+        (tools / "cross_hosts.toml").write_text(
+            '[[host]]\nname = "farm-a"\nhostname = "farm-a.example"\n'
+            'user = "u"\ntarget = "x86_64-unknown-linux-gnu"\nos = "linux"\n' + flag,
+            encoding="utf-8",
+        )
+    probes: list[list[str]] = []
+
+    def probe(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        probes.append(argv)
+        return subprocess.CompletedProcess(argv, probe_rc, b"", b"")
+
+    monkeypatch.setattr(trunk_landing.subprocess, "run", probe)
+    trunk_landing._default_gate_host.cache_clear()
+    env = {trunk_landing.HOST_SETTING: explicit} if explicit else {}
+    assert trunk_landing.gate_host(tmp_path, env) == expected
+    assert bool(probes) == (not explicit and inventory == "default")
+    if probes:
+        assert probes[0][0] == "ssh" and "u@farm-a.example" in probes[0]
+
+
+def test_two_default_gate_hosts_are_refused(tmp_path: Path) -> None:
+    from tools import trunk_landing
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    host = (
+        '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
+        '"x86_64-unknown-linux-gnu"\nos = "linux"\ndefault_gate = true\n'
+    )
+    (tools / "cross_hosts.toml").write_text(
+        host.format("a") + host.format("b"), encoding="utf-8"
+    )
+    trunk_landing._default_gate_host.cache_clear()
+    with pytest.raises(DriverError, match="more than one default_gate host"):
+        trunk_landing.gate_host(tmp_path, {})
+
+
 def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> None:
     """Postsubmit asks the farm to keep going: a failing receipt is admitted
     (its logs carry the failures), while a landing's failing receipt stays a

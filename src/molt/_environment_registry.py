@@ -4098,7 +4098,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_LANDING_GATE_HOST",
       "output_neutral": false,
       "owner": "tools/trunk_landing.py",
-      "summary": "Opt-in remote landing gates: the inventory host name (tools/cross_hosts.toml) on which the Mac landing runner executes the selected gate cohorts; queue state, the merge and the push stay on the Mac. Unset runs every gate locally.",
+      "summary": "The host that runs gates (precheck, postsubmit and the consumer gate's importer run): an inventory host name (tools/cross_hosts.toml), or local to run them here. Unset, the inventory's default_gate host runs them when it answers an SSH probe (tools/trunk_landing.gate_host); queue state, the merge and the push stay on this host. Tests default it to local.",
       "values": []
     },
     {

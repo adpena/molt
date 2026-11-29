@@ -174,9 +174,14 @@ also runs `fstrim -av` as root before stopping and compacting the distro.
 Unknown WSL versions are refused before disk mutation. This implementation
 supports shrinking, so no used-bytes-only substitute is needed.
 
-## Opt-in remote landing gates
+## Remote landing gates
 
-Start the Mac landing runner with `MOLT_LANDING_GATE_HOST=molt-gate` to execute
+Remote execution is the default (Bazel's execution platforms): `tools/trunk_landing.gate_host`
+routes precheck, postsubmit and the consumer gate's importer run to the inventory's
+`default_gate` host when it answers an SSH probe, and `MOLT_LANDING_GATE_HOST` names another
+host or `local`. The consumer gate sends its importer session to the farm when the checkout's
+HEAD is exactly the gated tree, then reruns only the failures here (alone, then on base) to
+separate flakes and main's own defects. With the farm, the Mac landing runner executes
 its selected gate cohorts on the admitted Linux host. The default remains Mac
 execution until the owner has qualified ten green farm landings; no automatic
 promotion or second landing counter is introduced. Queue records, locking,

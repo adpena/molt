@@ -1585,9 +1585,9 @@ def _integrate_exclusive(
                 f"    data readers left to postsubmit ({len(left)}): "
                 "presubmit runs importers"
             )
-    from tools.trunk_landing import HOST_SETTING
+    from tools.trunk_landing import gate_host
 
-    farm_host = os.environ.get(HOST_SETTING, "").strip()
+    farm_host = gate_host(repo) or ""
     env = gate_environment(
         repo,
         session_id=args.session_id,

@@ -783,3 +783,41 @@ def test_an_importer_run_asks_one_worker_per_file_at_its_declared_memory(
     )
     # One file still asks for half the host: it may hold thousands of tests.
     assert consumer_gate._importer_demand(argv, 1, root=root).workers == half
+
+
+def test_the_farm_runs_the_presubmit_importer_session_at_head(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The farm runs the same presubmit command with its own interpreter, as
+    one pytest gate at the checkout's HEAD; a farm failure is reported with
+    the farm's JUnit report so the failures rerun here."""
+    from tools import trunk_landing
+
+    sent: list[tuple[str, list[SelectedGate], str]] = []
+    logs = repo / "farm-logs"
+    logs.mkdir()
+
+    def remote(
+        root: Path, head: str, gates: list[SelectedGate], *, host: str, config: object
+    ) -> trunk_landing.RemoteRun:
+        sent.append((head, gates, host))
+        return trunk_landing.RemoteRun([(1.0, "pytest")], logs, "gate 1 failed")
+
+    monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
+    monkeypatch.setattr(
+        consumer_gate,
+        "presubmit_pytest_argv",
+        lambda _root, tests: ["/mac/python", "-m", "pytest", "-q", *tests],
+    )
+    from tools import molt_dev_policy
+
+    monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
+    failed, report, command = consumer_gate._run_importers_on_farm(
+        repo, ["tests/test_x.py"], "farm-a"
+    )
+    head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
+    assert failed and report == logs / "gate-001.junit.xml"
+    assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
+    ((sent_head, gates, host),) = sent
+    assert (sent_head, host) == (head, "farm-a")
+    assert len(gates) == 1 and gates[0].pytest and gates[0].toolchains == ("python",)

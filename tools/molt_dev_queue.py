@@ -367,9 +367,9 @@ def _run_postsubmit_farm_share(
     Unset, every gate runs here.
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, gate_time_summary
-    from tools.trunk_landing import HOST_SETTING, host_os, run_remote_keep_going
+    from tools.trunk_landing import gate_host, host_os, run_remote_keep_going
 
-    host = os.environ.get(HOST_SETTING, "").strip()
+    host = gate_host(repo)
     if not host:
         return _FarmShare((), None)
     foreign = config.foreign_cells(host_os(repo, host))

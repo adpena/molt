@@ -27,6 +27,7 @@ import argparse
 import functools
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -505,7 +506,53 @@ def run(
     flaky_reruns: list[str] | None = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
-    if run_now:
+    farm = (
+        _farm_host_for(root, tree)
+        if run_now and pytest_args is None and exact
+        else None
+    )
+    if farm is not None:
+        failed, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        slow_cases = _slow_cases(report) if report.is_file() else []
+        for name, seconds in slow_cases:
+            print(
+                f"consumer-gate: unmarked slow test ({seconds:.0f} s): {name}; "
+                "mark it @pytest.mark.slow or make it fast",
+                file=sys.stderr,
+                flush=True,
+            )
+        preexisting: list[str] = []
+        if failed and report.is_file():
+            # Only the failures rerun here: alone (load or flake), then on base
+            # (main's own defects), as the local path does.
+            flaky_reruns, still_failing = _rerun_failures_alone(
+                root, report, dict(os.environ)
+            )
+            failed = flaky_reruns is None
+            if failed and still_failing:
+                preexisting = _failures_on_base(
+                    root, base, still_failing, dict(os.environ)
+                )
+                failed = preexisting != still_failing
+        if failed:
+            print(
+                f"consumer-gate: importer tests failed on {farm}; no receipt",
+                file=sys.stderr,
+            )
+            return 1
+        refused = [
+            name
+            for name, seconds in slow_cases
+            if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
+        ]
+        if refused:
+            print(
+                f"consumer-gate: {len(refused)} unmarked test(s) this change "
+                f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more; no receipt",
+                file=sys.stderr,
+            )
+            return 1
+    elif run_now:
         if pytest_args is None:
             argv = presubmit_pytest_argv(root, run_now)
         else:
@@ -644,6 +691,41 @@ def run(
     )
     print(f"consumer-gate: receipt {path}")
     return 0
+
+
+def _farm_host_for(root: Path, tree: str) -> str | None:
+    """The farm host for the importer run, when the checkout's HEAD is exactly
+    the gated tree (the farm runs a commit, never a working tree)."""
+    if _git(root, "rev-parse", "HEAD^{tree}") != tree:
+        return None
+    from tools.trunk_landing import gate_host
+
+    return gate_host(root)
+
+
+def _run_importers_on_farm(
+    root: Path, tests: Sequence[str], host: str
+) -> tuple[bool, Path, list[str]]:
+    """Run the presubmit importer session on ``host`` at HEAD with keep-going.
+
+    Returns whether it failed, its JUnit report and the command it ran. The
+    farm's own interpreter runs it (``python``), so its paths are the farm's.
+    """
+    from tools.molt_dev_policy import GateConfig, SelectedGate
+    from tools.trunk_landing import run_remote_keep_going
+
+    command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
+    head = _git(root, "rev-parse", "HEAD^{commit}")
+    print(f"consumer-gate: importer tests run on {host} at {head[:12]}", flush=True)
+    run = run_remote_keep_going(
+        root,
+        head,
+        [SelectedGate(shlex.join(command), ("python",), pytest=True)],
+        host=host,
+        config=GateConfig.load(root / "tools" / "proof_plan.toml"),
+    )
+    print(f"consumer-gate: {host} logs {run.logs}", flush=True)
+    return run.failure is not None, run.logs / "gate-001.junit.xml", command
 
 
 # More failures than this are a broken change, not load: no rerun.
