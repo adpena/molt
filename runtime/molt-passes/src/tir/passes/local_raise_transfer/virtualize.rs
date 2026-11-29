@@ -154,12 +154,12 @@ struct Plan {
 }
 
 pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
-    if !func.has_exception_handlers() {
+    // A suspension inside a handler carries the handled state across resumes
+    // (per-resume exception state); a restartable clone cannot model it, so
+    // generators and coroutines keep their eager handlers.
+    if !func.has_exception_handlers() || func.has_state_machine() {
         return;
     }
-    // A home store that boxes nothing cannot raise; the frame-home authority
-    // records that proof on the op (the drop pipeline asks it again later).
-    crate::tir::passes::frame_home_placement::prove_home_writes_nothrow(func);
     let mut budget = FUNCTION_CLONE_BUDGET;
     let mut changed = false;
     // Admission reads only blocks each raise owns alone, so one scan finds
@@ -520,6 +520,9 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
         return Err(Refusal::Budget);
     }
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+    // A home store raises only when it boxes a full-range raw int; the
+    // frame-home authority answers that from the representation facts.
+    let repr = crate::representation_facts::analyze_representations(func);
     let unbased = unbased_flags(func);
     let nones: HashSet<ValueId> = func
         .blocks
@@ -594,6 +597,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 &nones,
                 &unbased,
                 &exact,
+                &repr,
                 exception,
                 position == 0 && block_id == site.continuation,
             );
@@ -888,6 +892,7 @@ fn classify(
     nones: &HashSet<ValueId>,
     unbased: &HashSet<ValueId>,
     exact: &HashMap<ValueId, TirType>,
+    repr: &HashMap<ValueId, molt_ir::repr::Repr>,
     exception: &VirtualException,
     handler_entry: bool,
 ) -> OpRole {
@@ -1012,7 +1017,9 @@ fn classify(
     // live-in SSA value or an immediate: the release rule covers it.
     // `missing` reads the canonical singleton the runtime publishes at start
     // (the deleted-binding marker `del e` leaves): it neither raises nor calls.
-    if is_origin(op, OpKind::FrameHomeStore) && op.has_nothrow_proof()
+    if is_origin(op, OpKind::FrameHomeStore)
+        && (op.has_nothrow_proof()
+            || !crate::tir::passes::frame_home_placement::boxes_heap_int(op, repr))
         || is_origin(op, OpKind::FrameHomeClear)
         || is_origin(op, OpKind::Missing) && op.operands.is_empty()
     {

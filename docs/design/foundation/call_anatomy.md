@@ -3084,7 +3084,9 @@ the real object. A restart is sound only after replayable operations, and a
 value the clone receives must leave every exit alive or be proven immediate by
 a tag test on the path, so no finalizer runs while the handled state is
 unpublished. A site that fails either rule keeps its eager code;
-`MOLT_TIR_TRACE_FUNC` prints why.
+`MOLT_TIR_TRACE_FUNC` prints why. Generators and coroutines keep their eager
+handlers: a suspension inside a handler carries the handled state across
+resumes, which a restartable clone cannot model.
 
 Interleaved A/B, release, macOS arm64, `/usr/bin/time -l` instructions
 retired, base `02a3c3e838`, three pairs, output identical to CPython:
