@@ -694,6 +694,7 @@
         "tests/test_gen_native_callable_abi.py/**",
         "tests/test_gen_native_launch_abi.py/**",
         "tests/test_gen_runtime_profile_schema.py/**",
+        "tests/test_gen_backend_protocol.py/**",
         "tests/test_gen_stringprep_tables.py/**",
         "tests/test_proof_plan.py/**",
         "tests/tools/test_named_lanes.py/**",
@@ -3804,6 +3805,7 @@
         "tests/test_gen_native_callable_abi.py",
         "tests/test_gen_native_launch_abi.py",
         "tests/test_gen_runtime_profile_schema.py",
+        "tests/test_gen_backend_protocol.py",
         "tests/test_gen_stringprep_tables.py",
         "tests/test_proof_plan.py",
         "tests/tools/test_named_lanes.py",
@@ -5453,7 +5455,8 @@
         "tests/test_class_method_receiver_authority.py",
         "tests/test_profile_python_binding_flow.py",
         "tests/test_debug_ir.py",
-        "tests/test_molt_discovery_parse_acceptance.py"
+        "tests/test_molt_discovery_parse_acceptance.py",
+        "tests/test_molt_discovery_syntax.py"
       ],
       "pytest_worker_memory_gb": 1.75,
       "resource_class": "python-tests",
@@ -5513,7 +5516,8 @@
         "tests/test_class_method_receiver_authority.py",
         "tests/test_profile_python_binding_flow.py",
         "tests/test_debug_ir.py",
-        "tests/test_molt_discovery_parse_acceptance.py"
+        "tests/test_molt_discovery_parse_acceptance.py",
+        "tests/test_molt_discovery_syntax.py"
       ],
       "pytest_worker_memory_gb": 1.75,
       "resource_class": "python-tests",
@@ -5737,6 +5741,7 @@
         "tests/cli/test_cli_frontend_pipeline_authority.py",
         "tests/cli/test_cli_frontend_scc_scheduling.py",
         "tests/cli/test_cli_frontend_worker_authority.py",
+        "tests/cli/test_syntax_facts.py",
         "tests/cli/test_cli_import_discovery_completeness.py",
         "tests/cli/test_cli_link_pipeline_authority.py",
         "tests/cli/test_cli_lowering_cache_tooling_scope.py",
@@ -5906,6 +5911,7 @@
         "tests/cli/test_cli_frontend_pipeline_authority.py",
         "tests/cli/test_cli_frontend_scc_scheduling.py",
         "tests/cli/test_cli_frontend_worker_authority.py",
+        "tests/cli/test_syntax_facts.py",
         "tests/cli/test_cli_import_discovery_completeness.py",
         "tests/cli/test_cli_link_pipeline_authority.py",
         "tests/cli/test_cli_lowering_cache_tooling_scope.py",
@@ -9605,6 +9611,7 @@
       "local.backend-ir-framing.0": "shared",
       "local.backend-llvm.0": "shared",
       "local.backend-native.0": "shared",
+      "local.backend-protocol-schema-authority.pytest": "shared",
       "local.browser-loader-deployment.pytest": "none",
       "local.browser-loader-deployment.pytest-select-0": "none",
       "local.browser-simd.pytest": "shared",
@@ -9763,6 +9770,7 @@
       "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
+      "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_syntax_facts.py",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
       "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
       "local.browser-simd.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/tools/test_build_browser_simd.py tests/e2e/test_simd_differential.py tests/test_browser_compute_backend_semantics.py",
@@ -10299,6 +10307,33 @@
           "python",
           "uv",
           "rustfmt"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.backend-protocol-schema-authority.pytest"
+        ],
+        "description": "The CLI-to-backend protocol (protocol 8) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
+        "gates": [],
+        "globs": [
+          "runtime/backend_protocol.toml",
+          "tools/gen_backend_protocol.py",
+          "runtime/molt-backend/src/backend_process/protocol/**",
+          "runtime/molt-backend/src/backend_process/stdio.rs",
+          "runtime/molt-backend/src/backend_process/syntax_facts.rs",
+          "src/molt/backend_protocol_generated.py",
+          "src/molt/cli/syntax_facts.py",
+          "runtime/molt-discovery/**"
+        ],
+        "name": "backend-protocol-schema-authority",
+        "pytest": [
+          "tests/test_gen_backend_protocol.py",
+          "tests/cli/test_syntax_facts.py"
+        ],
+        "toolchains": [
+          "python",
+          "rustfmt",
+          "cargo"
         ]
       },
       {
@@ -13180,6 +13215,13 @@
         "python",
         "rustc",
         "cargo",
+        "git"
+      ],
+      "local.backend-protocol-schema-authority.pytest": [
+        "python",
+        "rustfmt",
+        "cargo",
+        "rustc",
         "git"
       ],
       "local.browser-loader-deployment.pytest": [
