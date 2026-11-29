@@ -2550,3 +2550,54 @@ fn check_packed_continuation(
     assert_eq!(check.attrs, observer.attrs);
     assert_eq!(check.operands, observer.operands);
 }
+
+/// `(r, of) = CheckedAdd x, 1` where the plan keeps `x` boxed (a loop counter
+/// stored into an object field keeps one object per binding): the machine
+/// add cannot take the word, so the op is the plain `Add`, which takes its
+/// inline-int arm, and its overflow flag is constantly false. Before, the
+/// backend called the runtime add on every iteration.
+#[test]
+fn a_checked_add_of_a_boxed_operand_takes_the_plain_inline_arm() {
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![TirType::DynBox],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let x = func.blocks[&func.entry_block].args[0].id;
+    let one = func.fresh_value();
+    func.value_types.insert(one, TirType::I64);
+    let sum = func.fresh_value();
+    func.value_types.insert(sum, TirType::I64);
+    let overflow = func.fresh_value();
+    func.value_types.insert(overflow, TirType::Bool);
+    let entry = func.entry_block;
+    let block = func.blocks.get_mut(&entry).unwrap();
+    block.ops.push(TirOp {
+        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(1))]),
+        ..TirOp::new(OpCode::ConstInt, vec![], vec![one])
+    });
+    block.ops.push(TirOp::new(
+        OpCode::CheckedAdd,
+        vec![x, one],
+        vec![sum, overflow],
+    ));
+    block.terminator = Terminator::Return { values: vec![sum] };
+    assert_eq!(plan(&func).get(&x), Some(&Repr::DynBox));
+
+    assert!(run(&mut func).values_changed >= 1);
+    assert_valid(&func);
+    assert!(ops(&func, OpCode::CheckedAdd).is_empty());
+    let (_, flag) = &ops(&func, OpCode::ConstBool)
+        .into_iter()
+        .find(|(_, op)| op.results == [overflow])
+        .expect("the overflow flag is a constant");
+    assert_eq!(flag.attrs.get("value"), Some(&AttrValue::Bool(false)));
+    // The plain add's expansion: one tag test and the runtime add only on its
+    // slow arm.
+    assert_eq!(ops(&func, OpCode::IsInlineInt).len(), 1);
+    assert_eq!(
+        ops(&func, OpCode::CallRuntime)[0].1.runtime,
+        Some(RuntimeFn::Add)
+    );
+}

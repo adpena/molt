@@ -847,12 +847,56 @@ fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
 }
 
 #[test]
-fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
-    // The generic body sees an unknown bound and versions with checks; type
-    // flow then clones it for an exact-int bound and optimizes the clone
-    // again, as the module phase does.
+fn an_unproven_bound_is_tested_by_its_tag() {
+    // `while i < n` with `n` a parameter of no proven type (struct_point's
+    // `run(n)`): an inline-int tag proves an exact int, so the fast loop
+    // compares two ints and the counter stays in the inline window; any other
+    // word runs the slow loop. Before, the counter stayed boxed and both adds
+    // called the runtime on every iteration.
     let BoundedFixture { mut func, n } = bounded_loop();
     func.exact_param_types.clear();
+    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    assert!(stats.ops_added > 0);
+    verify_function(&func).expect("versioned function verifies");
+    assert_eq!(count(&func, OpCode::IsInlineInt), 1);
+    let payload = func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.opcode == OpCode::UnboxInlineInt)
+        .map(|op| {
+            assert_eq!(op.operands, vec![n]);
+            op.results[0]
+        })
+        .expect("the fast loop reads the bound's payload");
+    assert!(
+        func.blocks
+            .values()
+            .flat_map(|block| &block.ops)
+            .any(|op| op.opcode == OpCode::Lt && op.operands[1] == payload)
+    );
+    // The bound's range discharges both checks in the fast loop.
+    assert_eq!(count(&func, OpCode::CheckedAdd), 0);
+}
+
+#[test]
+fn a_float_bound_keeps_its_word() {
+    // A bound proven not to be an int is never tested: its tag test could
+    // only fail.
+    let BoundedFixture { mut func, .. } = bounded_loop();
+    func.exact_param_types = vec![TirType::F64];
+    run(&mut func, &mut AnalysisManager::new(), true);
+    verify_function(&func).expect("versioned function verifies");
+    assert_eq!(count(&func, OpCode::IsInlineInt), 0);
+}
+
+#[test]
+fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
+    // The generic body sees a bound it cannot test (here a float) and
+    // versions with checks; type flow then clones it for an exact-int bound
+    // and optimizes the clone again, as the module phase does.
+    let BoundedFixture { mut func, n } = bounded_loop();
+    func.exact_param_types = vec![TirType::F64];
     run(&mut func, &mut AnalysisManager::new(), true);
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 0);

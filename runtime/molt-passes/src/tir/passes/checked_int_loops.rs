@@ -558,6 +558,25 @@ fn takes_inline_payload(opcode: OpCode) -> bool {
     )
 }
 
+/// Whether a loop-invariant operand of `opcode` with static type `ty` may be
+/// read as its inline payload behind the entry's tag test. An exact int always
+/// may. An operand of unproven type may only in a comparison: there the tag
+/// alone decides the semantics (two exact ints compare as ints), while an add
+/// or multiply of an unproven operand has no exact-int result to select.
+fn invariant_type_admits(opcode: OpCode, ty: Option<&TirType>) -> bool {
+    use crate::tir::op_kinds_generated::{
+        FastPathExpansionRule, opcode_fast_path_expansion_rule_table,
+    };
+    match ty {
+        Some(TirType::I64 | TirType::BigInt) => true,
+        None | Some(TirType::DynBox) => matches!(
+            opcode_fast_path_expansion_rule_table(opcode),
+            FastPathExpansionRule::NumericCompare
+        ),
+        Some(_) => false,
+    }
+}
+
 /// Find the invariants of the loop at `header` and reserve their payload IDs.
 /// `None` when no numeric op of the loop takes a boxed exact int defined
 /// outside it, or the loop has no single plain entry edge.
@@ -598,9 +617,13 @@ fn invariant_guard(
                     continue;
                 };
                 // An exact int of any magnitude: the range stop of
-                // `for i in range(n)` is `n.__index__()`.
+                // `for i in range(n)` is `n.__index__()`. A comparison also
+                // takes a bound of unproven type (`while i < n` with `n` a
+                // parameter): the inline-int tag proves an exact int, so the
+                // fast loop compares two ints, and any other word (a float,
+                // a big int, an object with `__gt__`) runs the slow loop.
                 if read_payloads.contains_key(&operand)
-                    || !matches!(exact.get(&operand), Some(TirType::I64 | TirType::BigInt))
+                    || !invariant_type_admits(op.opcode, exact.get(&operand))
                     || !matches!(
                         facts.representations(vr).get(&operand),
                         Some(Repr::DynBox | Repr::MaybeBigInt)

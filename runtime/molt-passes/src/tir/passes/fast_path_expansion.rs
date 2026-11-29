@@ -301,6 +301,81 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
     eprint!("{text}");
 }
 
+/// A checked op whose operand the representation plan keeps boxed.
+///
+/// `checked_int_loops` selects `CheckedAdd`/`CheckedMul` for operands it
+/// expects to be raw carriers; the representation plan can still box one, for
+/// example a loop counter stored into an object field (a full-width int must
+/// keep one object per binding). A machine add cannot take a boxed word, so
+/// such an op is the plain `Add`/`Mul` (exact on every input), whose overflow
+/// flag is constantly false, and the numeric expansion below gives it its
+/// inline-int arm. Without this the backend called the runtime add on every
+/// iteration (struct_point, 2026-11-29: two `molt_add` calls per iteration).
+/// `MOLT_CHECKED_INT_LOOPS_STATS=1` names each demoted site and its operand.
+fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
+    let checked = |op: &TirOp| matches!(op.opcode, OpCode::CheckedAdd | OpCode::CheckedMul);
+    if !func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .any(checked)
+    {
+        return 0;
+    }
+    let facts = super::value_identity::ScalarFacts::new(func);
+    let vr = super::value_range::compute_with_scalar_facts(&facts);
+    let repr = crate::representation_facts::repr_by_value_from(&facts, Some(&vr));
+    drop(facts);
+    let report = backend_env::var(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS).as_deref() == Ok("1");
+    let mut demoted = 0;
+    let mut text = String::new();
+    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    block_ids.sort_unstable();
+    for block_id in block_ids {
+        let block = func.blocks.get_mut(&block_id).expect("listed block exists");
+        let mut index = 0;
+        while index < block.ops.len() {
+            let op = &block.ops[index];
+            let boxed = op
+                .operands
+                .iter()
+                .copied()
+                .find(|&operand| is_boxed_word(&repr, operand));
+            if !checked(op) || op.results.len() != 2 {
+                index += 1;
+                continue;
+            }
+            let Some(boxed) = boxed else {
+                index += 1;
+                continue;
+            };
+            let flag = op.results[1];
+            let op = &mut block.ops[index];
+            op.opcode = match op.opcode {
+                OpCode::CheckedAdd => OpCode::Add,
+                _ => OpCode::Mul,
+            };
+            op.results.truncate(1);
+            if report {
+                text.push_str(&format!(
+                    "[checked_int_loops] func '{}' {block_id:?}: {:?} takes boxed operand %{}; \
+                     the plain op's inline-int arm replaces the machine op\n",
+                    func.name, op.opcode, boxed.0
+                ));
+            }
+            let mut never = TirOp::new(OpCode::ConstBool, vec![], vec![flag]);
+            never.attrs.insert("value".into(), AttrValue::Bool(false));
+            block.ops.insert(index + 1, never);
+            demoted += 1;
+            index += 2;
+        }
+    }
+    if report && !text.is_empty() {
+        eprint!("{text}");
+    }
+    demoted
+}
+
 /// Expand every eligible op of `func`. Requires: the module phase is complete
 /// and drops are not inserted; `func` belongs to a target whose backend
 /// consumes final TIR.
@@ -309,6 +384,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
         name: "fast_path_expansion",
         ..Default::default()
     };
+    stats.values_changed += demote_boxed_checked_ops(func);
     let hot = func.code_temperature.inline_fast_paths();
     // The verifier and both emitters admit executable blocks. Structural
     // loop or region labels can survive unreachable-code pruning along
