@@ -1204,9 +1204,16 @@ pytest_worker_memory_gb = 1.0
         test_dependency_graph, "cached_graph", lambda *_a, **_k: landing_graph
     )
     bound = []
+    modes: set[proof_plan.LandingModeName | None] = set()
 
-    def bind(command, *, upstream_commit):
+    def bind(
+        command: str | tuple[str, ...],
+        *,
+        upstream_commit: str,
+        landing_mode: proof_plan.LandingModeName | None = None,
+    ) -> str | tuple[str, ...]:
         bound.append(upstream_commit)
+        modes.add(landing_mode)
         return command
 
     monkeypatch.setattr(proof_plan, "bind_local_gate_command", bind)
@@ -1218,6 +1225,8 @@ pytest_worker_memory_gb = 1.0
         extra=[],
         mode=LandingMode.POSTSUBMIT,
     )
+    # Postsubmit binds its own mode, so presubmit-only narrowing never applies.
+    assert modes == {"postsubmit"}
     assert set(touched) == set(landing_graph.tree.blobs)
     assert {
         argument

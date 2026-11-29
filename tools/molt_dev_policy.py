@@ -22,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, assert_never
 
-from tools.proof_plan import CellId, prerequisite_cell
+from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 
 from molt.process_environment import ProcessEnvironment
 from tools.dirty_tree_policy import is_ignored as _is_ignored
@@ -51,6 +51,15 @@ GATES_CONFIG_NAME = "proof_plan.toml"
 class LandingMode(StrEnum):
     PRESUBMIT = "presubmit"
     POSTSUBMIT = "postsubmit"
+
+    @property
+    def gate_binding(self) -> LandingModeName:
+        """The `{landing_mode}` value a gate command binds."""
+        match self:
+            case LandingMode.PRESUBMIT:
+                return "presubmit"
+            case LandingMode.POSTSUBMIT:
+                return "postsubmit"
 
 
 class LandingClass(StrEnum):
@@ -1357,12 +1366,15 @@ def select_landing_gates(
             replace(
                 gate,
                 command=bind_local_gate_command(
-                    gate.command, upstream_commit=diff_base or upstream or commit
+                    gate.command,
+                    upstream_commit=diff_base or upstream or commit,
+                    landing_mode=mode.gate_binding,
                 ),
                 collection_command=(
                     bind_local_gate_command(
                         gate.collection_command,
                         upstream_commit=diff_base or upstream or commit,
+                        landing_mode=mode.gate_binding,
                     )
                     if gate.collection_command is not None
                     else None

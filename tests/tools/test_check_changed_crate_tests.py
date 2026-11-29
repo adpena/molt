@@ -60,6 +60,25 @@ def test_a_native_backend_source_reaches_its_reverse_dependencies() -> None:
     assert not change.whole_workspace
 
 
+def test_presubmit_defers_members_reached_only_through_root_inputs() -> None:
+    """A whole-workspace reach (root Cargo or toolchain inputs) tests in
+    presubmit only the members a path lies in and their reverse dependencies;
+    postsubmit tests every member (HF-986: a whole-workspace run lost three
+    fast landings in a row to a moving main)."""
+    workspace = Workspace.load(ROOT)
+    member = "runtime/molt-backend-native/src/simple_backend/tests/trampolines.rs"
+    whole = reach(workspace, ["Cargo.lock", member])
+    assert whole.whole_workspace
+    narrowed = gate.presubmit_reach(workspace, ["Cargo.lock", member], whole)
+    assert not narrowed.whole_workspace
+    assert narrowed.packages == workspace.reverse_closure({"molt-backend-native"})
+    assert narrowed.packages < whole.packages
+    lock_only = gate.presubmit_reach(
+        workspace, ["Cargo.lock"], reach(workspace, ["Cargo.lock"])
+    )
+    assert lock_only.packages == frozenset()
+
+
 def test_hf205_cell_is_compiler_authorities_dev_fast_with_its_config(
     plan, libs
 ) -> None:
@@ -503,11 +522,14 @@ def test_build_failure_stops_queued_cells_by_default(
             return gate.CellResult((), 101, {}, ["cell exited 101"])
         return gate.CellResult((), 0, {}, [])
 
-    monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
+    monkeypatch.setattr(gate, "selection_for", lambda _base, *, mode: selection)
     monkeypatch.setattr(gate, "cell_workers", lambda _count: 1)
     monkeypatch.setattr(gate, "run_cell", run)
 
-    assert gate.main(["--keep-going"] if keep_going else []) == 1
+    assert (
+        gate.main(["--mode", "presubmit", *(["--keep-going"] if keep_going else [])])
+        == 1
+    )
 
     expected = [first.label, second.label] if keep_going else [first.label]
     assert ran == expected
