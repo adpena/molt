@@ -768,6 +768,21 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "bounded wasm source-extension compiler probe with explicit timeout",
     ),
     AllowedRawSubprocessUse(
+        "src/molt/cli/syntax_facts.py",
+        "_StdioHost.__init__",
+        "Popen",
+        "interactive molt-backend --stdio child with explicit process custody: "
+        "the operation owns its pipes, its stderr goes to a temporary file, and "
+        "it exits when the operation closes its stdin",
+    ),
+    AllowedRawSubprocessUse(
+        "src/molt/cli/syntax_facts.py",
+        "_StdioHost.close",
+        "process.kill",
+        "stops only this operation's own --stdio child, after its stdin closed "
+        "and a bounded wait expired",
+    ),
+    AllowedRawSubprocessUse(
         "tools/memory_guard.py",
         "main",
         "run",
