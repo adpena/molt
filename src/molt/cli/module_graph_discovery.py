@@ -17,6 +17,7 @@ from molt.compiler_analysis.native_support_slice import (
 
 import ast
 import contextlib
+import contextvars
 import re
 from dataclasses import dataclass, field, replace
 from collections.abc import (
@@ -68,8 +69,8 @@ from molt.compiler_analysis.python_imports import (
     _ImportScanRequests,
 )
 from molt.compiler_analysis.python_import_scan import (
-    SCAN_PREMISE_READS,
     ScanPremiseReads,
+    collect_scan_premise_reads,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     PythonNamespacePremise,
@@ -390,7 +391,28 @@ class _ScanCutoff:
     publish: Callable[[PythonNamespacePremise | None], None] | None
 
     def unchanged_under(self, premise: PythonNamespacePremise | None) -> bool:
-        return self.reads.unchanged_under(self.view(premise))
+        """Lookups only: whether ``premise`` answers every recorded read alike."""
+        return self.reads.holds_under(self.view(premise))
+
+
+@dataclass(slots=True)
+class PremiseCutoffValidation:
+    """Exactness oracle for the premise-read cutoff (HF-938 M1, I3/I4).
+
+    While installed (``PREMISE_CUTOFF_VALIDATION``), discovery recomputes
+    every scan the cutoff keeps and fails on a different output. It counts
+    refusals whose recomputed output equals the earlier one: those cost a
+    scan but never correctness. Tests and measured runs install it.
+    """
+
+    accepted: int = 0
+    refused: int = 0
+    refused_equal: int = 0
+
+
+PREMISE_CUTOFF_VALIDATION: contextvars.ContextVar[PremiseCutoffValidation | None] = (
+    contextvars.ContextVar("PREMISE_CUTOFF_VALIDATION", default=None)
+)
 
 
 def _bind_precomputed_module_import_scan(
@@ -1925,13 +1947,43 @@ def _discovery_pass(
             # Early cutoff: a unit whose every premise answer holds under the
             # new view reads the same things and keeps its output, so it is
             # neither scanned nor published again.
-            unchanged = (
-                loaded is None
-                and previous_load is not None
-                and previous_load.premise_reads is not None
-                and same_authority
-                and previous_load.premise_reads.unchanged_under(premise)
+            cutoff = (
+                previous_load.premise_reads
+                if loaded is None and previous_load is not None and same_authority
+                else None
             )
+            unchanged = cutoff is not None and cutoff.unchanged_under(premise)
+            validation = PREMISE_CUTOFF_VALIDATION.get() if cutoff is not None else None
+            if validation is not None and unchanged:
+                assert previous_load is not None
+                fresh = _load_module_import_scan(
+                    path,
+                    module_name=module_name,
+                    is_package=bool(authority.is_package),
+                    import_scan_mode=authority.mode
+                    if job.source is None
+                    else "module_init",
+                    purpose=_graph_import_scan_purpose(
+                        authority.body_selection, job.source
+                    ),
+                    source_owner=job.source,
+                    source_arguments=job.arguments,
+                    source=previous_load.source,
+                    resolution_cache=resolution_cache,
+                    project_root=source_context.project_root,
+                    roots=source_context.roots,
+                    stdlib_root=source_context.stdlib_root,
+                    stdlib_allowlist=set(source_context.stdlib_allowlist),
+                    target_python=target_python,
+                    runtime_import_custody=source_context.runtime_import_custody,
+                    namespace_premise=premise,
+                    native_support_function_roots=authority.body_selection.roots,
+                )
+                if fresh.scan != previous_load.scan:
+                    raise AssertionError(
+                        f"premise-read cutoff kept a changed scan: {job!r}"
+                    )
+                validation.accepted += 1
             if unchanged:
                 assert previous_load is not None
                 assert previous_load.premise_reads is not None
@@ -1967,6 +2019,10 @@ def _discovery_pass(
                 native_support_function_roots=authority.body_selection.roots,
                 record_premise_reads=True,
             )
+            if validation is not None and not unchanged:
+                assert previous_load is not None
+                validation.refused += 1
+                validation.refused_equal += loaded.scan == previous_load.scan
             state.scan_loads[job] = loaded
             if scan_memo is not None:
                 scan_memo[memo_key] = loaded
@@ -2729,9 +2785,7 @@ def _load_module_import_scan(
             target=target_python,
             admission=ast_digest_admission,
         )
-    premise_reads = ScanPremiseReads() if record_premise_reads else None
-    reads_token = SCAN_PREMISE_READS.set(premise_reads)
-    try:
+    with collect_scan_premise_reads(namespace_premise) as freeze_reads:
         import_projection, requests = _collect_module_import_scan(
             path,
             tree,
@@ -2747,8 +2801,7 @@ def _load_module_import_scan(
             resolution_cache=resolution_cache,
             target_python=target_python,
         )
-    finally:
-        SCAN_PREMISE_READS.reset(reads_token)
+    premise_reads = freeze_reads() if record_premise_reads else None
     if persist_scan and snapshot is not None:
         with contextlib.suppress(OSError):
             _module_graph_cache._write_persisted_import_scan(

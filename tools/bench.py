@@ -836,6 +836,30 @@ def _benchmark_project_root(source_cwd: Path | None, env: Mapping[str, str]) -> 
     return REPO_ROOT.resolve()
 
 
+@dataclass(frozen=True)
+class CrossTarget:
+    """A native target triple other than the host's: the build runs here and
+    the binary runs on an inventory host (tools/perf_instructions.py)."""
+
+    triple: str
+
+    def __post_init__(self) -> None:
+        from molt.native_target import NativeTargetSpec
+
+        NativeTargetSpec(self.triple)  # admits the triple or raises
+
+
+BenchBuildTarget = Literal["native", "wasm"] | CrossTarget
+
+
+def _admit_build_target(build_target: BenchBuildTarget) -> None:
+    if not isinstance(build_target, CrossTarget) and build_target not in {
+        "native",
+        "wasm",
+    }:
+        raise ValueError(f"unsupported benchmark build target: {build_target}")
+
+
 def _molt_build_arguments(
     *,
     script: str,
@@ -843,10 +867,9 @@ def _molt_build_arguments(
     build_profile: str,
     extra_args: list[str] | None,
     use_molt_build_cache: bool = True,
-    build_target: Literal["native", "wasm"] = "native",
+    build_target: BenchBuildTarget = "native",
 ) -> list[str]:
-    if build_target not in {"native", "wasm"}:
-        raise ValueError(f"unsupported benchmark build target: {build_target}")
+    _admit_build_target(build_target)
     # Recipes may select semantics, not replace the measured deployment or
     # redirect its artifacts. The public parser owns option values and defaults.
     options = {
@@ -870,8 +893,8 @@ def _molt_build_arguments(
         "--build-profile",
         build_profile,
         "--target",
-        build_target,
-        "--trusted" if build_target == "native" else "--no-trusted",
+        build_target.triple if isinstance(build_target, CrossTarget) else build_target,
+        "--no-trusted" if build_target == "wasm" else "--trusted",
         "--linked" if build_target == "wasm" else "--no-linked",
         "--require-linked" if build_target == "wasm" else "--no-require-linked",
         "--json",
@@ -891,7 +914,7 @@ def _molt_build_params(
     extra_args: list[str] | None,
     env: Mapping[str, str],
     use_molt_build_cache: bool = True,
-    build_target: Literal["native", "wasm"] = "native",
+    build_target: BenchBuildTarget = "native",
     source_cwd: Path | None = None,
 ) -> dict[str, object]:
     # Keep metadata-only planning independent of the public build parser.
@@ -1489,12 +1512,11 @@ def prepare_molt_binary(
     build_timeout_s: float = DEFAULT_BATCH_BUILD_TIMEOUT_S,
     limits: harness_memory_guard.HarnessMemoryLimits | None = None,
     use_molt_build_cache: bool = True,
-    build_target: Literal["native", "wasm"] = "native",
+    build_target: BenchBuildTarget = "native",
     source_cwd: Path | None = None,
 ) -> MoltBinary | MoltFailure:
     build_timeout_s = validate_build_timeout(build_timeout_s)
-    if build_target not in {"native", "wasm"}:
-        raise ValueError(f"unsupported benchmark build target: {build_target}")
+    _admit_build_target(build_target)
     env = _canonical_bench_env(env)
     source_cwd = _benchmark_project_root(source_cwd, env)
     env = ProcessEnvironment(env).updated({"MOLT_PROJECT_ROOT": str(source_cwd)})

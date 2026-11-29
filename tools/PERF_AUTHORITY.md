@@ -51,19 +51,65 @@ unchanged sample names the cache tier it exercised.
 not move under parallel load (0.0024%). It is a watch, not a landing gate: no
 landing waits for, reads or is slowed by it (LNT's land, watch, revert).
 
-**The instruction driver.** The integrator issues it from the clean main
-checkout `/Users/adpena/Molt/molt-src` after a fetch, with `--commit` its HEAD:
+**The per-landing signal (HF-222 F1).** Every postsubmit runner start
+(`molt_dev_queue._postsubmit`, which runs after every fast and queued landing)
+calls `perf_instructions.request`. It launches `instructions signal` detached
+and never waits: the detached supervisor admits one live worker, so a request
+while one runs is already served. The worker fetches origin/main, checks the
+instruction sandbox (`custody_layout.instruction_sandbox_path`, the landing
+sandbox's sibling) out detached at the tip, and runs the tip's own
+`instructions run --host macmini --tier hourly` from it. When main moved during
+the run, it measures the newest tip next; skipped heads fall inside the next
+verdict's suspect range. A host or instrument stop writes no record.
+
+The macmini cell (Intel i5-8500B, macOS 15.8.3, `x86_64-apple-darwin`) counts
+binaries this host cross-builds: `ri_instructions` from `/usr/bin/time -l`, one
+unrecorded launch (the first launch of a new binary pays a launch scan), then
+5 counted launches, with an RSS bound of 2 GiB. One counted process runs on
+the mini at a time across every run and checkout: each count holds the mini's
+own `lockf` on `<remote_dir>/count.lock`. Its
+repeat spread is 0.016% on a 9.36 G run. The store is
+`storage_path(<repo>, "benchmark-evidence") / "instructions"` on this host:
+`records/` (write once), `verdicts/` and `cbar/`. `molt_dev.py queue status`
+prints the newest verdict line.
+
+**The C-bar view.** Primitives that declare a C body (`Primitive.c_loop`; the
+six benchmark loops `generator_chain`, `itertools_tee`, `gc_pressure`,
+`descriptor_property`, `exception_heavy`, `struct_point`, and `loop`) count
+three subjects per axis: Molt per backend, C (`clang -O2`) and the counting
+host's managed CPython 3.12.16, all as `(I(K)-I(0))/ops`. Axes are
+`<program>/<subject>/<phase>`. C and CPython axes are references: recorded,
+projected, never RED. `instructions cbar` prints the newest view
+(`cbar/<identity>.md`), regenerated from each record; the repository keeps no
+copy. LLVM prints "not measured on macmini" until the pinned LLVM SDK targets
+X86; wasm32 is not measured.
+
+**Compile latency (HF-222 F2).** A full hourly run also builds
+`tests/benchmarks/bench_etl_orders.py` through `tools/dx_build_timer.py`
+(native, dev profile, `MOLT_BACKEND_DAEMON=0` so the backend's work is inside
+the waited tree) with a fresh application cache (`cold`), unchanged (`warm`)
+and after a one-line body edit (`edit`). The axis is the build tree's CPU
+seconds (`child_cpu_seconds`), 6 runs: run 1 is kept as `first` (it rebuilds
+the host's shared stdlib objects when the tip changed them; 345 CPU s against
+21 s for later cold runs on 2026-11-29) and runs 2-6 are the samples. A
+compile axis is reported NEW until two records measured it; then its bound is
+2 x the cross-record spread of medians (`compile_bounds`). Measured under host
+load 22: cold 21.7, warm 0.25, edit 3.5 CPU s; the cells cost about 11 minutes
+of wall time.
+
+**Declared regressions.** A commit names an expected regression with a trailer
+`Perf-Regression: <program>/<subject>/<phase> <reason>`. A regressed axis that
+a suspect declares is DECLARED, not RED; a malformed trailer is listed in the
+verdict.
+
+**The farm driver.** The farm cell keeps its own identity (counter and target
+differ) and is issued by hand while molt-gate is repaired (its WSL disk
+refuses to attach, 2026-11-28):
 
 ```text
 uv run --no-project python tools/venv_exec.py python tools/trunk_loop.py run \
   --host molt-gate --commit HEAD --cell performance.instructions --if-idle
 ```
-
-Hourly; `--cell performance.instructions-nightly` once a day. It is the blocking
-`trunk_loop run`: it stages, waits, collects and retires. `--if-idle` reads the
-host's `trunk-worker.lock` with the disk-maintenance probe before it retires or
-stages anything; a held lock skips the slot ("not measured", exit 0). Automating
-the trigger is follow-up F1 under HF-222.
 
 **One run.** The cell (`[[scheduled_family]] instruction_signal`, executor
 `farm`) runs `perf_scoreboard.py instructions run --tier hourly|nightly`. The
@@ -123,13 +169,13 @@ not a status). The cell exits 0 whenever it wrote a verdict, so trunk_loop's
 `FAILURE` means an infrastructure stop, never RED.
 
 **Reader.** `perf_scoreboard.py instructions status` lists recent first-parent
-commits of main with their collected verdict, `INCONCLUSIVE` (a collected run
-without one) or `NOT_MEASURED` (no run). trunk_loop carries each command's
+commits of main with their stored signal verdict or collected farm verdict,
+`INCONCLUSIVE` (a collected run without one) or `NOT_MEASURED` (no run). trunk_loop carries each command's
 declared evidence in the cell's stage archive, so `collect` brings the record
 and verdict to `<artifact root>/evidence/trunk-loop/<commit>/molt-gate/`.
 
-**Lane A/B.** `instructions measure --out-dir DIR [--programs ...]` counts
-without a store or a verdict. `run --store DIR --programs ...` writes a partial
+**Lane A/B.** `instructions measure --out-dir DIR [--programs ...] [--host
+macmini]` counts without a store or a verdict and prints the C-bar view. `run --store DIR --programs ...` writes a partial
 record to a scratch store only.
 
 On macOS the counter is `/usr/bin/time -l`'s `ri_instructions`, including user

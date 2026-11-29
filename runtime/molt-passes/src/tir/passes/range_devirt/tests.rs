@@ -210,8 +210,7 @@ fn devirt_range_single_arg() {
     let increment_op = body
         .ops
         .iter()
-        .rev()
-        .find(|op| op.opcode == OpCode::Add)
+        .find(|op| op.opcode == OpCode::Add && op.operands[0] == header.args[0].id)
         .expect("range increment op");
     let increment_result = increment_op
         .results
@@ -457,4 +456,146 @@ fn devirt_preserves_loop_break_kind() {
         func.loop_break_kinds.get(&BlockId(1)),
         Some(&LoopBreakKind::BreakIfFalse)
     );
+}
+
+/// `r = range(0, 10, 1); keep = (r,); it = iter(r)` with the iterator carried
+/// through the header's arguments and the step in a block after the header,
+/// as a fused generator body has it.
+fn build_carried_range_loop() -> (TirFunction, ValueId, ValueId) {
+    let mut func = TirFunction::new(
+        "carried_range".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let (start, stop, step) = (func.fresh_value(), func.fresh_value(), func.fresh_value());
+    let range_obj = func.fresh_value();
+    let keep = func.fresh_value();
+    let iter_val = func.fresh_value();
+    let header = func.fresh_block();
+    let stepping = func.fresh_block();
+    let body = func.fresh_block();
+    let exit = func.fresh_block();
+    let carried = func.fresh_value();
+    let (elem, done) = (func.fresh_value(), func.fresh_value());
+    let alias = func.fresh_value();
+    let sum = func.fresh_value();
+
+    let entry = func.entry_block;
+    let block = func.blocks.get_mut(&entry).unwrap();
+    block.ops = vec![
+        make_const(start, 0),
+        make_const(stop, 10),
+        make_const(step, 1),
+        make_call_builtin("range", vec![start, stop, step], vec![range_obj]),
+        make_op(OpCode::BuildTuple, vec![range_obj], vec![keep]),
+        make_op(OpCode::GetIter, vec![range_obj], vec![iter_val]),
+    ];
+    block.terminator = Terminator::Branch {
+        target: header,
+        args: vec![iter_val],
+    };
+    func.blocks.insert(
+        header,
+        TirBlock {
+            id: header,
+            args: vec![crate::tir::values::TirValue {
+                id: carried,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: stepping,
+                args: vec![],
+            },
+        },
+    );
+    func.blocks.insert(
+        stepping,
+        TirBlock {
+            id: stepping,
+            args: vec![],
+            ops: vec![
+                make_op(OpCode::Copy, vec![carried], vec![alias]),
+                make_op(OpCode::IterNextUnboxed, vec![alias], vec![elem, done]),
+            ],
+            terminator: Terminator::CondBranch {
+                cond: done,
+                then_block: exit,
+                then_args: vec![],
+                else_block: body,
+                else_args: vec![],
+            },
+        },
+    );
+    func.blocks.insert(
+        body,
+        TirBlock {
+            id: body,
+            args: vec![],
+            ops: vec![make_op(OpCode::Add, vec![elem, elem], vec![sum])],
+            terminator: Terminator::Branch {
+                target: header,
+                args: vec![carried],
+            },
+        },
+    );
+    func.blocks.insert(
+        exit,
+        TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        },
+    );
+    (func, range_obj, iter_val)
+}
+
+#[test]
+fn devirt_follows_the_iterator_through_header_arguments() {
+    let (mut func, range_obj, iter_val) = build_carried_range_loop();
+    run(&mut func);
+    crate::tir::verify::verify_function(&func).expect("devirtualized loop verifies");
+    let ops: Vec<&TirOp> = func.blocks.values().flat_map(|b| &b.ops).collect();
+    assert!(
+        !ops.iter().any(|op| op.opcode == OpCode::IterNextUnboxed),
+        "the step becomes the counter test"
+    );
+    let header = &func.blocks[&BlockId(1)];
+    assert_eq!(header.args.len(), 2, "the header gains the counter");
+    let counter = header.args[1].id;
+    let test = ops
+        .iter()
+        .find(|op| op.opcode == OpCode::Lt)
+        .expect("the counter test");
+    assert_eq!(test.operands[0], counter);
+    // The step's test now continues into the body while the counter is short.
+    let Terminator::CondBranch {
+        then_block,
+        else_block,
+        ..
+    } = &func.blocks[&BlockId(2)].terminator
+    else {
+        panic!("the test branch");
+    };
+    assert_eq!((*then_block, *else_block), (BlockId(3), BlockId(4)));
+    // A range read elsewhere keeps its object; the carried iterator keeps its
+    // producer while the header still threads it.
+    assert!(ops.iter().any(|op| op.results == [range_obj]));
+    assert!(ops.iter().any(|op| op.results == [iter_val]));
+}
+
+#[test]
+fn no_devirt_when_a_second_step_reads_the_iterator() {
+    let (mut func, _, iter_val) = build_carried_range_loop();
+    let (item, done) = (func.fresh_value(), func.fresh_value());
+    let entry = func.entry_block;
+    func.blocks.get_mut(&entry).unwrap().ops.push(make_op(
+        OpCode::IterNextUnboxed,
+        vec![iter_val],
+        vec![item, done],
+    ));
+    let stats = run(&mut func);
+    assert_eq!(stats.values_changed, 0, "a shared iterator keeps its steps");
 }

@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from molt.cli.module_graph_discovery import _DiscoveredModuleGraph
-from molt.cli.models import ImportScanAdmission, ModuleReason
+from molt.cli.models import ModuleReason
 
 import pytest
 from tests.process_guard_common import run_guarded_test_process
@@ -1740,13 +1740,12 @@ def test_namespace_writer_delta_reprojects_only_affected_reached_contexts(
             if module == "api" and owner is None
         }
         # ``api``'s module-level scan reads the written ``callback`` binding,
-        # so it reprojects; it never reads ``typing.TYPE_CHECKING`` (only
-        # ``run`` does), so a cold run's early cutoff keeps its one scan. A
-        # warm run, whose first scans came from records, reads the published
-        # alias for the second view (HF-926).
-        assert len(
-            {replace(p, opaque_activation_sources=()) for p in api_premises}
-        ) == (1 if write_kind == "canonical-member" and not warm else 2)
+        # so it reprojects. A canonical member write re-keys every fixpoint
+        # policy, which the premise read set refuses (HF-938 M1); the rescan
+        # returns the same output, so the graph and later scans are unchanged.
+        assert (
+            len({replace(p, opaque_activation_sources=()) for p in api_premises}) == 2
+        )
         assert len(api_premises) <= (3 if write_kind == "computed" else 2)
         body_premises = {
             premise
@@ -2868,6 +2867,9 @@ def test_late_closure_writer_updates_prior_source_without_rescanning_siblings(
         )
         prior = initial.scan_authority.by_module["hf226_pkg.sub"]
         assert prior.namespace_premise.foreign_writes == ()
+        prior_scan = state.scan_outputs[
+            module_graph_discovery._SourceScanJob("hf226_pkg.sub", None)
+        ]
         graph = dict(initial.graph)
         sources = dict(initial.scan_authority.by_module)
         loads.clear()
@@ -2898,20 +2900,18 @@ def test_late_closure_writer_updates_prior_source_without_rescanning_siblings(
             and observed.query.namespace_premise.foreign_writes == ("handler",)
         ]
         assert projected
-        if run == 0:
-            assert any(
-                ImportScanAdmission.PREMISE_REUSE in observed.admissions
-                for observed in projected
-            )
         assert prior.namespace_premise.foreign_writes == ()
         assert "hf226_pkg.sub" not in later.graph
-        # ``sub``'s scan reads nothing the writer changed: early cutoff keeps
-        # it while its premise gains ``handler`` (HF-926). A warm run, whose
-        # first scans came from records, reads the published alias instead.
-        assert not any(
-            name == "hf226_pkg.sub" and not loaded.cache_hit
-            for name, _, loaded in loads
-        )
+        # The writer adds ``handler``, a name ``sub``'s own initializer binds,
+        # so the premise read set refuses the cutoff (HF-938 M1): ``sub`` is
+        # projected again under its widened premise (the first pass and its
+        # replay), always with the same output as before.
+        rescans = [
+            loaded
+            for name, owner, loaded in loads
+            if name == "hf226_pkg.sub" and owner is None
+        ]
+        assert all(loaded.scan == prior_scan for loaded in rescans)
         assert not any(name in {"entry", "untouched"} for name, _, _ in loads)
         # Prior captures are reused, even when their namespace projection widens.
         assert cache.source_parse_count - parse_before <= 1
@@ -3883,7 +3883,9 @@ def test_deferred_scan_depends_only_on_its_source_publications(tmp_path: Path) -
     sibling_before = scan(sibling_owner, before)
     assert selected_before.premise_reads is not None
     assert sibling_before.premise_reads is not None
-    assert selected_before.premise_reads.unchanged_under(after)
+    # A runtime profile change re-keys every fixpoint policy: neither read
+    # set holds, and the selected body's rescan still returns equal requests.
+    assert not selected_before.premise_reads.unchanged_under(after)
     assert not sibling_before.premise_reads.unchanged_under(after)
     selected_after = scan(selected_owner, after)
     sibling_after = scan(sibling_owner, after)
@@ -4449,3 +4451,41 @@ def test_literal_keyword_reaches_computed_import_through_bound_methods(
         assert {name for name in graph.graph if name.startswith("dialects.")} == {
             "dialects.spark"
         }
+
+
+@pytest.mark.usefixtures("isolated_molt_cache")
+def test_premise_read_cutoff_recomputes_equal_under_validation(tmp_path: Path) -> None:
+    """HF-938 M1 exactness oracle: with validation installed, every scan the
+    premise read set keeps is recomputed under its new premise and must equal
+    the kept output; a widened premise must exercise at least one kept scan."""
+    sources = {
+        "entry": "import api\napi.run()\n",
+        "api": "from original import callback\nVALUE = 1\n"
+        "def run():\n    import writer\n    callback()\n",
+        "original": "def callback():\n    import original_leaf\n",
+        "writer": "import api\nfrom replacement import callback\n"
+        "api.callback = callback\n",
+        "replacement": "def callback():\n    import late_leaf\n",
+        "original_leaf": "VALUE = 1\n",
+        "late_leaf": "VALUE = 1\n",
+    }
+    for name, source in sources.items():
+        (tmp_path / f"{name}.py").write_text(source, encoding="utf-8")
+    stdlib = tmp_path / "stdlib"
+    stdlib.mkdir()
+    validation = module_graph_discovery.PremiseCutoffValidation()
+    token = module_graph_discovery.PREMISE_CUTOFF_VALIDATION.set(validation)
+    try:
+        result = module_graph_discovery._discover_module_graph_from_paths(
+            (tmp_path / "entry.py",),
+            [tmp_path],
+            [tmp_path],
+            stdlib,
+            tmp_path,
+            set(),
+            full_scan_roots=True,
+        )
+    finally:
+        module_graph_discovery.PREMISE_CUTOFF_VALIDATION.reset(token)
+    assert {"api", "writer", "replacement", "late_leaf"} <= result.graph.keys()
+    assert validation.accepted > 0

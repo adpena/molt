@@ -294,6 +294,15 @@ fn native_batch_worker_spawn_path_compiles_materialized_batches() {
     }
 }
 
+/// The identity a build keys its native objects on, as the backend reports it.
+fn object_key_basis(stderr: &str) -> Option<&str> {
+    // The basis line follows any refusal line that shares its prefix.
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("MOLT_BACKEND: native objects keyed by "))
+        .next_back()
+}
+
 #[test]
 fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     let tmp = cargo_test_artifacts::CargoTestArtifacts::new("native-batch-worker-stdlib")
@@ -684,6 +693,13 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     let recovered = run_backend(&recovered_path, other_key.as_str(), "speed", false);
     let recovered_stderr = String::from_utf8_lossy(&recovered.stderr);
     assert!(recovered.status.success(), "{recovered_stderr}");
+    // Every object key binds the executing backend's identity; a different
+    // identity misses every object, which is not the eviction under test.
+    assert_eq!(
+        object_key_basis(&recovered_stderr),
+        object_key_basis(&stderr),
+        "the recovered build keys its objects on another backend identity: {recovered_stderr}"
+    );
     assert!(
         recovered_stderr.contains("application object reuse: 5 hits, 1 misses")
             && !recovered_stderr.contains("application archive plan reuse"),

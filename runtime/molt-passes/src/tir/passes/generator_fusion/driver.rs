@@ -114,6 +114,13 @@ pub fn run_generator_fusion(
                 if super::super::spliced_frame::prune_brackets(caller) != 0 {
                     let _ = super::super::reoptimize(caller, tti);
                 }
+                // The consumer's latch poll now sits inside the generator's
+                // loops, which poll at their own back edges.
+                if tti.supports_pending_call_eval_breaker_poll()
+                    && super::super::async_work_poll::retire_spliced_polls(caller) != 0
+                {
+                    let _ = super::super::reoptimize(caller, tti);
+                }
                 // An observer may write through the locals proxy (3.13+) or
                 // clear the escaped frame to close its suspended generator
                 // (before 3.13). Both need the ordinary activation (5.1).

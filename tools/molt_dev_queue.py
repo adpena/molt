@@ -332,6 +332,45 @@ def _run_postsubmit_gates(
     return tuple(item.record() for item in prepared.deferred)
 
 
+def _latest_instruction_verdict(repo: Path) -> str | None:
+    """The instruction signal's newest verdict line (HF-222), or None."""
+    from tools.perf_instructions import latest_verdict_line, store_of
+
+    return latest_verdict_line(store_of(repo))
+
+
+def _request_instruction_signal(repo: Path) -> None:
+    """Start the per-landing instruction signal for main's head (HF-222 F1).
+
+    The launch is detached and single flight; it never waits for, reads or
+    fails on a measurement (tools/PERF_AUTHORITY.md, the instruction signal).
+    """
+    from tools.perf_instructions import request
+
+    try:
+        _step(request(repo))
+    except (DriverError, OSError, ValueError, RuntimeError) as exc:
+        _warn(f"instruction signal not started: {exc}")
+
+
+def _reconcile(args: argparse.Namespace, repo: Path) -> None:
+    """Retire what landed by any route, once per new main head.
+
+    Postsubmit runs after every fast and queued landing and reaches this only
+    for a head it has not qualified, so the sweep runs once per landing and
+    never on an idle wake. Main is already published: a failed sweep warns.
+    """
+    from tools import molt_dev_lanes
+
+    try:
+        for line in molt_dev_lanes.reconcile_lanes(
+            repo, remote=args.remote, branch=args.branch, now=time.time()
+        ):
+            _warn(f"reconcile: {line}")
+    except (DriverError, OSError, RuntimeError) as exc:
+        _warn(f"reconcile after landing failed: {exc}")
+
+
 def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitStatus:
     from tools.molt_dev_gates import GateCancellation, recorded_flaky_tests
 
@@ -341,6 +380,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     head = drv.require_git_object_id(
         git.rev_parse(upstream_ref), label="postsubmit main"
     )
+    _request_instruction_signal(git.repo)
     green = last_green(git)
     if green == head:
         return PostsubmitStatus.GREEN
@@ -352,6 +392,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             return PostsubmitStatus.CANCELLED
     if pending(paths):
         return PostsubmitStatus.CANCELLED
+    _reconcile(args, git.repo)
     sandbox = _sandbox_git(paths, git, head)
     drv._assert_integration_source(sandbox, sandbox.head_sha())
     if sandbox.head_sha() != head:
@@ -1791,6 +1832,7 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
         "plan": plan,
         "recent": recorded_results(paths, limit=args.recent),
         "postsubmit": postsubmit_results(paths, limit=args.recent),
+        "instructions": _latest_instruction_verdict(Path(args.repo).resolve()),
     }
     print(json.dumps(report, indent=2, sort_keys=True))
     return EXIT_OK

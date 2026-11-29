@@ -814,9 +814,8 @@ def test_opaque_activation_cutoff_survives_binding_cache_eviction(
     from molt.compiler_analysis import python_binding_flow as binding
     from molt.compiler_analysis.python_imports import _ImportDiscoveryProjection
     from molt.compiler_analysis.python_import_scan import (
-        SCAN_PREMISE_READS,
-        ScanPremiseReads,
         _collect_imports_for_graph,
+        collect_scan_premise_reads,
     )
     from molt.compiler_analysis.python_source_keys import (
         _PythonAstDigestAdmission,
@@ -839,7 +838,6 @@ def test_opaque_activation_cutoff_survives_binding_cache_eviction(
         opaque_activation_sources=(),
         code_rebinding=True,
     )
-    reads = ScanPremiseReads()
 
     def scan(premise: PythonNamespacePremise) -> _ImportDiscoveryProjection:
         return _collect_imports_for_graph(
@@ -851,25 +849,19 @@ def test_opaque_activation_cutoff_survives_binding_cache_eviction(
             ast_digest_admission=admission,
         )
 
-    token = SCAN_PREMISE_READS.set(reads)
-    try:
+    with collect_scan_premise_reads(base) as freeze:
         original = scan(base)
-    finally:
-        SCAN_PREMISE_READS.reset(token)
+    reads = freeze()
     assert original.imports == ("fixture",)
     monkeypatch.setattr(binding, "_CORE_CACHE", binding._BindingCache(max_entries=1))
 
+    # The read set answers by lookups, never by recomputing an analysis.
     unrelated = replace(base, opaque_activation_sources=(sibling,))
-    assert reads.unchanged_under(unrelated)
+    assert reads.holds_under(unrelated)
+    affected = replace(base, opaque_activation_sources=(selected,))
+    assert not reads.holds_under(affected)
     assert binding._CORE_CACHE.computation_count() == 0
     assert scan(unrelated) == original
-
-    affected = replace(base, opaque_activation_sources=(selected,))
-    before = binding._CORE_CACHE.computation_count()
-    unchanged = reads.unchanged_under(affected)
-    assert binding._CORE_CACHE.computation_count() > before
-    if unchanged:
-        assert scan(affected) == original
 
 
 @pytest.mark.parametrize(
@@ -893,9 +885,9 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
 
     from molt.cli.module_resolution import _stdlib_root_path
     from molt.compiler_analysis.python_import_scan import (
-        SCAN_PREMISE_READS,
         ScanPremiseReads,
         _collect_imports_for_graph,
+        collect_scan_premise_reads,
     )
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
@@ -929,32 +921,24 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
         + [replace(base, foreign_writes=None)]
     )
 
-    def scan(
-        premise: PythonNamespacePremise,
-        owner: object,
-        log: ScanPremiseReads | None = None,
-    ) -> object:
-        token = SCAN_PREMISE_READS.set(log)
-        try:
-            return _collect_imports_for_graph(
-                ast.parse(text, filename=str(path)),
-                module,
-                relative.endswith("__init__.py"),
-                import_scan_mode="module_init",
-                source_owner=owner,
-                namespace_premise=premise,
-            )
-        finally:
-            SCAN_PREMISE_READS.reset(token)
+    def scan(premise: PythonNamespacePremise, owner: object) -> object:
+        return _collect_imports_for_graph(
+            ast.parse(text, filename=str(path)),
+            module,
+            relative.endswith("__init__.py"),
+            import_scan_mode="module_init",
+            source_owner=owner,
+            namespace_premise=premise,
+        )
 
     kept = changed = 0
     for owner in [None, *(python_node_source_key(node) for node in functions)]:
-        log = ScanPremiseReads()
-        logged = scan(base, owner, log)
-        assert log.usable
+        with collect_scan_premise_reads(base) as freeze:
+            logged = scan(base, owner)
+        log: ScanPremiseReads = freeze()
         for premise in alternatives:
             full = scan(premise, owner)
-            if log.unchanged_under(premise):
+            if log.holds_under(premise):
                 assert full == logged, (owner, premise)
                 kept += 1
             else:
@@ -966,9 +950,8 @@ def test_unread_slots_keep_scans_with_an_explicit_global_writer() -> None:
     import ast
 
     from molt.compiler_analysis.python_import_scan import (
-        SCAN_PREMISE_READS,
-        ScanPremiseReads,
         _collect_imports_for_graph,
+        collect_scan_premise_reads,
     )
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
@@ -993,9 +976,7 @@ def test_unread_slots_keep_scans_with_an_explicit_global_writer() -> None:
         ),
     )
     revised = replace(base, foreign_writes=("independent",))
-    log = ScanPremiseReads()
-    token = SCAN_PREMISE_READS.set(log)
-    try:
+    with collect_scan_premise_reads(base) as freeze:
         logged = _collect_imports_for_graph(
             tree,
             "provider",
@@ -1004,8 +985,7 @@ def test_unread_slots_keep_scans_with_an_explicit_global_writer() -> None:
             source_owner=subject,
             namespace_premise=base,
         )
-    finally:
-        SCAN_PREMISE_READS.reset(token)
+    log = freeze()
     actual = _collect_imports_for_graph(
         ast.parse(source),
         "provider",
@@ -1018,7 +998,7 @@ def test_unread_slots_keep_scans_with_an_explicit_global_writer() -> None:
         demand.source for demand in logged.source_demands if demand.phase == "expose"
     } == {selected}
     assert actual == logged
-    assert log.unchanged_under(revised)
+    assert log.holds_under(revised)
 
 
 _ESCAPED_MODULE = "import sys\nkeep(sys.modules[__name__])\n"

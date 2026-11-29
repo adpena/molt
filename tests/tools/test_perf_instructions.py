@@ -169,10 +169,18 @@ def test_the_instrument_is_exactly_the_imported_measurement_path() -> None:
         assert (REPO_ROOT / path).is_file(), path
     # The suspect commands run after the record is written; they cannot move
     # a count, and that module's churn would reset every baseline.
+    # dx_build_timer runs as a subprocess, not an import, and decides the
+    # compile axes, so it joins the instrument without an import.
     assert imported - {"tools/perf_instructions.py"} == (
         {path for path in pi.INSTRUMENT if path.startswith("tools/")}
-        - {"tools/perf_instructions.py"}
-    ) | {"tools/molt_dev_queue.py"}
+        - {"tools/perf_instructions.py", "tools/dx_build_timer.py"}
+    ) | {
+        "tools/molt_dev_queue.py",
+        # The postsubmit trigger launches the worker before any measurement.
+        "tools/detached_execution.py",
+        "tools/driver_errors.py",
+    }
+    assert "tools/dx_build_timer.py" in pi.INSTRUMENT
 
 
 def test_instruction_identity_changes_with_build_normalization(
@@ -227,8 +235,18 @@ def test_declared_primitive_programs_have_independent_cpython_oracles(
         "dataclass_construction": "(99, 2)",
         "raise_user": "100",
         "raise_runtime": "100",
+        # The C-bar cells (N=100): generator_chain runs n // 1000 = 0 chains.
+        "generator_chain": "0",
+        "itertools_tee": "9900",
+        "gc_pressure": "100",
+        "descriptor_property": "100",
+        "exception_heavy": "4950",
+        "struct_point": "100",
     }
     assert {p.name for p in pi.PRIMITIVES} == set(expected)
+    # A program is its own project: its file name must not shadow a stdlib
+    # module the compiler imports (a `struct.py` broke every build).
+    assert not {p.name for p in pi.PRIMITIVES} & sys.stdlib_module_names
     monkeypatch.setattr("sys.argv", ["primitive.py", "100"])
     for primitive in pi.PRIMITIVES:
         exec(
@@ -301,13 +319,19 @@ def test_only_compiler_failures_become_build_failed_axes(
         "timeout": 30,
         "repeats": pi.MIN_REPEATS,
         "cpython": sys.executable,
+        "counting_python": sys.executable,
+        "host": None,
+        "triple": None,
+        "backends": ["cranelift"],
     }
+    runner = pi.LocalRunner(pi.Counter.PERF, tmp_path, {})
     if stops:
         with pytest.raises(RuntimeError, match=f"build stopped by {status}"):
-            pi._measure(workload, ctx)
+            pi._measure(workload, ctx, runner)
     else:
-        (axis,) = pi._measure(workload, ctx)["axes"]
+        (axis,) = pi._measure(workload, ctx, runner)["axes"]
         assert axis["unmeasured"] == pi.Unmeasured.BUILD_FAILED
+        assert axis["axis"] == "bench_sum/cranelift/whole"
 
 
 # --- comparison ----------------------------------------------------------------
@@ -509,34 +533,35 @@ def _verdicts(
 def test_each_threshold_term_bounds_the_verdict(
     head: tuple[int, ...], bound: float, expected: str
 ) -> None:
-    base = [_axis("x/whole", (1000,) * 5)]
-    key = pi.axis_key(_axis("x/whole", head))
-    verdicts = _verdicts(base, [_axis("x/whole", head)], {key: bound})
-    assert verdicts[expected] == ["x/whole"]
+    base = [_axis("x/cranelift/whole", (1000,) * 5)]
+    key = pi.axis_key(_axis("x/cranelift/whole", head))
+    verdicts = _verdicts(base, [_axis("x/cranelift/whole", head)], {key: bound})
+    assert verdicts[expected] == ["x/cranelift/whole"]
 
 
 @pytest.mark.parametrize("reason", list(pi.Unmeasured))
 def test_an_axis_the_head_cannot_measure_is_lost(reason: pi.Unmeasured) -> None:
     verdicts = _verdicts(
-        [_axis("x/whole", (1000,) * 5)], [_axis("x/whole", unmeasured=reason.value)]
+        [_axis("x/cranelift/whole", (1000,) * 5)],
+        [_axis("x/cranelift/whole", unmeasured=reason.value)],
     )
-    assert verdicts["lost"] == ["x/whole"]
+    assert verdicts["lost"] == ["x/cranelift/whole"]
 
 
 def test_incomparable_or_unmeasured_base_axes_are_new() -> None:
     base = [
-        _axis("changed/whole", (1000,) * 5, run_args=("1",)),
-        _axis("broken/whole", unmeasured="run_failed"),
+        _axis("changed/cranelift/whole", (1000,) * 5, run_args=("1",)),
+        _axis("broken/cranelift/whole", unmeasured="run_failed"),
     ]
     head = [
-        _axis("changed/whole", (2000,) * 5, run_args=("2",)),
-        _axis("broken/whole", (1000,) * 5),
-        _axis("added/whole", (1000,) * 5),
+        _axis("changed/cranelift/whole", (2000,) * 5, run_args=("2",)),
+        _axis("broken/cranelift/whole", (1000,) * 5),
+        _axis("added/cranelift/whole", (1000,) * 5),
     ]
     assert sorted(_verdicts(base, head)["new"]) == [
-        "added/whole",
-        "broken/whole",
-        "changed/whole",
+        "added/cranelift/whole",
+        "broken/cranelift/whole",
+        "changed/cranelift/whole",
     ]
 
 
@@ -555,12 +580,12 @@ def test_the_bound_comes_from_the_first_record_that_measured_the_axis(
     tmp_path: Path,
 ) -> None:
     store = pi.RecordStore(tmp_path)
-    first = _axis("x/whole", (100, 100, 100, 100, 104))
-    later = _axis("x/whole", (100,) * 5)
+    first = _axis("x/cranelift/whole", (100, 100, 100, 100, 104))
+    later = _axis("x/cranelift/whole", (100,) * 5)
     store.put(
         _record(
             "1" * 40,
-            [_axis("x/whole", unmeasured="run_failed")],
+            [_axis("x/cranelift/whole", unmeasured="run_failed")],
             recorded_at="2026-11-01T00:00:00+00:00",
         )
     )
@@ -607,16 +632,22 @@ def test_verdicts_against_the_nearest_measured_ancestor(
 ) -> None:
     repo, (c0, c1, c2, c3) = history
     store = pi.RecordStore(tmp_path / "store")
-    store.put(_record(c1, [_axis("x/whole", (1000,) * 5)]))
+    store.put(_record(c1, [_axis("x/cranelift/whole", (1000,) * 5)]))
     assert (
-        pi.verdict(store, repo, _record(c1, [_axis("x/whole", (1000,) * 5)]))["status"]
+        pi.verdict(store, repo, _record(c1, [_axis("x/cranelift/whole", (1000,) * 5)]))[
+            "status"
+        ]
         == pi.PerfStatus.UNARMED
     )
-    green = pi.verdict(store, repo, _record(c3, [_axis("x/whole", (1005,) * 5)]))
+    green = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1005,) * 5)])
+    )
     assert (green["status"], green["base"], green["suspects"]) == ("green", c1, [])
-    red = pi.verdict(store, repo, _record(c3, [_axis("x/whole", (1100,) * 5)]))
+    red = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)])
+    )
     assert (red["status"], red["base"]) == ("red", c1)
-    assert [row["axis"] for row in red["regressed"]] == ["x/whole"]
+    assert [row["axis"] for row in red["regressed"]] == ["x/cranelift/whole"]
     # Postsubmit's field names and its restoration commands, newest first.
     assert red["suspects"] == [c3, c2]
     assert red["revert_commands"] == [
@@ -624,9 +655,11 @@ def test_verdicts_against_the_nearest_measured_ancestor(
         f"git revert --no-edit {c2}",
     ]
     # A nearer measured ancestor becomes the base; the window bounds the walk.
-    store.put(_record(c2, [_axis("x/whole", (1100,) * 5)]))
+    store.put(_record(c2, [_axis("x/cranelift/whole", (1100,) * 5)]))
     assert (
-        pi.verdict(store, repo, _record(c3, [_axis("x/whole", (1100,) * 5)]))["base"]
+        pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)]))[
+            "base"
+        ]
         == c2
     )
     assert store.nearest_measured_ancestor(repo, c3, DIGEST, window=0) is None
@@ -638,18 +671,24 @@ def test_creep_compares_with_the_record_nearest_a_week_before(
     repo, (c0, c1, c2, c3) = history
     store = pi.RecordStore(tmp_path / "store")
     for commit in (c0, c1, c2):
-        store.put(_record(commit, [_axis("x/whole", (1000,) * 5)]))
+        store.put(_record(commit, [_axis("x/cranelift/whole", (1000,) * 5)]))
     assert store.nearest_before(repo, c3, DIGEST)["commit"] == c1
-    payload = pi.verdict(store, repo, _record(c3, [_axis("x/whole", (1050,) * 5)]))
+    payload = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1050,) * 5)])
+    )
     assert payload["creep"]["base"] == c1
-    assert [row["axis"] for row in payload["creep"]["regressed"]] == ["x/whole"]
+    assert [row["axis"] for row in payload["creep"]["regressed"]] == [
+        "x/cranelift/whole"
+    ]
 
 
 def test_run_answers_from_the_stored_record_without_measuring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second call for (commit, identity) returns early (design invariant 7)."""
-    monkeypatch.setattr(pi, "select_counter", lambda request: pi.Counter.PERF)
+    monkeypatch.setattr(
+        pi, "select_counter", lambda request, host=None: pi.Counter.PERF
+    )
 
     def measured(*args: object, **kwargs: object) -> dict[str, Any]:
         raise AssertionError("an existing record must not be remeasured")
@@ -658,7 +697,7 @@ def test_run_answers_from_the_stored_record_without_measuring(
     commit = pi._git(pi.ROOT, "rev-parse", "HEAD")
     identity = pi.run_identity(pi.Counter.PERF, pi.Tier.HOURLY)
     record = {
-        **_record(commit, [_axis("x/whole", (1000,) * 5)]),
+        **_record(commit, [_axis("x/cranelift/whole", (1000,) * 5)]),
         "identity": identity,
         "identity_digest": pi.identity_digest(identity),
     }
@@ -669,3 +708,295 @@ def test_run_answers_from_the_stored_record_without_measuring(
     payload = json.loads((out / "verdict.json").read_text(encoding="utf-8"))
     assert (payload["commit"], payload["status"]) == (commit, "unarmed")
     assert json.loads((out / "record.json").read_text(encoding="utf-8")) == record
+
+
+# --- remote counts, references, declarations and the C-bar view ---------------
+
+
+def _launch_line(rc: int, report: str, out: str = "", err: str = "") -> str:
+    import base64
+
+    fields = [base64.b64encode(t.encode()).decode() for t in (report, out, err)]
+    return " ".join(["LAUNCH", str(rc), *fields])
+
+
+_REPORT = (
+    "        0.01 real         0.00 user         0.00 sys\n"
+    "            1234567  maximum resident set size\n"
+    "            75211998  instructions retired\n"
+)
+
+
+def test_remote_launch_lines_decode_counts_output_and_failures() -> None:
+    text = "\n".join(
+        [
+            "noise before the report",
+            _launch_line(0, _REPORT, "0\n"),
+            _launch_line(1, _REPORT, "", "boom"),
+            _launch_line(0, _REPORT.replace("1234567", str(3 * 1024**3))),
+        ]
+    )
+    measured, failed, too_big = pi.parse_remote_launches(pi.Counter.MACOS, text)
+    assert isinstance(measured, pi.Measured)
+    assert (measured.observation.instructions, measured.observation.stdout) == (
+        75211998,
+        "0\n",
+    )
+    assert isinstance(failed, pi.ProgramFailed) and "boom" in failed.detail
+    # A process above the remote RSS bound is a program failure, never a count.
+    assert isinstance(too_big, pi.ProgramFailed)
+
+
+def test_an_incomplete_remote_report_is_an_instrument_failure() -> None:
+    with pytest.raises(RuntimeError, match="incomplete"):
+        pi.parse_remote_launches(pi.Counter.MACOS, _launch_line(0, "no counter"))
+
+
+def test_axis_ids_parse_once_and_refuse_old_two_part_names() -> None:
+    axis = pi.AxisId.parse("loop/llvm/per_op")
+    assert (axis.program, axis.subject, axis.phase) == (
+        "loop",
+        pi.Subject.LLVM,
+        pi.Phase.PER_OP,
+    )
+    assert axis.wire() == "loop/llvm/per_op"
+    for bad in ("loop/per_op", "loop/rust/per_op", "/c/whole"):
+        with pytest.raises(ValueError):
+            pi.AxisId.parse(bad)
+
+
+def test_reference_axes_are_never_classified() -> None:
+    base = [_axis("x/c/whole", (1000,) * 5), _axis("x/cpython/whole", (1000,) * 5)]
+    head = [_axis("x/c/whole", (5000,) * 5), _axis("x/cpython/whole", (5000,) * 5)]
+    verdicts = _verdicts(base, head)
+    assert all(rows == [] for rows in verdicts.values())
+
+
+def test_a_declared_regression_is_declared_and_an_undeclared_one_red() -> None:
+    base = [
+        _axis("x/cranelift/whole", (1000,) * 5),
+        _axis("y/cranelift/whole", (1000,) * 5),
+    ]
+    head = [
+        _axis("x/cranelift/whole", (1200,) * 5),
+        _axis("y/cranelift/whole", (1200,) * 5),
+    ]
+    note = pi.Declaration(
+        pi.AxisId.parse("x/cranelift/whole"), "c" * 40, "inline cache"
+    )
+    result = pi.compare(
+        _record("a" * 40, base),
+        _record("b" * 40, head),
+        {},
+        {"x/cranelift/whole": note},
+    )
+    assert [r["axis"] for r in result["declared"]] == ["x/cranelift/whole"]
+    assert result["declared"][0]["reason"] == "inline cache"
+    assert [r["axis"] for r in result["regressed"]] == ["y/cranelift/whole"]
+
+
+def test_trailers_declare_by_axis_and_malformed_ones_are_kept(
+    tmp_path: Path, history: tuple[Path, list[str]]
+) -> None:
+    repo, (c0, c1, c2, c3) = history
+    (repo / "f").write_text("declared", encoding="utf-8")
+    _git(repo, "add", "f")
+    _git(
+        repo,
+        "commit",
+        "-q",
+        "-m",
+        "slower on purpose\n\nPerf-Regression: x/cranelift/whole bigger frames\n"
+        "Perf-Regression: not-an-axis because",
+    )
+    head = _git(repo, "rev-parse", "HEAD")
+    found = pi.declarations(repo, c3, head)
+    assert found["x/cranelift/whole"].reason == "bigger frames"
+    assert found["x/cranelift/whole"].commit == head
+    assert [key for key in found if key.startswith("malformed:")]
+    store = pi.RecordStore(tmp_path / "store")
+    store.put(_record(c3, [_axis("x/cranelift/whole", (1000,) * 5)]))
+    payload = pi.verdict(
+        store, repo, _record(head, [_axis("x/cranelift/whole", (1300,) * 5)])
+    )
+    assert payload["status"] == "green"
+    assert [row["axis"] for row in payload["declared"]] == ["x/cranelift/whole"]
+    assert payload["malformed_declarations"][0]["trailer"] == "not-an-axis because"
+
+
+# Each fresh executable pays macOS's first-launch scan: 72.75 s for one new
+# binary under load on 2026-11-28 (then 0.00 s), and this test launches seven.
+@pytest.mark.slow
+def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
+    """Each C-bar body computes the loop it stands for (an independent oracle:
+    the managed CPython running the Python body)."""
+    import shutil
+
+    from tools.perf_primitives import PRIMITIVES
+
+    clang = shutil.which("clang")
+    if clang is None:
+        pytest.skip("clang is not installed")
+    cells = [p for p in PRIMITIVES if p.c_loop is not None]
+    assert {p.name for p in cells} >= {
+        "loop",
+        "generator_chain",
+        "itertools_tee",
+        "gc_pressure",
+        "descriptor_property",
+        "exception_heavy",
+        "struct_point",
+    }
+    for primitive in cells:
+        source = tmp_path / f"{primitive.name}.c"
+        source.write_text(primitive.c_program(), encoding="utf-8")
+        binary = tmp_path / primitive.name
+        run_guarded_test_process(
+            [clang, "-O2", "-o", str(binary), str(source)], timeout=120, check=True
+        )
+        program = tmp_path / f"{primitive.name}.py"
+        program.write_text(primitive.program(), encoding="utf-8")
+        n = str(primitive.iterations // 10)
+        c_out = run_guarded_test_process(
+            [str(binary), n],
+            timeout=600,
+            check=True,  # first launch scan
+        ).stdout
+        py_out = run_guarded_test_process(
+            [sys.executable, "-I", str(program), n], timeout=120, check=True
+        ).stdout
+        assert c_out == py_out, primitive.name
+
+
+def test_cbar_view_projects_per_iteration_ratios_from_the_record() -> None:
+    record = _record(
+        "a" * 40,
+        [
+            _axis("loop/cranelift/per_op", (20.0,) * 5),
+            _axis("loop/c/per_op", (0.0,) * 5),
+            _axis("loop/cpython/per_op", (90.0,) * 5),
+            _axis("struct/cranelift/per_op", (380.0,) * 5),
+            _axis("struct/c/per_op", (4.0,) * 5),
+            _axis("struct/cpython/per_op", (2000.0,) * 5),
+            _axis("struct/cranelift/startup", (75e6,) * 5),
+            _axis("id/cranelift/per_op", (50.0,) * 5),
+        ],
+    )
+    record["identity"] = {
+        **record["identity"],
+        "target": "x86_64-apple-darwin",
+        "counter": "macos-ri_instructions",
+        "host": "macmini",
+    }
+    record["workloads"] = [
+        {"name": "struct", "binary_bytes": {"cranelift": 12_700_000}}
+    ]
+    markdown, table = pi.render_cbar(record)
+    rows = {row["cell"]: row for row in table["rows"]}
+    # Only cells with a C reference appear; id has none.
+    assert set(rows) == {"loop", "struct"}
+    assert rows["struct"]["cranelift_ratio"] == 95.0
+    assert rows["struct"]["llvm"] == "not measured on macmini"
+    assert rows["loop"]["cranelift_ratio"] is None  # clang folds the loop
+    assert "C folds the loop" in markdown and "95.0x" in markdown
+    assert "12,700,000" in markdown
+
+
+def test_the_trigger_never_waits_and_a_running_worker_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import detached_execution
+    from tools.driver_errors import DriverError
+
+    launched: list[Path] = []
+
+    def launch(state: Path, command: Sequence[str], **kwargs: object) -> int:
+        launched.append(state)
+        assert list(command)[-3:] == ["signal", "--repo", str(tmp_path)]
+        assert kwargs["replace"] is True
+        return 4242
+
+    monkeypatch.setattr(pi, "store_of", lambda repo: tmp_path / "store")
+    monkeypatch.setattr(detached_execution, "launch_detached", launch)
+    assert pi.request(tmp_path) == "instruction signal started: pid 4242"
+    assert launched == [tmp_path / "store" / pi.SIGNAL_STATE]
+
+    def busy(*args: object, **kwargs: object) -> int:
+        raise DriverError("detached-run: the run is still alive")
+
+    monkeypatch.setattr(detached_execution, "launch_detached", busy)
+    assert pi.request(tmp_path).startswith("instruction signal already running")
+
+
+def test_the_instruction_sandbox_is_the_landing_sandbox_sibling(tmp_path: Path) -> None:
+    from molt import custody_layout
+
+    common = tmp_path / "repo" / ".git"
+    common.mkdir(parents=True)
+    landing = tmp_path / "artifact" / "worktrees" / "landing-sandbox-x"
+    sandbox = custody_layout.instruction_sandbox_path(common, landing_sandbox=landing)
+    assert sandbox.parent == landing.parent
+    assert sandbox.name == custody_layout.instruction_sandbox_name(common)
+    assert sandbox.name.startswith("instruction-sandbox-")
+
+
+def test_compile_axes_arm_only_after_two_records() -> None:
+    """CPU seconds of a build tree move with load: one record reports the
+    axis NEW; two records give a cross-record bound that classifies it."""
+    first = _axis("compile_etl_orders/cranelift/cold", (10.0, 10.1, 9.9, 10.0, 10.0))
+    second = _axis("compile_etl_orders/cranelift/cold", (10.2, 10.3, 10.1, 10.2, 10.2))
+    slower = _axis("compile_etl_orders/cranelift/cold", (14.0,) * 5)
+    base, head = _record("a" * 40, [first]), _record("b" * 40, [slower])
+    assert pi.compile_bounds([base]) == {}
+    unarmed = pi.compare(base, head, pi.compile_bounds([base]))
+    assert [r["axis"] for r in unarmed["new"]] == ["compile_etl_orders/cranelift/cold"]
+    bounds = pi.compile_bounds([base, _record("c" * 40, [second])])
+    # Medians 10.0 and 10.2 around 10.1: 2 x 0.99% rounds up to 0.020.
+    assert bounds == {pi.axis_key(first): 0.02}
+    armed = pi.compare(base, head, bounds)
+    assert [r["axis"] for r in armed["regressed"]] == [
+        "compile_etl_orders/cranelift/cold"
+    ]
+
+
+def test_compile_cells_count_runs_after_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dx_build_timer's receipt: run 1 is kept as `first` (it may rebuild the
+    host's shared caches); runs 2..N are the samples (CPU seconds)."""
+
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    def fake_timer(command: Sequence[str], **kwargs: object) -> Done:
+        receipt = Path(command[command.index("--json-out") + 1])
+        phases = [
+            {
+                "phase": phase,
+                "run": run,
+                "returncode": 0,
+                "elapsed_sec": 10.0 * run,
+                "child_cpu_seconds": (300.0 if run == 1 else 20.0 + run),
+            }
+            for run in range(1, pi.COMPILE_RUNS + 1)
+            for phase in ("cold", "warm", "edit")
+        ]
+        receipt.write_text(
+            json.dumps({"results": {"molt-build-native": {"phases": phases}}}),
+            encoding="utf-8",
+        )
+        env = kwargs["env"]
+        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
+        return Done()
+
+    monkeypatch.setattr(
+        pi.harness_memory_guard, "guarded_completed_process", fake_timer
+    )
+    axes = {a["axis"]: a for a in pi.measure_compile(tmp_path / "compile")}
+    cold = axes["compile_etl_orders/cranelift/cold"]
+    assert cold["first"] == {"cpu_s": 300.0, "wall_s": 10.0}
+    assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]
+    assert set(axes) == {
+        f"compile_etl_orders/cranelift/{phase}" for phase in ("cold", "warm", "edit")
+    }

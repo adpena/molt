@@ -1541,7 +1541,7 @@ def test_star_requests_share_one_cached_custodied_graph_pass(
         assert "bundle.child" in loaded.scan.imports
         assert "bundle.child" not in loaded.scan.dynamic_relative_import_candidates
     assert calls == 1
-    projection = next(iter(cache.graph_import_scan_cache.values()))
+    projection, _reads = next(iter(cache.graph_import_scan_cache.values()))
     assert "bundle" in projection.star_modules
     assert projection.dynamic_star_modules == ()
 
