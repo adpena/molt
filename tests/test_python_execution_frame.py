@@ -356,6 +356,21 @@ def code_argcount(generator: SimpleTIRGenerator, symbol: str) -> int:
     raise AssertionError(f"no code object published for {symbol}")
 
 
+def closure_cell_read(op: MoltOp) -> tuple[MoltValue, MoltValue] | None:
+    """The (closure tuple, slot) a free-variable cell read takes: the
+    ``molt_closure_cell`` call that reads the tuple's physical storage
+    (HF-995)."""
+    if (
+        op.kind == "CALL"
+        and len(op.args) == 3
+        and op.args[0] == "molt_closure_cell"
+        and isinstance(op.args[1], MoltValue)
+        and isinstance(op.args[2], MoltValue)
+    ):
+        return op.args[1], op.args[2]
+    return None
+
+
 def class_cell_home(ops: list[MoltOp]) -> MoltOp | None:
     """The home store of the frame's ``__class__`` free variable: the closure
     tuple's own cell, in one of the code's trailing free slots."""
@@ -364,8 +379,8 @@ def class_cell_home(ops: list[MoltOp]) -> MoltOp | None:
         op
         for op in ops
         if op.kind == "FRAME_HOME_CELL"
-        and definitions[op.args[0].name].kind == "INDEX"
-        and definitions[op.args[0].name].args[0].name == "__molt_closure__"
+        and (read := closure_cell_read(definitions[op.args[0].name])) is not None
+        and read[0].name == "__molt_closure__"
     ]
     return stores[-1] if stores else None
 
@@ -651,9 +666,9 @@ def test_captured_argument_publishes_the_real_mutable_cell_and_class_cell():
     lambda_ops = generator.funcs_map[constructor.args[0]]["ops"]
     (read,) = runtime_calls(lambda_ops, "molt_cell_get")
     loaded_cell = next(op for op in lambda_ops if op.result == lambda_ops[read].args[1])
-    assert loaded_cell.kind == "INDEX"
-    assert loaded_cell.args[0].name == "__molt_closure__"
-    slot = next(op for op in lambda_ops if op.result == loaded_cell.args[1])
+    cell_read = closure_cell_read(loaded_cell)
+    assert cell_read is not None and cell_read[0].name == "__molt_closure__"
+    slot = next(op for op in lambda_ops if op.result == cell_read[1])
     assert slot.kind == "CONST" and slot.args == [0]
     writes = [
         ops[index]
@@ -680,9 +695,12 @@ def test_captured_argument_publishes_the_real_mutable_cell_and_class_cell():
     class_cell = class_home.args[0]
     producer = next(op for op in ops if op.result == class_cell)
     assert class_cell.type_hint == "cell"
-    assert producer.kind == "INDEX"
-    assert producer.args[0].name == "__molt_closure__"
-    assert not any(op.result == producer.args[0] and op.kind == "INDEX" for op in ops)
+    producer_read = closure_cell_read(producer)
+    assert producer_read is not None and producer_read[0].name == "__molt_closure__"
+    assert not any(
+        op.result == producer_read[0] and closure_cell_read(op) is not None
+        for op in ops
+    )
 
 
 def test_class_namespace_prefix_suffix_and_both_exits_use_correct_frame_owner():
@@ -905,9 +923,10 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     # class object.
     assert class_home is not None
     class_cell_load = definitions[class_home.args[0].name]
-    assert class_cell_load.kind == "INDEX"
-    assert class_cell_load.args[0].name == "__molt_closure__"
-    capture_index = definitions[class_cell_load.args[1].name].args[0]
+    class_cell_read = closure_cell_read(class_cell_load)
+    assert class_cell_read is not None
+    assert class_cell_read[0].name == "__molt_closure__"
+    capture_index = definitions[class_cell_read[1].name].args[0]
     main_ops = generator.funcs_map["molt_main"]["ops"]
     main_definitions = {op.result.name: op for op in main_ops}
     constructor = next(
