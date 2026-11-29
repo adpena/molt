@@ -5780,3 +5780,49 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     assert written
     admitted = set(checkout_state_control_files(ROOT, environment))
     assert written <= admitted, sorted(map(str, written - admitted))
+
+
+@pytest.mark.parametrize("over_budget", [False, True])
+def test_hot_budget_counts_targets_and_frees_the_excess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over_budget: bool
+) -> None:
+    """HF-942: the hot root's budget covers its checkout targets, not only the
+    compile cache; over budget the daily pass frees idle targets even while the
+    hot volume has plenty of raw free space."""
+    import time
+
+    from molt import default_paths
+
+    monkeypatch.setattr(default_paths, "_HOT_STATES", {})
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    hot = tmp_path / "home" / "hot"
+    hot.mkdir(parents=True)
+    idle = hot / "target" / "lane-idle"
+    _make_dir(idle, size_bytes=1 << 20, age_s=3 * HOUR, now=time.time())
+    used = dg.hot_root_allocated_bytes(hot)
+    assert used > 0
+    (artifact / default_paths.HOT_STATE_RECORD).write_text(
+        json.dumps(
+            {
+                "schema": default_paths.HOT_STATE_SCHEMA,
+                "root": str(hot),
+                "budget_bytes": used // 2 if over_budget else used * 4,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        dg,
+        "_device_of",
+        lambda path: (
+            None if not path.exists() else 2 if path.is_relative_to(hot) else 1
+        ),
+    )
+    monkeypatch.setattr(dg, "_default_free_fn", lambda _path: lambda: 500 * _GB)
+    hot_pressure, *_ = dg.collect(root=artifact, env={})
+
+    assert hot_pressure.root == str(hot)
+    assert hot_pressure.triggered is over_budget
+    assert (_reclaimed(hot_pressure) == {str(idle)}) is over_budget
+    assert idle.is_dir() is not over_budget

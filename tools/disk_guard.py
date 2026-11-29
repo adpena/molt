@@ -2622,6 +2622,25 @@ def _retire_superseded_layouts(
                 )
 
 
+def hot_root_allocated_bytes(root: Path) -> int:
+    """Bytes allocated below a hot-state root, links not followed.
+
+    APFS clones (kache restores into checkout targets) count once per file,
+    so shared blocks count more than once: the budget errs toward freeing.
+    The walk runs on the internal disk in the daily pass, never per build.
+    """
+    total = 0
+    for directory, subdirectories, files in os.walk(root, followlinks=False):
+        for name in (*files, *subdirectories):
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except OSError:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                total += getattr(info, "st_blocks", 0) * 512 or info.st_size
+    return total
+
+
 def collect(
     *,
     root: str | os.PathLike[str] | None = None,
@@ -2631,7 +2650,12 @@ def collect(
 
     The GC retires checkout state and pinned session targets by last use and
     checkout state by owner. Pressure is measured once per volume. A bound hot
-    mirror uses its raw build reserve even when the artifact volume is healthy.
+    mirror uses its raw build reserve even when the artifact volume is healthy,
+    and its record's byte budget covers everything below its root: checkout
+    Cargo targets, Python environments, the kache store, locks and records
+    (HF-942: the mirror reached 78 GB against a 40 GiB budget because only
+    compile-cache entries counted). Over budget, the pressure pass frees the
+    excess on the hot volume by the same eligibility and age order.
     """
     from molt.default_paths import HOT_STATE_MIN_FREE_BYTES, hot_state
     from molt.disk_capacity import below_free_space_floor
@@ -2645,6 +2669,10 @@ def collect(
             if hot_device == _device_of(resolved_root):
                 artifact_min_gb = hot_min_gb
             else:
+                excess = hot_root_allocated_bytes(hot.root) - hot.budget_bytes
+                if excess > 0:
+                    free = _default_free_fn(hot.root)()
+                    hot_min_gb = max(hot_min_gb, (free + excess) / _GB)
                 results.append(
                     ensure_free(
                         hot_min_gb, root=resolved_root, volume_root=hot.root, env=env

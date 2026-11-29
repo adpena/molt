@@ -1413,10 +1413,12 @@ def _legacy_temp_plan(
     return rows
 
 
-# The hot root's cap; the cache retention also keeps the home volume at least
-# default_paths.HOT_STATE_MIN_FREE_BYTES (50 GiB) free, which binds first on a
-# full disk (139 GiB free on 2026-11-20).
-HOT_STATE_BUDGET_BYTES = 40 * 1024**3
+# The hot root's cap over everything below it (disk_guard.collect counts checkout
+# targets, environments and the kache store too). Owner 2026-11-29: about 150 GB
+# of the internal disk's ~190 GB free. The pressure pass also keeps the home
+# volume at least default_paths.HOT_STATE_MIN_FREE_BYTES (50 GiB) free, which
+# binds first when the disk fills from elsewhere.
+HOT_STATE_BUDGET_BYTES = 140 * 1024**3
 
 
 def provision_hot_state(
