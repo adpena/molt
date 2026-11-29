@@ -1072,6 +1072,18 @@ pub(crate) fn dict_presize_capacity(entries: usize) -> Option<usize> {
     }
 }
 
+/// The table of a literal whose `entries` string keys all arrive at once:
+/// every entry fits, so no insert resizes. CPython's `_PyDict_FromItems`
+/// presizes by `_PyDict_NewPresized`, whose small dicts start empty and then
+/// grow on the first insert; the final table is the same.
+pub(crate) fn dict_literal_capacity(entries: usize) -> Option<usize> {
+    if entries == 0 {
+        Some(0)
+    } else {
+        checked_dict_capacity(entries.min(dict_usable_capacity(1 << 17)))
+    }
+}
+
 fn checked_dict_growth_capacity(live: usize) -> Option<usize> {
     live.checked_mul(3)?.max(8).checked_next_power_of_two()
 }

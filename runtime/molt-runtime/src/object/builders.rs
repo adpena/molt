@@ -337,12 +337,23 @@ pub(crate) fn alloc_class_instance(_py: &PyToken<'_>, size: usize, class_bits: u
 /// Each admitted buffer immediately belongs to the zeroed object, so the normal
 /// lifecycle is the single rollback authority even after partial allocation.
 fn alloc_hash_aggregate_unpublished(_py: &PyToken<'_>, capacity: usize, type_id: u32) -> *mut u8 {
-    alloc_hash_aggregate_for_class_unpublished(_py, capacity, type_id, None)
+    alloc_hash_aggregate_for_class_unpublished(_py, TableSize::Hint(capacity), type_id, None)
+}
+
+/// How a fresh hash aggregate sizes its index table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableSize {
+    /// A capacity hint, bounded as CPython's `_PyDict_NewPresized` bounds it:
+    /// up to five entries start with no table.
+    Hint(usize),
+    /// Exactly this many string-keyed entries arrive at once (a literal), so
+    /// the table holds them all and the first insert never resizes.
+    Entries(usize),
 }
 
 fn alloc_hash_aggregate_for_class_unpublished(
     _py: &PyToken<'_>,
-    capacity: usize,
+    size: TableSize,
     type_id: u32,
     class: Option<u64>,
 ) -> *mut u8 {
@@ -350,8 +361,14 @@ fn alloc_hash_aggregate_for_class_unpublished(
         type_id,
         TYPE_ID_DICT | TYPE_ID_SET | TYPE_ID_FROZENSET
     ));
+    let capacity = match size {
+        TableSize::Hint(capacity) | TableSize::Entries(capacity) => capacity,
+    };
     let table_capacity = if type_id == TYPE_ID_DICT {
-        crate::object::ops::dict_presize_capacity(capacity)
+        match size {
+            TableSize::Hint(hint) => crate::object::ops::dict_presize_capacity(hint),
+            TableSize::Entries(entries) => crate::object::ops::dict_literal_capacity(entries),
+        }
     } else if capacity == 0 {
         Some(0)
     } else {
@@ -361,8 +378,16 @@ fn alloc_hash_aggregate_for_class_unpublished(
         record_memory_error_without_allocation(_py);
         return std::ptr::null_mut();
     };
+    // An exact dict keeps its entries and index owners inline, after its
+    // storage words: one allocation for the object and both owners.
+    let inline_owners = type_id == TYPE_ID_DICT && class.is_none();
     let payload_size = if type_id == TYPE_ID_DICT {
         std::mem::size_of::<DictStorage>()
+            + if inline_owners {
+                2 * crate::object::backing::TRACKED_VEC_INLINE_BYTES
+            } else {
+                0
+            }
     } else {
         std::mem::size_of::<HashStorage<SetEntry>>()
     };
@@ -393,10 +418,23 @@ fn alloc_hash_aggregate_for_class_unpublished(
         let initialized = (|| {
             if type_id == TYPE_ID_DICT {
                 let usable = crate::object::ops::dict_usable_capacity(table_capacity);
-                dict_storage(ptr).entries =
-                    crate::object::backing::tracked_vec_box_with_capacity::<DictEntry>(usable)?;
-                dict_storage(ptr).table =
-                    crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
+                if inline_owners {
+                    let owners = ptr.add(std::mem::size_of::<DictStorage>());
+                    dict_storage(ptr).entries =
+                        crate::object::backing::tracked_vec_init_inline_with_capacity::<DictEntry>(
+                            owners, usable,
+                        )?;
+                    dict_storage(ptr).table =
+                        crate::object::backing::tracked_vec_init_inline_zeroed::<usize>(
+                            owners.add(crate::object::backing::TRACKED_VEC_INLINE_BYTES),
+                            table_capacity,
+                        )?;
+                } else {
+                    dict_storage(ptr).entries =
+                        crate::object::backing::tracked_vec_box_with_capacity::<DictEntry>(usable)?;
+                    dict_storage(ptr).table =
+                        crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
+                }
                 dict_storage(ptr).usable = usable;
             } else {
                 set_storage(ptr).entries =
@@ -464,7 +502,14 @@ pub(crate) fn alloc_dict_from_items(
     let unicode = (0..items.len()).all(|index| unsafe {
         crate::object::ops::exact_string_bytes(py, items.pair(index).0).is_some()
     });
-    let ptr = alloc_hash_aggregate_unpublished(py, capacity_hint.max(items.len()), TYPE_ID_DICT);
+    // A literal of string keys sizes its table for every entry; any other
+    // key keeps CPython's presize law, whose small dicts start empty.
+    let size = if unicode && capacity_hint <= items.len() {
+        TableSize::Entries(items.len())
+    } else {
+        TableSize::Hint(capacity_hint.max(items.len()))
+    };
+    let ptr = alloc_hash_aggregate_for_class_unpublished(py, size, TYPE_ID_DICT, None);
     if ptr.is_null() {
         return ptr;
     }
@@ -854,28 +899,47 @@ pub(crate) unsafe fn molt_list_from_values_attached_body(
 
 // --- Allocation helpers ---
 
-pub(crate) fn alloc_list_with_capacity(
-    _py: &PyToken<'_>,
-    elems: &[u64],
-    capacity: usize,
-) -> *mut u8 {
-    let cap = capacity.max(elems.len());
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<u64>();
-    let ptr = alloc_object_with_aux(_py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
+/// The bytes of a generic list object whose storage owner is boxed: the
+/// header, the storage pointer and two payload words.
+const LIST_OBJECT_BYTES: usize = std::mem::size_of::<MoltHeader>()
+    + 2 * std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
+    + std::mem::size_of::<u64>();
+
+/// Where a list built here keeps its storage owner: in the object's own
+/// allocation, after the storage pointer and the second payload word and
+/// before the trailing word. The trailing word stays the payload's last word,
+/// where a class-shaped list keeps its instance dictionary
+/// (`instance_dict_bits_ptr` finds it from the payload's end). The storage
+/// pointer at payload offset 0 points at the owner until a mutation replaces
+/// it.
+const LIST_INLINE_OWNER_OFFSET: usize =
+    2 * std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>();
+
+/// A generic list of `elems` with room for `capacity`, its storage owner
+/// inline. `retain` retains each element (a borrowed range); otherwise the
+/// list adopts the caller's references.
+fn alloc_list_inline(py: &PyToken<'_>, elems: &[u64], capacity: usize, retain: bool) -> *mut u8 {
+    let total = LIST_OBJECT_BYTES + crate::object::backing::TRACKED_VEC_INLINE_BYTES;
+    let ptr = alloc_object_with_aux(py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        let Some(vec_ptr) = crate::object::backing::tracked_vec_box_from_slice(elems, cap) else {
-            record_memory_error_without_allocation(_py);
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
+        let Some(vec_ptr) = crate::object::backing::tracked_vec_init_inline_from_slice(
+            ptr.add(LIST_INLINE_OWNER_OFFSET),
+            elems,
+            capacity,
+        ) else {
+            // No owner was written: the storage pointer stays null, which
+            // the list's release skips.
+            record_memory_error_without_allocation(py);
+            dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         };
-        for &elem in elems {
-            inc_ref_bits(_py, elem);
+        if retain {
+            for &elem in elems {
+                inc_ref_bits(py, elem);
+            }
         }
         crate::object::backing::tracked_vec_set_heap_edge_count(
             vec_ptr,
@@ -889,6 +953,14 @@ pub(crate) fn alloc_list_with_capacity(
     ptr
 }
 
+pub(crate) fn alloc_list_with_capacity(
+    _py: &PyToken<'_>,
+    elems: &[u64],
+    capacity: usize,
+) -> *mut u8 {
+    alloc_list_inline(_py, elems, capacity, true)
+}
+
 /// Adopt retained, resource-accounted snapshot backing without copying its
 /// elements or repeating INCREF/DECREF traffic. Failure leaves the snapshot's
 /// ordinary owner responsible for releasing every element and backing charge.
@@ -896,10 +968,7 @@ pub(crate) fn alloc_list_from_snapshot(
     py: &PyToken<'_>,
     snapshot: super::seq_access::PinnedSequenceSnapshot<'_, '_>,
 ) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<u64>();
+    let total = LIST_OBJECT_BYTES;
     let object = alloc_object_with_aux(py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
     if object.is_null() {
         return object;
@@ -921,10 +990,7 @@ pub(crate) fn alloc_list_from_snapshot(
 /// callers must observe `size` immediately, while the bridge separately tracks
 /// that the physical slots are not yet safe to read until populated.
 pub(crate) fn alloc_list_filled(_py: &PyToken<'_>, len: usize, value: MoltObject) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<u64>();
+    let total = LIST_OBJECT_BYTES;
     let ptr = alloc_object_with_aux(_py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
     if ptr.is_null() {
         return ptr;
@@ -964,31 +1030,7 @@ pub(crate) fn alloc_list_with_capacity_owned(
     elems: &[u64],
     capacity: usize,
 ) -> *mut u8 {
-    let cap = capacity.max(elems.len());
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-        + std::mem::size_of::<u64>();
-    let ptr = alloc_object_with_aux(_py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
-    if ptr.is_null() {
-        return ptr;
-    }
-    unsafe {
-        let Some(vec_ptr) = crate::object::backing::tracked_vec_box_from_slice(elems, cap) else {
-            record_memory_error_without_allocation(_py);
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
-            return std::ptr::null_mut();
-        };
-        crate::object::backing::tracked_vec_set_heap_edge_count(
-            vec_ptr,
-            crate::object::refcount_opt::slice_heap_ref_count(elems),
-        );
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>) = vec_ptr;
-        if crate::object::refcount_opt::slice_contains_heap_refs(elems) {
-            (*header_from_obj_ptr(ptr)).mark_contains_refs();
-        }
-    }
-    ptr
+    alloc_list_inline(_py, elems, capacity, false)
 }
 
 #[inline]
@@ -2906,7 +2948,12 @@ pub(crate) unsafe fn alloc_native_set(
         super::native_instance::NativePayload::Set
             | super::native_instance::NativePayload::Frozenset
     ));
-    let ptr = alloc_hash_aggregate_for_class_unpublished(py, 0, kind.type_id(), Some(class));
+    let ptr = alloc_hash_aggregate_for_class_unpublished(
+        py,
+        TableSize::Hint(0),
+        kind.type_id(),
+        Some(class),
+    );
     if !ptr.is_null()
         && let Some(source) = source
         && !unsafe { super::ops::set_copy_into_empty(py, source, ptr) }
@@ -3419,6 +3466,80 @@ mod sequence_builder_tests {
         });
     }
 
+    /// Net reservations a tracker has admitted and not yet released.
+    #[derive(Clone, Copy, Default)]
+    struct ReservationLedger {
+        attempts: usize,
+        allocations: i64,
+        bytes: i64,
+    }
+
+    /// Deny the `denied`th reservation, an allocation or a growth alike, and
+    /// keep the net of every admitted reservation in `ledger`.
+    struct DenyReservation {
+        ledger: std::rc::Rc<std::cell::Cell<ReservationLedger>>,
+        denied: usize,
+    }
+
+    impl DenyReservation {
+        fn reserve(
+            &mut self,
+            allocations: i64,
+            bytes: usize,
+        ) -> Result<(), crate::resource::ResourceError> {
+            let mut ledger = self.ledger.get();
+            ledger.attempts += 1;
+            if ledger.attempts == self.denied {
+                self.ledger.set(ledger);
+                return Err(crate::resource::ResourceError::Allocation {
+                    count: ledger.attempts,
+                    limit: ledger.attempts - 1,
+                });
+            }
+            ledger.allocations += allocations;
+            ledger.bytes += bytes as i64;
+            self.ledger.set(ledger);
+            Ok(())
+        }
+
+        fn release(&mut self, allocations: i64, bytes: usize) {
+            let mut ledger = self.ledger.get();
+            ledger.allocations -= allocations;
+            ledger.bytes -= bytes as i64;
+            self.ledger.set(ledger);
+        }
+    }
+
+    impl crate::resource::ResourceTracker for DenyReservation {
+        fn on_allocate(&mut self, size: usize) -> Result<(), crate::resource::ResourceError> {
+            self.reserve(1, size)
+        }
+        fn on_free(&mut self, size: usize) {
+            self.release(1, size);
+        }
+        fn on_grow(&mut self, size: usize) -> Result<(), crate::resource::ResourceError> {
+            self.reserve(0, size)
+        }
+        fn on_shrink(&mut self, size: usize) {
+            self.release(0, size);
+        }
+        fn check_time(&mut self) -> Result<(), crate::resource::ResourceError> {
+            Ok(())
+        }
+        fn check_recursion_depth(
+            &mut self,
+            _depth: usize,
+        ) -> Result<(), crate::resource::ResourceError> {
+            Ok(())
+        }
+        fn check_operation_size(
+            &mut self,
+            _operation: &crate::resource::OperationEstimate,
+        ) -> Result<(), crate::resource::ResourceError> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn hash_storage_failure_rolls_back_every_allocation_and_borrowed_edge() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
@@ -3451,34 +3572,27 @@ mod sequence_builder_tests {
                     dec_ref_bits(py, bits_from_ptr(warm));
                     let mut failures = 0;
                     let mut completed = false;
-                    for limit in 0..=8 {
-                        set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
-                            max_allocations: Some(limit + 1),
-                            ..Default::default()
-                        })));
+                    for denied in 1..=8 {
+                        let ledger =
+                            std::rc::Rc::new(std::cell::Cell::new(ReservationLedger::default()));
+                        set_tracker(Box::new(DenyReservation {
+                            ledger: ledger.clone(),
+                            denied,
+                        }));
                         let budget = crate::test_support::restore_unlimited_tracker_on_drop();
-                        let sentinel =
-                            crate::object::backing::tracked_vec_box_with_capacity::<u64>(0)
-                                .expect("one reserved sentinel allocation");
                         let ptr = construct();
                         if ptr.is_null() {
                             failures += 1;
-                            assert!(exception_pending(py), "type={type_id}, limit={limit}");
+                            assert!(exception_pending(py), "type={type_id}, denied={denied}");
                             assert_eq!(refs(item), baseline);
-                            // Every admitted object/buffer charge must be gone,
-                            // but rollback must not steal the sentinel's count.
-                            crate::resource::with_tracker(|tracker| {
-                                for _ in 0..limit {
-                                    assert!(
-                                        tracker.on_allocate(1).is_ok(),
-                                        "rollback leaked an allocation"
-                                    );
-                                }
-                                assert!(tracker.on_allocate(1).is_err());
-                                for _ in 0..limit {
-                                    tracker.on_free(1);
-                                }
-                            });
+                            // Every admitted object and buffer charge is gone,
+                            // and rollback releases nothing it did not take.
+                            let ledger = ledger.get();
+                            assert_eq!(
+                                (ledger.allocations, ledger.bytes),
+                                (0, 0),
+                                "type={type_id}, denied={denied}: rollback left charges"
+                            );
                         } else {
                             assert!(!exception_pending(py));
                             assert!(unsafe { (*header_from_obj_ptr(ptr)).gc_is_published() });
@@ -3487,7 +3601,6 @@ mod sequence_builder_tests {
                             assert_eq!(refs(item), baseline);
                             completed = true;
                         }
-                        unsafe { drop(crate::object::backing::tracked_vec_box_from_raw(sentinel)) };
                         drop(budget);
                         clear_exception(py);
                         if completed {
@@ -3495,9 +3608,12 @@ mod sequence_builder_tests {
                         }
                     }
                     assert!(completed, "bounded admission never succeeded for {type_id}");
+                    // A dict reserves its object (its owners live inline) and
+                    // then grows its entries and index buffers; a set reserves
+                    // its object and two boxed owners.
                     assert!(
                         failures >= 3,
-                        "must exercise object, typed entries and index owners"
+                        "must exercise object, typed entries and index reservations"
                     );
                 }
             }
