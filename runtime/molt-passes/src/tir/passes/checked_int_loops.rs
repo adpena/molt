@@ -271,7 +271,7 @@ enum LoopRewrite {
 
 struct PreparedEntry {
     candidate: Box<TirFunction>,
-    guard: InvariantGuard,
+    guard: Box<InvariantGuard>,
 }
 
 fn plan_version(
@@ -315,7 +315,10 @@ fn plan_version(
             .ops
             .truncate(original_len);
         return Ok(LoopRewrite::Arithmetic {
-            prepared: Some(PreparedEntry { candidate, guard }),
+            prepared: Some(PreparedEntry {
+                candidate,
+                guard: Box::new(guard),
+            }),
             selection,
         });
     }
