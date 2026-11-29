@@ -1670,6 +1670,34 @@ def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> N
     assert any(line.startswith("lane/unlanded unlanded, idle") for line in needs)
 
 
+def test_reconcile_names_an_idle_unmanaged_registration(family: Path) -> None:
+    """A running registration with no managed lane still counts against lane
+    capacity; once idle past the window, the sweep names it."""
+    from tools.coordination_records import SCHEMA_VERSION, task_dir
+
+    main = family / "molt-src"
+    record = task_dir(main, "roadmap-notes") / "coordination.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "task": "roadmap-notes",
+                "status": "running",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fresh = lanes.reconcile_lanes(main, remote="origin", branch="main", now=time.time())
+    assert not any("roadmap-notes" in line for line in fresh)
+    later = lanes.reconcile_lanes(
+        main, remote="origin", branch="main", now=time.time() + 3 * 86400
+    )
+    assert any(str(record) in line and "registration idle" in line for line in later), (
+        later
+    )
+
+
 def test_postsubmit_reconciles_once_per_new_main_head(
     family: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
