@@ -1,5 +1,5 @@
 use super::*;
-use ParameterSource::{PositionalDefault, Supplied};
+use ParameterSource::{PositionalDefault, Supplied, VarKeyword, VarPositional};
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
@@ -109,13 +109,79 @@ fn a_keyword_only_default_is_never_bound_at_compile_time() {
     );
 }
 
+/// `def g(a, /, b, *args, c, **kw)`.
+fn variadic() -> PythonSignature {
+    PythonSignature {
+        positional: names(&["a", "b"]),
+        positional_only: 1,
+        keyword_only: names(&["c"]),
+        positional_defaults: 0,
+        keyword_only_defaults: Vec::new(),
+        var_positional: true,
+        var_keyword: true,
+    }
+}
+
 #[test]
-fn variadic_callees_keep_the_runtime_binder() {
+fn unmatched_keywords_collect_into_the_kwargs_dict_in_source_order() {
+    // g(1, 2, z=3, c=4, y=5): entry (a, b, *args, c, **kw).
+    assert_eq!(
+        bind_static_call(&variadic(), 2, &keywords(&["z", "c", "y"])),
+        Ok(vec![
+            Supplied(0),
+            Supplied(1),
+            VarPositional(2..2),
+            Supplied(3),
+            VarKeyword(vec![2, 4]),
+        ])
+    );
+    // g(1, b=2, a=3, c=4): positional-only `a` named by keyword lands in
+    // **kw (PEP 570); every keyword-named parameter binds; empty *args.
+    assert_eq!(
+        bind_static_call(&variadic(), 1, &keywords(&["b", "a", "c"])),
+        Ok(vec![
+            Supplied(0),
+            Supplied(1),
+            VarPositional(1..1),
+            Supplied(3),
+            VarKeyword(vec![2]),
+        ])
+    );
+}
+
+#[test]
+fn surplus_positional_arguments_collect_into_the_args_tuple() {
+    // g(1, 2, 3, 4, c=5): *args = (3, 4); **kw empty.
+    assert_eq!(
+        bind_static_call(&variadic(), 4, &keywords(&["c"])),
+        Ok(vec![
+            Supplied(0),
+            Supplied(1),
+            VarPositional(2..4),
+            Supplied(4),
+            VarKeyword(Vec::new()),
+        ])
+    );
+}
+
+#[test]
+fn variadic_callees_still_refuse_what_cpython_rejects() {
+    // g(1, 2, b=3, c=4): `b` twice even with **kw.
+    assert_eq!(
+        bind_static_call(&variadic(), 2, &keywords(&["b", "c"])),
+        Err(BindingRefusal::Duplicate("b".into()))
+    );
+    // g(1, 2, z=3): keyword-only `c` missing.
+    assert_eq!(
+        bind_static_call(&variadic(), 2, &keywords(&["z"])),
+        Err(BindingRefusal::Missing("c".into()))
+    );
+    // two_args with **kw only: `def h(x, memo, **kw)`; h(1, 2, 3, k=4).
     let mut sig = two_args();
     sig.var_keyword = true;
     assert_eq!(
-        bind_static_call(&sig, 1, &keywords(&["memo"])),
-        Err(BindingRefusal::VarParameters)
+        bind_static_call(&sig, 3, &keywords(&["k"])),
+        Err(BindingRefusal::Surplus)
     );
 }
 

@@ -7,9 +7,13 @@
 //! proof that resolves a callee), this module binds the arguments against the
 //! callee's signature ([`bind_static_call`]) and rewrites the call into the
 //! ordinary proven positional `call_guarded`: operands permuted into the
-//! callee's entry order, custody permuted with them. Every later consumer
-//! (type flow, call graph, inliner, the late stage's direct entry, every
-//! backend) sees a positional call; no name is compared at run time.
+//! callee's entry order, custody permuted with them. A callee's `*args`
+//! receives a fresh tuple of the surplus positional values and its
+//! `**kwargs` a fresh dict of the unmatched keywords, both built right
+//! before the call with literal keys, as CPython builds them per call.
+//! Every later consumer (type flow, call graph, inliner, the late stage's
+//! direct entry, every backend) sees a positional call; no name is compared
+//! at run time.
 //!
 //! The signature comes with the proof: integration copies the callee's
 //! `func_new` signature onto the call it proves, so a callee compiled in
@@ -28,8 +32,9 @@ use molt_ir::call_binding::{ParameterSource, PythonSignature, bind_static_call};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::linkage_abi::FunctionSignatures;
 
+use crate::ir::ParameterCustody;
 use crate::tir::function::TirModule;
-use crate::tir::ops::{OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 /// What binding did across one module.
@@ -96,13 +101,13 @@ impl EntryParameters<'_> {
     }
 }
 
-/// Why a proven keyword call keeps its keyword form, or the permutation of
-/// its argument operands into the callee's entry order.
+/// Why a proven keyword call keeps its keyword form, or the source of each
+/// parameter of the callee's entry, in entry order.
 fn binding(
     op: &TirOp,
     signatures: &HashMap<FunctionId, PythonSignature>,
     parameters: &EntryParameters<'_>,
-) -> Result<Vec<usize>, String> {
+) -> Result<Vec<ParameterSource>, String> {
     let names = op
         .keyword_names()
         .expect("a call_keywords carries its names");
@@ -124,35 +129,125 @@ fn binding(
     let positional = supplied - names.len();
     let sources =
         bind_static_call(&signature, positional, &names).map_err(|refusal| refusal.describe())?;
-    sources
-        .into_iter()
-        .map(|source| match source {
-            ParameterSource::Supplied(argument) => Ok(argument),
-            ParameterSource::PositionalDefault(_) => {
-                Err("a parameter is left to its positional default".to_string())
-            }
-        })
-        .collect()
+    if sources
+        .iter()
+        .any(|source| matches!(source, ParameterSource::PositionalDefault(_)))
+    {
+        return Err("a parameter is left to its positional default".to_string());
+    }
+    Ok(sources)
 }
 
-/// Rewrite `op`, a proven `call_keywords`, into the proven positional call
-/// whose argument `i` is the source argument `order[i]`.
-fn rewrite_positional(op: &mut TirOp, order: &[usize]) {
+/// The pending-exception check that observes `call`'s own failure, when it
+/// is the op right after the call: an operand-free check. A `*args` tuple
+/// or `**kwargs` dict built before the call reports its failure through a
+/// copy of it ([`binding_observation`]), so the error reaches the same
+/// handler through the same kind of edge, as CPython's `CALL` raises a
+/// binding failure at the call's own instruction.
+fn call_observation(ops: &[TirOp], call: usize) -> Option<&TirOp> {
+    ops.get(call + 1)
+        .filter(|check| check.opcode == OpCode::CheckException && check.operands.is_empty())
+}
+
+/// The check for the collected arguments: the call's own check without its
+/// async poll. CPython polls the eval breaker at the call's result, not
+/// between building its arguments and entering it, so the copy adds no
+/// poll point.
+fn binding_observation(check: &TirOp) -> TirOp {
+    let mut copy = check.clone();
+    copy.attrs.remove("async_work_poll");
+    copy
+}
+
+/// Rewrite `ops[call]`, a proven `call_keywords` whose entry parameters come
+/// from `sources`, into the proven positional call. A `*args` or `**kwargs`
+/// parameter receives a fresh tuple or dict built right before the call
+/// (keys are `const_str` of the keyword names), followed by a copy of the
+/// call's exception check. Returns the ops to splice in before the call.
+fn rewrite_positional(
+    ops: &mut [TirOp],
+    call: usize,
+    sources: &[ParameterSource],
+    mut fresh: impl FnMut() -> ValueId,
+) -> Vec<TirOp> {
+    let op = &ops[call];
+    let names = op
+        .keyword_names()
+        .expect("a call_keywords carries its names");
+    let positional = op.operands.len() - 1 - names.len();
     let custody = op.argument_custody();
-    let callable = op.operands[0];
+    // A source call's entry adopts every Python argument or none
+    // (`_function_binds_homes`): a collected argument follows the others.
+    let adopted = custody.as_ref().map(|custody| {
+        if custody[1..].contains(&ParameterCustody::Transferred) {
+            ParameterCustody::Transferred
+        } else {
+            ParameterCustody::Borrowed
+        }
+    });
     let arguments = op.operands[1..].to_vec();
-    op.operands = std::iter::once(callable)
-        .chain(order.iter().map(|&argument| arguments[argument]))
-        .collect();
-    if let Some(custody) = custody {
-        let permuted: Vec<_> = std::iter::once(custody[0])
-            .chain(order.iter().map(|&argument| custody[1 + argument]))
-            .collect();
+    let mut built: Vec<TirOp> = Vec::new();
+    let mut operands = vec![op.operands[0]];
+    let mut permuted = custody.as_ref().map(|custody| vec![custody[0]]);
+    for source in sources {
+        let (operand, argument_custody) = match source {
+            ParameterSource::Supplied(argument) => (
+                arguments[*argument],
+                custody.as_ref().map(|custody| custody[1 + argument]),
+            ),
+            ParameterSource::VarPositional(range) => {
+                let tuple = fresh();
+                let mut build = TirOp::new(
+                    OpCode::BuildTuple,
+                    arguments[range.clone()].to_vec(),
+                    vec![tuple],
+                );
+                build.inherit_source_from(op);
+                built.push(build);
+                (tuple, adopted)
+            }
+            ParameterSource::VarKeyword(extras) => {
+                let mut pairs = Vec::with_capacity(extras.len() * 2);
+                for &argument in extras {
+                    let key = fresh();
+                    let mut constant = TirOp::new(OpCode::ConstStr, vec![], vec![key]);
+                    constant.inherit_source_from(op);
+                    constant.attrs.insert(
+                        "s_value".into(),
+                        AttrValue::Str(names.0[argument - positional].clone()),
+                    );
+                    built.push(constant);
+                    pairs.extend([key, arguments[argument]]);
+                }
+                let dict = fresh();
+                let mut build = TirOp::new(OpCode::BuildDict, pairs, vec![dict]);
+                build.inherit_source_from(op);
+                built.push(build);
+                (dict, adopted)
+            }
+            ParameterSource::PositionalDefault(_) => {
+                unreachable!("binding refuses a positional default")
+            }
+        };
+        operands.push(operand);
+        if let (Some(permuted), Some(argument_custody)) = (permuted.as_mut(), argument_custody) {
+            permuted.push(argument_custody);
+        }
+    }
+    if !built.is_empty() {
+        built.push(binding_observation(
+            call_observation(ops, call).expect("binding checked the call's observation"),
+        ));
+    }
+    let op = &mut ops[call];
+    op.operands = operands;
+    if let Some(permuted) = permuted {
         op.set_argument_custody(&permuted);
     }
     op.set_keyword_names(None);
     op.set_python_signature(None);
     op.origin = Some(OpKind::CallGuarded);
+    built
 }
 
 /// Bind every proven keyword call whose callee's signature reaches it.
@@ -174,42 +269,72 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
     for (index, function) in module.functions.iter_mut().enumerate() {
         let mut changed = false;
         let mut keyword_builders: HashSet<ValueId> = HashSet::default();
-        for block in function.blocks.values_mut() {
-            for op in &mut block.ops {
+        let block_ids: Vec<_> = function.blocks.keys().copied().collect();
+        for block_id in block_ids {
+            let mut ops = std::mem::take(&mut function.blocks.get_mut(&block_id).unwrap().ops);
+            let mut spliced = Vec::with_capacity(ops.len());
+            for call in 0..ops.len() {
+                let op = &ops[call];
                 if op.origin == Some(OpKind::CallargsPushKw)
                     && let Some(&builder) = op.operands.first()
                 {
                     keyword_builders.insert(builder);
                 }
-                if op.opcode != OpCode::Call || op.origin != Some(OpKind::CallKeywords) {
-                    continue;
-                }
-                report.keyword_calls += 1;
-                if !op.proven_target() {
-                    report.unproven += 1;
-                    continue;
-                }
-                match binding(op, &signatures, &parameters) {
-                    Ok(order) => {
-                        rewrite_positional(op, &order);
-                        report.bound += 1;
+                if op.opcode == OpCode::Call && op.origin == Some(OpKind::CallKeywords) {
+                    report.keyword_calls += 1;
+                    if !op.proven_target() {
+                        report.unproven += 1;
+                    } else {
+                        let bound = binding(op, &signatures, &parameters).and_then(|sources| {
+                            let collects = sources.iter().any(|source| {
+                                matches!(
+                                    source,
+                                    ParameterSource::VarPositional(_)
+                                        | ParameterSource::VarKeyword(_)
+                                )
+                            });
+                            if collects && call_observation(&ops, call).is_none() {
+                                Err("no exception check follows the call to observe a \
+                                     collected *args or **kwargs"
+                                    .to_string())
+                            } else {
+                                Ok(sources)
+                            }
+                        });
                         changed = true;
-                    }
-                    Err(reason) => {
-                        // The keyword form never enters a compiled entry
-                        // directly; it keeps no proof a consumer could read.
-                        op.set_proven_target(false);
-                        op.set_python_signature(None);
-                        changed = true;
-                        report.refused.push(format!(
-                            "{} line {}: keyword call stays generic: {reason}",
-                            function.name,
-                            op.source_site()
-                                .map_or_else(|| "?".to_string(), |site| site.line.to_string()),
-                        ));
+                        match bound {
+                            Ok(sources) => {
+                                let built = rewrite_positional(&mut ops, call, &sources, || {
+                                    function.fresh_value()
+                                });
+                                spliced.extend(built);
+                                report.bound += 1;
+                            }
+                            Err(reason) => {
+                                // The keyword form never enters a compiled
+                                // entry directly; it keeps no proof a
+                                // consumer could read.
+                                let op = &mut ops[call];
+                                op.set_proven_target(false);
+                                op.set_python_signature(None);
+                                report.refused.push(format!(
+                                    "{} line {}: keyword call stays generic: {reason}",
+                                    function.name,
+                                    op.source_site().map_or_else(
+                                        || "?".to_string(),
+                                        |site| site.line.to_string()
+                                    ),
+                                ));
+                            }
+                        }
                     }
                 }
+                spliced.push(std::mem::replace(
+                    &mut ops[call],
+                    TirOp::new(OpCode::Copy, vec![], vec![]),
+                ));
             }
+            function.blocks.get_mut(&block_id).unwrap().ops = spliced;
         }
         report.builder_keyword_calls += keyword_builders.len();
         if changed {

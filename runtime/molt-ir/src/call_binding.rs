@@ -155,14 +155,22 @@ fn take_names(bytes: &mut &[u8]) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// Which source argument fills one parameter of the callee's entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which source arguments fill one parameter of the callee's entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParameterSource {
     /// The argument at this index of the call's source-order arguments
     /// (positional values, then keyword values; the callee word excluded).
     Supplied(usize),
     /// Item `index` of the callee's `__defaults__` tuple (HF-670 slice 2).
     PositionalDefault(usize),
+    /// `*args`: a fresh tuple of the supplied positional arguments in this
+    /// range, in order; empty when no positional argument is left over.
+    VarPositional(std::ops::Range<usize>),
+    /// `**kwargs`: a fresh dict of the supplied keyword arguments at these
+    /// source-order indices, keyed by their names, in source order; empty
+    /// when every keyword names a parameter. CPython builds a fresh dict per
+    /// call as well, so the callee may keep or mutate it.
+    VarKeyword(Vec<usize>),
 }
 
 /// Why a call cannot bind at compile time. The call keeps its keyword form
@@ -170,15 +178,14 @@ pub enum ParameterSource {
 /// does, so every refusal is a performance diagnostic, never an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingRefusal {
-    /// The callee takes `*args` or `**kwargs` (bound in a later slice).
-    VarParameters,
-    /// A keyword names no parameter of the callee.
+    /// A keyword names no parameter of a callee without `**kwargs`.
     UnknownKeyword(String),
-    /// A keyword names a positional-only parameter.
+    /// A keyword names a positional-only parameter of a callee without
+    /// `**kwargs`.
     PositionalOnlyKeyword(String),
     /// A parameter is supplied both positionally and by keyword.
     Duplicate(String),
-    /// More positional arguments than positional parameters.
+    /// More positional arguments than positional parameters, and no `*args`.
     Surplus,
     /// A parameter without a default is not supplied.
     Missing(String),
@@ -190,7 +197,6 @@ pub enum BindingRefusal {
 impl BindingRefusal {
     pub fn describe(&self) -> String {
         match self {
-            Self::VarParameters => "the callee takes *args or **kwargs".into(),
             Self::UnknownKeyword(name) => format!("keyword `{name}` names no parameter"),
             Self::PositionalOnlyKeyword(name) => {
                 format!("keyword `{name}` names a positional-only parameter")
@@ -205,48 +211,67 @@ impl BindingRefusal {
     }
 }
 
-/// Bind a call's source-order arguments to the callee's entry parameters.
+/// Bind a call's source-order arguments to the callee's entry parameters,
+/// as CPython's `_PyEval_MakeFrameVector` binds them.
 ///
 /// Requires: `keywords` are the call's keyword identifiers in source order
 /// and the call has no `*` or `**` argument; the call supplies `positional`
 /// positional values before its keyword values.
 ///
-/// Ensures: on success, one source per entry parameter in entry order; every
-/// supplied argument is used exactly once, so binding permutes evaluated
-/// operands and never changes evaluation order; a default fills only a
-/// trailing positional parameter. On refusal, the reason, for the build
-/// diagnostic.
+/// Ensures: on success, one source per entry parameter in entry order
+/// (positional, `*args`, keyword-only, `**kwargs`); every supplied argument
+/// is used exactly once, so binding permutes evaluated operands or collects
+/// them into a fresh `*args` tuple or `**kwargs` dict and never changes
+/// evaluation order; a keyword that names no parameter, or names a
+/// positional-only one, lands in `**kwargs` when the callee takes it; a
+/// default fills only a trailing positional parameter. On refusal, the
+/// reason, for the build diagnostic.
 pub fn bind_static_call(
     signature: &PythonSignature,
     positional: usize,
     keywords: &KeywordNames,
 ) -> Result<Vec<ParameterSource>, BindingRefusal> {
-    if signature.var_positional || signature.var_keyword {
-        return Err(BindingRefusal::VarParameters);
-    }
     let positional_names = signature.positional.len();
-    if positional > positional_names {
+    if positional > positional_names && !signature.var_positional {
         return Err(BindingRefusal::Surplus);
     }
+    let keyword_only_base = positional_names + usize::from(signature.var_positional);
     let mut sources: Vec<Option<ParameterSource>> = vec![None; signature.parameter_count()];
-    for (index, source) in sources.iter_mut().enumerate().take(positional) {
+    let bound_positional = positional.min(positional_names);
+    for (index, source) in sources.iter_mut().enumerate().take(bound_positional) {
         *source = Some(ParameterSource::Supplied(index));
     }
+    if signature.var_positional {
+        sources[positional_names] =
+            Some(ParameterSource::VarPositional(bound_positional..positional));
+    }
+    let mut extra_keywords = Vec::new();
     for (offset, name) in keywords.0.iter().enumerate() {
-        let parameter = if let Some(index) = signature.positional.iter().position(|p| p == name) {
-            if index < signature.positional_only as usize {
+        let argument = positional + offset;
+        let parameter = match signature.positional.iter().position(|p| p == name) {
+            Some(index) if index >= signature.positional_only as usize => Some(index),
+            Some(_) if !signature.var_keyword => {
                 return Err(BindingRefusal::PositionalOnlyKeyword(name.clone()));
             }
-            index
-        } else if let Some(index) = signature.keyword_only.iter().position(|p| p == name) {
-            positional_names + index
-        } else {
-            return Err(BindingRefusal::UnknownKeyword(name.clone()));
+            Some(_) => None,
+            None => match signature.keyword_only.iter().position(|p| p == name) {
+                Some(index) => Some(keyword_only_base + index),
+                None if signature.var_keyword => None,
+                None => return Err(BindingRefusal::UnknownKeyword(name.clone())),
+            },
+        };
+        let Some(parameter) = parameter else {
+            extra_keywords.push(argument);
+            continue;
         };
         if sources[parameter].is_some() {
             return Err(BindingRefusal::Duplicate(name.clone()));
         }
-        sources[parameter] = Some(ParameterSource::Supplied(positional + offset));
+        sources[parameter] = Some(ParameterSource::Supplied(argument));
+    }
+    if signature.var_keyword {
+        let last = sources.len() - 1;
+        sources[last] = Some(ParameterSource::VarKeyword(extra_keywords));
     }
     let first_default = positional_names - signature.positional_defaults as usize;
     sources
@@ -261,7 +286,8 @@ pub fn bind_static_call(
                 Err(BindingRefusal::Missing(signature.positional[index].clone()))
             }
             None => {
-                let name = &signature.keyword_only[index - positional_names];
+                // The `*args` and `**kwargs` slots are always filled above.
+                let name = &signature.keyword_only[index - keyword_only_base];
                 if signature.keyword_only_defaults.contains(name) {
                     Err(BindingRefusal::KeywordOnlyDefault(name.clone()))
                 } else {

@@ -201,3 +201,115 @@ fn unproven_and_builder_keyword_calls_are_counted() {
         (1, 1, 0, 1)
     );
 }
+
+/// `def collect(x, *args, **kw)` as an extern row 0 with a 3-parameter entry,
+/// and a caller row 1 whose proven keyword call carries that shape and is
+/// followed by its exception check when `observed`.
+fn collecting_module(names: &[&str], positional: usize, observed: bool) -> TirModule {
+    let signature = PythonSignature {
+        positional: vec!["x".into()],
+        positional_only: 0,
+        keyword_only: Vec::new(),
+        positional_defaults: 0,
+        keyword_only_defaults: Vec::new(),
+        var_positional: true,
+        var_keyword: true,
+    };
+    let mut body = caller(names, positional, Some(&signature));
+    if observed {
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
+        check.attrs.insert("value".into(), AttrValue::Int(7));
+        // A call's check is also its async poll (the frontend's shape).
+        check
+            .attrs
+            .insert("async_work_poll".into(), AttrValue::Bool(true));
+        let entry = body.entry_block;
+        body.blocks.get_mut(&entry).unwrap().ops.push(check);
+    }
+    TirModule::from_document(
+        "m",
+        FunctionTable::from_rows([
+            ("collect", FunctionRowKind::Extern),
+            ("caller", FunctionRowKind::Body),
+        ]),
+        vec![(FunctionId(1), body)],
+    )
+}
+
+fn linkage(arity: usize) -> Vec<ExternFunctionSignature> {
+    vec![
+        ExternFunctionSignature {
+            arity,
+            has_closure: false,
+            returns_value: true,
+            execution_context: ExecutionContextPolicy::Local,
+        };
+        2
+    ]
+}
+
+#[test]
+fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
+    // collect(%1, %2, z=%3, y=%4): x=%1, args=(%2,), kw={"z": %3, "y": %4}.
+    let mut module = collecting_module(&["z", "y"], 2, true);
+    let report = run(&mut module, Some(&linkage(3)));
+    assert_eq!((report.bound, report.refused.len()), (1, 0), "{report:?}");
+    let caller = &module.functions[0];
+    let ops = &caller.blocks[&caller.entry_block].ops;
+    let opcodes: Vec<OpCode> = ops.iter().map(|op| op.opcode).collect();
+    assert_eq!(
+        opcodes,
+        vec![
+            OpCode::BuildTuple,
+            OpCode::ConstStr,
+            OpCode::ConstStr,
+            OpCode::BuildDict,
+            OpCode::CheckException,
+            OpCode::Call,
+            OpCode::CheckException,
+        ]
+    );
+    assert_eq!(ops[0].operands, vec![ValueId(2)]);
+    let key = |op: &TirOp| match op.attrs.get("s_value") {
+        Some(AttrValue::Str(name)) => name.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((key(&ops[1]), key(&ops[2])), ("z".into(), "y".into()));
+    assert_eq!(
+        ops[3].operands,
+        vec![ops[1].results[0], ValueId(3), ops[2].results[0], ValueId(4)]
+    );
+    assert_eq!(ops[4].attrs.get("value"), Some(&AttrValue::Int(7)));
+    assert!(
+        !ops[4].attrs.contains_key("async_work_poll"),
+        "the collected arguments' check adds no poll point"
+    );
+    assert!(ops[6].attrs.contains_key("async_work_poll"));
+    let call = &ops[5];
+    assert_eq!(call.origin, Some(OpKind::CallGuarded));
+    assert!(call.proven_target());
+    assert_eq!(
+        call.operands,
+        vec![ValueId(0), ValueId(1), ops[0].results[0], ops[3].results[0]]
+    );
+    assert_eq!(
+        call.argument_custody(),
+        Some(vec![Borrowed, Transferred, Transferred, Transferred])
+    );
+}
+
+#[test]
+fn a_collecting_call_without_its_exception_check_stays_generic() {
+    let mut module = collecting_module(&["z"], 1, false);
+    let report = run(&mut module, Some(&linkage(3)));
+    assert_eq!(report.bound, 0);
+    assert!(
+        report.refused[0].contains("no exception check"),
+        "{report:?}"
+    );
+    let caller = &module.functions[0];
+    let ops = &caller.blocks[&caller.entry_block].ops;
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].origin, Some(OpKind::CallKeywords));
+    assert!(!ops[0].proven_target());
+}
