@@ -915,9 +915,13 @@ gives a method the implicit `__class__` cell, and 5.7 refused every closure targ
      the cell and binds the receiver itself. A super load that stays a runtime call can return a
      bound method and the null sentinel (an unprepared namespace takes the generic `super`
      path), which a direct call cannot take, so without a cell no clone forms.
-   Measured target: `bench_class_hierarchy` 1,760 instructions per iteration (LLVM, after step
-   4) with the last `molt_load_super_method` and `call_loaded_method` gone from the loop; with
-   stage 7 inlining the chain, the loop body is `total += (i + 1) * 2` (C: 2).
+   **Measured** (2026-11-29, release, macOS arm64, instructions retired, min of 3, outputs
+   identical; same compiler with and without the frontend's `super_owners`):
+   `bench_class_hierarchy` LLVM 8.773 G -> 4.583 G (-47.8%; 1,755 -> 917 per iteration,
+   CPython 3.15 2,528), Cranelift 10.263 G -> 6.152 G (-40.1%; 2,053 -> 1,230). The loop now
+   runs three proven calls (`Leaf.compute`, the `Mid.compute` clone for `Leaf`, `Base.compute`)
+   and no super lookup. The remaining cost is call frames: with stage 7 inlining the chain, the
+   loop body is `total += (i + 1) * 2` (C: 2).
 4. Static `super()` with the premises above, in a method whose receiver is its own class or an
    earlier one (`Leaf.compute`), reading the selected callee from its function cell.
 5. Closure targets: (a) direct calls, below; (b) inlining proven calls with
