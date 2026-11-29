@@ -71,6 +71,8 @@ EXPECTED_LEAN_FILES = [
     "lakefile.lean",
     "lean-toolchain",
     "MoltPython/Discovery/Reachability.lean",
+    "MoltPython/Discovery/Receipt.lean",
+    "MoltPython/Discovery/ReceiptMain.lean",
     "MoltTIR/Basic.lean",
     "MoltTIR/Types.lean",
     "MoltTIR/Syntax.lean",

@@ -74,7 +74,7 @@ lean_lib MoltPython where
              `MoltPython.Semantics.EvalExpr, `MoltPython.Semantics.Determinism,
              `MoltPython.Semantics.FuelMono,
              `MoltPython.Properties.TypeSafety,
-             `MoltPython.Discovery.Reachability]
+             `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
 @[default_target]
 lean_lib MoltLowering where
@@ -83,3 +83,6 @@ lean_lib MoltLowering where
              `MoltLowering.EnvCorr,
              `MoltLowering.LowerExprInv,
              `MoltLowering.Correct]
+
+lean_exe discovery_receipt where
+  root := `MoltPython.Discovery.ReceiptMain

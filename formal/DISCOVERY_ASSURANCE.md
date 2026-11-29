@@ -20,6 +20,31 @@ between the Rust resolver and Python.
   portions, no import hooks, one child. It compares identity (not just presence)
   and models changed positive and negative resolution observations.
 
+## Run the independent reference checker
+
+The Lean kernel checks `checkedReceipt_exact`: accepting the receipt implies
+that the row IDs equal the reachable set of the supplied graph. The checker
+rejects missing roots, missing closure, duplicate rows and unsupported parent
+edges. Row order makes the parent rank implicit. This list-based checker is
+intended for independent evidence and review, not for the fast path.
+
+From `formal/lean`:
+
+```sh
+lake build discovery_receipt
+printf '%s\n' '{"version":1,"roots":[0],"edges":[[0,1],[1,0]]}' > graph.json
+printf '%s\n' '{"version":1,"rows":[{"node":0,"parent":null},{"node":1,"parent":0}]}' > receipt.json
+.lake/build/bin/discovery_receipt graph.json receipt.json
+python3 ../tests/check_discovery_receipt_cli.py .lake/build/bin/discovery_receipt
+```
+
+The graph is separate, trusted input. The checker does not authenticate the
+graph or receipt, prove the producer found every import, or implement a
+production wire format. Do not pass the producer's sole copy of a graph as
+independent evidence. Use an independently obtained snapshot and resolved
+edges; the checker compares reachability on that input only. A regulated
+wire format must also bind canonical bytes and the snapshot identity.
+
 ## Make the theorem apply to the product
 
 The next evidence is a versioned receipt from the actual Rust discovery entry
