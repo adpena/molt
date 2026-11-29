@@ -11400,7 +11400,8 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         "request_sha256": trunk_landing.request_digest(request),
         "status": "success",
         "passed": [0],
-        "seconds": [[1.0, "gate"]],
+        # The executor times the collection pass and then the gate.
+        "seconds": [[0.5, "python -V"], [1.0, "gate"]],
         "toolchains": {"python": {"identity": "remote"}},
     }
     trunk_landing.admit_result(receipt, request)

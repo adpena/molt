@@ -225,11 +225,14 @@ def admit_result(receipt: dict, request: dict) -> None:
         set(receipt["toolchains"]) | refused
     ) != set(request["toolchains"]):
         raise DriverError("remote landing receipt omits admitted toolchains")
+    # `passed` owns outcomes. Timings are evidence: a gate with a collection
+    # pass records one timing for it and one for the gate, so a run that
+    # passed holds at least one per gate it ran.
     if not isinstance(receipt.get("seconds"), list) or (
         status is TerminalStatus.SUCCESS
-        and len(receipt["seconds"]) != len(request["gates"]) - len(deferred)
+        and len(receipt["seconds"]) < len(request["gates"]) - len(deferred)
     ):
-        raise DriverError("remote landing receipt omits gate outcomes")
+        raise DriverError("remote landing receipt omits gate timings")
 
 
 def run_remote(
