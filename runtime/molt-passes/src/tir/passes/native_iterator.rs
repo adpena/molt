@@ -261,10 +261,34 @@ pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId>
             producers.insert(result, op);
         }
     }
+    let built_tuple = |mut value: ValueId| -> Option<&TirOp> {
+        while let Some(&op) = producers.get(&value) {
+            match forwarded_python_value_source(op) {
+                Some(source) => value = source,
+                None => {
+                    let tuple = op.opcode == OpCode::BuildTuple
+                        || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew));
+                    return (tuple && op.results == [value]).then_some(op);
+                }
+            }
+        }
+        None
+    };
     let builtin_iterable = |mut value: ValueId| -> bool {
         while let Some(&op) = producers.get(&value) {
             if let Some(source) = forwarded_python_value_source(op) {
                 value = source;
+                continue;
+            }
+            // Item `k` of an unpack of a tuple built here is that tuple's
+            // operand `k`: a tuple never changes.
+            if op.opcode == OpCode::UnpackSequence
+                && let [tuple] = op.operands.as_slice()
+                && let Some(built) = built_tuple(*tuple)
+                && built.operands.len() == op.results.len()
+                && let Some(position) = op.results.iter().position(|&r| r == value)
+            {
+                value = built.operands[position];
                 continue;
             }
             if op.results != [value] {

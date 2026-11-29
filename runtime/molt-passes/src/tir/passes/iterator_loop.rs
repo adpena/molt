@@ -209,7 +209,11 @@ impl DefUse {
         // a join (whose state the fixpoint owns) or a producer.
         let source_of = |value: ValueId| -> ValueId {
             let mut value = value;
-            while let Some(source) = self.op(func, value).and_then(forwarded_python_value_source) {
+            while let Some(source) = self
+                .op(func, value)
+                .and_then(forwarded_python_value_source)
+                .or_else(|| self.tuple_item_source(func, value))
+            {
                 value = source;
             }
             value
@@ -259,6 +263,30 @@ impl DefUse {
             Def::Op { block, index } => func.blocks.get(block)?.ops.get(*index),
             Def::Arg(_) => None,
         }
+    }
+
+    /// The item a result of an unpack of a tuple the function built carries:
+    /// a tuple never changes, so its unpack's result `k` is its item `k`.
+    fn tuple_item_source(&self, func: &TirFunction, value: ValueId) -> Option<ValueId> {
+        let unpack = self.op(func, value)?;
+        let [tuple] = unpack.operands.as_slice() else {
+            return None;
+        };
+        if unpack.opcode != OpCode::UnpackSequence {
+            return None;
+        }
+        let mut tuple = *tuple;
+        while let Some(source) = self.op(func, tuple).and_then(forwarded_python_value_source) {
+            tuple = source;
+        }
+        let built = self.op(func, tuple)?;
+        let is_tuple = built.opcode == OpCode::BuildTuple
+            || (built.opcode == OpCode::Copy && built.origin == Some(OpKind::TupleNew));
+        if !is_tuple || built.results != [tuple] || built.operands.len() != unpack.results.len() {
+            return None;
+        }
+        let position = unpack.results.iter().position(|&r| r == value)?;
+        Some(built.operands[position])
     }
 
     /// The producer whose value `value` always carries: through
