@@ -67,13 +67,16 @@ lean_lib MoltTIR where
              `MoltTIR.Termination.PassTermination,
              `MoltTIR.Tests.Smoke]
 
+@[default_target]
 lean_lib MoltPython where
   srcDir := "."
   roots := #[`MoltPython.Syntax, `MoltPython.Values, `MoltPython.Env,
              `MoltPython.Semantics.EvalExpr, `MoltPython.Semantics.Determinism,
              `MoltPython.Semantics.FuelMono,
-             `MoltPython.Properties.TypeSafety]
+             `MoltPython.Properties.TypeSafety,
+             `MoltPython.Discovery.Reachability]
 
+@[default_target]
 lean_lib MoltLowering where
   srcDir := "."
   roots := #[`MoltLowering.ASTtoTIR, `MoltLowering.Properties,

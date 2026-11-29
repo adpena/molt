@@ -1,0 +1,74 @@
+# Discovery replay: proof and evidence boundary (HF-938)
+
+**Claim proved in Lean.** For any graph, take the reachable vertices of the
+previous graph and discard those inside an affected region. If old roots and
+outgoing edges survive outside that region, and that region is forward-closed
+in the old graph, then reachability from the new roots plus the retained
+vertices in the new graph equals a clean solve from the new roots. A region
+closed over the union of old and new edges is sufficient. This is a theorem
+about positive reachability over resolved edges, not an equivalence proof
+between the Rust resolver and Python.
+
+- [Lean proof](lean/MoltPython/Discovery/Reachability.lean):
+  `rederive_eq_clean` proves the reuse property, and `replay_iff_fresh`
+  characterizes a complete, rooted result. Root coverage and closure exclude
+  missing imports. Rooted derivations exclude stale, mutually supporting cycles.
+- [Quint replay](quint/molt_discovery_replay.qnt): three vertices, root and edge
+  edits, with a separate simple-path oracle. The pinned trace removes both
+  supports for a cycle, restores one, and then changes an edge.
+- [Quint premises](quint/molt_discovery_premises.qnt): two ordered package
+  portions, no import hooks, one child. It compares identity (not just presence)
+  and models changed positive and negative resolution observations.
+
+## Make the theorem apply to the product
+
+The next evidence is a versioned receipt from the actual Rust discovery entry
+point, checked against the same frozen input snapshot by a small independent
+checker. Start with the positive graph fragment. Do not silently extend this
+claim to dynamic import behavior, conditional binding, filesystem aliasing,
+artifact linking, or runtime equivalence.
+
+1. Bind the receipt to the source snapshot, entry roots, ordered search roots,
+   resolver/schema version, relevant configuration and graph/result identities.
+   Check both positive and negative resolver observations. A hash can bind
+   evidence but cannot prove that the compiler observed all relevant inputs.
+2. Check root inclusion and closure against complete, independently established
+   edges. A certificate consisting only of a solver's own reported edges cannot
+   show completeness. Reject missing observations or decline reuse. Prevent a
+   filesystem change between validation and publication from certifying another
+   snapshot.
+3. Require every non-root result to name a parent and a natural-number rank
+   strictly greater than its parent's rank. Check the parent edge and membership.
+   The descending chain must end at a root. This certificate check can be linear
+   in the graph size given adjacency and membership indexes. For the fast path,
+   measure or amortize receipt construction and checks; do not add a mandatory
+   second whole-graph scan to claim that discovery did less work.
+4. Exercise the real entry point against an independent clean solve and fresh
+   CPython processes where the supported semantics overlap. Keep negative
+   controls for the last-support deletion, deletion with alternate support,
+   a stale miss after file creation, and a package winner changing without any
+   module source edit. Attribute test and proof claims to an exact source,
+   invocation, toolchain, bounds, assumptions, and result. A passing model is
+   not evidence of an executed product path.
+
+For a regulated deployment, first choose the intended use, supported target and
+applicable assurance requirements. Preserve the assumptions, trusted code,
+release configuration, reproducible check receipts, tool versions, and
+requirement-to-evidence traceability. The theorem and models do not establish
+tool qualification, compliance, or certification.
+
+## Research that informs the design
+
+- [Hammer et al., Incremental Computation with Names](https://arxiv.org/abs/1503.07792):
+  use from-scratch consistency as the observable obligation for reuse.
+- [Hu, Motik, and Horrocks, Optimised Maintenance of Datalog Materialisations](https://arxiv.org/abs/1711.03987):
+  recursive deletion calls for rederivation or a sound equivalent, not just
+  counting apparent supporters. This is prior art, not a model of Python imports.
+- [Bhat et al., Verifying Peephole Rewriting in SSA Compiler IRs](https://arxiv.org/abs/2407.03685):
+  for the next optimizer bridge, prove or validate a rewrite against the real
+  typed IR and make the preconditions explicit. Python effects and exception
+  edges still need a Molt-specific model.
+- [CompCert C](https://compcert.org/compcert-C.html) is a reference for stating a
+  semantic preservation claim and precisely marking its boundary, not a reason
+  to port the existing proofs to Rocq. Use TLA+/TLC when publication, crash
+  recovery, or concurrent cache readers need interleaving or liveness checks.

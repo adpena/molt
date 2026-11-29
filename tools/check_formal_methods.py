@@ -70,6 +70,7 @@ def bold(t: str) -> str:
 EXPECTED_LEAN_FILES = [
     "lakefile.lean",
     "lean-toolchain",
+    "MoltPython/Discovery/Reachability.lean",
     "MoltTIR/Basic.lean",
     "MoltTIR/Types.lean",
     "MoltTIR/Syntax.lean",
@@ -106,6 +107,8 @@ QUINT_MODELS: list[tuple[str, str, int]] = [
     ("molt_concurrency.qnt", "Inv", 20),
     ("molt_control_flow.qnt", "Inv", 15),
     ("molt_cross_version.qnt", "Inv", 15),
+    ("molt_discovery_premises.qnt", "Inv", 15),
+    ("molt_discovery_replay.qnt", "Inv", 15),
     ("molt_exception_handling.qnt", "Inv", 15),
     ("molt_gc_safety.qnt", "Inv", 20),
     ("molt_nanbox_object_model.qnt", "Inv", 20),
@@ -116,6 +119,7 @@ QUINT_MODELS: list[tuple[str, str, int]] = [
 ]
 
 EXPECTED_QUINT_FILES = [model for model, _invariant, _max_steps in QUINT_MODELS]
+QUINT_REGRESSION_MODELS = {"molt_discovery_premises.qnt", "molt_discovery_replay.qnt"}
 
 # Deterministic simulation seeds. The last two are regression seeds that exposed
 # previously unmodeled refcount ownership edges; keep them in the gate.
@@ -272,6 +276,24 @@ def check_quint_models() -> list[CheckResult]:
 
         label = f"Quint {model_file}"
         t0 = time.monotonic()
+        if model_file in QUINT_REGRESSION_MODELS:
+            limits = harness_memory_guard.limits_from_env("MOLT_TEST_SUITE")
+            try:
+                test = harness_memory_guard.guarded_completed_process(
+                    [quint, "test", str(model_path)],
+                    prefix="MOLT_TEST_SUITE",
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    limits=limits,
+                )
+            except subprocess.TimeoutExpired:
+                results.append(CheckResult(label, False, "regression cases timed out (>120s)"))
+                continue
+            if test.returncode != 0 or not re.search(r"\b[1-9]\d* passing\b", test.stdout):
+                tail = "\n".join((test.stdout + test.stderr).splitlines()[-10:])
+                results.append(CheckResult(label, False, f"regression cases failed or did not run\n{tail}"))
+                continue
         failed: CheckResult | None = None
         for seed in QUINT_RUN_SEEDS:
             print(
