@@ -62,8 +62,8 @@ pub(super) fn annotate_lowered_op(
     }
     opir.exact_method = molt_ir::class_identity::ExactMethod::from_tir(tir_op)
         .expect("verified method publication");
-    opir.super_owners = molt_ir::class_identity::SuperOwners::from_tir(tir_op)
-        .expect("verified super owners");
+    opir.super_owners =
+        molt_ir::class_identity::SuperOwners::from_tir(tir_op).expect("verified super owners");
     // A class definition stamp's exact field slots ride with its class.
     if let Some(AttrValue::Bytes(bytes)) = tir_op
         .attrs

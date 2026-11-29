@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from molt.compiler_analysis.python_lexical_scope import PythonScopeCellCaptures
     from molt.compiler_analysis.python_signature import PythonSignature
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
+    from molt.frontend.class_model import Resolved
     from molt.frontend.sema import SemaResult
     from molt.frontend.lowering.serialization_context import SerializationContext
     from molt.frontend.sema.funcmeta import StatefulFunctionFramePlan

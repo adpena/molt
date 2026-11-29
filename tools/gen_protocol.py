@@ -158,6 +158,7 @@ _TYPE_CHECKING_IMPORTS = {
     "ClassModel": "molt.frontend.class_model",
     "ClassView": "molt.frontend.class_model",
     "Member": "molt.frontend.class_model",
+    "Resolved": "molt.frontend.class_model",
     "PythonCodeNameLayout": "molt.compiler_analysis.python_lexical_scope",
     "PythonCellStoragePlan": "molt.compiler_analysis.python_lexical_scope",
     "PythonScopeCellCaptures": "molt.compiler_analysis.python_lexical_scope",

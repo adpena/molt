@@ -196,9 +196,7 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
             return None
         return found.member
 
-    def _super_owners(
-        self, defining: ClassId, method_name: str
-    ) -> list[list[str]]:
+    def _super_owners(self, defining: ClassId, method_name: str) -> list[list[str]]:
         """``[receiver, owner]`` class statements for each class of this module
         whose exact instances a ``super()`` load past ``defining`` resolves
         (design 78, S4 step 3). Serialization calls this once the module's

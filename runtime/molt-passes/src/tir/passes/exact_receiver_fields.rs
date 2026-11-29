@@ -28,6 +28,7 @@ use molt_ir::tir::dominators::ProgramPointDominance;
 use molt_ir::{ClassId, FunctionId, OpKind, ParameterCustody};
 
 use crate::tir::function::{TirFunction, TirModule};
+use crate::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 
@@ -333,16 +334,26 @@ pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lo
     let AttrValue::Str(name) = op.attrs.get("name")? else {
         return None;
     };
-    match (op.opcode, &op.operands[..]) {
-        (OpCode::LoadMethod, &[receiver]) => {
+    match opcode_method_lookup_rule_table(op.opcode) {
+        MethodLookupRule::Own => {
+            let [receiver] = op.operands[..] else {
+                return None;
+            };
             Some(((callable, bound_self), receiver, Lookup::Own(name)))
         }
-        (OpCode::LoadSuperMethod, &[_, receiver]) => {
+        MethodLookupRule::ZeroArgumentSuper => {
+            let [_, receiver] = op.operands[..] else {
+                return None;
+            };
             let owners = SuperOwners::from_tir(op).ok()??;
             let defining = ClassId::of_definition(&owners.defining);
-            Some(((callable, bound_self), receiver, Lookup::Super(defining, name)))
+            Some((
+                (callable, bound_self),
+                receiver,
+                Lookup::Super(defining, name),
+            ))
         }
-        _ => None,
+        MethodLookupRule::None => None,
     }
 }
 

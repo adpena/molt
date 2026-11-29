@@ -2047,8 +2047,10 @@ fn super_load_resolves_per_exact_receiver_clone() {
     let base = "class:m:Base";
     let leaf = "class:m:Leaf";
     for published in [true, false] {
-        let mut ops = vec![json!({"kind":"func_new_closure", "value":2, "args":["cells"],
-                                  "out":"fn", "exact_method":[base, "read"]})];
+        let mut ops = vec![
+            json!({"kind":"func_new_closure", "value":2, "args":["cells"],
+                                  "out":"fn", "exact_method":[base, "read"]}),
+        ];
         if published {
             ops.push(json!({"kind":"static_cell_set","args":["module","fn"],
                             "global_slot":{"module":"m","index":4,"cell":true,"init_once":true}}));
@@ -2118,9 +2120,16 @@ fn super_load_resolves_per_exact_receiver_clone() {
         };
         let generic = body(&module, "compute");
         let generic_ops: Vec<_> = generic.blocks.values().flat_map(|b| &b.ops).collect();
-        assert!(generic_ops.iter().any(|op| op.opcode == OpCode::LoadSuperMethod
-            && !op.proven_target()));
-        assert!(generic_ops.iter().any(|op| op.opcode == OpCode::CallLoadedMethod));
+        assert!(
+            generic_ops
+                .iter()
+                .any(|op| op.opcode == OpCode::LoadSuperMethod && !op.proven_target())
+        );
+        assert!(
+            generic_ops
+                .iter()
+                .any(|op| op.opcode == OpCode::CallLoadedMethod)
+        );
         if !published {
             assert_eq!(clone_of(2), None, "{:#?}", flow.report);
             continue;

@@ -3516,6 +3516,10 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "CheckedAdd", "rule": "add"},
         {"opcode": "CheckedMul", "rule": "mul"},
     ]
+    assert data["method_lookup_rules"] == [
+        {"opcode": "LoadMethod", "rule": "own"},
+        {"opcode": "LoadSuperMethod", "rule": "zero_argument_super"},
+    ]
     assert "overflow_peel_body_pure_opcodes" not in data
 
     for enum_name, fn_name in (
