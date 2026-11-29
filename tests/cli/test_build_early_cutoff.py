@@ -685,14 +685,15 @@ def test_input_capture_never_cuts_off_a_fresh_observation(
     assert len(calls) == 2, "every capture must produce fresh input observations"
 
 
-def test_native_json_is_eligible_but_remains_a_distinct_request(project: Path) -> None:
+def test_a_json_request_never_cuts_off(project: Path) -> None:
+    # A JSON result is not recorded; only human requests reuse a record.
     plain = build_command._early_cutoff_request(
         BuildRequest(file_path=str(project / "app.py"))
     )
     structured = build_command._early_cutoff_request(
         BuildRequest(file_path=str(project / "app.py"), json_output=True)
     )
-    assert plain is not None and structured is not None and plain[0] != structured[0]
+    assert plain is not None and structured is None
 
 
 def test_json_without_a_recorded_result_still_runs_the_compiler(
@@ -713,93 +714,8 @@ def test_json_without_a_recorded_result_still_runs_the_compiler(
     assert len(calls) == 2
 
 
-def test_json_cutoff_emits_a_current_result_without_running_compiler(
-    project: Path,
-    tmp_path: Path,
-    capsys,
-) -> None:
-    import json
-    from molt.cli import build_output_layout, build_results
-
-    out_dir = tmp_path / "products"
-    artifacts = out_dir / ".molt_build" / "selected-configuration"
-    artifacts.mkdir(parents=True)
-    output = out_dir / "app"
-    calls = []
-    emit = _fake_build(calls)
-
-    def compile_json(request):
-        build_output_layout._claim_artifacts_root(artifacts)
-        assert emit(request) == 0
-        paths = [output]
-        for name in ("archive", "stub", "runtime", "compiler"):
-            path = artifacts / name
-            path.write_text(f"compiled {name}", encoding="utf-8")
-            paths.append(path)
-        result = build_record.NativeBuildResult(
-            build_record.BuildResultFacts(
-                None,
-                str(project / "app.py"),
-                False,
-                False,
-                (),
-                (),
-                "sha256:" + "a" * 64,
-                None,
-                "release",
-                False,
-                "generic",
-                "default",
-            ),
-            build_record.RecordedArtifact.capture(paths[0]),
-            build_record.NativeResultInputs(
-                *(build_record.RecordedArtifact.capture(path) for path in paths[1:4])
-            ),
-            build_record.RecordedArtifact.capture(paths[4]),
-            (),
-            None,
-            ("no-default-features", "stdlib_micro"),
-        )
-        input_report.report_build_result(result.payload())
-        return build_results._emit_reused_native_build_result(result)
-
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(compile_json)
-    )
-    request = BuildRequest(
-        file_path=str(project / "app.py"),
-        output=str(output),
-        out_dir=str(out_dir),
-        json_output=True,
-    )
-    for _ in range(2):
-        build_record._BUILDS_ENTERED = 0
-        assert build(request) == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["status"] == "ok"
-        assert payload["data"]["output"] == str(output)
-        assert payload["data"]["observed_toolchain"]["runtime"]["runtime_features"] == [
-            "no-default-features",
-            "stdlib_micro",
-        ]
-    assert len(calls) == 1, "unchanged JSON must not enter the compiler"
-    assert payload["data"]["cache"]["hit_tier"] == "build-record"
-    (artifacts / "stub").unlink()
-    build_record._BUILDS_ENTERED = 0
-    assert build(request) == 0
-    assert len(calls) == 2, "a missing promised stub must run the producer"
-    capsys.readouterr()
-    (project / "app.py").write_text("print('edited')\n", encoding="utf-8")
-    for _ in range(2):
-        build_record._BUILDS_ENTERED = 0
-        assert build(request) == 0
-        payload = json.loads(capsys.readouterr().out)
-    assert len(calls) == 3, "the first unchanged JSON build after an edit must replay"
-    assert payload["data"]["cache"]["hit_tier"] == "build-record"
-
-
 def _fake_wasm_build(
-    calls: list[str], *, report_products: bool = True, merge_archive: bool = False
+    calls: list[str], *, report_products: bool = True
 ) -> Callable[[BuildRequest], int]:
     """Publish the linked WASM family through the real layout and result owner."""
 
@@ -819,16 +735,6 @@ def _fake_wasm_build(
     from molt.cli.module_source import PythonSourceSnapshot
     from molt.artifact_publication import publication_locks
     from molt.temporary_artifacts import OwnedTemporaryDirectory
-    from molt.capability_manifest import CapabilityManifest
-    from molt.link_outputs import wasm_artifact_paths
-    from molt.cli.lockfiles import _check_lockfiles
-    from hashlib import sha256
-    from molt.backend_protocol import (
-        BackendAddressedProgramInput,
-        BackendCodegenOrigin,
-        BackendEmissionOrigin,
-        BackendEmissionProducer,
-    )
 
     def build(request: BuildRequest) -> int:
         file_path = request.file_path
@@ -857,12 +763,9 @@ def _fake_wasm_build(
         )
         module = layout.output_artifact
         linked = layout.linked_output_path
-        if request.json_output:
-            module = module.resolve()
-            linked = linked.resolve() if linked is not None else None
         module.write_text(f"module of {source}", encoding="utf-8")
         split = layout.split_runtime
-        if not split and not request.json_output:
+        if not split:
             assert linked is not None
             manifest = module.with_name("manifest.json")
             attestation = linked.with_name(linked.name + ".wasm-opt.json")
@@ -912,95 +815,14 @@ def _fake_wasm_build(
             plan.outputs.get("app") if split and not request.require_linked else linked
         )
         assert consumer is not None
-        if not report_products:
-            return 0
-        if not request.json_output:
+        if report_products:
             build_results._report_non_native_products(
                 module,
                 consumer,
                 plan.artifacts(),
                 published_products=products,
             )
-            return 0
-        warnings: list[str] = []
-        lock_error = _check_lockfiles(root, True, warnings, True, False, "build")
-        if lock_error is not None:
-            return lock_error
-
-        compiler = root / "wasm-compiler"
-        if not compiler.exists():
-            compiler.write_bytes(b"compiler")
-        primary = linked if request.require_linked and linked is not None else module
-        tokens = {path: input_report.stat_token(path) for path in products.values()}
-        assert all(token is not None for token in tokens.values())
-        origin = merge = None
-        if merge_archive:
-            archive = source.encode()
-            merged = module.read_bytes()
-            origin = BackendEmissionOrigin(
-                BackendEmissionProducer("daemon", 1, None),
-                BackendAddressedProgramInput("a" * 64, 1, ""),
-                sha256(archive).hexdigest(),
-                len(archive),
-                BackendCodegenOrigin(1, ()),
-            )
-            merge = build_record.WasmApplicationMerge(
-                (origin.output_sha256, origin.output_size),
-                (sha256(merged).hexdigest(), len(merged)),
-            )
-        return build_results._emit_non_native_build_result(
-            output=primary,
-            consumer_output=consumer,
-            bundle_root=plan.root if split else None,
-            cache=True,
-            cache_hit=False,
-            cache_key=None,
-            function_cache_key=None,
-            cache_path=None,
-            function_cache_path=None,
-            cache_hit_tier=None,
-            backend_daemon_cached=None,
-            backend_daemon_cache_tier=None,
-            backend_daemon_config_digest=None,
-            target=request.target,
-            target_triple=None,
-            source_path=source_path,
-            deterministic=True,
-            trusted=False,
-            resolved_capability_policy=CapabilityManifest().resolve(),
-            capabilities_source=None,
-            sysroot_path=None,
-            emit_mode="wasm",
-            profile="dev",
-            native_arch_perf_enabled=False,
-            diagnostics_enabled=False,
-            build_diagnostics_payload=lambda: (None, None),
-            pgo_profile_payload=None,
-            runtime_feedback_payload=None,
-            emit_ir_path=None,
-            warnings=warnings,
-            json_output=True,
-            resolved_diagnostics_verbosity="summary",
-            artifacts=wasm_artifact_paths(products),
-            published_products=products,
-            publication_tokens={
-                path: token for path, token in tokens.items() if token is not None
-            },
-            success_messages=(f"Successfully built {primary}",),
-            application_merge=merge,
-            extra_fields={
-                "linked": layout.linked,
-                "require_linked": request.require_linked,
-                **({"linked_output": str(linked)} if linked is not None else {}),
-                "observed_toolchain": build_results._observed_build_toolchain(
-                    backend_bin=compiler,
-                    runtime_lib=None,
-                    output=primary,
-                    selected_profiles={},
-                    emission_origin=origin,
-                ),
-            },
-        )
+        return 0
 
     return build
 
@@ -1178,121 +1000,6 @@ def test_split_cutoff_invalidates_the_full_publication(
     assert receipt.is_file()
 
 
-@pytest.mark.parametrize(
-    ("split", "linked"), [(False, True), (True, False), (True, True)]
-)
-@pytest.mark.parametrize("aliased", [False, True])
-def test_structured_wasm_replays_the_verified_publication(
-    project: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    split: bool,
-    linked: bool,
-    aliased: bool,
-) -> None:
-    import json
-
-    (project / "uv.lock").touch()
-    monkeypatch.setenv("UV_NO_SYNC", "1")
-    calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls))
-    )
-    out = tmp_path / "wasm"
-    anchor = tmp_path / "anchor"
-    anchor.mkdir()
-    selected_out = anchor / ".." / out.name if aliased else out
-    request = _wasm_request(
-        project,
-        selected_out,
-        json_output=True,
-        linked=linked,
-        require_linked=not split,
-        split_runtime=split,
-        linked_output="named.wasm" if linked else None,
-    )
-    _run_wasm(build, request)
-    original = json.loads(capsys.readouterr().out)
-    _run_wasm(build, request)
-    replayed = json.loads(capsys.readouterr().out)
-    assert len(calls) == 1
-    assert replayed["data"].pop("cache")["hit_tier"] == "build-record"
-    original["data"].pop("cache")
-    assert replayed == original
-    assert replayed["warnings"] == ["Skipping uv.lock check because UV_NO_SYNC=1."]
-    assert replayed["data"]["consumer_output"] == str(
-        out / ("app.wasm" if split else "named.wasm")
-    )
-    assert replayed["data"]["output"] == str(
-        out / ("output.wasm" if split else "named.wasm")
-    )
-
-    touched = out / ("loader_bridge.js" if split else "manifest.json")
-    touched.write_bytes(b"changed after publication")
-    _run_wasm(build, request)
-    assert len(calls) == 2
-    assert touched.read_bytes() != b"changed after publication"
-    capsys.readouterr()
-
-    (project / "app.py").write_bytes(b"print('edited')\n")
-    _run_wasm(build, request)
-    assert len(calls) == 3
-    capsys.readouterr()
-    _run_wasm(build, request)
-    assert len(calls) == 3
-    assert (
-        json.loads(capsys.readouterr().out)["data"]["cache"]["hit_tier"]
-        == "build-record"
-    )
-
-    (project / "uv.lock").unlink()
-    build_record._BUILDS_ENTERED = 0
-    assert build(request) != 0
-    assert "Missing lockfiles" in capsys.readouterr().out
-
-
-def test_wasm_archive_origin_survives_the_published_object(
-    project: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import json
-
-    (project / "uv.lock").touch()
-    monkeypatch.setenv("UV_NO_SYNC", "1")
-    calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls, merge_archive=True))
-    )
-    request = _wasm_request(
-        project, tmp_path / "wasm", json_output=True, split_runtime=True, linked=False
-    )
-    _run_wasm(build, request)
-    original = json.loads(capsys.readouterr().out)["data"]
-    _run_wasm(build, request)
-    replay = json.loads(capsys.readouterr().out)["data"]
-    assert len(calls) == 1
-    assert replay.pop("cache")["hit_tier"] == "build-record"
-    original.pop("cache")
-    assert replay == original
-
-    cutoff = build_command._early_cutoff_request(request)
-    assert cutoff is not None
-    _, record = cutoff
-    intact = json.loads(record.read_bytes())
-    for member in ("archive", "module"):
-        tampered = json.loads(json.dumps(intact))
-        tampered["result"]["application_merge"][member]["sha256"] = "c" * 64
-        record.write_bytes(json.dumps(tampered).encode())
-        _run_wasm(build, request)
-        assert json.loads(capsys.readouterr().out)["data"]["cache"].get("hit_tier") != (
-            "build-record"
-        )
-    assert len(calls) == 3
-
-
 def test_precompiled_wasm_never_cuts_off(project: Path, tmp_path: Path) -> None:
     request = _wasm_request(project, tmp_path / "web", precompile=True)
     assert build_command._early_cutoff_request(request) is None
@@ -1361,42 +1068,10 @@ def test_build_control_claim_binds_an_explicit_root_before_writes(
     assert not root.exists()
     with (
         build_scope(),
-        build_record.recording(tmp_path / "records", capture_result=True) as ledger,
+        build_record.recording(tmp_path / "records") as ledger,
     ):
         _claim_checkout_state(root, cargo_target=tmp_path / "cargo-target")
         (root / "state").write_text("created by the build", encoding="utf-8")
 
-    (claim,) = (item for item in ledger.claims if item.root == root)
-    claim.verify()
+    assert root.is_dir()
     assert not ledger.refusals
-
-
-def test_checkout_claim_replays_absence_and_detects_materialization(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "target" / "checkouts" / "consumer"
-    claim = build_record.RecordedBuildClaim.capture(
-        build_record.BuildClaimKind.CHECKOUT, root
-    )
-    restored = build_record.RecordedBuildClaim.from_payload(claim.payload())
-    assert restored == claim
-    restored.verify()
-    assert not root.exists()
-    for kind in (
-        build_record.BuildClaimKind.ARTIFACTS,
-        build_record.BuildClaimKind.PRODUCT,
-    ):
-        with pytest.raises(FileNotFoundError):
-            build_record.RecordedBuildClaim.capture(kind, root)
-    root.mkdir(parents=True)
-    with pytest.raises(ValueError, match="build claim root changed"):
-        restored.verify()
-    existing = build_record.RecordedBuildClaim.capture(
-        build_record.BuildClaimKind.CHECKOUT, root
-    )
-    root.rmdir()
-    with pytest.raises(ValueError, match="build claim root changed"):
-        existing.verify()
-    root.symlink_to(tmp_path / "missing", target_is_directory=True)
-    with pytest.raises(FileNotFoundError):
-        restored.verify()

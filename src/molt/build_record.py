@@ -19,17 +19,15 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, assert_never
+from typing import Any, assert_never
 
 from molt import file_publication, input_report
 from molt.durable_file_identity import (
-    DurableFileIdentity,
     StatToken,
-    file_identity,
 )
 from molt.build_output_selection import BuildOutputSelection
 from molt.file_hashing import DIGEST_RACY_WINDOW_NS
@@ -101,12 +99,6 @@ class FileValidation(StrEnum):
     CHECKSUM = "checksum"
 
 
-if TYPE_CHECKING:
-    from molt.backend_protocol import BackendEmissionOrigin
-    from molt.cli.lockfiles import LockCheckNotice
-    from molt.toolchain_identity import FileDigestCache, StableRegularFileIdentity
-
-
 def _record_path(value: object) -> Path:
     if not isinstance(value, str) or not value or "\0" in value:
         raise ValueError("invalid recorded path")
@@ -114,658 +106,6 @@ def _record_path(value: object) -> Path:
     if not path.is_absolute():
         raise ValueError("recorded path is not absolute")
     return path
-
-
-def _record_digest(value: object) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(char not in "0123456789abcdef" for char in value)
-    ):
-        raise ValueError("invalid recorded content digest")
-    return value
-
-
-class BuildClaimKind(StrEnum):
-    ARTIFACTS = "artifacts"
-    CHECKOUT = "checkout"
-    PRODUCT = "product"
-
-
-@dataclass(frozen=True, slots=True)
-class RecordedBuildClaim:
-    kind: BuildClaimKind
-    root: Path
-    resolved_root: Path
-    directory_identity: DurableFileIdentity | None
-    cargo_target: Path | None = None
-    product_identity: str | None = None
-
-    @classmethod
-    def capture(
-        cls,
-        kind: BuildClaimKind,
-        root: Path,
-        *,
-        cargo_target: Path | None = None,
-        product_identity: str | None = None,
-    ) -> RecordedBuildClaim:
-        root = root.absolute()
-        try:
-            resolved = root.resolve(strict=True)
-        except FileNotFoundError:
-            # Checkout state can hold its external lifetime lock before Cargo
-            # materializes a target. Installed prebuilt consumers leave it absent.
-            if kind is not BuildClaimKind.CHECKOUT or root.is_symlink():
-                raise
-            resolved = root.resolve(strict=False)
-            identity = None
-        else:
-            metadata = resolved.stat()
-            if not stat.S_ISDIR(metadata.st_mode):
-                raise ValueError(f"build claim is not a directory: {root}")
-            identity = file_identity(resolved, expected=metadata)
-        return cls(
-            kind,
-            root,
-            resolved,
-            identity,
-            None if cargo_target is None else cargo_target.absolute(),
-            product_identity,
-        )
-
-    def verify(self) -> None:
-        if (
-            RecordedBuildClaim.capture(
-                self.kind,
-                self.root,
-                cargo_target=self.cargo_target,
-                product_identity=self.product_identity,
-            )
-            != self
-        ):
-            raise ValueError(f"build claim root changed: {self.root}")
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "kind": self.kind.value,
-            "root": str(self.root),
-            "resolved_root": str(self.resolved_root),
-            "directory_identity": None
-            if self.directory_identity is None
-            else self.directory_identity.payload(),
-            "cargo_target": None
-            if self.cargo_target is None
-            else str(self.cargo_target),
-            "product_identity": self.product_identity,
-        }
-
-    @classmethod
-    def from_payload(cls, value: object) -> RecordedBuildClaim:
-        if not isinstance(value, dict) or set(value) != {
-            "kind",
-            "root",
-            "resolved_root",
-            "directory_identity",
-            "cargo_target",
-            "product_identity",
-        }:
-            raise ValueError("invalid build claim")
-        kind = BuildClaimKind(value["kind"])
-        if kind is BuildClaimKind.CHECKOUT and value["directory_identity"] is None:
-            identity = None
-        else:
-            identity = DurableFileIdentity.from_payload(value["directory_identity"])
-        cargo_target = (
-            None
-            if value["cargo_target"] is None
-            else _record_path(value["cargo_target"])
-        )
-        product = value["product_identity"]
-        if kind is BuildClaimKind.PRODUCT:
-            product = _record_digest(product)
-        elif product is not None:
-            raise ValueError("non-product claim has a product identity")
-        if kind is not BuildClaimKind.CHECKOUT and cargo_target is not None:
-            raise ValueError("non-checkout claim has a Cargo target")
-        return cls(
-            kind,
-            _record_path(value["root"]),
-            _record_path(value["resolved_root"]),
-            identity,
-            cargo_target,
-            product,
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class RecordedArtifact:
-    path: Path
-    resolved_path: Path
-    token: StatToken
-    sha256: str
-
-    @classmethod
-    def capture(cls, path: Path) -> RecordedArtifact:
-        from molt.toolchain_identity import stable_regular_file_identity
-
-        path = path.absolute()
-        return cls.from_identity(
-            path,
-            stable_regular_file_identity(
-                path.resolve(strict=True), label="build result artifact"
-            ),
-        )
-
-    @classmethod
-    def from_identity(
-        cls,
-        path: Path,
-        identity: StableRegularFileIdentity,
-    ) -> RecordedArtifact:
-        path = path.absolute()
-        resolved = path.resolve(strict=True)
-        if resolved != identity.path:
-            raise ValueError(
-                f"build result artifact identity names another path: {path}"
-            )
-        result = cls(path, resolved, identity.stat_token(), identity.sha256)
-        # The supplied capture already has its digest. This fence binds its
-        # coordinate; detached reuse below independently revalidates content.
-        result.verify_path()
-        return result
-
-    def verify_path(self) -> None:
-        if (
-            self.path.resolve(strict=True) != self.resolved_path
-            or stat_token(self.path) != self.token
-        ):
-            raise ValueError(f"build result artifact changed: {self.path}")
-
-    def verify(self, *, digests: FileDigestCache | None = None) -> None:
-        from molt.toolchain_facts import host_file_digest_cache
-        import sqlite3
-
-        self.verify_path()
-        owned_cache = digests is None
-        cache = host_file_digest_cache() if digests is None else digests
-        try:
-            # Existing host policy hashes Windows and racy POSIX generations;
-            # only settled, unchanged POSIX bytes can reuse a recorded digest.
-            current = cache.identity(self.resolved_path, label="build result artifact")
-            if current.size != self.token.size or current.sha256 != self.sha256:
-                raise ValueError(f"build result artifact content changed: {self.path}")
-            self.verify_path()
-            if owned_cache:
-                cache.flush()
-        except sqlite3.Error as exc:
-            raise ValueError(f"build result digest cache unavailable: {exc}") from exc
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "path": str(self.path),
-            "resolved_path": str(self.resolved_path),
-            "token": self.token.payload(),
-            "sha256": self.sha256,
-        }
-
-    @classmethod
-    def from_payload(cls, value: object) -> RecordedArtifact:
-        if not isinstance(value, dict) or set(value) != {
-            "path",
-            "resolved_path",
-            "token",
-            "sha256",
-        }:
-            raise ValueError("invalid build result artifact")
-        token = StatToken.from_payload(value["token"])
-        if not stat.S_ISREG(token.mode) or token.size < 0:
-            raise ValueError("build result artifact is not a regular file")
-        return cls(
-            _record_path(value["path"]),
-            _record_path(value["resolved_path"]),
-            token,
-            _record_digest(value["sha256"]),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class BuildResultFacts:
-    target_triple: str | None
-    entry: str
-    deterministic: bool
-    trusted: bool
-    capabilities: tuple[str, ...]
-    capability_profiles: tuple[str, ...]
-    capability_policy_digest: str
-    capabilities_source: str | None
-    profile: str
-    native_arch_perf: bool
-    cpu_baseline: str
-    cranelift_flags: str
-
-    def payload(self) -> dict[str, object]:
-        from dataclasses import asdict
-
-        result = asdict(self)
-        result["capabilities"] = list(self.capabilities)
-        result["capability_profiles"] = list(self.capability_profiles)
-        return result
-
-    @classmethod
-    def from_payload(cls, value: object) -> BuildResultFacts:
-        from dataclasses import fields
-
-        if not isinstance(value, dict) or set(value) != {
-            item.name for item in fields(cls)
-        }:
-            raise ValueError("invalid build result facts")
-        values = dict(value)
-        for key in ("target_triple", "capabilities_source"):
-            if values[key] is not None and not isinstance(values[key], str):
-                raise ValueError(f"invalid build result fact: {key}")
-        for key in (
-            "entry",
-            "capability_policy_digest",
-            "profile",
-            "cpu_baseline",
-            "cranelift_flags",
-        ):
-            if not isinstance(values[key], str):
-                raise ValueError(f"invalid build result fact: {key}")
-        for key in ("deterministic", "trusted", "native_arch_perf"):
-            if type(values[key]) is not bool:
-                raise ValueError(f"invalid build result fact: {key}")
-        for key in ("capabilities", "capability_profiles"):
-            if not isinstance(values[key], list) or any(
-                not isinstance(item, str) for item in values[key]
-            ):
-                raise ValueError(f"invalid build result fact: {key}")
-            values[key] = tuple(values[key])
-        algorithm, separator, digest = values["capability_policy_digest"].partition(":")
-        if algorithm != "sha256" or separator != ":":
-            raise ValueError("invalid build result capability policy digest")
-        _record_digest(digest)
-        return cls(**values)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeResultInputs:
-    """Files the native link prepared for its structured result."""
-
-    archive: RecordedArtifact
-    stub: RecordedArtifact
-    runtime: RecordedArtifact
-    runtime_image: RecordedArtifact | None = None
-    stdlib_image: RecordedArtifact | None = None
-
-    def __post_init__(self) -> None:
-        if self.stdlib_image is not None and self.runtime_image is None:
-            raise ValueError("shared stdlib image requires a shared runtime image")
-
-    def artifacts(self) -> dict[str, RecordedArtifact]:
-        artifacts = {
-            "archive": self.archive,
-            "stub": self.stub,
-            "runtime": self.runtime,
-        }
-        if self.runtime_image is not None:
-            artifacts["runtime_image"] = self.runtime_image
-        if self.stdlib_image is not None:
-            artifacts["stdlib_image"] = self.stdlib_image
-        return artifacts
-
-    @classmethod
-    def from_payload(cls, value: object) -> NativeResultInputs:
-        if (
-            not isinstance(value, dict)
-            or not set(value).issubset(
-                {"archive", "stub", "runtime", "runtime_image", "stdlib_image"}
-            )
-            or not {"archive", "stub", "runtime"}.issubset(value)
-        ):
-            raise ValueError("invalid native result inputs")
-        return cls(
-            **{
-                name: RecordedArtifact.from_payload(item)
-                for name, item in value.items()
-            }
-        )
-
-
-def _result_profiles(value: object) -> tuple[tuple[str, str], ...]:
-    if not isinstance(value, dict) or any(
-        not isinstance(key, str) or not isinstance(item, str)
-        for key, item in value.items()
-    ):
-        raise ValueError("invalid build result profiles")
-    return tuple(sorted(value.items()))
-
-
-def _result_notices(value: object) -> tuple[LockCheckNotice, ...]:
-    if not isinstance(value, list):
-        raise ValueError("invalid build result notices")
-    if not value:
-        return ()
-    from molt.cli.lockfiles import LockCheckNotice
-
-    return tuple(LockCheckNotice(item) for item in value)
-
-
-def _verify_result_artifacts(artifacts: tuple[RecordedArtifact, ...]) -> None:
-    import sqlite3
-    from molt.toolchain_facts import host_file_digest_cache
-
-    digests = host_file_digest_cache()
-    for artifact in artifacts:
-        artifact.verify(digests=digests)
-    try:
-        digests.flush()
-    except sqlite3.Error as exc:
-        raise ValueError("build result digest cache unavailable") from exc
-
-
-@dataclass(frozen=True, slots=True)
-class NativeBuildResult:
-    kind: ClassVar[Literal["native"]] = "native"
-    facts: BuildResultFacts
-    binary: RecordedArtifact
-    inputs: NativeResultInputs
-    compiler: RecordedArtifact
-    selected_profiles: tuple[tuple[str, str], ...]
-    emission_origin: BackendEmissionOrigin | None
-    runtime_features: tuple[str, ...]
-    notices: tuple[LockCheckNotice, ...] = ()
-
-    def verify_paths(self) -> None:
-        for artifact in (
-            self.binary,
-            *self.inputs.artifacts().values(),
-            self.compiler,
-        ):
-            artifact.verify_path()
-
-    def verify(self) -> None:
-        _verify_result_artifacts(
-            (self.binary, *self.inputs.artifacts().values(), self.compiler)
-        )
-        if self.emission_origin is not None and (
-            self.emission_origin.output_size != self.inputs.archive.token.size
-            or self.emission_origin.output_sha256 != self.inputs.archive.sha256
-        ):
-            raise ValueError("build result archive differs from original emission")
-
-    def verify_claims(self, claims: list[RecordedBuildClaim]) -> None:
-        if not any(
-            claim.kind is BuildClaimKind.ARTIFACTS
-            and self.inputs.archive.resolved_path.is_relative_to(claim.resolved_root)
-            and self.inputs.stub.resolved_path.is_relative_to(claim.resolved_root)
-            for claim in claims
-        ):
-            raise ValueError("native JSON result lacks its producer artifacts claim")
-        for image in (self.inputs.runtime_image, self.inputs.stdlib_image):
-            if image is not None and not any(
-                claim.kind is BuildClaimKind.PRODUCT
-                and claim.product_identity is not None
-                and image.resolved_path.parent
-                == claim.resolved_root / claim.product_identity
-                for claim in claims
-            ):
-                raise ValueError(
-                    "native JSON result lacks its shared image product claim"
-                )
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "kind": self.kind,
-            "facts": self.facts.payload(),
-            "binary": self.binary.payload(),
-            "compiler": self.compiler.payload(),
-            "inputs": {
-                name: artifact.payload()
-                for name, artifact in self.inputs.artifacts().items()
-            },
-            "selected_profiles": dict(self.selected_profiles),
-            "runtime_features": list(self.runtime_features),
-            "notices": list(self.notices),
-            "emission_origin": None
-            if self.emission_origin is None
-            else self.emission_origin.payload(),
-        }
-
-    @classmethod
-    def from_payload(cls, value: object) -> NativeBuildResult:
-        from molt.backend_protocol import BackendEmissionOrigin
-        from molt.cli.runtime_identity_schema import validate_runtime_features
-
-        if (
-            not isinstance(value, dict)
-            or value.get("kind") != cls.kind
-            or set(value)
-            != {
-                "kind",
-                "facts",
-                "binary",
-                "inputs",
-                "compiler",
-                "selected_profiles",
-                "runtime_features",
-                "notices",
-                "emission_origin",
-            }
-        ):
-            raise ValueError("invalid native build result")
-        runtime_features = validate_runtime_features(value["runtime_features"])
-        if not runtime_features:
-            raise ValueError("native build result has no runtime features")
-        return cls(
-            facts=BuildResultFacts.from_payload(value["facts"]),
-            binary=RecordedArtifact.from_payload(value["binary"]),
-            inputs=NativeResultInputs.from_payload(value["inputs"]),
-            compiler=RecordedArtifact.from_payload(value["compiler"]),
-            selected_profiles=_result_profiles(value["selected_profiles"]),
-            runtime_features=runtime_features,
-            notices=_result_notices(value["notices"]),
-            emission_origin=None
-            if value["emission_origin"] is None
-            else BackendEmissionOrigin.from_payload(value["emission_origin"]),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class WasmApplicationMerge:
-    """Content observed before and after the guarded application archive merge."""
-
-    archive: tuple[str, int]
-    module: tuple[str, int]
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "archive": {"sha256": self.archive[0], "size": self.archive[1]},
-            "module": {"sha256": self.module[0], "size": self.module[1]},
-        }
-
-    @classmethod
-    def from_payload(cls, value: object) -> WasmApplicationMerge:
-        def content(raw: object) -> tuple[str, int]:
-            if (
-                not isinstance(raw, dict)
-                or set(raw) != {"sha256", "size"}
-                or type(raw["size"]) is not int
-                or not 0 < raw["size"] < 1 << 64
-            ):
-                raise ValueError("invalid WASM application merge content")
-            return _record_digest(raw["sha256"]), raw["size"]
-
-        if not isinstance(value, dict) or set(value) != {"archive", "module"}:
-            raise ValueError("invalid WASM application merge record")
-        return cls(content(value["archive"]), content(value["module"]))
-
-    def verify_origin(self, origin: BackendEmissionOrigin) -> None:
-        if self.archive != (origin.output_sha256, origin.output_size):
-            raise ValueError("Wasm application archive differs from original emission")
-
-
-@dataclass(frozen=True, slots=True)
-class WasmBuildResult:
-    """Structured view of a linked or split final-link publication."""
-
-    kind: ClassVar[Literal["wasm"]] = "wasm"
-    facts: BuildResultFacts
-    module: RecordedArtifact
-    linked_primary: RecordedArtifact | None
-    compiler: RecordedArtifact
-    selected_profiles: tuple[tuple[str, str], ...]
-    emission_origin: BackendEmissionOrigin | None
-    messages: tuple[str, ...]
-    notices: tuple[LockCheckNotice, ...]
-    application_merge: WasmApplicationMerge | None = None
-
-    @property
-    def primary(self) -> RecordedArtifact:
-        return self.linked_primary or self.module
-
-    def _artifacts(self) -> tuple[RecordedArtifact, ...]:
-        if self.linked_primary is None:
-            return self.module, self.compiler
-        return self.module, self.compiler, self.linked_primary
-
-    def verify_paths(self) -> None:
-        for artifact in self._artifacts():
-            artifact.verify_path()
-
-    def verify(self) -> None:
-        _verify_result_artifacts(self._artifacts())
-        actual = (self.module.sha256, self.module.token.size)
-        origin = self.emission_origin
-        merge = self.application_merge
-        if merge is not None:
-            if origin is None:
-                raise ValueError("Wasm application merge requires an emission origin")
-            merge.verify_origin(origin)
-            if merge.module != actual:
-                raise ValueError("Wasm module differs from application archive merge")
-        elif origin is not None and actual != (
-            origin.output_sha256,
-            origin.output_size,
-        ):
-            raise ValueError("Wasm module differs from original emission")
-
-    def verify_publication(
-        self,
-        selection: Path,
-        consumer: Path,
-        products: Mapping[str, Path],
-    ) -> None:
-        linked = products.get("linked")
-        app = products.get("app")
-        split_roles = {
-            "app",
-            "runtime",
-            "worker_js",
-            "wrangler_config",
-            "target_features",
-        }
-        if (
-            products.get("wasm") != self.module.path
-            or selection != self.module.path
-            or not {"manifest", "publication_receipt"} <= products.keys()
-            or (linked is None and app is None)
-            or (
-                app is not None
-                and (
-                    not split_roles <= products.keys()
-                    or products["manifest"].parent != app.parent
-                )
-            )
-            or (app is None and not split_roles.isdisjoint(products))
-            or len(set(products.values())) != len(products)
-            or (self.linked_primary is not None and self.linked_primary.path != linked)
-            or consumer
-            != (linked if self.linked_primary is not None else app or linked)
-        ):
-            raise ValueError("Wasm JSON result differs from the final-link publication")
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "kind": self.kind,
-            "facts": self.facts.payload(),
-            "module": self.module.payload(),
-            "linked_primary": None
-            if self.linked_primary is None
-            else self.linked_primary.payload(),
-            "compiler": self.compiler.payload(),
-            "selected_profiles": dict(self.selected_profiles),
-            "emission_origin": None
-            if self.emission_origin is None
-            else self.emission_origin.payload(),
-            **(
-                {"application_merge": self.application_merge.payload()}
-                if self.application_merge is not None
-                else {}
-            ),
-            "messages": list(self.messages),
-            "notices": list(self.notices),
-        }
-
-    @classmethod
-    def from_payload(cls, value: object) -> WasmBuildResult:
-        from molt.backend_protocol import BackendEmissionOrigin
-
-        if (
-            not isinstance(value, dict)
-            or value.get("kind") != cls.kind
-            or set(value) - {"application_merge"}
-            != {
-                "kind",
-                "facts",
-                "module",
-                "linked_primary",
-                "compiler",
-                "selected_profiles",
-                "emission_origin",
-                "messages",
-                "notices",
-            }
-        ):
-            raise ValueError("invalid Wasm build result")
-        messages = value["messages"]
-        if (
-            not isinstance(messages, list)
-            or not messages
-            or any(not isinstance(message, str) for message in messages)
-        ):
-            raise ValueError("invalid Wasm build result messages")
-        origin = value["emission_origin"]
-        return cls(
-            facts=BuildResultFacts.from_payload(value["facts"]),
-            module=RecordedArtifact.from_payload(value["module"]),
-            linked_primary=None
-            if value["linked_primary"] is None
-            else RecordedArtifact.from_payload(value["linked_primary"]),
-            compiler=RecordedArtifact.from_payload(value["compiler"]),
-            selected_profiles=_result_profiles(value["selected_profiles"]),
-            emission_origin=None
-            if origin is None
-            else BackendEmissionOrigin.from_payload(origin),
-            messages=tuple(messages),
-            notices=_result_notices(value["notices"]),
-            application_merge=WasmApplicationMerge.from_payload(
-                value["application_merge"]
-            )
-            if "application_merge" in value
-            else None,
-        )
-
-
-type RecordedBuildResult = NativeBuildResult | WasmBuildResult
-type BuildResultKind = Literal["native", "wasm"]
-
-
-def _result_from_payload(value: object) -> RecordedBuildResult:
-    if isinstance(value, dict) and value.get("kind") == "wasm":
-        return WasmBuildResult.from_payload(value)
-    return NativeBuildResult.from_payload(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -849,8 +189,6 @@ class InputLedger:
         default_factory=dict
     )
     products: BuildProducts | None = None
-    result: RecordedBuildResult | None = None
-    claims: list[RecordedBuildClaim] = field(default_factory=list)
     import_topologies: dict[int, ImportTopologyEvidence] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _reads: dict[ReadReceiptId, str | None] = field(default_factory=dict, repr=False)
@@ -992,57 +330,6 @@ class InputLedger:
                 self.refusals.append("build published conflicting products")
             self.products = products
 
-    def build_claim(self, value: object) -> None:
-        try:
-            claim = RecordedBuildClaim.from_payload(value)
-        except (TypeError, ValueError) as exc:
-            self.refuse(f"unreportable build claim: {exc}")
-            return
-        with self._lock:
-            for prior in self.claims:
-                if (prior.kind, prior.root, prior.product_identity) == (
-                    claim.kind,
-                    claim.root,
-                    claim.product_identity,
-                ):
-                    if prior != claim:
-                        self.refusals.append("build claim changed during build")
-                    return
-            self.claims.append(claim)
-
-    def complete_cargo_target_claim(self, initial: RecordedBuildClaim) -> None:
-        """Bind a previously vacant output root under its retained scope lease."""
-        try:
-            if (
-                initial.kind is not BuildClaimKind.CHECKOUT
-                or initial.cargo_target is not None
-                or initial.directory_identity is not None
-            ):
-                raise ValueError(
-                    "only an initially vacant Cargo target can materialize"
-                )
-            completed = RecordedBuildClaim.capture(initial.kind, initial.root)
-            if completed.resolved_root != initial.resolved_root:
-                raise ValueError(f"checkout target was retargeted: {initial.root}")
-            # Replay acquires owners in the original order, including when
-            # the first build populated this mutable output directory.
-            with self._lock:
-                self.claims[self.claims.index(initial)] = completed
-        except (OSError, RuntimeError, ValueError) as exc:
-            self.refuse(f"checkout claim cannot be recorded: {exc}")
-
-    def build_result(self, value: object) -> None:
-        try:
-            result = _result_from_payload(value)
-            result.verify()
-        except (OSError, TypeError, ValueError) as exc:
-            self.refuse(f"unreportable build result: {exc}")
-            return
-        with self._lock:
-            if self.result is not None and self.result != result:
-                self.refusals.append("build reported conflicting results")
-            self.result = result
-
     def racy_inputs(self) -> list[str]:
         """Inputs whose content changed within the racy window of the
         recording process's start: their token cannot prove what it read."""
@@ -1084,8 +371,6 @@ def transient_root(state_root: Path) -> Path:
 @contextmanager
 def recording(
     transient_parent: Path,
-    *,
-    capture_result: bool = False,
 ) -> Generator[InputLedger]:
     """Activate one ledger for the first build of this process.
 
@@ -1118,7 +403,7 @@ def recording(
         os.mkdir(temporary)
         previous_temporary = tempfile.tempdir
         tempfile.tempdir = temporary
-        input_report.install_sink(ledger, log_dir, capture_result=capture_result)
+        input_report.install_sink(ledger, log_dir)
         try:
             yield ledger
         finally:
@@ -1460,25 +745,6 @@ def write_record(
             linked_selection.verify()
             if linked_selection.publication_path(product_paths) not in product_paths:
                 return "selected WASM link output is not a published product"
-        if ledger.result is not None:
-            ledger.result.verify()
-            if isinstance(ledger.result, NativeBuildResult):
-                ledger.result.verify_claims(ledger.claims)
-                if (
-                    ledger.result.binary.path != output.path
-                    or ledger.products is not None
-                ):
-                    return "native JSON result differs from output selection"
-            else:
-                if ledger.products is None or not ledger.products.publication_tokens:
-                    return "Wasm JSON result lacks finalized publication tokens"
-                ledger.result.verify_publication(
-                    publication_path,
-                    ledger.products.consumer,
-                    dict(ledger.products.products),
-                )
-            for claim in ledger.claims:
-                claim.verify()
     except (OSError, ValueError) as exc:
         return str(exc)
     output_token = stat_token(output.path)
@@ -1516,10 +782,6 @@ def write_record(
         "directories": directories,
         "probes": probes,
         "import_topologies": import_topologies,
-        "result": None if ledger.result is None else ledger.result.payload(),
-        "claims": [claim.payload() for claim in ledger.claims]
-        if ledger.result is not None
-        else [],
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1537,7 +799,6 @@ def write_record(
 @dataclass(frozen=True, slots=True)
 class BuildRecordHit:
     output: Path
-    result: RecordedBuildResult | None = None
     # The product a user runs: the selected output, or a member of its family.
     consumer: Path | None = None
     products: tuple[tuple[str, Path], ...] = ()
@@ -1547,8 +808,6 @@ def check(
     path: Path,
     key: str,
     *,
-    claim: Callable[[RecordedBuildClaim], None] | None = None,
-    result_kind: BuildResultKind | None = None,
     linked_output: str | None = None,
 ) -> BuildRecordHit | str:
     """The verified output when current, otherwise the first difference.
@@ -1564,24 +823,6 @@ def check(
             return "unreadable record: expected a JSON object"
         if payload.get("schema") != _SCHEMA or payload.get("key") != key:
             return "no record for this request"
-        result = (
-            None
-            if payload["result"] is None
-            else _result_from_payload(payload["result"])
-        )
-        if result_kind is not None and (result is None or result.kind != result_kind):
-            return f"no {result_kind} JSON result for this request"
-        claims = [RecordedBuildClaim.from_payload(value) for value in payload["claims"]]
-        if result is not None:
-            if isinstance(result, NativeBuildResult):
-                result.verify_claims(claims)
-            if claim is None:
-                return "JSON result requires build custody"
-            for selection_claim in claims:
-                selection_claim.verify()
-                claim(selection_claim)
-                selection_claim.verify()
-            result.verify_paths()
         recorded_output = payload["output"]
         selection = BuildOutputSelection.from_dict(recorded_output["selection"])
         tokens = [
@@ -1644,22 +885,7 @@ def check(
                     PythonImportTopology.from_record(topology)
             if time.time_ns() - metadata.st_mtime_ns > _RECORD_REFRESH_INTERVAL_NS:
                 os.utime(path)
-            if result is not None:
-                if isinstance(result, NativeBuildResult):
-                    if result.binary.path != selection.path or product_roles:
-                        return "native JSON result differs from output selection"
-                else:
-                    result.verify_publication(
-                        selection.publication_path(product_paths),
-                        consumer,
-                        product_roles,
-                    )
-                for selection_claim in claims:
-                    selection_claim.verify()
-                result.verify()
-        return BuildRecordHit(
-            selection.path, result, consumer, tuple(product_roles.items())
-        )
+        return BuildRecordHit(selection.path, consumer, tuple(product_roles.items()))
     except FileNotFoundError:
         return "no record for this request"
     except (

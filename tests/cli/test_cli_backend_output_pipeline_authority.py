@@ -301,7 +301,6 @@ def terminal_build(
             link_selection=None,
             link_input_artifacts=None,
             link_input_observation=None,
-            result_inputs=None,
             shared_images=(),
         ), None
 

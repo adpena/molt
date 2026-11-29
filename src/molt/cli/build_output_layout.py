@@ -12,10 +12,8 @@ from molt.compilation_target import (
     target_name,
 )
 
-from typing import TYPE_CHECKING, assert_never, get_args
+from typing import get_args
 
-if TYPE_CHECKING:
-    from molt.build_record import InputLedger, RecordedBuildClaim
 from molt.cli.build_request import BuildProfile
 
 from contextlib import ExitStack, contextmanager
@@ -156,7 +154,6 @@ class _BuildScope:
     maintenance_environment: ProcessEnvironment | None
     claimed: set[Path] = field(default_factory=set)
     state_claimed: set[Path] = field(default_factory=set)
-    unmaterialized_targets: list[RecordedBuildClaim] = field(default_factory=list)
 
 
 _BUILD_SCOPE: ContextVar[_BuildScope | None] = ContextVar(
@@ -186,9 +183,7 @@ def build_scope() -> Generator[_BuildScope]:
             _BUILD_SCOPE.reset(token)
 
 
-def _claim_checkout_state(
-    root: Path, *, cargo_target: Path | None = None, cargo_output: bool = False
-) -> None:
+def _claim_checkout_state(root: Path, *, cargo_target: Path | None = None) -> None:
     """Retain only this build's actual managed selection, including cache hits."""
     scope = _BUILD_SCOPE.get()
     if scope is None or root in scope.state_claimed:
@@ -206,28 +201,6 @@ def _claim_checkout_state(
         # materialize them. Bind the directory before recording its use.
         root.mkdir(parents=True, exist_ok=True)
     scope.state_claimed.add(root)
-    if input_report.result_active():
-        from molt.build_record import BuildClaimKind, RecordedBuildClaim
-
-        try:
-            claim = RecordedBuildClaim.capture(
-                BuildClaimKind.CHECKOUT, root, cargo_target=cargo_target
-            )
-            if cargo_output and locks and claim.directory_identity is None:
-                scope.unmaterialized_targets.append(claim)
-            input_report.report_build_claim(claim.payload())
-        except (OSError, ValueError) as exc:
-            input_report.refuse(f"checkout claim cannot be recorded: {exc}")
-
-
-def _record_completed_cargo_target_claims(ledger: InputLedger) -> None:
-    """Record first materialization while the build still owns the target lease."""
-    scope = _BUILD_SCOPE.get()
-    if scope is None or not scope.unmaterialized_targets:
-        return
-    for initial in scope.unmaterialized_targets:
-        ledger.complete_cargo_target_claim(initial)
-    scope.unmaterialized_targets.clear()
 
 
 def _claim_artifacts_root(root: Path) -> None:
@@ -265,38 +238,6 @@ def _claim_artifacts_root(root: Path) -> None:
         # A warm rebuild may rewrite no top-level entry; the pruner orders by the
         # root's mtime, so the claim records the use.
         os.utime(root)
-    # A replay miss can hold this lock before result recording starts. Report
-    # the selection to the new record even when acquisition was already done.
-    if input_report.result_active():
-        from molt.build_record import BuildClaimKind, RecordedBuildClaim
-
-        try:
-            input_report.report_build_claim(
-                RecordedBuildClaim.capture(
-                    BuildClaimKind.ARTIFACTS,
-                    root,
-                ).payload()
-            )
-        except (OSError, ValueError) as exc:
-            input_report.refuse(f"artifacts claim cannot be recorded: {exc}")
-
-
-def _replay_build_claim(claim: "RecordedBuildClaim") -> None:
-    """Reacquire producer-reported selections inside the current build scope."""
-    from molt.build_record import BuildClaimKind
-
-    if claim.kind is BuildClaimKind.ARTIFACTS:
-        _claim_artifacts_root(claim.root)
-    elif claim.kind is BuildClaimKind.CHECKOUT:
-        _claim_checkout_state(claim.root, cargo_target=claim.cargo_target)
-    elif claim.kind is BuildClaimKind.PRODUCT:
-        from molt.cli.product_store import ProductStore
-
-        assert claim.product_identity is not None
-        if not ProductStore(claim.root).record_use(claim.product_identity):
-            raise ValueError(f"recorded product was evicted: {claim.root}")
-    else:
-        assert_never(claim.kind)
 
 
 @typed_cache(maxsize=256)

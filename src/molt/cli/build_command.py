@@ -108,6 +108,9 @@ def _early_cutoff_request(request: BuildRequest) -> tuple[str, Path] | None:
     if (
         not (native or _wasm_cutoff_request(request))
         or not request.cache
+        # A JSON result is not recorded: its reuse returns with the Rust
+        # driver (HF-982); the native launcher answers human requests.
+        or request.json_output
         or request.emit not in ((None, "bin") if native else (None,))
         or request.emit_ir is not None
         or (native and (request.linked or request.linked_output is not None))
@@ -275,12 +278,6 @@ def _record_build(
             return "output selection was not reported"
         if request.target is not TargetKind.NATIVE and ledger.products is None:
             return "WASM products were not reported"
-        if request.json_output and ledger.result is None:
-            return (
-                ledger.refusals[0]
-                if ledger.refusals
-                else "JSON result was not reported"
-            )
         if output.output != request.output:
             return "output selection differs from the build request"
         linked_selection = ledger.output_selections.get(BuildOutputRole.LINKED_WASM)
@@ -300,14 +297,7 @@ def _record_build(
             ledger.probe(selection, _input_report.resolved_probe(selection))
         _build_record.resolve_observed(
             ledger,
-            (
-                *_excluded_read_roots(request),
-                *(
-                    claim.root
-                    for claim in ledger.claims
-                    if claim.kind is _build_record.BuildClaimKind.PRODUCT
-                ),
-            ),
+            _excluded_read_roots(request),
             published_outputs=(
                 output.path,
                 *(() if ledger.products is None else ledger.products.paths()),
@@ -331,37 +321,8 @@ def _with_early_cutoff(
         if cutoff is None:
             return build_function(request)
         key, record = cutoff
-        from molt.cli.build_output_layout import (
-            _record_completed_cargo_target_claims,
-            _replay_build_claim,
-        )
-
-        change = _build_record.check(
-            record,
-            key,
-            claim=_replay_build_claim,
-            result_kind=(
-                ("native" if request.target is TargetKind.NATIVE else "wasm")
-                if request.json_output
-                else None
-            ),
-            linked_output=request.linked_output,
-        )
+        change = _build_record.check(record, key, linked_output=request.linked_output)
         if isinstance(change, _build_record.BuildRecordHit):
-            if request.json_output:
-                from molt.cli.build_results import (
-                    _emit_reused_native_build_result,
-                    _emit_reused_wasm_build_result,
-                )
-
-                result = change.result
-                assert result is not None
-                if isinstance(result, _build_record.NativeBuildResult):
-                    return _emit_reused_native_build_result(result)
-                assert change.consumer is not None
-                return _emit_reused_wasm_build_result(
-                    result, change.consumer, dict(change.products)
-                )
             _success(
                 f"Successfully built {change.consumer or change.output} "
                 "(inputs unchanged)",
@@ -374,12 +335,9 @@ def _with_early_cutoff(
         if not first:
             return build_function(request)
         with _build_record.recording(
-            _build_record.transient_root(_default_molt_cache()),
-            capture_result=request.json_output,
+            _build_record.transient_root(_default_molt_cache())
         ) as ledger:
             result = build_function(request)
-            if result == 0:
-                _record_completed_cargo_target_claims(ledger)
         if result == 0:
             reason = _record_build(record, key, ledger, request)
             if reason is not None and verbose:
