@@ -751,12 +751,13 @@ def test_a_refused_runner_stops_the_jit_build_before_any_runtime_work(
 
 @_POSIX_ONLY
 def test_a_jit_image_names_the_cache_root_the_cli_resolved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unbound_checkout_family: None
 ) -> None:
     # The runner's environment and current directory are the program's, so
     # the image names the TIR cache root by the CLI's rules (MOLT_CACHE, else
+    # a bound family of the build's or the compiler's checkout, else
     # XDG_CACHE_HOME/molt, else ~/.cache/molt), resolved where the build ran
-    # (HF-371 review v5).
+    # (HF-371 review v5). The compiler's checkout is unbound here.
     from molt.cli.jit_pipeline import jit_image_header
 
     work = tmp_path / "work"

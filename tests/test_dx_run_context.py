@@ -2816,6 +2816,43 @@ def test_developer_host_default_cache_uses_a_per_test_user_cache_base(
     assert not cache.is_relative_to(Path.home() / ".cache")
 
 
+def test_a_build_outside_any_checkout_caches_under_the_compilers_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build run from a scratch directory or a user project, with no
+    MOLT_CACHE or MOLT_EXT_ROOT, uses the artifact root bound to the checkout
+    the compiler runs from, never the user cache home (11 GB of compile cache
+    had spilled onto a 94%-full internal disk, 2026-11-29). An unbound or
+    installed compiler keeps the user cache home."""
+    from molt import default_paths
+
+    work = tmp_path / "work"
+    work.mkdir()
+    compiler = tmp_path / "compiler-checkout"
+    family = tmp_path / "family-root"
+    env = {"HOME": str(tmp_path / "home")}
+    bindings: dict[Path, Path] = {}
+
+    def configured(_env: object, *, relative_to: Path) -> Path | None:
+        return bindings.get(relative_to)
+
+    monkeypatch.setattr(dx, "configured_artifact_root", configured)
+    monkeypatch.setattr(default_paths, "_compiler_checkout", lambda: (compiler,))
+
+    def cache() -> Path:
+        default_paths._default_user_state_cached.cache_clear()
+        return default_paths.user_state_location(
+            "compile-cache", environ=env, cwd=work
+        ).path
+
+    assert cache() == tmp_path / "home" / ".cache" / "molt"
+    bindings[compiler] = family
+    expected = family.joinpath(*default_paths.storage_rule("compile-cache").relative)
+    assert cache() == expected
+    monkeypatch.setattr(default_paths, "_compiler_checkout", lambda: ())
+    assert cache() == tmp_path / "home" / ".cache" / "molt"
+
+
 def test_matching_legacy_binding_upgrades_through_canonical_selection(
     bound_artifact_family,
 ):

@@ -177,6 +177,12 @@ def configured_artifact_root_text(env: Mapping[str, str] | None = None) -> str |
     return raw or None
 
 
+@functools.lru_cache(maxsize=1)
+def _compiler_checkout() -> tuple[Path, ...]:
+    """The checkout this compiler runs from, or none for an installed compiler."""
+    return enclosing_checkouts(Path(__file__).resolve().parent)[:1]
+
+
 @functools.lru_cache(maxsize=128)
 def _default_user_state_cached(
     kind: Literal["compile-cache", "installation"],
@@ -208,13 +214,22 @@ def _default_user_state_cached(
         if external is None and kind == "compile-cache":
             # The family binding is DX's authority, including its identity and
             # missing-volume checks. DX is outside the bootstrap closure; import
-            # it only when selection is actually needed at runtime.
-            checkouts = enclosing_checkouts(operation_cwd)
-            if checkouts:
+            # it only when selection is actually needed at runtime. The build's
+            # own checkout binds first; a build run from anywhere else (a scratch
+            # directory, a user project) uses the binding of the checkout the
+            # running compiler comes from, so a development host never spills
+            # the compile cache onto the user cache home. An installed compiler
+            # has no checkout and keeps the user cache home.
+            for checkout in (
+                *enclosing_checkouts(operation_cwd)[:1],
+                *_compiler_checkout(),
+            ):
                 from .dx import configured_artifact_root
 
-                bound = configured_artifact_root(env, relative_to=checkouts[0])
-                external = os.fspath(bound) if bound is not None else None
+                bound = configured_artifact_root(env, relative_to=checkout)
+                if bound is not None:
+                    external = os.fspath(bound)
+                    break
         external_path = Path(external) if external else operation_cwd
         if not external_path.is_absolute():
             external_path = operation_cwd / external_path
