@@ -1159,3 +1159,32 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
     assert_eq!(final_polls.len(), generic_polls.len());
     assert!(final_polls.iter().all(|poll| generic_polls.contains(poll)));
 }
+
+#[test]
+fn an_accumulator_entering_as_a_boxed_exact_int_takes_the_guard() {
+    // `total` enters as an exact int of unknown magnitude (a sum carried
+    // across an enclosing loop): the entry tests it once, the fast loop
+    // carries its payload, and a big int runs the slow loop from the start.
+    let Fixture { mut func, exit } = branching_loop(true);
+    func.exact_param_types = vec![TirType::I64];
+    let param = func.blocks[&func.entry_block].args[0].id;
+    verify_function(&func).expect("fixture verifies");
+    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    assert!(stats.ops_added > 0, "the accumulator loop is versioned");
+    verify_function(&func).expect("versioned function verifies");
+    assert_eq!(count(&func, OpCode::IsInlineInt), 1);
+    assert_eq!(count(&func, OpCode::UnboxInlineInt), 1);
+    assert_eq!(count(&func, OpCode::CheckedAdd), 1);
+    // The failed test enters the slow loop with the boxed word itself.
+    let test = func
+        .blocks
+        .values()
+        .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::IsInlineInt))
+        .expect("the entry test");
+    let Terminator::CondBranch { else_args, .. } = &test.terminator else {
+        panic!("the entry test branches");
+    };
+    assert_eq!(else_args[0], param);
+    // Code after the loop merges the fast and slow accumulators.
+    assert_eq!(func.blocks[&exit].args.len(), 1);
+}
