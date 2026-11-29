@@ -987,7 +987,12 @@ def test_compile_cells_count_runs_after_the_first(
             encoding="utf-8",
         )
         env = kwargs["env"]
-        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
+        assert isinstance(env, dict)
+        daemon = "MOLT_BACKEND_DAEMON" not in env
+        assert daemon or env["MOLT_BACKEND_DAEMON"] == "0"
+        assert receipt.name == (
+            "compile-daemon.json" if daemon else "compile-in_process.json"
+        )
         return Done()
 
     monkeypatch.setattr(
@@ -999,4 +1004,53 @@ def test_compile_cells_count_runs_after_the_first(
     assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]
     assert set(axes) == {
         f"compile_etl_orders/cranelift/{phase}" for phase in ("cold", "warm", "edit")
-    }
+    } | {f"compile_etl_orders_daemon/cranelift/{phase}" for phase in ("warm", "edit")}
+    # The daemon's work is outside the waited tree: its cells are wall time.
+    edit = axes["compile_etl_orders_daemon/cranelift/edit"]
+    assert edit["unit"] == "wall_s"
+    assert edit["samples"] == [20.0, 30.0, 40.0, 50.0, 60.0]
+
+
+def test_each_repository_has_its_own_instruction_store(tmp_path: Path) -> None:
+    """The artifact root is host-wide; the store is keyed by the repository's
+    Git common directory, so a test repository never sees main's records."""
+    stores = []
+    for name in ("one", "two"):
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        stores.append(pi.store_of(repo))
+    assert stores[0] != stores[1]
+    assert stores[0].parent == stores[1].parent
+    assert pi.store_of(pi.ROOT) not in stores
+    with pytest.raises(ValueError, match="not a Git checkout"):
+        pi.store_of(tmp_path)
+
+
+def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
+    """land --fast merges main into a lane and publishes the lane commit, so a
+    measured landing can sit off main's first-parent chain."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    (repo / "f").write_text("0", encoding="utf-8")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-q", "-m", "root", when=1_800_000_000)
+    _git(repo, "switch", "-q", "-c", "lane")
+    (repo / "g").write_text("lane", encoding="utf-8")
+    _git(repo, "add", "g")
+    _git(repo, "commit", "-q", "-m", "lane work", when=1_800_000_100)
+    _git(repo, "switch", "-q", "main")
+    (repo / "f").write_text("1", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "measured landing", when=1_800_000_200)
+    measured = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "switch", "-q", "lane")
+    _git(repo, "merge", "-q", "--no-edit", "main", when=1_800_000_300)
+    head = _git(repo, "rev-parse", "HEAD")  # the lane commit main fast-forwards to
+    assert measured not in _git(repo, "rev-list", "--first-parent", head).split()
+    store = pi.RecordStore(tmp_path / "store")
+    store.put(_record(measured, [_axis("x/cranelift/whole", (1000,) * 5)]))
+    base = store.nearest_measured_ancestor(repo, head, DIGEST)
+    assert base is not None and base["commit"] == measured

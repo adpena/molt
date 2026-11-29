@@ -1019,10 +1019,14 @@ class RecordStore:
     def nearest_measured_ancestor(
         self, repo: Path, head: str, digest: str, *, window: int = BASE_WINDOW
     ) -> dict[str, Any] | None:
-        """The first first-parent ancestor of head, excluding head, with a record."""
-        commits = _git(
-            repo, "rev-list", "--first-parent", f"--max-count={window + 1}", head
-        ).split()
+        """The newest ancestor of head, excluding head, with a record.
+
+        Every ancestor, not only first parents: `land --fast` merges main into
+        the lane and publishes the lane commit, so main's first-parent chain
+        follows lane history and skips earlier landings (a measured c810510a5
+        was 8 commits behind bffc381541 yet off its first-parent chain).
+        """
+        commits = _git(repo, "rev-list", f"--max-count={window + 1}", head).split()
         for commit in commits[1:]:
             record = self.get(commit, digest)
             if record is not None:
@@ -1037,7 +1041,6 @@ class RecordStore:
         commits = _git(
             repo,
             "rev-list",
-            "--first-parent",
             f"--until={stamp}",
             f"--max-count={BASE_WINDOW}",
             head,
@@ -1719,21 +1722,25 @@ def measure_record(
     }
 
 
-def measure_compile(out: Path) -> list[dict[str, Any]]:
-    """Compile-latency axes of COMPILE_WORKLOAD on this host (F2).
+class CompilePath(StrEnum):
+    """How a compile cell reaches the backend."""
 
-    Never RED until the store holds two records that measured the axis
-    (`compile_bounds`). A failed build is an instrument stop.
-    """
-    source = ROOT / COMPILE_WORKLOAD
-    text = source.read_text(encoding="utf-8")
-    old, new = COMPILE_EDIT
-    if text.count(old) != 1:
-        raise RuntimeError(f"{COMPILE_WORKLOAD}: the compile edit no longer applies")
-    out.mkdir(parents=True, exist_ok=True)
-    edited = out / source.name.replace(".py", ".edited.py")
-    edited.write_text(text.replace(old, new), encoding="utf-8")
-    receipt = out / "compile.json"
+    # MOLT_BACKEND_DAEMON=0: the backend runs inside the waited build tree, so
+    # the tree's CPU seconds count the whole compile.
+    IN_PROCESS = "in_process"
+    # The user's edit loop (HF-908): builds talk to the backend daemon, whose
+    # work is outside the waited tree, so the axis is wall seconds.
+    DAEMON = "daemon"
+
+
+def _compile_receipt(source: Path, edited: Path, out: Path, path: CompilePath) -> Path:
+    """Run dx_build_timer's molt-build-native scenario for one compile path."""
+    receipt = out / f"compile-{path}.json"
+    env = dict(os.environ)
+    if path is CompilePath.IN_PROCESS:
+        env["MOLT_BACKEND_DAEMON"] = "0"
+    else:
+        env.pop("MOLT_BACKEND_DAEMON", None)
     result = harness_memory_guard.guarded_completed_process(
         [
             sys.executable,
@@ -1754,43 +1761,79 @@ def measure_compile(out: Path) -> list[dict[str, Any]]:
         ],
         prefix="MOLT_BENCH",
         cwd=ROOT,
-        env={**os.environ, "MOLT_BACKEND_DAEMON": "0"},
+        env=env,
         timeout=COMPILE_TIMEOUT_S,
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"compile cells failed (rc={result.returncode}): {(result.stderr or '')[-1000:]}"
+            f"compile cells ({path}) failed (rc={result.returncode}): "
+            f"{(result.stderr or '')[-1000:]}"
         )
+    return receipt
+
+
+def measure_compile(out: Path) -> list[dict[str, Any]]:
+    """Compile-latency axes of COMPILE_WORKLOAD on this host (F2).
+
+    In-process cells count cold, warm and edit builds in CPU seconds of the
+    waited tree; daemon cells time the warm and edit builds of the user's edit
+    loop in wall seconds. Never RED until the store holds two records that
+    measured the axis (`compile_bounds`). A failed build is an instrument stop.
+    """
+    source = ROOT / COMPILE_WORKLOAD
+    text = source.read_text(encoding="utf-8")
+    old, new = COMPILE_EDIT
+    if text.count(old) != 1:
+        raise RuntimeError(f"{COMPILE_WORKLOAD}: the compile edit no longer applies")
+    out.mkdir(parents=True, exist_ok=True)
+    edited = out / source.name.replace(".py", ".edited.py")
+    edited.write_text(text.replace(old, new), encoding="utf-8")
     with admit_benchmark_workload(
         source, project_root=ROOT, run_args=[], molt_args=[]
     ) as admitted:
         identity = admitted.record
-    payload = json.loads(receipt.read_text(encoding="utf-8"))
-    phases = payload["results"]["molt-build-native"]["phases"]
-    program = "compile_" + source.stem.removeprefix("bench_")
+    stem = "compile_" + source.stem.removeprefix("bench_")
     axes = []
-    for phase in (Phase.COLD, Phase.WARM, Phase.EDIT):
-        rows = [row for row in phases if row["phase"] == phase.value]
-        if len(rows) != COMPILE_RUNS or any(
-            row["returncode"] != 0 or row.get("child_cpu_seconds") is None
-            for row in rows
-        ):
-            raise RuntimeError(f"compile cells: incomplete {phase} phase in {receipt}")
-        rows.sort(key=lambda row: row["run"])
-        first, counted = rows[0], rows[1:]
-        axes.append(
-            {
-                "axis": AxisId(program, Subject.CRANELIFT, phase).wire(),
-                "workload": identity,
-                "samples": [float(row["child_cpu_seconds"]) for row in counted],
-                "wall_s": [float(row["elapsed_sec"]) for row in counted],
-                "first": {
-                    "cpu_s": float(first["child_cpu_seconds"]),
-                    "wall_s": float(first["elapsed_sec"]),
-                },
-            }
-        )
+    for path in CompilePath:
+        receipt = _compile_receipt(source, edited, out, path)
+        payload = json.loads(receipt.read_text(encoding="utf-8"))
+        phases = payload["results"]["molt-build-native"]["phases"]
+        if path is CompilePath.IN_PROCESS:
+            program, measured = stem, (Phase.COLD, Phase.WARM, Phase.EDIT)
+            unit = "child_cpu_seconds"
+        else:
+            program, measured = f"{stem}_daemon", (Phase.WARM, Phase.EDIT)
+            unit = "elapsed_sec"
+        for phase in measured:
+            rows = [row for row in phases if row["phase"] == phase.value]
+            if len(rows) != COMPILE_RUNS or any(
+                row["returncode"] != 0 or row.get(unit) is None for row in rows
+            ):
+                raise RuntimeError(
+                    f"compile cells: incomplete {path} {phase} phase in {receipt}"
+                )
+            rows.sort(key=lambda row: row["run"])
+            first, counted = rows[0], rows[1:]
+            axes.append(
+                {
+                    "axis": AxisId(program, Subject.CRANELIFT, phase).wire(),
+                    "workload": identity,
+                    "unit": "cpu_s" if unit == "child_cpu_seconds" else "wall_s",
+                    "samples": [float(row[unit]) for row in counted],
+                    "wall_s": [float(row["elapsed_sec"]) for row in counted],
+                    "first": {
+                        "cpu_s": row_cpu(first),
+                        "wall_s": float(first["elapsed_sec"]),
+                    },
+                }
+            )
     return axes
+
+
+def row_cpu(row: Mapping[str, Any]) -> float | None:
+    """A phase's waited-tree CPU seconds, when the timer recorded them."""
+    value = row.get("child_cpu_seconds")
+    return None if value is None else float(value)
 
 
 def _clang_version() -> str:
@@ -2168,10 +2211,22 @@ def signal(args: argparse.Namespace) -> int:
 
 
 def store_of(repo: Path) -> Path:
-    """The instruction store of a repository's custody (benchmark evidence)."""
+    """One repository's instruction store: its benchmark-evidence class,
+    keyed by the repository's Git common directory, as the landing queue keys
+    its receipts. The artifact root is shared by every repository on a host;
+    the key keeps a test repository (or another clone) out of main's series.
+    """
+    from molt import custody_layout
     from molt.dx import storage_path
 
-    return storage_path(repo, "benchmark-evidence", os.environ) / "instructions"
+    directories = custody_layout.git_directories(repo)
+    if directories is None:
+        raise ValueError(f"{repo} is not a Git checkout; it has no instruction store")
+    return (
+        storage_path(repo, "benchmark-evidence", os.environ)
+        / "instructions"
+        / custody_layout.repository_storage_key(directories[1])
+    )
 
 
 def latest_verdict_line(store: Path) -> str | None:

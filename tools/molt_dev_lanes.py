@@ -1399,7 +1399,9 @@ def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list
     - an interrupted retirement finishes from its recorded intent;
     - an unmanaged worktree that is SUPERSEDED and idle past
       ``RECONCILE_FRESH_HOURS`` retires through `drift_harvest.prune`;
-    - a managed lane unlanded and idle past ``IDLE_LANE_HOURS`` is named.
+    - a managed lane unlanded and idle past ``IDLE_LANE_HOURS`` is named, and
+      so is any other active registration idle that long (it counts against
+      lane capacity).
 
     Nothing unlanded, dirty or fresh is touched. Each refusal and each aged
     unlanded worktree comes back as one line for the integrator.
@@ -1414,7 +1416,17 @@ def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list
     needs_owner: list[str] = []
     for record in load_records(main):
         lane = record.payload.get("lane")
-        if not record.active or not isinstance(lane, dict):
+        if not record.active:
+            continue
+        if not isinstance(lane, dict):
+            # An unmanaged registration counts against lane capacity; one
+            # nobody has touched past the idle window names its owner here.
+            idle_hours = (now - record.path.stat().st_mtime) / 3600
+            if idle_hours > IDLE_LANE_HOURS:
+                needs_owner.append(
+                    f"{record.path}: {record.status} registration idle "
+                    f"{idle_hours:.0f} h; close it or name its live owner"
+                )
             continue
         lane_ref = str(lane.get("branch") or "")
         if not lane_ref.startswith(LANE_BRANCH_PREFIX):

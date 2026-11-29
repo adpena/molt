@@ -122,6 +122,18 @@ def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
 
 
+@pytest.fixture(autouse=True)
+def _instruction_signal_requests(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Postsubmit requests the instruction signal (HF-222 F1); a test records
+    the request instead of launching a detached worker against its scratch
+    repository (one such worker escaped a gate run on 2026-11-29)."""
+    from tools import molt_dev_queue
+
+    requested: list[Path] = []
+    monkeypatch.setattr(molt_dev_queue, "_request_instruction_signal", requested.append)
+    return requested
+
+
 from tools import controller_source, detached_execution  # noqa: E402
 from tools import harness_memory_guard, memory_guard, molt_dev_gates  # noqa: E402
 from tools import dirty_tree_policy, molt_dev, molt_dev_retire  # noqa: E402
@@ -423,8 +435,11 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
     ],
 )
 def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
-    tmp_path, monkeypatch, outcome
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    _instruction_signal_requests: list[Path],
+) -> None:
     from tools import molt_dev_queue as queue
     from tools.molt_dev_gates import GateCancellation
 
@@ -553,6 +568,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         paths,
     )
     assert events == ["push", "postsubmit"]
+    # Every postsubmit start requests the signal for its own repository.
+    assert _instruction_signal_requests == [repo]
     (record,) = queue.postsubmit_results(paths)
     expected = (
         "red"
