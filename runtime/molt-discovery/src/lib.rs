@@ -8,7 +8,9 @@
 //! before that implementation is deleted.
 
 pub mod admission;
+pub mod catalog_generated;
 pub mod lower;
+pub mod mask;
 pub mod module_names;
 pub mod source;
 pub mod symtable;
