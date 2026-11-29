@@ -82,9 +82,8 @@ def llvm_input_fixture(snapshot, *, arch, platform):
         "policy_sha256": native_build.llvm_policy_sha256(
             item.as_record() for item in snapshot.files
         ),
-        "targets": ["AArch64", "WebAssembly"]
-        if arch in {"aarch64", "arm64"}
-        else ["WebAssembly", "X86"],
+        # Every SDK carries both native code generators (HF-988).
+        "targets": ["AArch64", "WebAssembly", "X86"],
         "link_plan": {
             "schema": "molt.llvm-native-link.v1",
             "target_os": platform,
@@ -816,7 +815,7 @@ def test_producer_publishes_only_complete_verified_generation(
         llvm_config=config,
         version="22.1.8",
         host_target="x86_64-unknown-linux-gnu",
-        targets=("WebAssembly", "X86"),
+        targets=("AArch64", "WebAssembly", "X86"),
         release=llvm_toolchain.llvm_release(
             "22.1.8", Path(__file__).resolve().parents[2]
         ),
