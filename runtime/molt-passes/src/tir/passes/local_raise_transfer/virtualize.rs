@@ -156,12 +156,12 @@ pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
     crate::tir::passes::frame_home_placement::prove_home_writes_nothrow(func);
     let mut budget = FUNCTION_CLONE_BUDGET;
     let mut changed = false;
-    // One site at a time: a rewrite changes dominance for the next.
-    let mut refused: HashSet<BlockId> = HashSet::default();
-    loop {
-        let Some(site) = next_site(func, &refused) else {
+    // Admission reads only blocks each raise owns alone, so one scan finds
+    // every site; planning recomputes dominance after each rewrite.
+    for site in admitted_sites(func) {
+        if budget == 0 {
             break;
-        };
+        }
         let plan = match plan_site(func, &site, budget) {
             Ok(plan) => plan,
             Err(refusal) => {
@@ -171,7 +171,6 @@ pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
                         func.name, site.raise_block
                     );
                 }
-                refused.insert(site.raise_block);
                 continue;
             }
         };
@@ -182,7 +181,6 @@ pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
             .sum();
         budget = budget.saturating_sub(cost);
         apply(func, &site, &plan, stats);
-        refused.insert(site.raise_block);
         changed = true;
     }
     if changed {
@@ -225,6 +223,7 @@ fn definitions(func: &TirFunction) -> HashMap<ValueId, Def> {
 fn constructed_source(
     func: &TirFunction,
     defs: &HashMap<ValueId, Def>,
+    preds: &HashMap<BlockId, Vec<BlockId>>,
     value: ValueId,
 ) -> Option<(BlockId, usize)> {
     let through = |value: ValueId| -> Option<ValueId> {
@@ -255,7 +254,10 @@ fn constructed_source(
             let block = &func.blocks[join];
             let position = block.args.iter().position(|arg| arg.id == value)?;
             let mut source = None;
-            for pred in func.blocks.values() {
+            let mut incoming: Vec<BlockId> = preds.get(join)?.clone();
+            incoming.sort_unstable_by_key(|block| block.0);
+            incoming.dedup();
+            for pred in incoming.iter().map(|id| &func.blocks[id]) {
                 let mut ok = true;
                 pred.terminator.for_each_edge(|target, args| {
                     if target == *join {
@@ -292,19 +294,20 @@ fn constructed_source(
 }
 
 /// The next unrefused local transfer that has the admitted shape.
-fn next_site(func: &TirFunction, refused: &HashSet<BlockId>) -> Option<VirtualSite> {
+/// Every local transfer with the admitted shape, in block order. Each raise's
+/// path blocks belong to it alone, so rewriting one site leaves the others'
+/// admission facts intact.
+fn admitted_sites(func: &TirFunction) -> Vec<VirtualSite> {
     let defs = definitions(func);
     let preds = crate::tir::dominators::build_pred_map(func);
     let mut transfers: Vec<BlockId> = func.blocks.keys().copied().collect();
     transfers.sort_unstable_by_key(|block| block.0);
-    for transfer in transfers {
-        if let Some(site) = admit(func, &defs, &preds, transfer)
-            && !refused.contains(&site.raise_block)
-        {
-            return Some(site);
-        }
-    }
-    None
+    let mut raises: HashSet<BlockId> = HashSet::default();
+    transfers
+        .into_iter()
+        .filter_map(|transfer| admit(func, &defs, &preds, transfer))
+        .filter(|site| raises.insert(site.raise_block))
+        .collect()
 }
 
 /// The S1 transfer shape (`local_raise_transfer::transfer`):
@@ -350,7 +353,7 @@ fn admit(
     {
         return None;
     }
-    let (raise_block, constructor_index) = constructed_source(func, defs, exception)?;
+    let (raise_block, constructor_index) = constructed_source(func, defs, preds, exception)?;
     let raise = &func.blocks[&raise_block];
     let constructor = &raise.ops[constructor_index];
     // The constructor's check ends its block's ops.
