@@ -91,7 +91,9 @@ command when that installation is absent.
 ## Build And Run Hello World
 
 `uv sync` installs `molt` into the project environment; it does not add it to
-your current shell's PATH. `uv run` selects that environment. Build and run in
+your current shell's PATH. `uv run` selects that environment. `molt` is the
+native launcher (`runtime/molt-launcher`), which `uv sync` builds with the
+checkout's Rust toolchain and rebuilds when its sources change. Build and run in
 one step:
 
 ```bash
@@ -232,7 +234,8 @@ uv run molt bench --script examples/hello.py
 
 ## Alternate Entry Point
 
-The module entry point is equivalent to the installed `molt` command:
+The module entry point is the process the installed `molt` launcher runs
+(`python -P -m molt.cli`):
 
 ```bash
 uv run python -m molt.cli run examples/hello.py

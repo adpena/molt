@@ -61,8 +61,11 @@ permission to omit cells or raise every timeout without diagnosis.
 1. `config/release_targets.toml` generates the release target matrix;
    `config/release_supply_chain.toml` owns downloaded tool URL, digest, and size
    pins. The plan selects the required source-bound evidence and host matrix by release line.
-2. One Linux job builds the pure-Python wheel. It builds twice from independent
-   `git archive` exports and admits exactly one byte-identical wheel.
+2. One Linux job builds the package wheel, the Python payload every platform
+   wheel projects. It builds twice from independent `git archive` exports and
+   admits exactly one byte-identical wheel. The build skips the launcher's
+   setuptools-rust requirement and the wheel is never published: each platform
+   wheel adds the bundle's native launcher as its `molt` command (HF-250).
 3. Every selected target independently builds `molt-worker`, the production compiler,
    `molt-wasm-facts` and the native `molt` launcher twice through
    `tools/release/native_build.py`.
@@ -176,7 +179,7 @@ permission to omit cells or raise every timeout without diagnosis.
    The separate worker archive is extracted and executed as its sole command
    owner; the compiler bundle does not contain another copy. Installation is
    private to the consumer; uninstall checks prove no ambient Molt import or
-   console script remains. All 44 logical products (eleven per declared Python
+   `molt` command remains. All 44 logical products (eleven per declared Python
    and eleven from pip), including distinct native and LLVM products, are then
    replayed from one sealed Linux root after removing
    the installed owners. The root contains only those bound products, the

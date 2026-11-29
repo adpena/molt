@@ -1,5 +1,8 @@
 [build-system]
-requires = ["setuptools==84.2.1", "wheel==0.48.0"]
+# setuptools-rust builds the native `molt` launcher (runtime/molt-launcher)
+# into the environment's scripts directory; it is the one `molt` command
+# (docs/design/build_early_cutoff.md, HF-250).
+requires = ["setuptools==84.2.1", "wheel==0.48.0", "setuptools-rust==1.13.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -17,11 +20,20 @@ dependencies = [
     "ty>=0.0.83",
 ]
 
-[project.scripts]
-molt = "molt.cli.__main__:run"
-
 [tool.uv]
 managed = true
+# An edit to the launcher, its schema or its toolchain rebuilds the editable
+# install's native `molt` (the environment digest ignores this key).
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { file = ".cargo/config.toml" },
+    { file = "Cargo.lock" },
+    { file = "rust-toolchain.toml" },
+    { file = "runtime/molt-launcher/Cargo.toml" },
+    { file = "runtime/molt-launcher/src/**/*.rs" },
+    { file = "packaging/bootstrap.py" },
+]
 # Release-age rule (docs/DEVELOPER_GUIDE.md): resolve only files uploaded at
 # least 7 days ago. uv records the span in uv.lock, so `uv lock --check`
 # holds as time passes.
@@ -286,6 +298,13 @@ demo = [
     "msgpack>=1.2.2",
     "uvicorn>=0.49.0",
 ]
+# The build backend's requirements (build-system.requires), hash-locked here
+# so the native launcher's setuptools-rust is as pinned as setuptools.
+build-backend = [
+    "setuptools==84.2.1",
+    "setuptools-rust==1.13.0",
+    "wheel==0.48.0",
+]
 release = [
     "auditwheel==6.8.2; sys_platform == 'linux'",
     "build==1.6.1",
@@ -320,6 +339,13 @@ source-build-scipy = [
 
 [tool.setuptools]
 packages = {find = {where = ["src"], exclude = ["tests*"]}}
+
+# The native `molt` command; only the launcher binary, in release mode.
+[[tool.setuptools-rust.bins]]
+target = "molt"
+path = "runtime/molt-launcher/Cargo.toml"
+args = ["--bin", "molt"]
+debug = false
 
 [project.optional-dependencies]
 accel = [

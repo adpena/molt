@@ -442,10 +442,6 @@ def _pure_wheel(path: Path) -> Path:
             "molt-0.0.1.dist-info/METADATA",
             "Metadata-Version: 2.4\nName: molt\nVersion: 0.0.1\n",
         )
-        archive.writestr(
-            "molt-0.0.1.dist-info/entry_points.txt",
-            "[console_scripts]\nmolt = molt.cli.__main__:run\n",
-        )
         archive.writestr("molt-0.0.1.dist-info/WHEEL", "Root-Is-Purelib: true\n")
         archive.writestr("molt-0.0.1.dist-info/RECORD", "")
     return path
@@ -514,6 +510,11 @@ def test_platform_wheel_carries_the_bundle_for_pip(tmp_path: Path) -> None:
             "Root-Is-Purelib: false\n" in wheel and f"Tag: py3-none-{_TAG}\n" in wheel
         )
         assert archive.read("molt/cli/__init__.py") == b"def main():\n    pass\n"
+        # The `molt` command is the bundle's native launcher, never a console script.
+        script = "molt-0.0.1.data/scripts/molt"
+        assert archive.read(script) == b"launcher"
+        assert files[script].external_attr >> 16 & 0o111
+        assert "molt-0.0.1.dist-info/entry_points.txt" not in files
         for member in (
             "bin/molt-backend",
             "bin/molt-wasm-facts",
@@ -797,7 +798,8 @@ def test_release_manifest_requires_one_platform_wheel_per_target(
     )
     wheels = [a for a in manifest["artifacts"] if a["name"] == "molt-wheel"]
     targets = {(t.platform, t.arch) for t in release_model.release_targets()}
-    assert {(a["platform"], a["arch"]) for a in wheels} == targets | {("any", "any")}
+    # Every published wheel is a platform wheel; the package wheel is never one.
+    assert {(a["platform"], a["arch"]) for a in wheels} == targets
     payload = copy.deepcopy(manifest)
     payload["artifacts"] = [
         a
@@ -1718,3 +1720,42 @@ def test_release_metadata_receivers_own_guarded_namespace(
         # The core seam never spawned a child. Dispose only these exact fixture owners.
         for path, identity, _ in allocations:
             temporary_artifacts._cleanup_temporary_directory(path, identity)
+
+
+def test_platform_wheel_refuses_a_package_wheel_with_entry_points(
+    tmp_path: Path,
+) -> None:
+    package = _pure_wheel(tmp_path / "molt-0.0.1-py3-none-any.whl")
+    with zipfile.ZipFile(package, "a") as archive:
+        archive.writestr(
+            "molt-0.0.1.dist-info/entry_points.txt",
+            "[console_scripts]\nmolt = molt.cli.__main__:run\n",
+        )
+    bundle = _bundle_tree(tmp_path / "bundle")
+    with pytest.raises(ValueError, match="declares entry points"):
+        write_platform_wheel(
+            bundle,
+            package,
+            tmp_path / "out",
+            platform="linux",
+            arch="x86_64",
+            platform_tag=_TAG,
+            source_date_epoch=1_700_000_000,
+            bundle_mode=_mode(bundle),
+            policy=ArchivePolicy(),
+        )
+
+
+def test_uninstall_probe_refuses_a_remaining_molt_command(tmp_path: Path) -> None:
+    # The `molt` command is the native launcher beside the interpreter; an
+    # uninstall that leaves it would leave a command that runs no package.
+    scripts = tmp_path / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    scripts.mkdir(parents=True)
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    (scripts / ("molt.exe" if os.name == "nt" else "molt")).write_bytes(b"launcher")
+    with pytest.raises(ValueError, match="molt command remained"):
+        verify_consumer._absent_probe(
+            python,
+            env=ProcessEnvironment({}, rule=NameRule.host()),
+            cwd=tmp_path,
+        )

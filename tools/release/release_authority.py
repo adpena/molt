@@ -1538,11 +1538,10 @@ def _assemble_index_stage(
         source_date_epoch=source_date_epoch,
         output=output,
     )
-    metadata_wheel = (
-        output / wheel.name
-        if phase_record is not None
-        else output
-        / next(str(item["filename"]) for item in published if item["kind"] == "wheel")
+    # The package wheel is a candidate input only; every published wheel is a
+    # platform wheel whose `molt` command is the native launcher (HF-250).
+    metadata_wheel = output / next(
+        str(item["filename"]) for item in published if item["kind"] == "wheel"
     )
     return _compose_index_metadata(
         version=version,
@@ -1652,9 +1651,6 @@ def _stage_candidate_assets(
     )
     published: list[dict[str, object]] = []
     validate_artifact_record(wheel_record, version=version)
-    if line is ReleaseLine.STABLE:
-        _copy_verified_release_file(wheel, output / wheel.name, wheel_record)
-        published.append(wheel_record)
     seen_names = {wheel.name}
     from tools.release import consumer_replay
 
