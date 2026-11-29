@@ -361,6 +361,13 @@ def test_runtime_fn_names_every_runtime_entry_once() -> None:
         }
     # A wasm32 pointer result keeps its native pointer class.
     assert rows["molt_handle_resolve"]["machine_result"] == "ptr"
+    assert rows["molt_closure_cell"]["effects"] == "may_raise"
+    exposed = copy.deepcopy(data)
+    next(row for row in exposed["import"] if row["name"] == "closure_cell")[
+        "callable_arity"
+    ] = 2
+    with pytest.raises(manifest.WasmAbiManifestError, match="impure floor"):
+        manifest.runtime_fn_specs(exposed)
     rendered = gen_wasm_abi.render_runtime_fn_rs(data)
     # The suffix is the attached-context schema fingerprint, derived from the
     # manifest, so a boundary-set change moves it.

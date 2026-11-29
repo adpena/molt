@@ -1129,12 +1129,17 @@ def runtime_fn_specs(data: dict) -> list[dict]:
     if len(rows) > 0xFFFF:
         raise WasmAbiManifestError("RuntimeFn identities exceed the u16 index")
     effects = runtime_import_effects(data)
+    compiler_boxed_intrinsics = {
+        _runtime_export_name_or_raise(entry)
+        for entry in data["import"]
+        if entry.get("boxed_call") is True and "callable_arity" not in entry
+    }
     for symbol, declared in effects.items():
         if symbol not in rows:
             raise WasmAbiManifestError(
                 f"runtime entry {symbol!r} declares effects but has no RuntimeFn identity"
             )
-        if rows[symbol]["form"] == "boxed":
+        if rows[symbol]["form"] == "boxed" and symbol not in compiler_boxed_intrinsics:
             raise WasmAbiManifestError(
                 f"boxed call {symbol!r} runs Python semantics; it keeps the impure floor"
             )

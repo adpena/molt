@@ -847,6 +847,7 @@ macro_rules! attached_symbol {
     ("molt_classmethod_init") => { "molt_classmethod_init__molt_context_66fa900595616b00" };
     ("molt_classmethod_new") => { "molt_classmethod_new__molt_context_66fa900595616b00" };
     ("molt_classmethod_type_new") => { "molt_classmethod_type_new__molt_context_66fa900595616b00" };
+    ("molt_closure_cell") => { "molt_closure_cell__molt_context_66fa900595616b00" };
     ("molt_closure_load") => { "molt_closure_load__molt_context_66fa900595616b00" };
     ("molt_closure_store") => { "molt_closure_store__molt_context_66fa900595616b00" };
     ("molt_cmath_acos") => { "molt_cmath_acos__molt_context_66fa900595616b00" };

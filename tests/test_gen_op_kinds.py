@@ -7152,6 +7152,7 @@ def test_lexical_cells_have_one_cross_target_runtime_requirement() -> None:
         "molt_cell_new",
         "molt_cell_get",
         "molt_cell_set",
+        "molt_closure_cell",
         "molt_cell_eq",
         "molt_cell_ne",
         "molt_cell_lt",

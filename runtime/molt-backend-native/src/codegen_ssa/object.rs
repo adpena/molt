@@ -523,6 +523,17 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             RuntimeFn::GetitemMethod
         };
+        let containers = self.item_read_containers(op.operands[0]);
+        self.item_get(b, op, containers, runtime);
+    }
+
+    pub(crate) fn item_get(
+        &mut self,
+        b: &mut B,
+        op: &TirOp,
+        containers: Option<ItemContainers>,
+        runtime: RuntimeFn,
+    ) {
         // A container that may be a list or tuple takes the shared read,
         // which inlines an exact list or tuple at an inline int; its miss is
         // the runtime entry (`molt_codegen_abi::list_item`).
@@ -530,7 +541,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             RuntimeArg::Operand(op.operands[0]),
             RuntimeArg::Operand(op.operands[1]),
         ];
-        let callee = if let Some(containers) = self.item_read_containers(op.operands[0]) {
+        let callee = if let Some(containers) = containers {
             let admission = b.refcount_admission();
             args.push(RuntimeArg::Word(b.word_value(admission)));
             CallTarget::Site(SiteBody::ItemGet {

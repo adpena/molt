@@ -5077,6 +5077,7 @@ SIMPLEIR_RUNTIME_SYMBOL_REQUIREMENTS: dict[str, int] = {
     "molt_class_frame_enter": 16384,
     "molt_class_frame_exit": 16384,
     "molt_class_frame_set_location": 16384,
+    "molt_closure_cell": 131072,
     "molt_frame_class_locals_set": 16384,
     "molt_frame_context_set": 8192,
     "molt_func_new_closure": 131072,

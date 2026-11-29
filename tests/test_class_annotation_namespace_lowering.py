@@ -59,7 +59,7 @@ def test_all_class_evaluators_reload_explicit_namespace_capture(header, body):
             assert namespace["s_value"] == "molt_cell_get"
             assert len(namespace["args"]) == 1
             cell = definitions[namespace["args"][0]]
-            assert cell["kind"] == "index"
+            assert cell["kind"] == "call" and cell["s_value"] == "molt_closure_cell"
             assert cell["args"][0] == "__molt_closure__"
             probes.append(op)
         assert not any(
@@ -171,7 +171,8 @@ def test_conditional_annotation_items_reload_shared_lexical_cells():
 
     def enclosing_cell(cell_name):
         extraction = evaluator_defs[cell_name]
-        assert extraction["kind"] == "index"
+        assert extraction["kind"] == "call"
+        assert extraction["s_value"] == "molt_closure_cell"
         assert extraction["args"][0] == "__molt_closure__"
         slot = evaluator_defs[extraction["args"][1]]
         assert slot["kind"] == "const"
@@ -681,7 +682,7 @@ def test_type_parameter_cell_read_stays_in_namespace_miss_arm():
         op for op in ops[branch + 1 : other_arm] if op.get("s_value") == "molt_cell_get"
     ]
     capture = definitions[fallback["args"][0]]
-    assert capture["kind"] == "index"
+    assert capture["kind"] == "call" and capture["s_value"] == "molt_closure_cell"
     assert capture["args"][0] == "__molt_closure__"
     assert ops.index(probe) < branch < ops.index(fallback) < other_arm
 

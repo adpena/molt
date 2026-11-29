@@ -187,6 +187,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ));
             return;
         }
+        if abi.function == RuntimeFn::ClosureCell {
+            self.item_get(
+                b,
+                op,
+                Some(molt_codegen_abi::list_item::ItemContainers::Tuple),
+                abi.function,
+            );
+            return;
+        }
         if self.exception_coordinate_call(b, op, abi.function)
             || self.buffer_dimension_call(b, op, abi.function)
         {

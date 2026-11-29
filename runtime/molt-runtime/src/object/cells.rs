@@ -19,15 +19,17 @@ pub(crate) struct CellTupleShape {
     pub(crate) first_non_cell: Option<u64>,
 }
 
+fn cell_tuple_ptr(bits: u64) -> Option<*mut u8> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
+    (unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE).then_some(ptr)
+}
+
 /// Inspect immutable tuple storage without allocating or copying its edges.
 /// The closure construction lanes invoke no Python callbacks while consuming
 /// this result, so the tuple owner's existing reference keeps every borrowed
 /// value live for the duration of validation.
 pub(crate) unsafe fn inspect_cell_tuple(bits: u64) -> Option<CellTupleShape> {
-    let ptr = obj_from_bits(bits).as_ptr()?;
-    if unsafe { object_type_id(ptr) } != TYPE_ID_TUPLE {
-        return None;
-    }
+    let ptr = cell_tuple_ptr(bits)?;
     unsafe {
         crate::object::seq_access::with_immutable_tuple_slice(ptr, |items| CellTupleShape {
             len: items.len(),
@@ -130,6 +132,28 @@ pub(crate) fn molt_cell_get_attached_body(_py: &crate::PyToken<'_>, cell_bits: u
         let value_bits = unsafe { cell_value_bits(ptr) };
         inc_ref_bits(_py, value_bits);
         value_bits
+    })
+}
+
+/// Read a lexical cell through the same physical tuple admission used when
+/// creating the function. The caller borrows the immutable tuple through
+/// this read, and the selected cell acquires its own reference.
+pub(crate) fn molt_closure_cell_attached_body(
+    py: &PyToken<'_>,
+    closure_bits: u64,
+    index_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let Some(tuple) = cell_tuple_ptr(closure_bits) else {
+            return raise_exception::<_>(py, BuiltinExc::TypeError, "expected closure tuple");
+        };
+        let item = crate::index_i64_integral_bits(index_bits)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| unsafe { super::seq_access::pin_item(py, tuple, index) });
+        match item {
+            Some(cell) => cell.into_bits(),
+            None => raise_exception::<_>(py, BuiltinExc::IndexError, "tuple index out of range"),
+        }
     })
 }
 

@@ -219,8 +219,10 @@ class C:
     assert loaded_map["kind"] == "call" and loaded_map["s_value"] == "molt_cell_get"
     (loaded_cell_name,) = loaded_map["args"]
     capture = child_defs[loaded_cell_name]
-    assert capture["kind"] == "index" and capture["args"][0] == "__molt_closure__"
-    capture_slot = child_defs[capture["args"][1]]["value"]
+    assert capture["kind"] == "call" and capture["s_value"] == "molt_closure_cell"
+    closure, slot = capture["args"]
+    assert closure == "__molt_closure__"
+    capture_slot = child_defs[slot]["value"]
     execution_cell = definitions[captures[capture_slot]]
     assert execution_cell["kind"] == "call"
     assert execution_cell["s_value"] == "molt_cell_new"

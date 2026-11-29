@@ -1178,6 +1178,12 @@ runtime_name = "molt_cell_get"
 callable_arity = 1
 
 [[import]]
+name = "closure_cell"
+type = 3
+boxed_call = true
+effects = "may_raise"
+
+[[import]]
 name = "cell_set"
 type = 3
 runtime_name = "molt_cell_set"

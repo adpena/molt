@@ -15826,6 +15826,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_classmethod_type_new__molt_context_66fa900595616b00",
         },
+        "molt_closure_cell" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_closure_cell__molt_context_66fa900595616b00",
+        },
         "molt_closure_load" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_closure_load__molt_context_66fa900595616b00",

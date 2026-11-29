@@ -16610,6 +16610,7 @@ pub fn simpleir_runtime_symbol_requirements_table(symbol: &str) -> SimpleIrRunti
         "molt_class_frame_enter" => SimpleIrRuntimeRequirements(16384),
         "molt_class_frame_exit" => SimpleIrRuntimeRequirements(16384),
         "molt_class_frame_set_location" => SimpleIrRuntimeRequirements(16384),
+        "molt_closure_cell" => SimpleIrRuntimeRequirements(131072),
         "molt_frame_class_locals_set" => SimpleIrRuntimeRequirements(16384),
         "molt_frame_context_set" => SimpleIrRuntimeRequirements(8192),
         "molt_func_new_closure" => SimpleIrRuntimeRequirements(131072),

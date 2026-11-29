@@ -732,9 +732,9 @@ class LocalBindingMixin(GeneratorMixinBase):
         idx = self.free_vars[name]
         idx_val = MoltValue(self.next_var(), type_hint="int")
         self.emit(MoltOp(kind="CONST", args=[idx], result=idx_val))
-        cell = MoltValue(self.next_var(), type_hint="cell")
-        self.emit(MoltOp(kind="INDEX", args=[closure, idx_val], result=cell))
-        return cell
+        return self._emit_runtime_call(
+            "molt_closure_cell", [closure, idx_val], type_hint="cell"
+        )
 
     def _module_globals_dict_escapes(self, node: ast.Module) -> bool:
         """Use executed binding facts, including reflective aliases and callbacks."""

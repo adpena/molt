@@ -4442,7 +4442,9 @@ def test_delete_nonlocal_cell_releases_previous_binding_after_missing_store() ->
 
     def captured_cell(value: str) -> tuple[str, int]:
         access = producers[value]
-        assert access["kind"] == "index"
+        assert access["kind"] == "call"
+        assert access["s_value"] == "molt_closure_cell"
+        assert len(access["args"]) == 2
         index = producers[access["args"][1]]
         assert index["kind"] == "const"
         return access["args"][0], index["value"]

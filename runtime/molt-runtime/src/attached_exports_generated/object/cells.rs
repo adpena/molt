@@ -15,6 +15,17 @@ pub unsafe extern "C" fn molt_cell_get(__context: u64, cell_bits: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_cell_get_attached_body(_py, cell_bits)
 }
+#[unsafe(export_name = "molt_closure_cell__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_closure_cell(
+    __context: u64,
+    closure_bits: u64,
+    index_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_closure_cell);
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_closure_cell_attached_body(_py, closure_bits, index_bits)
+}
 #[unsafe(export_name = "molt_cell_set__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_cell_set(__context: u64, cell_bits: u64, value_bits: u64) -> u64 {
