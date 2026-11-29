@@ -4,10 +4,10 @@ use std::path::Path;
 use super::super::cache::DaemonCache;
 #[cfg(feature = "native-backend")]
 use super::super::cache::capture_native_output;
-use crate::backend_process::protocol::DaemonCacheKey;
 use super::target::DaemonCompiledOutput;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use crate::backend_process::origin::EmissionOrigin;
+use crate::backend_process::protocol::DaemonCacheKey;
 use std::sync::Arc;
 
 /// Publish a compiled artifact at `output` and, where the job's cache policy

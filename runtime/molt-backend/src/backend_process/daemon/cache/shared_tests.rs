@@ -1,6 +1,6 @@
 use super::*;
-use crate::backend_process::protocol::DaemonJobRequest;
 use crate::backend_process::origin::DaemonCacheEntry;
+use crate::backend_process::protocol::DaemonJobRequest;
 use std::sync::atomic::Ordering;
 use std::thread;
 

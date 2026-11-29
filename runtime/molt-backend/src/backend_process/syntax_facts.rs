@@ -47,9 +47,11 @@ pub(crate) fn serve_syntax_facts(
             request.target_minor
         )
     })?;
-    if let Some(source) = request.sources.iter().find(|source| {
-        !is_sha256(&source.key) || (source.path.is_none() && source.text.is_none())
-    }) {
+    if let Some(source) = request
+        .sources
+        .iter()
+        .find(|source| !is_sha256(&source.key) || (source.path.is_none() && source.text.is_none()))
+    {
         return Err(format!(
             "syntax_facts source {:?} needs a SHA-256 key and a path or text",
             source.key

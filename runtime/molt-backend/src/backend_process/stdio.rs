@@ -52,10 +52,6 @@ pub(crate) fn serve_protocol_syntax_facts(
     }
 }
 
-fn handle(raw: &[u8]) -> DaemonResponse {
-    handle_answer(raw).0
-}
-
 fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
     let request = match DaemonRequest::from_json_bytes(raw) {
         Ok(request) => request,
@@ -124,7 +120,7 @@ mod tests {
 
     fn request(body: &str) -> serde_json::Value {
         let raw = format!("{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},{body}}}");
-        let payload = daemon_response_payload(&handle(raw.as_bytes())).expect("encodes");
+        let payload = daemon_response_payload(&handle_answer(raw.as_bytes()).0).expect("encodes");
         serde_json::from_slice(&payload).expect("one JSON object")
     }
 
@@ -156,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_wrong_version_and_compile_jobs_are_refused() {
-        let payload = daemon_response_payload(&handle(b"{\"version\":1,\"ping\":true}"))
+        let payload = daemon_response_payload(&handle_answer(b"{\"version\":1,\"ping\":true}").0)
             .expect("encodes");
         let response: serde_json::Value = serde_json::from_slice(&payload).expect("json");
         assert_eq!(response["ok"], false);

@@ -15,7 +15,6 @@ never outlives the operation that started it.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import os
 import subprocess
@@ -39,6 +38,7 @@ from molt.backend_protocol_generated import (
 )
 from molt.compiler_analysis.python_namespace_graph import SourceModuleNames
 from molt.target_python import TargetPythonVersion
+from molt.typed_cache import typed_cache
 
 if TYPE_CHECKING:
     from molt.backend_executable_names import CodegenBackend
@@ -381,7 +381,7 @@ def build_syntax_facts_table(
     return SyntaxFactsTable(producer)
 
 
-@functools.cache
+@typed_cache(maxsize=None)
 def _default_producer() -> SyntaxFactsProducer:
     """The default producer, admitted once per process: tools and tests
     construct many resolution caches, and a build uses its own table."""

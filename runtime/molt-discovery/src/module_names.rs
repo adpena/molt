@@ -85,7 +85,8 @@ pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
                 identifiers(text, &mut universe);
                 if &**text == ISOLATE_SPAWN_INTRINSIC {
                     let line = tree.line(node);
-                    isolate_spawn_line = Some(isolate_spawn_line.map_or(line, |seen| seen.min(line)));
+                    isolate_spawn_line =
+                        Some(isolate_spawn_line.map_or(line, |seen| seen.min(line)));
                 }
             }
             Node::Arg {
@@ -128,7 +129,9 @@ fn identifiers(text: &str, out: &mut BTreeSet<Box<str>>) {
     while index < bytes.len() {
         if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
             let start = index;
-            while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+            {
                 index += 1;
             }
             out.insert(text[start..index].into());
@@ -153,7 +156,8 @@ pub fn flat_callable_declarations(tree: &Tree) -> Vec<(SourceKey, Box<str>)> {
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return Vec::new();
     };
-    let plain = |value: NodeId| matches!(tree.node(value), Node::Constant { .. } | Node::Name { .. });
+    let plain =
+        |value: NodeId| matches!(tree.node(value), Node::Constant { .. } | Node::Name { .. });
     let mut declarations: Vec<(SourceKey, Box<str>)> = body
         .iter()
         .filter_map(|&stmt| match tree.node(stmt) {

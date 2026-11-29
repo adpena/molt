@@ -760,7 +760,8 @@ impl<'a> Builder<'a> {
                     let result = (|| {
                         this.stmts(body)?;
                         for &handler in handlers {
-                            let Node::ExceptHandler { type_, name, body } = this.node(handler) else {
+                            let Node::ExceptHandler { type_, name, body } = this.node(handler)
+                            else {
                                 unreachable!("handlers")
                             };
                             if let Some(type_) = type_ {
@@ -806,12 +807,10 @@ impl<'a> Builder<'a> {
                     }
                 }
                 self.aliases(names)?;
-                if self.minor >= 14
-                    && *level == 0
-                    && module.as_deref() == Some("__future__")
-                {
+                if self.minor >= 14 && *level == 0 && module.as_deref() == Some("__future__") {
                     let position = self.tree.position(id).expect("statements have positions");
-                    let (fut_line, fut_end_line, fut_end_col) = self.future_end.unwrap_or((0, 0, 0));
+                    let (fut_line, fut_end_line, fut_end_col) =
+                        self.future_end.unwrap_or((0, 0, 0));
                     if position.line > fut_line
                         || (position.line == fut_end_line && position.col > fut_end_col)
                     {
@@ -826,7 +825,10 @@ impl<'a> Builder<'a> {
                 for name in names {
                     let cur = self.lookup(name);
                     if cur & (DEF_PARAM | DEF_LOCAL | USE | DEF_ANNOT) != 0 {
-                        return error(format!("name '{name}' is used prior to global declaration"), line);
+                        return error(
+                            format!("name '{name}' is used prior to global declaration"),
+                            line,
+                        );
                     }
                     self.add_def(name, DEF_GLOBAL, line)?;
                 }
@@ -878,7 +880,10 @@ impl<'a> Builder<'a> {
     fn lazy_import_context(&self, kind: &str, line: u32) -> Result<()> {
         let entry = &self.entries[self.cur()];
         if entry.in_try_block {
-            return error(format!("lazy {kind} not allowed inside try/except blocks"), line);
+            return error(
+                format!("lazy {kind} not allowed inside try/except blocks"),
+                line,
+            );
         }
         match entry.block {
             Block::Function => error(format!("lazy {kind} not allowed inside functions"), line),
@@ -954,7 +959,13 @@ impl<'a> Builder<'a> {
     }
 
     /// A function's parameter and return annotations.
-    fn annotations(&mut self, def: NodeId, args: NodeId, returns: Option<NodeId>, line: u32) -> Result<()> {
+    fn annotations(
+        &mut self,
+        def: NodeId,
+        args: NodeId,
+        returns: Option<NodeId>,
+        line: u32,
+    ) -> Result<()> {
         let Node::Arguments {
             posonlyargs,
             args,
@@ -1078,7 +1089,10 @@ impl<'a> Builder<'a> {
         self.add_def(name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
         for expr in bounds.into_iter().flatten() {
             if name == "__classdict__" {
-                return error("reserved name '__classdict__' cannot be used for type parameter", line);
+                return error(
+                    "reserved name '__classdict__' cannot be used for type parameter",
+                    line,
+                );
             }
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
@@ -1198,7 +1212,11 @@ impl<'a> Builder<'a> {
                 };
                 self.exprs(defaults)?;
                 self.opt_exprs(kw_defaults)?;
-                let lambda = if self.minor >= 15 { "<lambda>" } else { "lambda" };
+                let lambda = if self.minor >= 15 {
+                    "<lambda>"
+                } else {
+                    "lambda"
+                };
                 self.enter_block(Block::Function, lambda, line)?;
                 self.arguments(*args)?;
                 self.expr(*body)?;
@@ -1448,7 +1466,10 @@ impl<'a> Builder<'a> {
                 let entry = &self.entries[self.cur()];
                 let async_def = entry.block == Block::Function && entry.coroutine;
                 if !async_def && !entry.comprehension {
-                    return error("asynchronous comprehension outside of an asynchronous function", line);
+                    return error(
+                        "asynchronous comprehension outside of an asynchronous function",
+                        line,
+                    );
                 }
             }
             self.ste().coroutine = true;
@@ -1568,13 +1589,21 @@ fn inline_comprehension(
         if scope == Scope::Cell || comp_flags & DEF_COMP_CELL != 0 {
             inlined_cells.insert(name.clone());
         }
-        let existing = entries[ste].contains(&name).then(|| entries[ste].flags(&name));
+        let existing = entries[ste]
+            .contains(&name)
+            .then(|| entries[ste].flags(&name));
         if scope == Scope::Free && class_parent && dunders.contains(&&*name) {
             scope = Scope::GlobalImplicit;
             if minor < 14 || !is_free_in_any_child(entries, comp, &name) {
                 comp_free.remove(&name);
             }
-            removed.push(dunders.iter().find(|d| **d == &*name).copied().unwrap_or(""));
+            removed.push(
+                dunders
+                    .iter()
+                    .find(|d| **d == &*name)
+                    .copied()
+                    .unwrap_or(""),
+            );
         }
         match existing {
             None => {
@@ -1590,7 +1619,10 @@ fn inline_comprehension(
                 {
                     entries[ste].set_flags(&name, flags | USE);
                 }
-                if flags & DEF_BOUND != 0 && !class_parent && !is_free_in_any_child(entries, comp, &name) {
+                if flags & DEF_BOUND != 0
+                    && !class_parent
+                    && !is_free_in_any_child(entries, comp, &name)
+                {
                     comp_free.remove(&name);
                 }
             }

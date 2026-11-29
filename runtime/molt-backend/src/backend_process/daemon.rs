@@ -5,15 +5,15 @@ mod cache;
 mod compile;
 mod server;
 
+pub(crate) use super::protocol::DaemonHealthResponse;
+pub(crate) use super::protocol::{
+    DaemonIrSource, DaemonJobRequest, DaemonJobResponse, DaemonJobTarget, DaemonRequest,
+    DaemonResponse, daemon_response_payload, read_daemon_request_bytes,
+};
 #[cfg(test)]
 pub(crate) use cache::{
     DaemonCache, DaemonLru, default_daemon_cache_bytes_from_physical_mem_bytes,
 };
 #[cfg(test)]
 pub(crate) use compile::compile_single_job;
-pub(crate) use super::protocol::DaemonHealthResponse;
-pub(crate) use super::protocol::{
-    DaemonIrSource, DaemonJobRequest, DaemonJobResponse, DaemonJobTarget, DaemonRequest,
-    DaemonResponse, daemon_response_payload, read_daemon_request_bytes,
-};
 pub(crate) use server::run_daemon;

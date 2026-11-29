@@ -165,7 +165,14 @@ impl<'a> Lower<'a> {
 
     /// Where a definition's keyword begins: CPython positions a decorated
     /// `def`/`class` there, after its decorators.
-    fn definition_start(&self, range: TextRange, name_start: TextSize, has_decorators: bool, keyword: &str, is_async: bool) -> TextSize {
+    fn definition_start(
+        &self,
+        range: TextRange,
+        name_start: TextSize,
+        has_decorators: bool,
+        keyword: &str,
+        is_async: bool,
+    ) -> TextSize {
         if !has_decorators {
             return range.start();
         }
@@ -339,7 +346,11 @@ impl<'a> Lower<'a> {
                 self.at_compound(id, if_.range);
                 let test = self.expr(&if_.test, id);
                 let body = self.stmts(&if_.body, id);
-                let orelse = self.elif_chain(&if_.elif_else_clauses, self.compound_end(if_.range.end()), id);
+                let orelse = self.elif_chain(
+                    &if_.elif_else_clauses,
+                    self.compound_end(if_.range.end()),
+                    id,
+                );
                 Node::If { test, body, orelse }
             }
             Stmt::With(with) => {
@@ -485,7 +496,9 @@ impl<'a> Lower<'a> {
                 self.at(id, stmt.range);
                 Node::Continue
             }
-            Stmt::IpyEscapeCommand(_) => unreachable!("module-mode parses carry no IPython escapes"),
+            Stmt::IpyEscapeCommand(_) => {
+                unreachable!("module-mode parses carry no IPython escapes")
+            }
         };
         self.set(id, node);
         id
@@ -493,7 +506,12 @@ impl<'a> Lower<'a> {
 
     /// `elif`/`else` clauses: each `elif` is a nested `If` in `orelse` that
     /// spans from its keyword to the end of the chain.
-    fn elif_chain(&mut self, clauses: &[ast::ElifElseClause], end: TextSize, parent: NodeId) -> Vec<NodeId> {
+    fn elif_chain(
+        &mut self,
+        clauses: &[ast::ElifElseClause],
+        end: TextSize,
+        parent: NodeId,
+    ) -> Vec<NodeId> {
         let Some((first, rest)) = clauses.split_first() else {
             return Vec::new();
         };
@@ -591,7 +609,10 @@ impl<'a> Lower<'a> {
     /// `*args`/`**kwargs`: CPython's `arg` starts at the name, after the stars.
     fn star_parameter(&mut self, parameter: &ast::Parameter, parent: NodeId) -> NodeId {
         let id = self.parameter(parameter, parent);
-        self.at(id, TextRange::new(parameter.name.range.start(), parameter.range.end()));
+        self.at(
+            id,
+            TextRange::new(parameter.name.range.start(), parameter.range.end()),
+        );
         id
     }
 
@@ -889,10 +910,12 @@ impl<'a> Lower<'a> {
                 let mut elements = Vec::new();
                 for part in fstring.value.iter() {
                     match part {
-                        ast::FStringPartRef::Literal(literal) => elements.push(Element::Literal(Piece {
-                            value: literal.value.to_string(),
-                            range: literal.range,
-                        })),
+                        ast::FStringPartRef::Literal(literal) => {
+                            elements.push(Element::Literal(Piece {
+                                value: literal.value.to_string(),
+                                range: literal.range,
+                            }))
+                        }
                         ast::FStringPartRef::FString(part) => {
                             self.interpolated_elements(&part.elements, id, false, &mut elements)
                         }
@@ -955,7 +978,9 @@ impl<'a> Lower<'a> {
             | Expr::BooleanLiteral(_)
             | Expr::NoneLiteral(_)
             | Expr::EllipsisLiteral(_) => unreachable!("constants return above"),
-            Expr::IpyEscapeCommand(_) => unreachable!("module-mode parses carry no IPython escapes"),
+            Expr::IpyEscapeCommand(_) => {
+                unreachable!("module-mode parses carry no IPython escapes")
+            }
         };
         self.set(id, node);
         id
@@ -972,10 +997,12 @@ impl<'a> Lower<'a> {
     ) {
         for element in elements.iter() {
             match element {
-                ast::InterpolatedStringElement::Literal(literal) => out.push(Element::Literal(Piece {
-                    value: literal.value.to_string(),
-                    range: literal.range,
-                })),
+                ast::InterpolatedStringElement::Literal(literal) => {
+                    out.push(Element::Literal(Piece {
+                        value: literal.value.to_string(),
+                        range: literal.range,
+                    }))
+                }
                 ast::InterpolatedStringElement::Interpolation(interpolation) => {
                     if let Some(debug) = &interpolation.debug_text {
                         let start = interpolation.range.start() + TextSize::new(1);
@@ -984,13 +1011,22 @@ impl<'a> Lower<'a> {
                             range: TextRange::at(start, TextSize::of(debug.as_str())),
                         }));
                     }
-                    out.push(Element::Node(self.interpolation(interpolation, parent, template)));
+                    out.push(Element::Node(self.interpolation(
+                        interpolation,
+                        parent,
+                        template,
+                    )));
                 }
             }
         }
     }
 
-    fn interpolation(&mut self, interpolation: &ast::InterpolatedElement, parent: NodeId, template: bool) -> NodeId {
+    fn interpolation(
+        &mut self,
+        interpolation: &ast::InterpolatedElement,
+        parent: NodeId,
+        template: bool,
+    ) -> NodeId {
         let id = self.reserve(Some(parent));
         self.at(id, interpolation.range);
         let value = self.expr(&interpolation.expression, id);
@@ -1008,7 +1044,10 @@ impl<'a> Lower<'a> {
         let format_spec = interpolation.format_spec.as_deref().map(|spec| {
             let spec_id = self.reserve(Some(id));
             // CPython's spec starts at its `:`; Ruff's after it.
-            self.at(spec_id, TextRange::new(spec.range.start() - TextSize::new(1), spec.range.end()));
+            self.at(
+                spec_id,
+                TextRange::new(spec.range.start() - TextSize::new(1), spec.range.end()),
+            );
             let mut elements = Vec::new();
             self.interpolated_elements(&spec.elements, spec_id, false, &mut elements);
             let values = self.merge(elements, spec_id);
@@ -1076,7 +1115,11 @@ impl<'a> Lower<'a> {
                 }
                 Element::Node(node) => {
                     if let Some(piece) = pending.take() {
-                        values.push(self.constant(Constant::Str(piece.value.into()), piece.range, parent));
+                        values.push(self.constant(
+                            Constant::Str(piece.value.into()),
+                            piece.range,
+                            parent,
+                        ));
                     }
                     values.push(node);
                 }

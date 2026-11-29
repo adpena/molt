@@ -1,9 +1,9 @@
-use crate::backend_process::protocol::DaemonCacheKey;
 use super::super::entries::insert_daemon_cache_entries;
 use super::super::shared::DaemonCache;
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use crate::backend_process::origin::{DaemonCacheEntry, EmissionOrigin};
+use crate::backend_process::protocol::DaemonCacheKey;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;

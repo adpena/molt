@@ -4,9 +4,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use molt_ir::FunctionIR;
 use molt_ir::addressed_program::FunctionDigest;
 
-use crate::backend_process::protocol::DaemonCacheKey;
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
+use crate::backend_process::protocol::DaemonCacheKey;
 
 /// The daemon's compiled-output cache, shared by concurrent connections.
 ///

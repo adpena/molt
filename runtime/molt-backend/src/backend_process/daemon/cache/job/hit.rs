@@ -1,9 +1,9 @@
 use crate::backend_process::io_limits::write_cached_output;
 use std::sync::Arc;
 
-use crate::backend_process::protocol::{DaemonCacheKey, DaemonJobRequest, DaemonJobResponse};
 use super::super::shared::DaemonCache;
 use crate::backend_process::origin::EmissionOrigin;
+use crate::backend_process::protocol::{DaemonCacheKey, DaemonJobRequest, DaemonJobResponse};
 
 pub(crate) fn try_write_cached_daemon_job_output(
     cache: &DaemonCache,

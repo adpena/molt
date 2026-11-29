@@ -406,7 +406,9 @@ impl Node {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Module { .. } => "Module",
-            Self::FunctionDef { is_async: false, .. } => "FunctionDef",
+            Self::FunctionDef {
+                is_async: false, ..
+            } => "FunctionDef",
             Self::FunctionDef { is_async: true, .. } => "AsyncFunctionDef",
             Self::ClassDef { .. } => "ClassDef",
             Self::Return { .. } => "Return",
@@ -415,11 +417,15 @@ impl Node {
             Self::TypeAlias { .. } => "TypeAlias",
             Self::AugAssign { .. } => "AugAssign",
             Self::AnnAssign { .. } => "AnnAssign",
-            Self::For { is_async: false, .. } => "For",
+            Self::For {
+                is_async: false, ..
+            } => "For",
             Self::For { is_async: true, .. } => "AsyncFor",
             Self::While { .. } => "While",
             Self::If { .. } => "If",
-            Self::With { is_async: false, .. } => "With",
+            Self::With {
+                is_async: false, ..
+            } => "With",
             Self::With { is_async: true, .. } => "AsyncWith",
             Self::Match { .. } => "Match",
             Self::Raise { .. } => "Raise",

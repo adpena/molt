@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crate::backend_process::protocol::DaemonCacheKey;
 use super::shared::DaemonCache;
 use crate::backend_process::origin::DaemonCacheEntry;
+use crate::backend_process::protocol::DaemonCacheKey;
 
 pub(crate) fn insert_daemon_cache_entries(
     cache: &DaemonCache,

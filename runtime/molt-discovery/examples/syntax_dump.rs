@@ -86,7 +86,11 @@ fn attrs(node: &Node) -> String {
             BoolOp::Or => "Or",
         }
         .into(),
-        Node::Compare { ops, .. } => ops.iter().map(|op| cmpop(*op)).collect::<Vec<_>>().join(","),
+        Node::Compare { ops, .. } => ops
+            .iter()
+            .map(|op| cmpop(*op))
+            .collect::<Vec<_>>()
+            .join(","),
         Node::AnnAssign { simple, .. } => (*simple as u8).to_string(),
         Node::Import { is_lazy, .. } => (if *is_lazy { "lazy" } else { "" }).into(),
         Node::ImportFrom {
@@ -94,7 +98,11 @@ fn attrs(node: &Node) -> String {
             level,
             is_lazy,
             ..
-        } => format!("{} {level}{}", opt(module), if *is_lazy { " lazy" } else { "" }),
+        } => format!(
+            "{} {level}{}",
+            opt(module),
+            if *is_lazy { " lazy" } else { "" }
+        ),
         Node::Global { names } | Node::Nonlocal { names } => names.join(","),
         Node::Name { id, ctx: c } => format!("{id} {}", ctx(*c)),
         Node::Attribute { attr, ctx: c, .. } => format!("{attr} {}", ctx(*c)),
@@ -116,9 +124,9 @@ fn attrs(node: &Node) -> String {
         Node::Keyword { arg, .. } => opt(arg).into(),
         Node::Alias { name, asname } => format!("{name} {}", opt(asname)),
         Node::MatchClass { kwd_attrs, .. } => kwd_attrs.join(","),
-        Node::TypeVar { name, .. } | Node::ParamSpec { name, .. } | Node::TypeVarTuple { name, .. } => {
-            name.to_string()
-        }
+        Node::TypeVar { name, .. }
+        | Node::ParamSpec { name, .. }
+        | Node::TypeVarTuple { name, .. } => name.to_string(),
         Node::Dict { keys, .. } => keys
             .iter()
             .map(|key| if key.is_some() { "1" } else { "0" })
