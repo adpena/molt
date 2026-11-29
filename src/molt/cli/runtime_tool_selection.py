@@ -67,7 +67,7 @@ def runtime_c_tool_selection(
     """One cc-rs selector precedence for Cargo and its development proof."""
     names = cargo_c_tool_environment_names(role, target=target, host_target=host_target)
     value = next((env[name] for name in names if env.get(name)), None)
-    if value is None and allow_default and target == host_target:
+    if value is None and allow_default and host_tools_serve_target(target, host_target):
         value = next(
             (
                 name
@@ -81,6 +81,23 @@ def runtime_c_tool_selection(
         if value is None
         else runtime_tool_path(value, root=root, env=env, role=role)
     )
+
+
+def host_tools_serve_target(target: str, host_target: str) -> bool:
+    """Whether the host's default C tools and linker build for ``target``.
+
+    A native build uses them. So does a macOS target from a macOS host: Xcode's
+    clang, ar, ranlib and ld64 serve every Apple architecture, and cc-rs and
+    rustc pass the target to them. Any other cross target needs an explicit
+    selection.
+    """
+    if target == host_target:
+        return True
+    if target.startswith("wasm") or host_target.startswith("wasm"):
+        return False
+    from molt.native_target import NativeTargetSpec
+
+    return NativeTargetSpec(target).os == NativeTargetSpec(host_target).os == "macos"
 
 
 def select_host_c_tools(
