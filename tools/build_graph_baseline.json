@@ -5,8 +5,9 @@
     "molt-backend": 0,
     "molt-backend-native": 2,
     "molt-cext-discovery": 0,
-    "molt-codegen-abi": 29,
+    "molt-codegen-abi": 30,
     "molt-db": 3,
+    "molt-discovery": 0,
     "molt-embed": 0,
     "molt-gpu": 3,
     "molt-gpu-runtime": 2,
@@ -15,7 +16,7 @@
     "molt-ir": 6,
     "molt-jit": 0,
     "molt-lang-cpython-abi": 8,
-    "molt-lang-obj-model": 25,
+    "molt-lang-obj-model": 26,
     "molt-launcher": 0,
     "molt-llvm-link": 3,
     "molt-passes": 4,
@@ -55,7 +56,7 @@
   },
   "metrics": {
     "crate_layer_backedges": 0.0,
-    "max_crate_blast_radius": 29.0,
+    "max_crate_blast_radius": 30.0,
     "undeclared_crates": 0.0
   }
 }

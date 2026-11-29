@@ -1,0 +1,82 @@
+--- a/crates/ruff_unicode_names2/Cargo.toml
++++ b/crates/ruff_unicode_names2/Cargo.toml
+@@ -2,28 +2,21 @@
+ name = "ruff_unicode_names2"
+ version = "0.0.23"
+ description = "This is an internal component crate of Ruff"
+-authors = { workspace = true }
+-edition = { workspace = true }
+-rust-version = { workspace = true }
+-homepage = { workspace = true }
+-documentation = { workspace = true }
+-repository = { workspace = true }
++authors = ["Charlie Marsh <charlie.r.marsh@gmail.com>"]
++edition = "2024"
++rust-version = "1.98"
++repository = "https://github.com/astral-sh/ruff"
+ license = "(MIT OR Apache-2.0) AND Unicode-DFS-2016"
+ 
+ [dependencies]
+-phf = { workspace = true }
++phf = { version = "0.14.0", default-features = false }
+ 
+ [build-dependencies]
+-ruff_unicode_names2_generator = { workspace = true }
++ruff_unicode_names2_generator = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ 
+-[dev-dependencies]
+-rand = { workspace = true }
+-
+ [lib]
+ name = "unicode_names2"
+ # Upstream unit tests, benchmarks, and macro doctests require nightly Rust.
+ test = false
+ bench = false
+ 
+-[lints.cargo]
+-redundant_homepage = "allow"
+--- a/crates/ruff_unicode_names2/src/lib.rs
++++ b/crates/ruff_unicode_names2/src/lib.rs
+@@ -70,7 +70,15 @@
+ 
+ static HANGUL_SYLLABLE_PREFIX: &str = "HANGUL SYLLABLE ";
+ static CJK_UNIFIED_IDEOGRAPH_PREFIX: &str = "CJK UNIFIED IDEOGRAPH-";
++// Molt repair (PROVENANCE.md, molt-repair.diff): CPython 3.13+ resolves the algorithmic
++// `TANGUT IDEOGRAPH-<hex>` names that UnicodeData.txt lists only as ranges.
++static TANGUT_IDEOGRAPH_PREFIX: &str = "TANGUT IDEOGRAPH-";
+ 
++/// Tangut ideograph ranges of Unicode 17.0 (UnicodeData.txt `<Tangut
++/// Ideograph, First>`/`Last>` and `<Tangut Ideograph Supplement, ...>`).
++const TANGUT_IDEOGRAPH_RANGES: [(char, char); 2] =
++    [('\u{17000}', '\u{187FF}'), ('\u{18D00}', '\u{18D1E}')];
++
+ fn is_cjk_unified_ideograph(ch: char) -> bool {
+     generated::CJK_IDEOGRAPH_RANGES
+         .iter()
+@@ -331,6 +339,26 @@
+                 return None;
+             }
+         }
++    }
++
++    // try `TANGUT IDEOGRAPH-<hex>` (Molt repair)
++    if let Some(remaining) = search_name.strip_prefix(TANGUT_IDEOGRAPH_PREFIX.as_bytes()) {
++        if remaining.len() != 5 {
++            return None;
++        }
++        let mut v = 0u32;
++        for &c in remaining {
++            v = match c {
++                b'0'..=b'9' => (v << 4) | (c - b'0') as u32,
++                b'A'..=b'F' => (v << 4) | (c - b'A' + 10) as u32,
++                _ => return None,
++            }
++        }
++        let ch = char::from_u32(v)?;
++        return TANGUT_IDEOGRAPH_RANGES
++            .iter()
++            .any(|&(lo, hi)| lo <= ch && ch <= hi)
++            .then_some(ch);
+     }
+ 
+     // try `CJK UNIFIED IDEOGRAPH-<digits>`
