@@ -174,6 +174,28 @@ class DominatorTree:
     def immediate_dominator(self, node: int) -> int | None:
         return self._parents[node] if 0 <= node < len(self._parents) else None
 
+    def to_wire(self) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+        """The tree as three dense int tables; an absent parent is -1."""
+        return (
+            tuple(-1 if parent is None else parent for parent in self._parents),
+            self._entered,
+            self._exited,
+        )
+
+    @classmethod
+    def from_wire(
+        cls, wire: tuple[Sequence[int], Sequence[int], Sequence[int]]
+    ) -> DominatorTree:
+        """Rebuild a tree from :meth:`to_wire`, refusing inconsistent tables."""
+        parents, entered, exited = wire
+        if not len(parents) == len(entered) == len(exited):
+            raise ValueError("dominator tables differ in length")
+        return cls(
+            tuple(None if parent < 0 else parent for parent in parents),
+            tuple(entered),
+            tuple(exited),
+        )
+
 
 @dataclass(frozen=True)
 class CFGGraph:

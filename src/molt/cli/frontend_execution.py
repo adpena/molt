@@ -559,6 +559,7 @@ def _run_frontend_parallel_layer_batches(
                     result["function_digest_seeds"] = (
                         _write_parallel_persisted_module_lowering(
                             project_root=project_root,
+                            module_name=module_name,
                             module_path=module_graph[module_name],
                             source_lease=module_source_catalog.lease_for(
                                 module_name, module_graph[module_name]
@@ -623,6 +624,7 @@ def _validate_frontend_module_source(
 def _write_parallel_persisted_module_lowering(
     *,
     project_root: Path | None,
+    module_name: str,
     module_path: Path,
     source_lease: _ModuleSourceLease,
     worker_mode: str,
@@ -639,6 +641,7 @@ def _write_parallel_persisted_module_lowering(
     with contextlib.suppress(OSError):
         return _write_persisted_module_lowering(
             module_path,
+            module_name=module_name,
             source_lease=source_lease,
             context_digest=context_digest,
             result={key: value for key, value in result.items() if key != "ok"},

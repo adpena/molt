@@ -1124,7 +1124,7 @@ def test_lowering_cache_cannot_publish_or_serve_a_different_source_generation(
     }
     MC = module_cache
     MC._write_persisted_module_lowering(
-        path, source_lease=lease, context_digest=digest, result=result
+        path, module_name="m", source_lease=lease, context_digest=digest, result=result
     )
 
     def observation():
@@ -1160,6 +1160,7 @@ def test_lowering_cache_cannot_publish_or_serve_a_different_source_generation(
         with contextlib.suppress(OSError):
             MC._write_persisted_module_lowering(
                 path,
+                module_name="m",
                 source_lease=lease,
                 context_digest=digest,
                 result={**result, "functions": [{"name": "stale"}]},

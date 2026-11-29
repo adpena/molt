@@ -2623,6 +2623,11 @@ def _prepare_backend_ir(
         integration_state.module_namespace_facts,
         integration_state.module_dep_closures,
         integration_state.import_redirects,
+        {
+            id(seed.function): seed.control
+            for seed in integration_state.function_digest_seeds
+            if seed.control is not None
+        },
     )
     # Class calls the frontend could not allocate inline name their refused
     # fact here, beside the other closed-world fallbacks.

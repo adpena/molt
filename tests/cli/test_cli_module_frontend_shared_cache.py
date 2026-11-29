@@ -298,6 +298,7 @@ def test_lowering_records_separate_context_digests(tmp_path):
     for digest, value in (("ab" * 32, 41), ("cd" * 32, 42)):
         MC._write_persisted_module_lowering(
             path,
+            module_name="m",
             source_lease=_ModuleSourceLease.path_backed(path),
             context_digest=digest,
             result={
@@ -330,6 +331,7 @@ def test_lowering_rejects_missing_or_different_selection_before_body_decode(
     lease = _ModuleSourceLease.path_backed(path)
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=lease,
         context_digest=digest,
         result={
@@ -370,6 +372,7 @@ def test_lowering_writer_refuses_missing_producer_selection(tmp_path):
     with pytest.raises(ValueError, match="module body selection"):
         MC._write_persisted_module_lowering(
             path,
+            module_name="m",
             source_lease=_ModuleSourceLease.path_backed(path),
             context_digest="ef" * 32,
             result={"functions": [], "function_metadata": {}},
@@ -515,6 +518,7 @@ def test_lowering_reuse_across_sessions_no_relower(tmp_path, monkeypatch):
     _use_session(monkeypatch, "A")
     writer_seeds = MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context,
         result=result,
@@ -564,6 +568,7 @@ def test_lowering_reuse_across_sessions_no_relower(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="differs from its recorded request"):
         MC._write_persisted_module_lowering(
             path,
+            module_name="m",
             source_lease=_ModuleSourceLease.path_backed(path),
             context_digest=specific_context,
             result=result,
@@ -602,6 +607,7 @@ def test_lowering_reuse_across_projects_and_working_directories(
     monkeypatch.chdir(first)
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context_digest,
         result={
@@ -652,6 +658,7 @@ def test_lowering_cache_hit_returns_fresh_decoded_payload_each_read(
     _use_session(monkeypatch, "A")
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context_digest,
         result=ir_result,
@@ -756,6 +763,7 @@ def test_lowering_product_restores_metadata(tmp_path: Path, stdlib: bool) -> Non
     assert digest is not None
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=lease,
         context_digest=digest,
         result=product,
@@ -832,7 +840,11 @@ def test_retired_policy_context_cannot_reuse_a_persisted_lowering(
     # Use the CURRENT source-store generation and record schema deliberately;
     # only the removed semantic context field distinguishes this old record.
     MC._write_persisted_module_lowering(
-        path, source_lease=lease, context_digest=retired_digest, result=poison
+        path,
+        module_name="m",
+        source_lease=lease,
+        context_digest=retired_digest,
+        result=poison,
     )
     assert (
         MC._read_persisted_module_lowering(
@@ -952,6 +964,7 @@ def test_mtime_only_change_still_reuses_lowering_from_shared(
     _use_session(monkeypatch, "A")
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context_digest,
         result=ir_result,
@@ -1038,6 +1051,7 @@ def test_same_size_different_content_is_not_reused(
     _use_session(monkeypatch, "A")
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context_digest,
         result={
@@ -1101,6 +1115,7 @@ def test_changed_source_content_is_not_reused_from_shared(
     _use_session(monkeypatch, "A")
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=context_digest,
         result={
@@ -1214,6 +1229,7 @@ def test_changed_target_python_is_not_reused_from_shared(tmp_path, monkeypatch):
     assert first is not None and second is not None and first != second
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=first,
         result={
@@ -1271,6 +1287,7 @@ def test_module_cache_publishes_once_without_file_hydration(tmp_path, monkeypatc
     )
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest="ab" * 32,
         result={
@@ -1309,6 +1326,7 @@ def test_env_optout_forces_cold_lowering_miss(tmp_path, monkeypatch):
     digest = "ab" * 32
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=digest,
         result={
@@ -1349,6 +1367,7 @@ def test_env_optout_skips_shared_publish(tmp_path, monkeypatch):
     assert (
         MC._write_persisted_module_lowering(
             path,
+            module_name="m",
             source_lease=_ModuleSourceLease.path_backed(path),
             context_digest="ab" * 32,
             result={
@@ -1422,6 +1441,7 @@ def test_refused_shared_lowering_does_not_refresh_recency(tmp_path, monkeypatch)
     digest = "ab" * 32
     MC._write_persisted_module_lowering(
         source,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(source),
         context_digest=digest,
         result={
@@ -1477,6 +1497,7 @@ def test_actual_frontend_sidecar_survives_cache_and_refuses_invalid_ownership(
     lease = _ModuleSourceLease.path_backed(path)
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=lease,
         context_digest=context_digest,
         result=result,
@@ -1563,6 +1584,7 @@ def test_valid_lowering_record_exceeds_analysis_allocation_limit(tmp_path):
     digest = "ef" * 32
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=digest,
         result={
@@ -1595,6 +1617,7 @@ def test_nonobject_rich_metadata_refuses_without_refresh(tmp_path, metadata_resu
     digest = "bc" * 32
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=lease,
         context_digest=digest,
         result={
@@ -1667,6 +1690,7 @@ def test_lowering_record_persists_and_restores_a_dataclass_projection(
     _use_session(monkeypatch, "cold")
     MC._write_persisted_module_lowering(
         path,
+        module_name="m",
         source_lease=_ModuleSourceLease.path_backed(path),
         context_digest=digest,
         result=result,

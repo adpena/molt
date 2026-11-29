@@ -61,6 +61,7 @@ from molt.cli.module_graph_discovery import _load_module_import_scan
 from molt.cli.frontend_record_files import frontend_record_files
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 from molt.cli.source_record_store import shared_source_records
+from molt.cli.chain_control import body_function_controls
 from molt.cli.function_records import (
     FunctionDigestSeed,
     encode_lowering_record,
@@ -1825,6 +1826,7 @@ def _read_persisted_module_lowering(
 def _write_persisted_module_lowering(
     path: Path,
     *,
+    module_name: str,
     source_lease: _ModuleSourceLease,
     context_digest: _ModuleLoweringContext | str,
     result: dict[str, Any],
@@ -1864,6 +1866,7 @@ def _write_persisted_module_lowering(
     encoded, seeds = encode_lowering_record(
         encode_frontend_payload(_cache_json_value(metadata), default=_json_ir_default),
         functions,
+        body_function_controls(module_name, functions),
     )
     shared_source_records().put(
         "module-lowering",

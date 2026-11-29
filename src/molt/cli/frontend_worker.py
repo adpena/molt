@@ -556,6 +556,7 @@ def _lower_module_serial_with_context(
         with contextlib.suppress(OSError):
             payload["function_digest_seeds"] = _write_persisted_module_lowering(
                 module_path,
+                module_name=module_name,
                 source_lease=source_lease,
                 context_digest=context_digest,
                 result=payload,

@@ -17422,6 +17422,7 @@ def test_persisted_module_lowering_roundtrip_respects_context_digest(
 
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result=result,
@@ -17482,6 +17483,7 @@ def test_module_lowering_reuses_inline_source_across_output_paths(tmp_path):
     assert first_key is not None and first_key == second_key
     cli_module_cache._write_persisted_module_lowering(
         first,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.inline(first, source),
         context_digest=first_key,
         result={
@@ -17548,6 +17550,7 @@ def test_persisted_module_lowering_rejects_a_payload_it_does_not_own(
 
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result=result,
@@ -17579,6 +17582,7 @@ def test_persisted_module_lowering_tracks_source_content(
 
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={
@@ -17617,6 +17621,7 @@ def test_persisted_module_lowering_decodes_once_per_hit(
     assert context_digest is not None
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={
@@ -17671,6 +17676,7 @@ def test_persisted_module_lowering_returns_isolated_mutable_results(
     assert context_digest is not None
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={
@@ -17758,6 +17764,7 @@ def test_persisted_module_lowering_rejects_incomplete_parameter_declarations(
     assert context_digest is not None
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={
@@ -18052,6 +18059,7 @@ def test_load_cached_module_lowering_result_needs_no_module_stat(
 
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={
@@ -19164,6 +19172,7 @@ def test_load_cached_module_lowering_result_reuses_precomputed_views(
 
     cli_module_cache._write_persisted_module_lowering(
         module_path,
+        module_name="m",
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
         context_digest=context_digest,
         result={

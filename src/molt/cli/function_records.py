@@ -16,6 +16,8 @@ from typing import Any, Generic, TypeVar
 
 import msgspec
 
+from molt.cli.chain_control import ChainControl
+
 
 _FUNCTION_DIGEST_DOMAIN = b"molt.function-body.msgpack.v1\0"
 _ENCODER = msgspec.msgpack.Encoder(order="sorted")
@@ -25,6 +27,9 @@ _ENCODER = msgspec.msgpack.Encoder(order="sorted")
 class FunctionDigestSeed:
     function: dict[str, Any]
     digest: bytes
+    # The init chain's control facts of a module body function
+    # (``chain_control``), computed once when its record is written.
+    control: ChainControl | None = None
 
 
 class _FunctionRecord(
@@ -32,6 +37,7 @@ class _FunctionRecord(
 ):
     body: bytes
     digest: bytes
+    control: ChainControl | None
 
 
 _Record = TypeVar("_Record")
@@ -43,7 +49,7 @@ class LoweringRecord(
     frozen=True,
     array_like=True,
     forbid_unknown_fields=True,
-    tag="molt.lowering-record.v1",
+    tag="molt.lowering-record.v2",
 ):
     metadata: bytes
     functions: tuple[_Record, ...]
@@ -71,17 +77,24 @@ def function_body_digest(encoded: bytes | msgspec.Raw) -> bytes:
 
 
 def encode_lowering_record(
-    metadata: bytes, functions: Sequence[dict[str, Any]]
+    metadata: bytes,
+    functions: Sequence[dict[str, Any]],
+    controls: Sequence[ChainControl | None] | None = None,
 ) -> tuple[bytes, tuple[FunctionDigestSeed, ...]]:
+    """``controls`` aligns with ``functions``: each function's carried control
+    facts, or None (``chain_control.body_function_controls``)."""
     if not isinstance(metadata, bytes):
         raise TypeError("lowering metadata must be encoded bytes")
+    if controls is not None and len(controls) != len(functions):
+        raise ValueError("control facts must align with the record's functions")
     records: list[_FunctionRecord] = []
     seeds: list[FunctionDigestSeed] = []
-    for function in functions:
+    for index, function in enumerate(functions):
         body = encode_function_body(function)
         digest = function_body_digest(body)
-        records.append(_FunctionRecord(body, digest))
-        seeds.append(FunctionDigestSeed(function, digest))
+        control = controls[index] if controls is not None else None
+        records.append(_FunctionRecord(body, digest, control))
+        seeds.append(FunctionDigestSeed(function, digest, control))
     return _ENCODER.encode(LoweringRecord(metadata, tuple(records))), tuple(seeds)
 
 
@@ -112,8 +125,12 @@ def decode_function_records(
             ):
                 raise ValueError("function record digest mismatch")
             function = _BODY_DECODER.decode(record.body)
+            if record.control is not None and record.control.op_count != len(
+                function.get("ops", ())
+            ):
+                raise ValueError("function control facts do not describe its body")
             functions.append(function)
-            seeds.append(FunctionDigestSeed(function, record.digest))
+            seeds.append(FunctionDigestSeed(function, record.digest, record.control))
     except msgspec.DecodeError as error:
         raise ValueError(f"invalid function record: {error}") from error
     return functions, tuple(seeds)

@@ -4359,6 +4359,7 @@ pytest_cargo_target_access = "isolated"
 description = "Prove source-record admission, borrowed lowering records, copy-on-write assembly and reusable module-cache results across native, WASM and GPU preparation."
 globs = [
   "src/molt/cli/function_records.py",
+  "src/molt/cli/chain_control.py",
   "src/molt/cli/cache_keys.py",
   "src/molt/cli/backend_cache_setup.py",
   "src/molt/cli/backend_compile.py",
@@ -4430,6 +4431,7 @@ gates = [
 ]
 pytest = [
   "tests/cli/test_function_records.py",
+  "tests/test_closed_world_bindings.py",
   "tests/cli/test_cli_cache_fingerprint.py",
   "tests/cli/test_cli_frontend_partial_progress.py",
   "tests/cli/test_module_analysis_scan_admission.py",

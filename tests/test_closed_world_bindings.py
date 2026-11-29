@@ -606,3 +606,115 @@ def test_conditional_maker_cannot_supply_an_unconditional_method_cell() -> None:
     assert cells.counts() == {}
     assert len(cells.diagnostics) == 1
     assert "may run before user__method's func_new" in cells.diagnostics[0]
+
+
+def _control_rich_body() -> list[dict[str, Any]]:
+    """A body with a try region, an unwind landing that returns, a loop, both
+    if forms, a jump and dead code."""
+    return [
+        {"kind": "const", "out": "c", "value": 1},
+        {"kind": "try_start", "value": "h"},
+        {"kind": "call_internal", "s_value": "chunk", "args": []},
+        {"kind": "check_exception", "value": "h"},
+        {"kind": "try_end"},
+        {"kind": "jump", "value": "after"},
+        {"kind": "label", "value": "h", "exception_source": "unwind"},
+        {"kind": "ret_void"},
+        {"kind": "label", "value": "after"},
+        {"kind": "loop_start"},
+        {"kind": "loop_break_if_false", "args": ["c"]},
+        {"kind": "if", "args": ["c"]},
+        {"kind": "module_set_attr", "args": [M, "k", "c"], "out": "none"},
+        {"kind": "else"},
+        {"kind": "loop_continue"},
+        {"kind": "end_if"},
+        {"kind": "loop_end"},
+        {"kind": "if", "args": ["c"]},
+        {"kind": "ret_void"},
+        {"kind": "end_if"},
+        {"kind": "const", "out": "d", "value": 2},
+        {"kind": "ret_void"},
+        {"kind": "const", "out": "dead", "value": 3},
+    ]
+
+
+def test_carried_chain_control_answers_as_the_frontend_cfg() -> None:
+    """The record-carried facts answer every init-chain query exactly as the
+    frontend CFG they were computed from (the independent oracle)."""
+    import msgspec
+
+    from molt.cli.chain_control import ChainControl, ChainGraph, ChainOp, chain_control
+    from molt.cli.chain_control import _cyclic_blocks
+    from molt.frontend.cfg_analysis import build_cfg
+
+    ops = _control_rich_body()
+    control = chain_control(ops)
+    assert control is not None
+    carried = msgspec.msgpack.Decoder(ChainControl).decode(
+        msgspec.msgpack.encode(control)
+    )
+    assert carried == control
+    graph = ChainGraph(carried)
+    cfg = build_cfg([ChainOp(op) for op in ops])
+    assert len(cfg.blocks) > 10
+    for index in range(-1, len(ops) + 1):
+        assert graph.block_for_op(index) == cfg.block_for_op(index), index
+    for block in cfg.blocks:
+        assert graph.block_end(block.id) == block.end
+        assert graph.reachable(block.id) == (block.id in cfg.reachable)
+        for other in cfg.blocks:
+            assert graph.dominance.dominates(block.id, other.id) == (
+                cfg.dominance.dominates(block.id, other.id)
+            )
+    assert graph.cyclic == _cyclic_blocks(cfg.successors)
+    assert graph.cyclic, "the loop's blocks are cyclic"
+    landing = cfg.block_for_op(6)
+    exits = [
+        b.id
+        for b in cfg.blocks
+        if b.id in cfg.reachable and not cfg.successors.get(b.id)
+    ]
+    assert landing is not None and set(graph.normal_returns) == {
+        b for b in exits if not cfg.dominance.dominates(landing, b)
+    }
+    assert set(graph.normal_returns) != set(exits), "the landing's return is not normal"
+    assert graph.if_to_end == dict(cfg.control.if_to_end)
+    assert graph.if_to_else == dict(cfg.control.if_to_else)
+    assert chain_control([*ops, {"kind": "br_if", "args": ["c"]}]) is None
+
+
+def test_carried_chain_control_is_used_by_identity_and_matches_recomputation() -> None:
+    """Binding reads the carried facts of an unchanged body (by identity) and
+    reaches the same verdicts as recomputing them; a stale fact for another
+    function object is never consulted."""
+    from molt.cli.chain_control import body_function_controls
+    from molt.cli.closed_world_bindings import InitChain
+
+    chunk = {
+        "name": "math__molt_module_chunk_1",
+        "params": [M],
+        "ops": _control_rich_body(),
+    }
+    chunk["ops"][2] = {"kind": "const", "out": "x", "value": 0}
+    init = _init("math", chunk)
+    body = [init, chunk]
+    controls = dict(zip(map(id, body), body_function_controls("math", body)))
+    assert all(control is not None for control in controls.values())
+    carried = InitChain("math", body, controls)
+    fresh = InitChain("math", body)
+    assert carried.parent == fresh.parent == {chunk["name"]: (init["name"], 0)}
+    points = [
+        (function["name"], index)
+        for function in body
+        for index in range(len(function["ops"]) + 1)
+    ]
+    for a in points:
+        assert carried.runs_once(a) == fresh.runs_once(a), a
+        assert carried.unconditional(a) == fresh.unconditional(a), a
+        for b in points:
+            assert carried.dominates(a, b) == fresh.dominates(a, b), (a, b)
+    # A copy-on-write replacement is a new object: its carried facts are not
+    # read even when a stale entry for the original remains.
+    replaced = {**chunk, "ops": [{"kind": "ret_void"}]}
+    rebuilt = InitChain("math", [init, replaced], controls)
+    assert rebuilt.functions[chunk["name"]].graph.block_end(0) == 1

@@ -32,7 +32,7 @@ from molt import compiled_symbols
 
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
@@ -45,7 +45,12 @@ from molt.compiler_analysis.python_namespace_graph import (
     python_namespace_stability_reason,
 )
 from molt.frontend._types import _MOLT_MODULE_CHUNK_PARAM, _intrinsic_signature
-from molt.frontend.lowering.op_kinds_generated import FrontendOpKind
+from molt.cli.chain_control import (
+    ChainControl,
+    ChainGraph,
+    chain_control,
+    module_body_functions,
+)
 
 # The frontend's guess of the module an attribute read's receiver names
 # (``m.f`` with ``m`` an import binding). Consumed here; never on the wire.
@@ -116,115 +121,10 @@ class _BodyStore:
     class_stamps: tuple[_ClassStamp, ...] = ()
 
 
-def _module_body_functions(
-    module: str, funcs: Sequence[Mapping[str, Any]]
-) -> list[Mapping[str, Any]]:
-    init = compiled_symbols.module_init_symbol(module)
-    return [
-        func
-        for func in funcs
-        if func.get("name") == init
-        or _MOLT_MODULE_CHUNK_PARAM in (func.get("params") or ())
-    ]
-
-
-# The control kinds the init chain's CFG models, spelled as the frontend CFG
-# reads them; every other kind is straight-line code to it. A body function
-# with an unmodeled control kind (``br_if``, generator states) orders nothing.
-_CHAIN_CONTROL: Mapping[str, FrontendOpKind] = {
-    "if": "IF",
-    "else": "ELSE",
-    "end_if": "END_IF",
-    "loop_start": "LOOP_START",
-    "loop_end": "LOOP_END",
-    "loop_break": "LOOP_BREAK",
-    "loop_break_if_true": "LOOP_BREAK_IF_TRUE",
-    "loop_break_if_false": "LOOP_BREAK_IF_FALSE",
-    "loop_continue": "LOOP_CONTINUE",
-    "try_start": "TRY_START",
-    "try_end": "TRY_END",
-    "jump": "JUMP",
-    "label": "LABEL",
-    "check_exception": "CHECK_EXCEPTION",
-    "ret": "ret",
-    "ret_void": "ret_void",
-    "raise": "RAISE",
-}
-_UNMODELED_CONTROL = frozenset(
-    {"br_if", "state_switch", "state_label", "state_yield", "state_transition"}
-)
-_LABELLED = frozenset({"label", "jump", "check_exception", "try_start"})
-
-
-class _ChainOp:
-    """A SimpleIR op as the frontend CFG reads it: its control kind, and the
-    label a control transfer names."""
-
-    __slots__ = ("kind", "args")
-
-    def __init__(self, op: Mapping[str, Any]) -> None:
-        kind = str(op.get("kind"))
-        self.kind: FrontendOpKind = _CHAIN_CONTROL.get(kind, "NOP")
-        value = op.get("value")
-        self.args: list[Any] = (
-            [value] if kind in _LABELLED and value is not None else []
-        )
-
-
 @dataclass(frozen=True)
 class _ChainFunction:
     ops: Sequence[Mapping[str, Any]]
-    cfg: Any
-    # Blocks on a cycle: an op there may run more than once.
-    cyclic: frozenset[int]
-    # Blocks that end a normal return: an exit block (a ``ret``, or the end
-    # of the ops) that no exception landing (``label`` with
-    # ``exception_source: unwind``) dominates.
-    normal_returns: tuple[int, ...]
-
-
-def _cyclic_blocks(successors: Mapping[int, Sequence[int]]) -> frozenset[int]:
-    """The blocks of every strongly connected component with a cycle."""
-    index_of: dict[int, int] = {}
-    low: dict[int, int] = {}
-    stack: list[int] = []
-    on_stack: set[int] = set()
-    cyclic: set[int] = set()
-    counter = 0
-    for root in successors:
-        if root in index_of:
-            continue
-        work: list[tuple[int, int]] = [(root, 0)]
-        while work:
-            node, child = work.pop()
-            if child == 0:
-                index_of[node] = low[node] = counter
-                counter += 1
-                stack.append(node)
-                on_stack.add(node)
-            targets = successors.get(node, ())
-            if child < len(targets):
-                work.append((node, child + 1))
-                target = targets[child]
-                if target not in index_of:
-                    work.append((target, 0))
-                elif target in on_stack:
-                    low[node] = min(low[node], index_of[target])
-                continue
-            for target in targets:
-                if target in on_stack:
-                    low[node] = min(low[node], low[target])
-            if low[node] == index_of[node]:
-                component: list[int] = []
-                while True:
-                    member = stack.pop()
-                    on_stack.discard(member)
-                    component.append(member)
-                    if member == node:
-                        break
-                if len(component) > 1 or node in targets:
-                    cyclic.update(component)
-    return frozenset(cyclic)
+    graph: ChainGraph
 
 
 class InitChain:
@@ -240,9 +140,15 @@ class InitChain:
     chunk. An exception that leaves a chunk takes its caller's exception edge,
     so code after the call's normal continuation never runs on that path."""
 
-    def __init__(self, module: str, initializers: Sequence[Mapping[str, Any]]) -> None:
-        from molt.frontend.cfg_analysis import build_cfg
-
+    def __init__(
+        self,
+        module: str,
+        initializers: Sequence[Mapping[str, Any]],
+        controls: Mapping[int, ChainControl] | None = None,
+    ) -> None:
+        """``controls`` holds the facts a lowering record carried, by the
+        identity of the function they describe (``chain_control``)."""
+        carried = controls or {}
         body = {func.get("name", ""): func for func in initializers}
         self.init = compiled_symbols.module_init_symbol(module)
         sites: dict[str, list[tuple[str, int]]] = {}
@@ -256,41 +162,25 @@ class InitChain:
         pending = [self.init] if self.init in body else []
         while pending:
             name = pending.pop()
-            ops = body[name].get("ops", ())
-            if any(op.get("kind") in _UNMODELED_CONTROL for op in ops):
+            func = body[name]
+            ops = func.get("ops", ())
+            control = carried.get(id(func))
+            if control is None:
+                control = chain_control(ops)
+            if control is None:
                 continue
-            cfg = build_cfg([_ChainOp(op) for op in ops])
-            landings = [
-                block.id
-                for block in cfg.blocks
-                if block.end > block.start
-                and ops[block.start].get("kind") == "label"
-                and ops[block.start].get("exception_source") == "unwind"
-            ]
-            normal = [
-                block.id
-                for block in cfg.blocks
-                if block.end > block.start
-                and block.id in cfg.reachable
-                and not cfg.successors.get(block.id)
-                and not any(
-                    cfg.dominance.dominates(landing, block.id) for landing in landings
-                )
-            ]
-            chain = _ChainFunction(
-                ops, cfg, _cyclic_blocks(cfg.successors), tuple(normal)
-            )
-            self.functions[name] = chain
+            graph = ChainGraph(control)
+            self.functions[name] = _ChainFunction(ops, graph)
             for callee, callee_sites in sites.items():
                 if len(callee_sites) != 1 or callee in self.functions:
                     continue
                 caller, index = callee_sites[0]
-                block = cfg.block_for_op(index)
+                block = graph.block_for_op(index)
                 if (
                     caller == name
                     and block is not None
-                    and block in cfg.reachable
-                    and block not in chain.cyclic
+                    and graph.reachable(block)
+                    and block not in graph.cyclic
                 ):
                     self.parent[callee] = (caller, index)
                     pending.append(callee)
@@ -300,23 +190,22 @@ class InitChain:
         chain = self.functions.get(point[0])
         if chain is None:
             return False
-        block = chain.cfg.block_for_op(point[1])
+        graph = chain.graph
+        block = graph.block_for_op(point[1])
         return (
-            block is not None
-            and block in chain.cfg.reachable
-            and block not in chain.cyclic
+            block is not None and graph.reachable(block) and block not in graph.cyclic
         )
 
     def _local(self, function: str, a: int, b: int) -> bool:
         """Whether op ``a`` runs before every execution of op ``b`` (or is
         ``b``) in one function."""
-        cfg = self.functions[function].cfg
-        block_a, block_b = cfg.block_for_op(a), cfg.block_for_op(b)
+        graph = self.functions[function].graph
+        block_a, block_b = graph.block_for_op(a), graph.block_for_op(b)
         if block_a is None or block_b is None:
             return False
         if block_a == block_b:
-            return a <= b and block_a in cfg.reachable
-        return cfg.dominance.dominates(block_a, block_b)
+            return a <= b and graph.reachable(block_a)
+        return graph.dominance.dominates(block_a, block_b)
 
     def _done_after_return(self, point: tuple[str, int]) -> bool:
         """Whether ``point`` runs on every normal return of its function."""
@@ -325,9 +214,8 @@ class InitChain:
         if index >= len(chain.ops):
             # The continuation of a call that ends the function's ops.
             return True
-        last = {
-            block: chain.cfg.blocks[block].end - 1 for block in chain.normal_returns
-        }
+        graph = chain.graph
+        last = {block: graph.block_end(block) - 1 for block in graph.normal_returns}
         return all(self._local(function, index, last_op) for last_op in last.values())
 
     def _continuation(self, function: str) -> tuple[str, int]:
@@ -402,10 +290,12 @@ class ModuleInitializerFacts:
     callable_publications: dict[str, list[CallablePublication]]
     module: str
     body: tuple[Mapping[str, object], ...]
+    # Control facts the body's lowering records carried, by function identity.
+    controls: Mapping[int, ChainControl] = field(default_factory=dict)
 
     @cached_property
     def chain(self) -> InitChain:
-        return InitChain(self.module, self.body)
+        return InitChain(self.module, self.body, self.controls)
 
     def unconditional(self, store: _BodyStore) -> bool:
         return self.chain.unconditional((store.function, store.index))
@@ -462,7 +352,9 @@ def _intrinsic_result_candidates(
 
 
 def summarize_module_initializer(
-    module: str, funcs: Sequence[Mapping[str, Any]]
+    module: str,
+    funcs: Sequence[Mapping[str, Any]],
+    controls: Mapping[int, ChainControl] | None = None,
 ) -> ModuleInitializerFacts:
     """Analyze the always-materialized initializer and its run-once chunks."""
     stores: dict[str, list[_BodyStore]] = {}
@@ -472,7 +364,7 @@ def summarize_module_initializer(
     imports: dict[tuple[str, str], str] = {}
     producers: dict[tuple[str, str], Mapping[str, Any]] = {}
     callable_publications: dict[str, list[CallablePublication]] = {}
-    body = tuple(_module_body_functions(module, funcs))
+    body = tuple(module_body_functions(module, funcs))
     for func in body:
         constants: dict[str, str] = {}
         class_makers: dict[str, int] = {}
@@ -546,6 +438,11 @@ def summarize_module_initializer(
         callable_publications,
         module,
         body,
+        {
+            id(func): control
+            for func in body
+            if (control := (controls or {}).get(id(func))) is not None
+        },
     )
 
 
@@ -816,15 +713,18 @@ def bind_closed_world_calls(
     facts: Mapping[str, ModuleNamespaceFacts],
     dep_closures: Mapping[str, Collection[str]],
     import_redirects: ImportRedirects,
+    controls: Mapping[int, ChainControl] | None = None,
 ) -> tuple[list[str], dict[str, ModuleInitializerFacts]]:
     """Bind calls against the admitted bodies and publish the resulting init facts.
 
     The binder reads the original publications for the whole program. Later
     passes need coordinates in the rewritten bodies, which may have lost an
     attribute-read op. Reanalyze only modules whose initializer was rewritten.
+    ``controls`` holds the init-chain control facts the lowering records
+    carried, by function identity; a rewritten body has none and is analyzed.
     """
     initializers = {
-        module: summarize_module_initializer(module, funcs)
+        module: summarize_module_initializer(module, funcs, controls)
         for module, funcs in module_functions.items()
     }
     binder = ClosedWorldBinder(initializers, facts, dep_closures, import_redirects)
@@ -851,5 +751,5 @@ def bind_closed_world_calls(
         for index, bound in rows.items():
             funcs[index] = bound
         if changed_body:
-            initializers[module] = summarize_module_initializer(module, funcs)
+            initializers[module] = summarize_module_initializer(module, funcs, controls)
     return binder.diagnostics, initializers

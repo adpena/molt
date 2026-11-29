@@ -192,6 +192,7 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
     )
     assert context is not None
     seeds = frontend_execution._write_parallel_persisted_module_lowering(
+        module_name="m",
         project_root=tmp_path,
         module_path=path,
         source_lease=lease,
@@ -253,6 +254,7 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
         lambda *_a, **_k: pytest.fail("a cache-hit result was published again"),
     )
     reused = frontend_execution._write_parallel_persisted_module_lowering(
+        module_name="m",
         project_root=tmp_path,
         module_path=path,
         source_lease=lease,
@@ -281,6 +283,7 @@ def test_optional_parallel_persistence_refusal_returns_empty_seed_tuple(
         frontend_execution, "_write_persisted_module_lowering", unavailable
     )
     result = frontend_execution._write_parallel_persisted_module_lowering(
+        module_name="m",
         project_root=tmp_path,
         module_path=path,
         source_lease=lease,

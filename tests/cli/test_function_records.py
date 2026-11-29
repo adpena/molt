@@ -26,7 +26,7 @@ def _function() -> dict[str, Any]:
 def _wire(metadata: bytes, body: bytes, digest: bytes) -> bytes:
     # Independent persisted wire fixture, not the production record constructor.
     return msgspec.msgpack.encode(
-        ["molt.lowering-record.v1", metadata, [[body, digest]]]
+        ["molt.lowering-record.v2", metadata, [[body, digest, None]]]
     )
 
 
@@ -91,9 +91,10 @@ def test_record_roundtrip_preserves_rich_opaque_metadata_and_exact_body() -> Non
     encoded, seeds = records.encode_lowering_record(metadata, [function])
     assert seeds[0].function is function
     raw = msgspec.msgpack.decode(encoded)
-    assert raw[0] == "molt.lowering-record.v1"
+    assert raw[0] == "molt.lowering-record.v2"
     assert raw[1] == metadata
-    body, digest = raw[2][0]
+    body, digest, control = raw[2][0]
+    assert control is None
     assert digest == _digest(body) == seeds[0].digest
     assert msgspec.msgpack.decode(body) == function
     view = records.decode_lowering_record(encoded)
@@ -107,6 +108,7 @@ def test_record_roundtrip_preserves_rich_opaque_metadata_and_exact_body() -> Non
     assert [field.name for field in fields(records.FunctionDigestSeed)] == [
         "function",
         "digest",
+        "control",
     ]
 
 
@@ -154,9 +156,9 @@ def test_body_is_decoded_once_after_exact_digest_verification(
     "defect", ["version", "missing", "extra", "metadata", "trailing"]
 )
 def test_frame_shape_and_version_refused(defect: str) -> None:
-    raw: list[Any] = ["molt.lowering-record.v1", b"", []]
+    raw: list[Any] = ["molt.lowering-record.v2", b"", []]
     if defect == "version":
-        raw[0] = "molt.lowering-record.v0"
+        raw[0] = "molt.lowering-record.v1"
     elif defect == "missing":
         raw.pop()
     elif defect == "extra":
@@ -192,7 +194,7 @@ def test_function_record_corruption_refused(defect: str) -> None:
     encoded = _wire(b"", body, digest)
     if defect == "record-extra":
         encoded = msgspec.msgpack.encode(
-            ["molt.lowering-record.v1", b"", [[body, digest, None]]]
+            ["molt.lowering-record.v2", b"", [[body, digest, None, None]]]
         )
     view = records.decode_lowering_record(encoded)
     with pytest.raises(ValueError):
@@ -310,3 +312,38 @@ def test_debug_seed_verification_reencodes_once_and_refuses_stale_body(
     function["ops"] = [{"kind": "const", "value": 7}]
     with pytest.raises(ValueError, match="verification failed"):
         FunctionDigests(seeds)
+
+
+def test_body_control_facts_travel_with_the_record_and_bind_to_their_body() -> None:
+    from molt.cli.chain_control import body_function_controls, chain_control
+
+    init = {
+        "name": "pyinit.fixture",
+        "params": [],
+        "return_abi": "void",
+        "ops": [
+            {"kind": "if", "args": ["c"]},
+            {"kind": "call_internal", "s_value": "chunk"},
+            {"kind": "end_if"},
+            {"kind": "ret_void"},
+        ],
+    }
+    other = {"name": "py.fixture.f", "params": [], "ops": [{"kind": "ret_void"}]}
+    controls = body_function_controls("fixture", [init, other])
+    assert controls == [chain_control(init["ops"]), None]
+    encoded, seeds = records.encode_lowering_record(b"", [init, other], controls)
+    assert [seed.control for seed in seeds] == controls
+    _, decoded_seeds = records.decode_function_records(
+        records.decode_lowering_record(encoded)
+    )
+    assert [seed.control for seed in decoded_seeds] == controls
+
+    # Facts that describe a different op count than their body are refused.
+    raw = msgspec.msgpack.decode(encoded)
+    body, digest, control = raw[2][0]
+    control[0] += 1
+    tampered = msgspec.msgpack.encode([raw[0], raw[1], [[body, digest, control]]])
+    with pytest.raises(ValueError, match="control facts"):
+        records.decode_function_records(records.decode_lowering_record(tampered))
+    with pytest.raises(ValueError, match="align"):
+        records.encode_lowering_record(b"", [init, other], controls[:1])

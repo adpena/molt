@@ -98,12 +98,10 @@ from molt.cli.closed_world_bindings import (
     CallablePublication,
     ModuleInitializerFacts,
     ModuleNamespaceFacts,
-    _module_body_functions,
-    _ChainOp,
-    _UNMODELED_CONTROL,
     InitChain,
     imported_module_of,
 )
+from molt.cli.chain_control import ChainOp, UNMODELED_CONTROL, module_body_functions
 
 
 InitOnceKind = Literal["function", "class", "module", "intrinsic", "other"]
@@ -207,7 +205,7 @@ def module_object_site(
 ) -> tuple[str, int] | None:
     """The function and op index of the ``module_new`` that creates
     ``module``'s own module object in its init, where its cells bind."""
-    for func in _module_body_functions(module, funcs):
+    for func in module_body_functions(module, funcs):
         for index, op in enumerate(func.get("ops", ())):
             if op.get("kind") == "module_new" and isinstance(op.get("out"), str):
                 return func.get("name", ""), index
@@ -796,8 +794,8 @@ def _guarded_cell_reads(
     branches: dict[str, list[tuple[int, int, str]]] = {}
     for function, body in chain.functions.items():
         defs = {op["out"]: op for op in body.ops if "out" in op}
-        for at, end in body.cfg.control.if_to_end.items():
-            if at in body.cfg.control.if_to_else:
+        for at, end in body.graph.if_to_end.items():
+            if at in body.graph.if_to_else:
                 continue
             name = next(
                 (
@@ -850,7 +848,7 @@ def _guarded_cell_reads(
         function = func.get("name", "")
         ops = func.get("ops", ())
         if not any(op.get("kind") == "if" for op in ops) or any(
-            op.get("kind") in _UNMODELED_CONTROL for op in ops
+            op.get("kind") in UNMODELED_CONTROL for op in ops
         ):
             continue
         reads = {
@@ -862,7 +860,7 @@ def _guarded_cell_reads(
         if not candidates:
             continue
         defs = {op["out"]: op for op in ops if "out" in op}
-        cfg = build_cfg([_ChainOp(op) for op in ops])
+        cfg = build_cfg([ChainOp(op) for op in ops])
         true_arms: dict[str, list[int]] = {}
         for at in cfg.control.if_to_end:
             read = next(
