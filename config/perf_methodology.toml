@@ -82,8 +82,8 @@ schema = "molt-perf-methodology-v1"
 # sealed recipe inputs and explicit deployment ownership replace batch defaults.
 # v162: exact managed isolated CPython, shared workload custody and parity,
 # complete baseline samples, and matching observed oracle identities for comparisons.
-version = 176
-content_sha256 = "edaa1b68ec79c7b6e6a8004d57e87a0b6b9ab95fcf9fe8d607d0f08467c0761e"
+version = 177
+content_sha256 = "591cc7c759374bfa9379e88eb5e9fbe176ab9c2ffb0885ced97a417708f46f48"
 
 [[methodology]]
 path = "tools/safe_run.py"

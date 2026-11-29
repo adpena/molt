@@ -4454,7 +4454,7 @@ def test_literal_keyword_reaches_computed_import_through_bound_methods(
 
 
 @pytest.mark.usefixtures("isolated_molt_cache")
-def test_premise_read_cutoff_recomputes_equal_under_validation(tmp_path):
+def test_premise_read_cutoff_recomputes_equal_under_validation(tmp_path: Path) -> None:
     """HF-938 M1 exactness oracle: with validation installed, every scan the
     premise read set keeps is recomputed under its new premise and must equal
     the kept output; a widened premise must exercise at least one kept scan."""
