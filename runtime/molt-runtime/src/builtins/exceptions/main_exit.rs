@@ -49,12 +49,19 @@ fn report_uncaught(py: &PyToken<'_>, exc_bits: u64) -> i32 {
     if exception_matches_kind(py, exc_bits, crate::BuiltinExc::SystemExit) {
         return super::system_exit_code(py, exc_ptr);
     }
-    // CPython `run_eval_code_obj`: only an exact KeyboardInterrupt makes the
-    // process exit by SIGINT once finalization completes.
+    // Which escaping exception makes the process exit by SIGINT once
+    // finalization completes depends on the target version: CPython 3.12 and
+    // 3.13 (`run_eval_code_obj`) require exactly KeyboardInterrupt; 3.14 and
+    // later (`_Py_HandleSystemExitAndKeyboardInterrupt`) accept any instance,
+    // through `PyErr_ExceptionMatches`.
     let keyboard_interrupt = exception_class_bits(py, BuiltinExc::KeyboardInterrupt);
-    if keyboard_interrupt != 0
-        && exception_class(py, exc_bits).is_some_and(|class| class.bits() == keyboard_interrupt)
-    {
+    let unhandled_interrupt = keyboard_interrupt != 0
+        && if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+            exception_matches_kind(py, exc_bits, BuiltinExc::KeyboardInterrupt)
+        } else {
+            exception_class(py, exc_bits).is_some_and(|class| class.bits() == keyboard_interrupt)
+        };
+    if unhandled_interrupt {
         crate::builtins::signal_ext::signal_note_unhandled_keyboard_interrupt(py);
     }
     if let Some(path) = crate::runtime_state(py)

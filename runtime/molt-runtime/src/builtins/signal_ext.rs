@@ -677,11 +677,12 @@ pub(crate) fn signal_interrupt_occurred(py: &PyToken<'_>) -> bool {
     runtime_state(py).signal.pending[libc::SIGINT as usize].swap(0, Ordering::SeqCst) != 0
 }
 
-/// CPython `_PyRuntime.signals.unhandled_keyboard_interrupt`: an exception of
-/// exactly type KeyboardInterrupt escaped the application.
+/// CPython `_PyRuntime.signals.unhandled_keyboard_interrupt`: a
+/// KeyboardInterrupt escaped the application (exactly that type for targets
+/// before 3.14, any instance from 3.14; see `main_exit::report_uncaught`).
 static UNHANDLED_KEYBOARD_INTERRUPT: AtomicBool = AtomicBool::new(false);
 
-/// Called by the uncaught-exception reporter for an exact KeyboardInterrupt.
+/// Called by the uncaught-exception reporter for an escaping KeyboardInterrupt.
 pub(crate) fn signal_note_unhandled_keyboard_interrupt(py: &PyToken<'_>) {
     if active_signal_runtime(py) {
         UNHANDLED_KEYBOARD_INTERRUPT.store(true, Ordering::SeqCst);
