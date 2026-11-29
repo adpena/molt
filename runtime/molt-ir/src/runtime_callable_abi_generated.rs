@@ -15550,6 +15550,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_call_loaded_method_spilled__molt_context_66fa900595616b00",
         },
+        "molt_call_vector_owned" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_call_vector_owned__molt_context_66fa900595616b00",
+        },
         "molt_callable_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_callable_builtin__molt_context_66fa900595616b00",

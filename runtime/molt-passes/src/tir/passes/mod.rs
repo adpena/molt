@@ -6,6 +6,7 @@ pub mod async_work_poll;
 pub mod bce;
 pub mod block_arg_prune;
 pub mod branchless_count;
+pub mod call_binding;
 pub mod canonicalize;
 pub mod check_exception_elim;
 pub mod checked_int_loops;

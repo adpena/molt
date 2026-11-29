@@ -581,6 +581,49 @@ impl<'a, 'py> CallArguments<'a, 'py> {
         arguments
     }
 
+    /// A source CALL with a kwnames vector (HF-670, `molt_call_vector_owned`):
+    /// the call adopted its positional and keyword values in one stable span;
+    /// the keyword names are borrowed literals, retained here so the keyword
+    /// entries own every edge they release.
+    pub(super) fn adopted_with_keywords(
+        py: &'a PyToken<'py>,
+        positional: &'a [u64],
+        names: &[u64],
+        values: &[u64],
+    ) -> Result<Self, u64> {
+        debug_assert_eq!(names.len(), values.len());
+        let mut keywords = KeywordArguments {
+            names: Vec::new(),
+            values: Vec::new(),
+            start: 0,
+        };
+        if keywords.names.try_reserve_exact(names.len()).is_err()
+            || keywords.values.try_reserve_exact(values.len()).is_err()
+        {
+            release_stack_arguments(py, None, positional);
+            release_stack_arguments(py, None, values);
+            return Err(raise_exception::<_>(
+                py,
+                BuiltinExc::MemoryError,
+                "call arguments allocation failed",
+            ));
+        }
+        ALLOC_BYTES_CALLARGS.fetch_add(
+            ((keywords.names.capacity() + keywords.values.capacity()) * std::mem::size_of::<u64>())
+                as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        for &name in names {
+            inc_ref_bits(py, name);
+            keywords.names.push(name);
+        }
+        keywords.values.extend_from_slice(values);
+        let mut arguments = Self::empty(py, CallForm::Stack);
+        arguments.positional = PositionalArguments::Adopted(positional);
+        arguments.keywords = CallKeywords::Unpacked(keywords);
+        Ok(arguments)
+    }
+
     /// Join two transferred spans when the call entry cannot hold them inline.
     pub(super) fn moved_with_receiver(
         py: &'a PyToken<'py>,

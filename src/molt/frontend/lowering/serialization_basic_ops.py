@@ -611,6 +611,24 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                 # exact receiver (design 78, 3.8).
                 guarded_entry["proven_target"] = True
             ctx.json_ops.append(guarded_entry)
+        elif op.kind == FrontendKinds.CALL_KEYWORDS:
+            metadata = op.metadata or {}
+            names = metadata["keyword_names"]
+            keywords_entry: SimpleIROp = {
+                "kind": "call_keywords",
+                "args": [arg.name for arg in op.args],
+                "out": op.result.name,
+                "keyword_names": list(names),
+            }
+            keyword_target = metadata.get("target")
+            if isinstance(keyword_target, str):
+                keywords_entry["s_value"] = keyword_target
+            custody = self._call_argument_custody(
+                op, "call_keywords", None, len(op.args)
+            )
+            if custody is not None:
+                keywords_entry["argument_custody"] = custody
+            ctx.json_ops.append(keywords_entry)
         elif op.kind == FrontendKinds.CALL_FUNC:
             entry: SimpleIROp = {
                 "kind": "call_func",
@@ -760,6 +778,11 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                     entry["exact_method"] = [definition, name]
             if metadata.get("direct_shape") is True:
                 entry["direct_shape"] = True
+            signature = self.python_signatures.get(func_name)
+            if signature is not None and "task_kind" not in metadata:
+                # The def's parameter shape, for TIR's keyword and default
+                # binding of calls whose callee is this function (HF-670).
+                entry["python_signature"] = signature.to_wire()
             if "task_kind" in metadata or "task_closure_size" in metadata:
                 task_kind = metadata.get("task_kind")
                 task_closure_size = metadata.get("task_closure_size")

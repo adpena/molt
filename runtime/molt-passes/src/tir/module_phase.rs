@@ -117,6 +117,39 @@ pub fn run_module_pipeline(
     let audit_start = Instant::now();
     emit_module_stage_audit("start", module, None, audit_start.elapsed().as_millis());
 
+    // Bind keyword calls of proven callees at compile time (HF-670) before
+    // any whole-program consumer reads a call's shape: a bound call is an
+    // ordinary proven positional call for type flow, the call graph and the
+    // inliner alike. A refused call keeps its keyword form and says why.
+    let binding = super::passes::call_binding::run(module);
+    let bound_functions: Vec<String> = binding
+        .changed
+        .iter()
+        .map(|&index| module.table.symbol(module.ids[index]).to_string())
+        .collect();
+    if !binding.refused.is_empty()
+        && backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
+    {
+        let mut text = format!(
+            "[call-binding] module '{}': {} keyword call(s) bound, {} left to the runtime\n",
+            module.name,
+            binding.bound,
+            binding.refused.len()
+        );
+        for line in &binding.refused {
+            text.push_str(line);
+            text.push('\n');
+        }
+        eprint!("{text}");
+        let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", text);
+    }
+    emit_module_stage_audit(
+        "after-call-binding",
+        module,
+        Some(binding.changed.len()),
+        audit_start.elapsed().as_millis(),
+    );
+
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
     // inliner and every later analysis see the clones as ordinary rows.
@@ -310,6 +343,7 @@ pub fn run_module_pipeline(
             .map(|id| module.table.symbol(*id).to_string()),
     );
     changed_functions.extend(promo_changed);
+    changed_functions.extend(bound_functions);
 
     // ── RC drop insertion: the terminal phase (design 20, round-7) ──────────
     //

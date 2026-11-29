@@ -83,6 +83,8 @@ pub(super) fn annotate_lowered_op(
     opir.method_site = tir_op.method_site();
     opir.runtime_candidate = molt_ir::tir::call_targets::runtime_candidate(tir_op);
     opir.proven_target = tir_op.proven_target();
+    opir.python_signature = tir_op.python_signature();
+    opir.keyword_names = tir_op.keyword_names();
     // The typed callee (HF-847 slice 1) travels to every SimpleIR consumer.
     opir.callee = tir_op.callee;
     // The typed runtime call target decoded at ingest (HF-821 B1). A lowering

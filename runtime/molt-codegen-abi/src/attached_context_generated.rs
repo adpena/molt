@@ -786,6 +786,7 @@ macro_rules! attached_symbol {
     ("molt_call_loaded_method3") => { "molt_call_loaded_method3__molt_context_66fa900595616b00" };
     ("molt_call_loaded_method4") => { "molt_call_loaded_method4__molt_context_66fa900595616b00" };
     ("molt_call_loaded_method_spilled") => { "molt_call_loaded_method_spilled__molt_context_66fa900595616b00" };
+    ("molt_call_vector_owned") => { "molt_call_vector_owned__molt_context_66fa900595616b00" };
     ("molt_callable_builtin") => { "molt_callable_builtin__molt_context_66fa900595616b00" };
     ("molt_callargs_expand_kwstar") => { "molt_callargs_expand_kwstar__molt_context_66fa900595616b00" };
     ("molt_callargs_expand_star") => { "molt_callargs_expand_star__molt_context_66fa900595616b00" };

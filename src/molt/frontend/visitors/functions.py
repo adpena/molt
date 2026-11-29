@@ -322,7 +322,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             # A synchronous def with positional parameters only: an exact
             # positional call binds nothing, so a proven call can enter its
             # code directly (HF-846 slice 2; OpIR::direct_shape).
-            direct_shape = vararg is None and varkw is None and not kwonly
+            direct_shape = self.python_signatures[func_symbol].direct_shape()
             self.emit(
                 MoltOp(
                     kind="FUNC_NEW",

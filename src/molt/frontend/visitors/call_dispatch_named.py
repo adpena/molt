@@ -959,6 +959,15 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         direct_ok = True
                     elif self._known_function_symbol_target(target_name) is not None:
                         direct_ok = True
+                if (
+                    needs_bind
+                    and direct_ok
+                    and not intrinsic_target
+                    and self._is_keyword_stack_call(node)
+                ):
+                    return self._emit_keyword_call(
+                        node, callee, target=target_name, result_hint=res_hint
+                    )
                 if needs_bind or not direct_ok:
                     if intrinsic_target:
                         callee = self._named_callee_value(node)
@@ -996,6 +1005,21 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 if callee is None:
                     raise FrontendRejection(
                         Diagnostic.CALL_TARGET, "Unsupported call target"
+                    )
+                local_symbol = (
+                    callee.type_hint.split(":", 1)[1]
+                    if isinstance(callee.type_hint, str)
+                    and callee.type_hint.startswith(("Func:", "ClosureFunc:"))
+                    else None
+                )
+                if (
+                    needs_bind
+                    and local_symbol is not None
+                    and local_symbol in self.func_default_specs
+                    and self._is_keyword_stack_call(node)
+                ):
+                    return self._emit_keyword_call(
+                        node, callee, target=local_symbol, result_hint="Any"
                     )
                 if needs_bind:
                     res = MoltValue(self.next_var(), type_hint="Any")

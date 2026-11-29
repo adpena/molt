@@ -192,19 +192,16 @@ def test_runtime_spelling_does_not_override_python_call_binding(name: str) -> No
         if op["kind"] == "module_set_attr"
     }
     call = definitions[published["result"]]
-    assert call["kind"] == "call_bind"
+    # A keyword CALL of the user's def (HF-670): Python binding, never the
+    # runtime spelling's own lowering.
+    assert call["kind"] == "call_keywords"
     callee = definitions[call["args"][0]]
     if callee["kind"] == "module_get_global":
         assert definitions[callee["args"][1]]["s_value"] == name
     else:
         assert call["args"][0] == published[name]
-    (keyword,) = [
-        op
-        for op in main
-        if op["kind"] == "callargs_push_kw" and op["args"][0] == call["args"][1]
-    ]
-    assert definitions[keyword["args"][1]]["s_value"] == "python_argument"
-    assert definitions[keyword["args"][2]]["value"] == 42
+    assert call["keyword_names"] == ["python_argument"]
+    assert definitions[call["args"][1]]["value"] == 42
     assert not any(
         op["kind"]
         in {

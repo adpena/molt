@@ -478,6 +478,7 @@ simpleir_function_reference_roles = [
     { kind = "call", role = "optional" },
     { kind = "call_internal", role = "required" },
     { kind = "call_guarded", role = "required" },
+    { kind = "call_keywords", role = "optional" },
     { kind = "call_class_candidate", role = "required" },
     { kind = "func_new", role = "required" },
     { kind = "func_new_closure", role = "required" },
@@ -614,7 +615,7 @@ simpleir_comparison_semantics_kinds = [
 ]
 simpleir_fallible_protocol_semantics_kinds = [
     "call", "call_func", "call_class_candidate", "call_internal", "call_method", "call_bind", "call_indirect",
-    "call_function", "call_guarded", "builtin_func",
+    "call_function", "call_guarded", "call_keywords", "builtin_func",
     "callargs_push_kw", "callargs_push_method_receiver", "callargs_expand_star", "callargs_expand_kwstar",
     "len", "builtin_len", "float", "cast_float", "builtin_float", "float_from_obj",
     "str", "cast_str", "builtin_str", "str_from_obj", "repr_from_obj", "ascii_from_obj",
@@ -690,6 +691,7 @@ async_work_poll_after_kinds = [
     "call_bind",
     "call_function",
     "call_guarded",
+    "call_keywords",
     "call_method",
     "invoke_ffi",
 ]
@@ -724,6 +726,7 @@ ssa_original_kind_preserving_kinds = [
     "call_bind",
     "call_function",
     "call_guarded",
+    "call_keywords",
     "invoke_ffi",
     "gpu_thread_id",
     "gpu_block_id",
@@ -4789,7 +4792,7 @@ mapper_opcode = "DeleteVar"
 
 [[kind]]
 canonical = "call"
-aliases = ["call_func", "call_internal", "call_indirect", "call_bind", "call_function", "call_guarded", "invoke_ffi"]
+aliases = ["call_func", "call_internal", "call_indirect", "call_bind", "call_function", "call_guarded", "call_keywords", "invoke_ffi"]
 mapper_opcode = "Call"
 simpleir_call_target_roles = [
     { spelling = "call", role = "external_or_runtime" },
@@ -4799,6 +4802,7 @@ simpleir_call_target_roles = [
     { spelling = "call_indirect", role = "opaque" },
     { spelling = "call_bind", role = "opaque" },
     { spelling = "call_guarded", role = "opaque" },
+    { spelling = "call_keywords", role = "opaque" },
     { spelling = "invoke_ffi", role = "opaque" },
 ]
 
@@ -5315,6 +5319,12 @@ kind = "call_func"
 callable_operand = 0
 
 [[source_call_kind]]
+# [callable, positional..., keyword values...] with `keyword_names` (HF-670):
+# CALL with a kwnames tuple adopts its whole value stack.
+kind = "call_keywords"
+callable_operand = 0
+
+[[source_call_kind]]
 kind = "call_class_candidate"
 callable_operand = 0
 
@@ -5637,6 +5647,10 @@ opcode = "Call"
 
 [[frontend_raising_kind]]
 kind = "CALL_GUARDED"
+opcode = "Call"
+
+[[frontend_raising_kind]]
+kind = "CALL_KEYWORDS"
 opcode = "Call"
 
 [[frontend_raising_kind]]

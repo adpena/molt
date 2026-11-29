@@ -436,6 +436,7 @@ pub enum RuntimeFn {
     CallLoadedMethod3,
     CallLoadedMethod4,
     CallLoadedMethodSpilled,
+    CallVectorOwned,
     CallableBuiltin,
     CallargsExpandKwstar,
     CallargsExpandStar,
@@ -3293,6 +3294,7 @@ impl RuntimeFn {
         Self::CallLoadedMethod3,
         Self::CallLoadedMethod4,
         Self::CallLoadedMethodSpilled,
+        Self::CallVectorOwned,
         Self::CallableBuiltin,
         Self::CallargsExpandKwstar,
         Self::CallargsExpandStar,
@@ -5831,7 +5833,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2853;
+    pub const COUNT: usize = 2854;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -10508,6 +10510,18 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method_spilled",
         linker_symbol: "molt_call_loaded_method_spilled__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 4,
+        param_types: PARAMS_WWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Helper,
+        effects: RuntimeEffects::Impure,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_call_vector_owned",
+        linker_symbol: "molt_call_vector_owned__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
         params: 4,
         param_types: PARAMS_WWWW,

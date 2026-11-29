@@ -146,6 +146,7 @@ _TYPE_CHECKING_IMPORTS = {
     "PythonBindingIndex": "molt.compiler_analysis.python_binding_facts",
     "PythonBindingFacts": "molt.compiler_analysis.python_binding_facts",
     "PythonNamespacePremise": "molt.compiler_analysis.python_namespace_graph",
+    "PythonSignature": "molt.compiler_analysis.python_signature",
     "PythonSourceKey": "molt.compiler_analysis.python_source_keys",
     "GuardArmKind": "molt.frontend.lowering.builtin_guards",
     "MoltBuiltinGuardArm": "molt.frontend.lowering.builtin_guards",

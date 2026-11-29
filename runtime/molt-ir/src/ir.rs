@@ -842,6 +842,14 @@ pub struct OpIR {
     /// task allocations. An exact positional call binds nothing.
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub direct_shape: bool,
+    /// The parameter shape of the def a `func_new` or `func_new_closure`
+    /// creates (HF-670): TIR binds keyword calls of that function against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python_signature: Option<crate::call_binding::PythonSignature>,
+    /// A `call_keywords`'s keyword identifiers in source order (HF-670); its
+    /// last `len()` argument operands are their values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword_names: Option<crate::call_binding::KeywordNames>,
     /// An `object_new_bound` whose class layout proves the instance plan
     /// (frontend `class_model.release_plan`, HF-202): the field word count.
     /// The allocation compiles the plan word in
@@ -961,6 +969,8 @@ impl OpIR {
             method_site: None,
             proven_target: false,
             direct_shape: false,
+            python_signature: None,
+            keyword_names: None,
             release_plan: None,
             callee: None,
         }
@@ -2539,6 +2549,8 @@ mod json_parse_tests {
             passes_execution_context: true,
             proven_target: true,
             direct_shape: true,
+            python_signature: None,
+            keyword_names: None,
             release_plan: Some(2),
             callee: Some(crate::FunctionId(3)),
             runtime: None,

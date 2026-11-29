@@ -109,6 +109,60 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
             or call_form(node, module_imports=self._sema.import_names) == "expanded"
         )
 
+    def _is_keyword_stack_call(self, node: ast.Call) -> bool:
+        """A CALL with a kwnames tuple: named keywords, no ``*`` or ``**``.
+
+        ``call_form`` owns the CALL / CALL_FUNCTION_EX split; a stack call
+        with keywords crosses the wire as one ``call_keywords`` (HF-670).
+        """
+        if self._sema is None:
+            raise AssertionError("module sema must be populated before lowering calls")
+        return (
+            bool(node.keywords)
+            and call_form(node, module_imports=self._sema.import_names) == "stack"
+        )
+
+    def _emit_keyword_call(
+        self,
+        node: ast.Call,
+        callee: MoltValue,
+        *,
+        target: str | None,
+        result_hint: TypeHint,
+    ) -> MoltValue:
+        """One source CALL with keywords: the callee, the positional values,
+        then the keyword values, all evaluated in source order, and the
+        keyword identifiers (HF-670). TIR binds it statically when the callee
+        is proven; otherwise it takes the runtime's vector entry. ``target``
+        is the code symbol the callee is known to name, a hint for the proof,
+        never an identity."""
+        positional = self._emit_call_args(node.args)
+        keyword_values: list[MoltValue] = []
+        names: list[str] = []
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                raise AssertionError("a keyword stack call names every keyword")
+            value = self.visit(keyword.value)
+            if value is None:
+                raise FrontendRejection(
+                    Diagnostic.OPERAND_VALUE, "Unsupported call argument"
+                )
+            keyword_values.append(value)
+            names.append(keyword.arg)
+        res = MoltValue(self.next_var(), type_hint=result_hint)
+        metadata: dict[str, object] = {"keyword_names": names}
+        if target is not None:
+            metadata["target"] = target
+        self.emit(
+            MoltOp(
+                kind="CALL_KEYWORDS",
+                args=[callee, *positional, *keyword_values],
+                result=res,
+                metadata=metadata,
+            )
+        )
+        return res
+
     def _new_call_args_builder(self, form: CallForm) -> MoltValue:
         created = MoltValue(self.next_var(), type_hint="callargs")
         self.emit(

@@ -50,6 +50,7 @@ _LOADED_METHOD_SELF_NAME_KINDS_1: frozenset[FrontendOpKind] = frozenset(
 if TYPE_CHECKING:
     from molt.frontend.class_model import ClassDraft, ClassView
     from molt.compiler_analysis.python_binding_facts import PythonBindingFacts
+    from molt.compiler_analysis.python_signature import SignatureWire
 
     from molt.frontend.sema.funcmeta import (
         StatefulFunctionFramePlan,
@@ -96,6 +97,12 @@ class SimpleIROp(TypedDict):
     # A closure-free function factory with fixed positional parameters
     # (OpIR::direct_shape, HF-846).
     direct_shape: NotRequired[bool]
+    # A ``func_new`` or ``func_new_closure``'s parameter shape (HF-670;
+    # OpIR::python_signature).
+    python_signature: NotRequired[SignatureWire]
+    # A ``call_keywords``'s keyword identifiers in source order; its last
+    # ``len`` argument operands are their values (HF-670; OpIR::keyword_names).
+    keyword_names: NotRequired[list[str]]
     # A ``call_guarded`` whose callee the program proves (HF-846 slice 2;
     # a resolved method of an exact receiver, design 78 3.8).
     proven_target: NotRequired[bool]
