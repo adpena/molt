@@ -45,6 +45,7 @@ use super::PassStats;
 
 mod builtin_kinds_generated;
 mod prepare;
+mod virtualize;
 
 /// A `raise v` whose check, the block's last op, transfers to label `label`.
 struct LocalRaise {
@@ -128,6 +129,18 @@ pub fn run(func: &mut TirFunction, target: &crate::tir::target_info::TargetInfo)
     };
     transfer_local_raises(func, &mut stats);
     prepare::specialize(func, target, &mut stats);
+    stats
+}
+
+/// The late-TIR half (HF-561): a local raise nobody observes allocates
+/// nothing. Runs after fast-path expansion and before drop insertion on every
+/// target that lowers final TIR (`local_raise_transfer/virtualize.rs`).
+pub fn virtualize_local_raises(func: &mut TirFunction) -> PassStats {
+    let mut stats = PassStats {
+        name: "local_raise_virtualize",
+        ..Default::default()
+    };
+    virtualize::run(func, &mut stats);
     stats
 }
 

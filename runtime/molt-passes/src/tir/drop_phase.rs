@@ -786,6 +786,11 @@ fn finalize_with_guarded_targets(
     // every value downstream of it, such as a loop-carried int (HF-821).
     if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
         lowering_changed |= super::pass_manager::run_late_lowering_with_targets(func, tti, targets);
+        // After expansion the generic arm of an operation is a cold block, so
+        // a handler's observers sit off its hot path (call_anatomy.md stage 5).
+        lowering_changed |= super::passes::local_raise_transfer::virtualize_local_raises(func)
+            .total_changes()
+            > 0;
     }
     emit_drop_function_audit(
         "before-drop-pass",
