@@ -92,8 +92,11 @@ schema = "molt-perf-methodology-v1"
 # v180: field facts type exact field reads (resolved initializers in binding
 # flow), so instruction counts of object-model cells can move. Earlier records
 # keep their identity.
-version = 180
-content_sha256 = "f8fc0ec24fab6fcc1168d761c62df8e2c37d95ffd647bdc86b94e984cb79cff5"
+# v181: the C-bar cells build for the Tier 1 target (Python 3.15, V1's default),
+# not 3.12; a pre-3.13 target exposes every generator's frame and refuses
+# fusion, so generator_chain counts move. Earlier records keep their identity.
+version = 181
+content_sha256 = "ecffdabf03f4210229046bd2bbedb7226ef136cc4847e89724adf8a37a689f93"
 
 [[methodology]]
 path = "tools/safe_run.py"

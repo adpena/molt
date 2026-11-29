@@ -83,7 +83,12 @@ prints the newest verdict line.
 six benchmark loops `generator_chain`, `itertools_tee`, `gc_pressure`,
 `descriptor_property`, `exception_heavy`, `struct_point`, and `loop`) count
 three subjects per axis: Molt per backend, C (`clang -O2`) and the counting
-host's managed CPython 3.12.16, all as `(I(K)-I(0))/ops`. Axes are
+host's managed CPython 3.12.16, all as `(I(K)-I(0))/ops`. Molt builds
+these cells for the Tier 1 target (`--python-version 3.15`,
+`target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION`; methodology v181):
+a 3.12 target exposes every generator's frame and refuses fusion, so
+`generator_chain` read 1,807 instead of 27 per element. Other primitives keep
+the oracle's 3.12. Axes are
 `<program>/<subject>/<phase>`. C and CPython axes are references: recorded,
 projected, never RED. `instructions cbar` prints the newest view
 (`cbar/<identity>.md`), regenerated from each record; the repository keeps no
