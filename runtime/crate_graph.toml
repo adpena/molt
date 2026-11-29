@@ -177,6 +177,15 @@ layer = 1
 role = "object-model vocabulary (deps molt-codegen-abi); root of the runtime stack"
 
 [[crate]]
+name = "molt-discovery"
+runtime_layer = "outside"
+layer = 2
+# A compiler-side leaf (HF-938, docs/design/rust_compiler_pipeline.md). It reads
+# each target minor's Unicode database from molt-lang-obj-model, so the
+# obj-model and codegen-abi cones each gain this one consumer.
+role = "module discovery and binding analysis for the Rust compiler pipeline; source admission per target minor"
+
+[[crate]]
 name = "molt-worker"
 runtime_layer = "outside"
 layer = 1
