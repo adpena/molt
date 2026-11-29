@@ -1,9 +1,6 @@
 schema_version = 1
 required_projects = ["clang", "lld", "mlir", "polly"]
-# Both native architectures on every host, so the LLVM backend can cross-
-# compile (the perf signal builds x86_64-apple-darwin on arm64 Macs):
-# about 2.3% of a source build and +0.4 GB of SDK, measured 2026-11-29.
-required_targets = ["AArch64", "X86", "WebAssembly"]
+required_targets = ["WebAssembly"]
 
 [[architectures]]
 id = "x86_64"

@@ -77,7 +77,7 @@ pub use application_ir::prepare_native_application_ir;
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) mod codegen_ssa;
 mod codegen_target;
-pub use codegen_target::{CodegenTarget, NativeArch, NativeTriple};
+pub use codegen_target::CodegenTarget;
 #[cfg(feature = "llvm")]
 pub mod llvm_backend;
 #[cfg(feature = "native-backend")]

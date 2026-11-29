@@ -211,9 +211,9 @@ class Placement(StrEnum):
 # The Molt code generators a run builds with, and the profile lane of each.
 Backend = Literal["cranelift", "llvm"]
 BACKEND_LANES: Mapping[Backend, str] = {"cranelift": "native", "llvm": "llvm"}
-# Both code generators: the pinned LLVM SDK targets AArch64 and X86 on every
-# host, so LLVM cross-builds for a remote host as Cranelift does (HF-988).
-DEFAULT_BACKENDS: tuple[Backend, ...] = ("cranelift", "llvm")
+# Until the pinned LLVM SDK targets X86 (design 4.2, slice 4) a remote macOS
+# x86_64 host builds Cranelift only; LOCAL keeps today's native lane.
+DEFAULT_BACKENDS: tuple[Backend, ...] = ("cranelift",)
 
 
 class Subject(StrEnum):
@@ -2033,8 +2033,7 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         if isinstance(value, int) and not isinstance(value, bool):
             return f"{value:,}"
         if isinstance(value, float):
-            # A folded loop's slope is noise around zero; never print -0.0.
-            return f"{value:,.1f}" if abs(value) >= 0.05 else "0.0"
+            return f"{value:,.1f}"
         return "-" if value is None else str(value)
 
     def ratio(value: object, c: object) -> str:

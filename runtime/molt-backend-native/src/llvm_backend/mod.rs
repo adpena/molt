@@ -133,7 +133,6 @@ impl CodegenTarget {
     fn triple(self) -> inkwell::targets::TargetTriple {
         match self {
             Self::Host => TargetMachine::get_default_triple(),
-            Self::Native(native) => inkwell::targets::TargetTriple::create(native.as_str()),
             Self::Wasm32Wasip1 => inkwell::targets::TargetTriple::create("wasm32-wasip1"),
             Self::Wasm32Unknown => inkwell::targets::TargetTriple::create("wasm32-unknown-unknown"),
         }
@@ -145,12 +144,6 @@ impl CodegenTarget {
     pub(crate) fn cpu_features(self) -> (String, String) {
         match self {
             Self::Host => native_cpu_features(),
-            // A cross target runs on machines this compiler cannot inspect:
-            // the architecture's baseline CPU, no extra features.
-            Self::Native(native) => match native.arch() {
-                crate::NativeArch::Aarch64 => ("generic".to_string(), String::new()),
-                crate::NativeArch::X86_64 => ("x86-64".to_string(), String::new()),
-            },
             Self::Wasm32Wasip1 | Self::Wasm32Unknown => {
                 ("generic".to_string(), "-reference-types".to_string())
             }
@@ -170,14 +163,6 @@ impl CodegenTarget {
         match self {
             Self::Host => Target::initialize_native(&InitializationConfig::default())
                 .expect("Failed to initialize native target"),
-            Self::Native(native) => match native.arch() {
-                crate::NativeArch::Aarch64 => {
-                    Target::initialize_aarch64(&InitializationConfig::default())
-                }
-                crate::NativeArch::X86_64 => {
-                    Target::initialize_x86(&InitializationConfig::default())
-                }
-            },
             Self::Wasm32Wasip1 | Self::Wasm32Unknown => {
                 Target::initialize_webassembly(&InitializationConfig::default())
             }

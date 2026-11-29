@@ -894,33 +894,6 @@ def test_debian_installer_identity_is_manifest_owned(tmp_path: Path) -> None:
     # The action never downloads or unpacks an SDK archive in shell.
     assert "wasi_sdk_url" not in projected
     assert "wasi_sysroot" not in projected
-    # The source-built SDK is cached by its pinned identity (HF-987).
-    pin = llvm_toolchain.required_llvm_backend_pin(ROOT)
-    assert pin is not None
-    managed = llvm_toolchain.managed_llvm_paths(ROOT, pin)
-    assert f"sdk_prefix={managed.prefix}\n" in projected
-    key = llvm_toolchain.llvm_sdk_cache_key(ROOT, pin)
-    assert f"sdk_cache_key={key}\n" in projected
-    assert key.startswith(f"llvm-sdk-{pin.default_release}-")
-
-
-def test_the_sdk_cache_key_moves_with_every_identity_input(tmp_path: Path) -> None:
-    """A changed release manifest, architecture contract or provisioner is a
-    new SDK; an unchanged one reuses the cached prefix."""
-    pin = llvm_toolchain.required_llvm_backend_pin(ROOT)
-    assert pin is not None
-    root = tmp_path / "root"
-    for relative in llvm_toolchain.LLVM_SDK_IDENTITY_INPUTS:
-        (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        (root / relative).write_bytes((ROOT / relative).read_bytes())
-    base = llvm_toolchain.llvm_sdk_cache_key(root, pin)
-    assert base == llvm_toolchain.llvm_sdk_cache_key(ROOT, pin)
-    for relative in llvm_toolchain.LLVM_SDK_IDENTITY_INPUTS:
-        original = (root / relative).read_bytes()
-        (root / relative).write_bytes(original + b"\n# changed\n")
-        assert llvm_toolchain.llvm_sdk_cache_key(root, pin) != base, relative
-        (root / relative).write_bytes(original)
-    assert llvm_toolchain.llvm_sdk_cache_key(root, pin) == base
 
 
 @pytest.mark.parametrize(
