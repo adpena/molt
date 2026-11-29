@@ -89,8 +89,12 @@ schema = "molt-perf-methodology-v1"
 # v179: a full hourly instruction run adds compile-latency axes (dx_build_timer,
 # CPU seconds of the waited build tree; HF-222 F2), and every remote count holds
 # the counting host's own lockf. Earlier records keep their identity.
-version = 179
-content_sha256 = "b05e0057e97fbb2fd2a96c37f776a833dfeb6a3a4de536a66f6f7ad33fd9a579"
+# v180: module namespace declarations come from molt-discovery in the backend
+# process (HF-938 R2a; the Python producers are deleted), so compile-latency
+# axes can move; scan outputs are unchanged (recorded-vector equality).
+# Earlier records keep their identity.
+version = 180
+content_sha256 = "5d6790f06e22981a626813b293da19650e51f2197f2b55c169087010472cb117"
 
 [[methodology]]
 path = "tools/safe_run.py"
