@@ -84,17 +84,18 @@ impl<'a> Arbitrary<'a> for ValidationInput {
                     let kind = EDGE_CASE_KINDS[kind_idx];
 
                     // Randomly set or omit each field to explore edge cases.
+                    let value = if u.arbitrary()? {
+                        Some(u.int_in_range(-100..=100)?)
+                    } else {
+                        None
+                    };
+                    let f_value = if u.arbitrary()? {
+                        Some(u.arbitrary::<f64>().unwrap_or(0.0))
+                    } else {
+                        None
+                    };
                     let op = OpIR {
-                        value: if u.arbitrary()? {
-                            Some(u.int_in_range(-100..=100)?)
-                        } else {
-                            None
-                        },
-                        f_value: if u.arbitrary()? {
-                            Some(u.arbitrary::<f64>().unwrap_or(0.0))
-                        } else {
-                            None
-                        },
+                        value,
                         s_value: if u.arbitrary()? {
                             Some(format!("s{j}"))
                         } else {
@@ -122,11 +123,10 @@ impl<'a> Arbitrary<'a> for ValidationInput {
                         } else {
                             None
                         },
-                        task_kind: None,
-                        container_type: None,
                         type_hint: None,
                         ..OpIR::new(kind)
-                    };
+                    }
+                    .with_cold(|cold| cold.f_value = f_value);
                     ops.push(op);
                 }
 

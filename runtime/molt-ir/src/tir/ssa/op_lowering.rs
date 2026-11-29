@@ -155,7 +155,7 @@ impl<'a> SsaContext<'a> {
                 attrs.insert("value".into(), AttrValue::Int(v));
             }
         }
-        if let Some(v) = op.f_value {
+        if let Some(v) = op.cold().f_value {
             attrs.insert("f_value".into(), AttrValue::Float(v));
         }
         if let Some(ref v) = op.s_value {
@@ -175,31 +175,31 @@ impl<'a> SsaContext<'a> {
         // Preserve additional SimpleIR metadata fields that the native backend
         // reads on specific op kinds (task kind/closure size, container_type, var).
         // Without these, passthrough ops lose critical information.
-        if let Some(ref v) = op.task_kind {
+        if let Some(ref v) = op.cold().task_kind {
             attrs.insert("task_kind".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(v) = op.task_closure_size {
+        if let Some(v) = op.cold().task_closure_size {
             attrs.insert("task_closure_size".into(), AttrValue::Int(v));
         }
-        if let Some(ref v) = op.container_type {
+        if let Some(ref v) = op.cold().container_type {
             attrs.insert("container_type".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.native_callable_export {
+        if let Some(ref v) = op.cold().native_callable_export {
             attrs.insert("native_callable_export".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.native_callable_binding {
+        if let Some(ref v) = op.cold().native_callable_binding {
             attrs.insert("native_callable_binding".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.native_callable_symbol {
+        if let Some(ref v) = op.cold().native_callable_symbol {
             attrs.insert("native_callable_symbol".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.native_callable_abi {
+        if let Some(ref v) = op.cold().native_callable_abi {
             attrs.insert("native_callable_abi".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.builtin_name {
+        if let Some(ref v) = op.cold().builtin_name {
             attrs.insert("builtin_name".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(candidate) = op.runtime_candidate
+        if let Some(candidate) = op.cold().runtime_candidate
             && super::super::call_targets::positional_runtime_candidate(
                 candidate,
                 op.args.as_ref().map_or(0, Vec::len),
@@ -211,10 +211,10 @@ impl<'a> SsaContext<'a> {
                 AttrValue::RuntimeCandidate(candidate),
             );
         }
-        if let Some(ref v) = op.runtime_symbol {
+        if let Some(ref v) = op.cold().runtime_symbol {
             attrs.insert("runtime_symbol".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(ref v) = op.class_definition {
+        if let Some(ref v) = op.cold().class_definition {
             attrs.insert("class_definition".into(), AttrValue::Str(v.clone()));
         }
         if op.stable_instance_class {
@@ -223,25 +223,25 @@ impl<'a> SsaContext<'a> {
                 AttrValue::Bool(true),
             );
         }
-        if let Some(method) = &op.exact_method {
+        if let Some(method) = &op.cold().exact_method {
             attrs.insert(
                 crate::class_identity::ExactMethod::ATTR.into(),
                 method.encode(),
             );
         }
-        if let Some(owners) = &op.super_owners {
+        if let Some(owners) = &op.cold().super_owners {
             attrs.insert(
                 crate::class_identity::SuperOwners::ATTR.into(),
                 owners.encode(),
             );
         }
-        if let Some(slots) = &op.exact_field_slots {
+        if let Some(slots) = &op.cold().exact_field_slots {
             attrs.insert(
                 crate::class_identity::EXACT_FIELD_SLOTS_ATTR.into(),
                 AttrValue::Bytes(crate::class_identity::encode_field_slots(slots)),
             );
         }
-        if let Some(words) = op.release_plan {
+        if let Some(words) = op.cold().release_plan {
             attrs.insert(
                 crate::class_identity::RELEASE_PLAN_ATTR.into(),
                 AttrValue::Int(i64::from(words)),
@@ -269,7 +269,7 @@ impl<'a> SsaContext<'a> {
         if op.bound_local == Some(true) {
             attrs.insert("bound_local".into(), AttrValue::Bool(true));
         }
-        if let Some(offset) = op.await_slot {
+        if let Some(offset) = op.cold().await_slot {
             attrs.insert(
                 crate::ir_schema::AWAIT_SLOT_ATTR.into(),
                 AttrValue::Int(i64::from(offset)),
@@ -330,13 +330,13 @@ impl<'a> SsaContext<'a> {
                 self.value_types.insert(result, class.clone());
             }
         }
-        if let Some(source) = op.exception_source {
+        if let Some(source) = op.cold().exception_source {
             attrs.insert("exception_source".into(), AttrValue::Int(source as i64));
         }
         if let Some(edge) = op.exception_edge {
             attrs.insert("exception_edge".into(), AttrValue::Int(edge as i64));
         }
-        if let Some(location) = op.frame_location {
+        if let Some(location) = op.cold().frame_location {
             attrs.insert(
                 super::super::ops::FRAME_LOCATION_ATTR.into(),
                 AttrValue::Int(location),
@@ -401,14 +401,14 @@ impl<'a> SsaContext<'a> {
             attrs,
             source_span: None,
         };
-        tir_op.set_global_slot(op.global_slot.as_ref());
-        tir_op.set_method_site(op.method_site);
+        tir_op.set_global_slot(op.cold().global_slot.as_ref());
+        tir_op.set_method_site(op.cold().method_site);
         tir_op.set_proven_target(op.proven_target);
-        tir_op.set_python_signature(op.python_signature.as_ref());
-        tir_op.set_keyword_names(op.keyword_names.as_ref());
+        tir_op.set_python_signature(op.cold().python_signature.as_ref());
+        tir_op.set_keyword_names(op.cold().keyword_names.as_ref());
         // A source call's typed operand custody is aligned with `args`,
         // which are exactly the call's operands.
-        if let Some(custody) = &op.argument_custody {
+        if let Some(custody) = &op.cold().argument_custody {
             tir_op.set_argument_custody(custody);
         }
         self.stamp_source_identity(&mut tir_op, op_idx);

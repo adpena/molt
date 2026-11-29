@@ -182,9 +182,11 @@ fn native_field_reads_keep_runtime_missing_and_owner_resolution() {
                     out: Some("value".into()),
                     value: Some(0),
                     s_value: guarded.then(|| "field".into()),
-                    class_definition: guarded.then(|| "class:m:Owner".into()),
                     ..OpIR::new(kind)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.class_definition = guarded.then(|| "class:m:Owner".into());
+                }),
                 OpIR {
                     args: Some(vec!["value".into()]),
                     ..OpIR::new(OpKind::Ret)
@@ -270,15 +272,20 @@ fn native_guarded_object_helpers_receive_the_tagged_receiver() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        let mut ops = vec![OpIR {
-            args: Some(params.clone()),
-            out: Some("result".into()),
-            value: matches!(kind, OpKind::GuardedFieldGet | OpKind::GuardedFieldSet).then_some(0),
-            s_value: matches!(kind, OpKind::GuardedFieldGet | OpKind::GuardedFieldSet)
-                .then(|| "field".into()),
-            class_definition: Some("class:m:Owner".into()),
-            ..OpIR::new(kind)
-        }];
+        let mut ops = vec![
+            OpIR {
+                args: Some(params.clone()),
+                out: Some("result".into()),
+                value: matches!(kind, OpKind::GuardedFieldGet | OpKind::GuardedFieldSet)
+                    .then_some(0),
+                s_value: matches!(kind, OpKind::GuardedFieldGet | OpKind::GuardedFieldSet)
+                    .then(|| "field".into()),
+                ..OpIR::new(kind)
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:Owner".into());
+            }),
+        ];
         ops.push(OpIR {
             args: Some(vec!["result".into()]),
             ..OpIR::new(OpKind::Ret)

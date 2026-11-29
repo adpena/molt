@@ -162,6 +162,7 @@ mod float_roundtrip_regression {
                 serde_json::from_str(&obj_text).expect("parse const_float object");
             let f_value = serde_json::from_value::<OpIR>(value)
                 .expect("typed float transport")
+                .cold()
                 .f_value
                 .expect("f_value present");
             assert_eq!(

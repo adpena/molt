@@ -35,58 +35,14 @@ pub(super) fn annotate_lowered_op(
     original_to_new_label: &HashMap<i64, i64>,
 ) {
     annotate_type_flags(opir, tir_op);
-    if let Some(AttrValue::Str(name)) = tir_op.attrs.get("builtin_name") {
-        opir.builtin_name = Some(name.clone());
-    }
-    // Canonical callable provenance and execution-context threading are typed
-    // SimpleIR transport fields carried as TIR attrs during optimization. They
-    // must survive every relift/back-conversion before target admission and
-    // source emission consume them.
-    if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("runtime_symbol") {
-        opir.runtime_symbol = Some(symbol.clone());
-    }
-    // The class statement a layout guard trusts (HF-220) is a typed transport
-    // field; every relift and back-conversion keeps it on its carrier.
-    if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("class_definition") {
-        opir.class_definition = Some(symbol.clone());
-    }
     opir.stable_instance_class =
         molt_ir::class_identity::stable_allocation_class(&tir_op.attrs).is_some();
-    // An allocation's proven instance plan rides with it across every
-    // relift (HF-202).
-    if let Some(&AttrValue::Int(words)) =
-        tir_op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR)
-    {
-        opir.release_plan =
-            Some(u16::try_from(words).expect("a release plan's field words come from a u16"));
-    }
-    opir.exact_method = molt_ir::class_identity::ExactMethod::from_tir(tir_op)
-        .expect("verified method publication");
-    opir.super_owners =
-        molt_ir::class_identity::SuperOwners::from_tir(tir_op).expect("verified super owners");
-    // A class definition stamp's exact field slots ride with its class.
-    if let Some(AttrValue::Bytes(bytes)) = tir_op
-        .attrs
-        .get(molt_ir::class_identity::EXACT_FIELD_SLOTS_ATTR)
-    {
-        opir.exact_field_slots = Some(
-            molt_ir::class_identity::decode_field_slots(bytes)
-                .expect("exact field slots decode from their own encoding"),
-        );
-    }
     if let Some(AttrValue::Int(bits)) = tir_op.attrs.get("runtime_requirement_bits") {
         opir.runtime_requirement_bits = (*bits).try_into().unwrap_or_else(|_| {
             panic!("TIR runtime_requirement_bits is outside the generated bitset domain: {bits}")
         });
     }
-    // The module global slot a read or store names (call_anatomy.md 4.5) is
-    // a typed transport fact; every relift and back-conversion keeps it.
-    opir.global_slot = tir_op.global_slot();
-    opir.method_site = tir_op.method_site();
-    opir.runtime_candidate = molt_ir::tir::call_targets::runtime_candidate(tir_op);
     opir.proven_target = tir_op.proven_target();
-    opir.python_signature = tir_op.python_signature();
-    opir.keyword_names = tir_op.keyword_names();
     // The typed callee (HF-847 slice 1) travels to every SimpleIR consumer.
     opir.callee = tir_op.callee;
     // The typed runtime call target decoded at ingest (HF-821 B1). A lowering
@@ -99,20 +55,71 @@ pub(super) fn annotate_lowered_op(
         Some(AttrValue::Bool(true))
     );
     opir.exception_edge = tir_op.exception_edge_kind();
-    opir.exception_source = tir_op.exception_source_kind();
-    opir.frame_location = tir_op.frame_location();
     opir.async_work_poll = tir_op.opcode != OpCode::CheckException && tir_op.is_async_work_poll();
     // A source call's typed operand custody is aligned with its operands,
     // which the call's lowering emits as `args`, in order.
-    if let Some(custody) = tir_op.argument_custody() {
+    let argument_custody = tir_op.argument_custody();
+    if let Some(custody) = &argument_custody {
         assert_eq!(
             opir.args.as_ref().map(Vec::len),
             Some(custody.len()),
             "`{}` lowered with operands misaligned from its argument custody",
             opir.kind
         );
-        opir.argument_custody = Some(custody);
     }
+    // The rare transport facts, written in one step: an operation that
+    // carries none keeps no cold storage (HF-887).
+    opir.set_cold(|cold| {
+        if let Some(AttrValue::Str(name)) = tir_op.attrs.get("builtin_name") {
+            cold.builtin_name = Some(name.clone());
+        }
+        // Canonical callable provenance and execution-context threading are
+        // typed SimpleIR transport fields carried as TIR attrs during
+        // optimization. They must survive every relift/back-conversion before
+        // target admission and source emission consume them.
+        if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("runtime_symbol") {
+            cold.runtime_symbol = Some(symbol.clone());
+        }
+        // The class statement a layout guard trusts (HF-220) is a typed
+        // transport field; every relift and back-conversion keeps it.
+        if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("class_definition") {
+            cold.class_definition = Some(symbol.clone());
+        }
+        // An allocation's proven instance plan rides with it across every
+        // relift (HF-202).
+        if let Some(&AttrValue::Int(words)) =
+            tir_op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR)
+        {
+            cold.release_plan =
+                Some(u16::try_from(words).expect("a release plan's field words come from a u16"));
+        }
+        cold.exact_method = molt_ir::class_identity::ExactMethod::from_tir(tir_op)
+            .expect("verified method publication");
+        cold.super_owners =
+            molt_ir::class_identity::SuperOwners::from_tir(tir_op).expect("verified super owners");
+        // A class definition stamp's exact field slots ride with its class.
+        if let Some(AttrValue::Bytes(bytes)) = tir_op
+            .attrs
+            .get(molt_ir::class_identity::EXACT_FIELD_SLOTS_ATTR)
+        {
+            cold.exact_field_slots = Some(
+                molt_ir::class_identity::decode_field_slots(bytes)
+                    .expect("exact field slots decode from their own encoding"),
+            );
+        }
+        // The module global slot a read or store names (call_anatomy.md 4.5)
+        // is a typed transport fact; every relift and back-conversion keeps it.
+        cold.global_slot = tir_op.global_slot();
+        cold.method_site = tir_op.method_site();
+        cold.runtime_candidate = molt_ir::tir::call_targets::runtime_candidate(tir_op);
+        cold.python_signature = tir_op.python_signature();
+        cold.keyword_names = tir_op.keyword_names();
+        cold.exception_source = tir_op.exception_source_kind();
+        cold.frame_location = tir_op.frame_location();
+        if argument_custody.is_some() {
+            cold.argument_custody = argument_custody;
+        }
+    });
     // Result-lifetime facts are TIR attrs, not opcode-local syntax. Preserve
     // them through every TIR -> SimpleIR custody boundary so native's
     // optimize-roundtrip -> terminal-drop relift sees the same finalizer facts

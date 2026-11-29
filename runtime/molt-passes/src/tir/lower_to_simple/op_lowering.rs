@@ -104,12 +104,17 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::Const)
         }),
-        OpCode::ConstFloat => Some(OpIR {
-            kind: molt_ir::OpKind::ConstFloat,
-            f_value: attr_float(&op.attrs, "f_value").or_else(|| attr_float(&op.attrs, "value")),
-            out: out_var,
-            ..OpIR::new(molt_ir::OpKind::ConstFloat)
-        }),
+        OpCode::ConstFloat => Some(
+            OpIR {
+                kind: molt_ir::OpKind::ConstFloat,
+                out: out_var,
+                ..OpIR::new(molt_ir::OpKind::ConstFloat)
+            }
+            .with_cold(|cold| {
+                cold.f_value =
+                    attr_float(&op.attrs, "f_value").or_else(|| attr_float(&op.attrs, "value"));
+            }),
+        ),
         OpCode::ConstStr | OpCode::ConstBytes | OpCode::ConstBigInt => Some(
             molt_ir::literal_payload::lower_tir_literal(op, out_var)
                 .unwrap_or_else(|error| panic!("{error}")),
@@ -254,7 +259,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             let mut opir = binary_op(kind, op, out_var);
             // Restore semantic container_type from the preserved attr so
             // backend dispatch can use typed container facts.
-            opir.container_type = attr_str(&op.attrs, "container_type");
+            opir.set_cold(|cold| cold.container_type = attr_str(&op.attrs, "container_type"));
             // Propagate BCE proof so codegen can skip bounds checks.
             opir.bce_safe = attr_bool(&op.attrs, "bce_safe");
             Some(opir)
@@ -262,15 +267,18 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         OpCode::StoreIndex => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::StoreIndex);
             let out = result_or_stream_out(op, out_var);
-            Some(OpIR {
-                kind,
-                args: Some(operand_args(op)),
-                out,
-                container_type: attr_str(&op.attrs, "container_type"),
-                // Propagate BCE proof so codegen can skip bounds checks.
-                bce_safe: attr_bool(&op.attrs, "bce_safe"),
-                ..OpIR::new(kind)
-            })
+            Some(
+                OpIR {
+                    kind,
+                    args: Some(operand_args(op)),
+                    out, // Propagate BCE proof so codegen can skip bounds checks.
+                    bce_safe: attr_bool(&op.attrs, "bce_safe"),
+                    ..OpIR::new(kind)
+                }
+                .with_cold(|cold| {
+                    cold.container_type = attr_str(&op.attrs, "container_type");
+                }),
+            )
         }
         OpCode::DeleteVar => Some(OpIR {
             kind: molt_ir::OpKind::DeleteVar,
@@ -285,27 +293,30 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         // if it was preserved during the SSA lift.
         OpCode::Call | OpCode::CallClassCandidate => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::Call);
-            Some(OpIR {
-                kind,
-                s_value: attr_str(&op.attrs, "s_value"),
-                args: Some(operand_args(op)),
-                out: out_var,
-                value: attr_int(&op.attrs, "value"),
-                // Preserve the finalizer fact across the round-trip (the
-                // GENERIC class-instantiation `call_bind` carries it exactly
-                // like `object_new_bound` — #58): a re-lift must still seed
-                // `finalizer_alloc_roots` from this result, or the ownership
-                // lattice goes blind after the first SimpleIR round-trip and
-                // the deferred Return-boundary release silently degrades to
-                // SSA-last-use.
-                defines_del: attr_bool(&op.attrs, "defines_del"),
-                bound_local: attr_bool(&op.attrs, "bound_local"),
-                native_callable_export: attr_str(&op.attrs, "native_callable_export"),
-                native_callable_binding: attr_str(&op.attrs, "native_callable_binding"),
-                native_callable_symbol: attr_str(&op.attrs, "native_callable_symbol"),
-                native_callable_abi: attr_str(&op.attrs, "native_callable_abi"),
-                ..OpIR::new(kind)
-            })
+            Some(
+                OpIR {
+                    kind,
+                    s_value: attr_str(&op.attrs, "s_value"),
+                    args: Some(operand_args(op)),
+                    out: out_var,
+                    value: attr_int(&op.attrs, "value"), // Preserve the finalizer fact across the round-trip (the
+                    // GENERIC class-instantiation `call_bind` carries it exactly
+                    // like `object_new_bound` — #58): a re-lift must still seed
+                    // `finalizer_alloc_roots` from this result, or the ownership
+                    // lattice goes blind after the first SimpleIR round-trip and
+                    // the deferred Return-boundary release silently degrades to
+                    // SSA-last-use.
+                    defines_del: attr_bool(&op.attrs, "defines_del"),
+                    bound_local: attr_bool(&op.attrs, "bound_local"),
+                    ..OpIR::new(kind)
+                }
+                .with_cold(|cold| {
+                    cold.native_callable_export = attr_str(&op.attrs, "native_callable_export");
+                    cold.native_callable_binding = attr_str(&op.attrs, "native_callable_binding");
+                    cold.native_callable_symbol = attr_str(&op.attrs, "native_callable_symbol");
+                    cold.native_callable_abi = attr_str(&op.attrs, "native_callable_abi");
+                }),
+            )
         }
         OpCode::CallMethod => Some(OpIR {
             kind: molt_ir::OpKind::CallMethod,
@@ -431,24 +442,27 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     .filter(|(index, _)| Some(*index) != var_operand)
                     .map(|(_, value)| value_var(*value))
                     .collect();
-                Some(OpIR {
-                    kind: original_kind,
-                    args: (!args.is_empty()).then_some(args),
-                    out: out_var,
-                    value: attr_int(&op.attrs, "value"),
-                    f_value: attr_float(&op.attrs, "f_value"),
-                    s_value: attr_str(&op.attrs, "s_value"),
-                    bytes: attr_bytes(&op.attrs, "bytes"),
-                    var,
-                    task_kind: attr_str(&op.attrs, "task_kind"),
-                    task_closure_size: attr_int(&op.attrs, "task_closure_size"),
-                    container_type: attr_str(&op.attrs, "container_type"),
-                    // Named-local fact (#58) — container literals (`list_new`/
-                    // `tuple_new`) ride this passthrough; losing the attr here
-                    // silently degrades the scope-boundary deferral.
-                    bound_local: attr_bool(&op.attrs, "bound_local"),
-                    ..OpIR::new(original_kind)
-                })
+                Some(
+                    OpIR {
+                        kind: original_kind,
+                        args: (!args.is_empty()).then_some(args),
+                        out: out_var,
+                        value: attr_int(&op.attrs, "value"),
+                        s_value: attr_str(&op.attrs, "s_value"),
+                        bytes: attr_bytes(&op.attrs, "bytes"),
+                        var, // Named-local fact (#58) — container literals (`list_new`/
+                        // `tuple_new`) ride this passthrough; losing the attr here
+                        // silently degrades the scope-boundary deferral.
+                        bound_local: attr_bool(&op.attrs, "bound_local"),
+                        ..OpIR::new(original_kind)
+                    }
+                    .with_cold(|cold| {
+                        cold.f_value = attr_float(&op.attrs, "f_value");
+                        cold.task_kind = attr_str(&op.attrs, "task_kind");
+                        cold.task_closure_size = attr_int(&op.attrs, "task_closure_size");
+                        cold.container_type = attr_str(&op.attrs, "container_type");
+                    }),
+                )
             } else if let (Some(src), Some(dst)) = (op.operands.first(), op.results.first()) {
                 Some(OpIR {
                     kind: molt_ir::OpKind::CopyVar,
@@ -537,28 +551,36 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         }),
 
         // Generator.
-        OpCode::AllocTask => Some(OpIR {
-            kind: molt_ir::OpKind::AllocTask,
-            args: Some(operand_args(op)),
-            out: out_var,
-            s_value: attr_str(&op.attrs, "s_value"),
-            value: attr_int(&op.attrs, "value"),
-            task_kind: attr_str(&op.attrs, "task_kind"),
-            ..OpIR::new(molt_ir::OpKind::AllocTask)
-        }),
+        OpCode::AllocTask => Some(
+            OpIR {
+                kind: molt_ir::OpKind::AllocTask,
+                args: Some(operand_args(op)),
+                out: out_var,
+                s_value: attr_str(&op.attrs, "s_value"),
+                value: attr_int(&op.attrs, "value"),
+                ..OpIR::new(molt_ir::OpKind::AllocTask)
+            }
+            .with_cold(|cold| {
+                cold.task_kind = attr_str(&op.attrs, "task_kind");
+            }),
+        ),
         OpCode::StateSwitch => Some(OpIR {
             kind: molt_ir::OpKind::StateSwitch,
             ..OpIR::new(molt_ir::OpKind::StateSwitch)
         }),
-        OpCode::StateTransition => Some(OpIR {
-            kind: molt_ir::OpKind::StateTransition,
-            args: Some(operand_args(op)),
-            out: out_var,
-            value: attr_int(&op.attrs, "value"),
-            await_slot: attr_int(&op.attrs, molt_ir::ir_schema::AWAIT_SLOT_ATTR)
-                .map(|offset| u32::try_from(offset).expect("validated await slot")),
-            ..OpIR::new(molt_ir::OpKind::StateTransition)
-        }),
+        OpCode::StateTransition => Some(
+            OpIR {
+                kind: molt_ir::OpKind::StateTransition,
+                args: Some(operand_args(op)),
+                out: out_var,
+                value: attr_int(&op.attrs, "value"),
+                ..OpIR::new(molt_ir::OpKind::StateTransition)
+            }
+            .with_cold(|cold| {
+                cold.await_slot = attr_int(&op.attrs, molt_ir::ir_schema::AWAIT_SLOT_ATTR)
+                    .map(|offset| u32::try_from(offset).expect("validated await slot"));
+            }),
+        ),
         OpCode::StateYield => Some(OpIR {
             kind: molt_ir::OpKind::StateYield,
             args: Some(operand_args(op)),
