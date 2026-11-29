@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -932,14 +932,23 @@ def test_the_trigger_never_waits_and_a_running_worker_serves_it(
 
     launched: list[Path] = []
 
+    from tools import instruction_signal as sig
+
+    controller = Path(sig.__file__).resolve().parents[1]
+
     def launch(state: Path, command: Sequence[str], **kwargs: object) -> int:
         launched.append(state)
         assert list(command)[-3:] == ["signal", "--repo", str(tmp_path)]
         assert kwargs["replace"] is True
+        # Postsubmit runs with its own checkout's source first on the path;
+        # the worker is the controller copy and imports only its own source
+        # (every signal run failed import custody on 2026-11-29).
+        environment = kwargs["environment"]
+        assert isinstance(environment, Mapping)
+        assert environment["PYTHONPATH"] == str(controller / "src")
         return 4242
 
-    from tools import instruction_signal as sig
-
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "checkout" / "src"))
     monkeypatch.setattr(sig, "store_of", lambda repo: tmp_path / "store")
     monkeypatch.setattr(detached_execution, "launch_detached", launch)
     assert sig.request(tmp_path) == "instruction signal started: pid 4242"

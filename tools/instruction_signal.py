@@ -116,8 +116,14 @@ def request(repo: Path) -> str:
     from tools.detached_execution import launch_detached
     from tools.driver_errors import DriverError
 
+    from molt.dx import bind_repo_src_pythonpath
+
     store = store_of(repo)
     store.mkdir(parents=True, exist_ok=True)
+    # The caller's path names its own checkout's source; this file is the
+    # pinned controller copy, whose source alone it may import.
+    environment = dict(os.environ)
+    bind_repo_src_pythonpath(_REPO_ROOT, environment)
     try:
         pid = launch_detached(
             store / SIGNAL_STATE,
@@ -130,7 +136,7 @@ def request(repo: Path) -> str:
                 str(repo),
             ],
             cwd=repo,
-            environment=os.environ,
+            environment=environment,
             replace=True,
         )
     except DriverError as exc:
