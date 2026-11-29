@@ -169,15 +169,18 @@ def test_the_instrument_is_exactly_the_imported_measurement_path() -> None:
         assert (REPO_ROOT / path).is_file(), path
     # The suspect commands run after the record is written; they cannot move
     # a count, and that module's churn would reset every baseline.
+    # dx_build_timer runs as a subprocess, not an import, and decides the
+    # compile axes, so it joins the instrument without an import.
     assert imported - {"tools/perf_instructions.py"} == (
         {path for path in pi.INSTRUMENT if path.startswith("tools/")}
-        - {"tools/perf_instructions.py"}
+        - {"tools/perf_instructions.py", "tools/dx_build_timer.py"}
     ) | {
         "tools/molt_dev_queue.py",
         # The postsubmit trigger launches the worker before any measurement.
         "tools/detached_execution.py",
         "tools/driver_errors.py",
     }
+    assert "tools/dx_build_timer.py" in pi.INSTRUMENT
 
 
 def test_instruction_identity_changes_with_build_normalization(
@@ -855,7 +858,9 @@ def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
         program.write_text(primitive.program(), encoding="utf-8")
         n = str(primitive.iterations // 10)
         c_out = run_guarded_test_process(
-            [str(binary), n], timeout=60, check=True
+            [str(binary), n],
+            timeout=600,
+            check=True,  # first launch scan
         ).stdout
         py_out = run_guarded_test_process(
             [sys.executable, "-I", str(program), n], timeout=120, check=True
@@ -933,3 +938,65 @@ def test_the_instruction_sandbox_is_the_landing_sandbox_sibling(tmp_path: Path) 
     assert sandbox.parent == landing.parent
     assert sandbox.name == custody_layout.instruction_sandbox_name(common)
     assert sandbox.name.startswith("instruction-sandbox-")
+
+
+def test_compile_axes_arm_only_after_two_records() -> None:
+    """CPU seconds of a build tree move with load: one record reports the
+    axis NEW; two records give a cross-record bound that classifies it."""
+    first = _axis("compile_etl_orders/cranelift/cold", (10.0, 10.1, 9.9, 10.0, 10.0))
+    second = _axis("compile_etl_orders/cranelift/cold", (10.2, 10.3, 10.1, 10.2, 10.2))
+    slower = _axis("compile_etl_orders/cranelift/cold", (14.0,) * 5)
+    base, head = _record("a" * 40, [first]), _record("b" * 40, [slower])
+    assert pi.compile_bounds([base]) == {}
+    unarmed = pi.compare(base, head, pi.compile_bounds([base]))
+    assert [r["axis"] for r in unarmed["new"]] == ["compile_etl_orders/cranelift/cold"]
+    bounds = pi.compile_bounds([base, _record("c" * 40, [second])])
+    # Medians 10.0 and 10.2 around 10.1: 2 x 0.99% rounds up to 0.020.
+    assert bounds == {pi.axis_key(first): 0.02}
+    armed = pi.compare(base, head, bounds)
+    assert [r["axis"] for r in armed["regressed"]] == [
+        "compile_etl_orders/cranelift/cold"
+    ]
+
+
+def test_compile_cells_count_runs_after_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dx_build_timer's receipt: run 1 is kept as `first` (it may rebuild the
+    host's shared caches); runs 2..N are the samples (CPU seconds)."""
+
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    def fake_timer(command: Sequence[str], **kwargs: object) -> Done:
+        receipt = Path(command[command.index("--json-out") + 1])
+        phases = [
+            {
+                "phase": phase,
+                "run": run,
+                "returncode": 0,
+                "elapsed_sec": 10.0 * run,
+                "child_cpu_seconds": (300.0 if run == 1 else 20.0 + run),
+            }
+            for run in range(1, pi.COMPILE_RUNS + 1)
+            for phase in ("cold", "warm", "edit")
+        ]
+        receipt.write_text(
+            json.dumps({"results": {"molt-build-native": {"phases": phases}}}),
+            encoding="utf-8",
+        )
+        env = kwargs["env"]
+        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
+        return Done()
+
+    monkeypatch.setattr(
+        pi.harness_memory_guard, "guarded_completed_process", fake_timer
+    )
+    axes = {a["axis"]: a for a in pi.measure_compile(tmp_path / "compile")}
+    cold = axes["compile_etl_orders/cranelift/cold"]
+    assert cold["first"] == {"cpu_s": 300.0, "wall_s": 10.0}
+    assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]
+    assert set(axes) == {
+        f"compile_etl_orders/cranelift/{phase}" for phase in ("cold", "warm", "edit")
+    }
