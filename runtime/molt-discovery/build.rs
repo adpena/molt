@@ -1,43 +1,30 @@
-//! Embed the producer fingerprint: the digest of this crate's own sources.
+//! Embed the producer fingerprint: the digest of every file that decides the
+//! stored per-module tables.
 //!
-//! Stored per-module tables are keyed by it, so a change to any source that
-//! computes them (or to the Ruff pin in `Cargo.toml`) misses every record.
+//! `src/producer_inputs.rs` names those files: this crate's `Cargo.toml`
+//! (the Ruff pin), `build.rs` and `src/**/*.rs`, plus the admission inputs
+//! outside the crate. Other files tools leave beside them neither change the
+//! fingerprint nor become build inputs.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .expect("crate source directory is readable")
-        .map(|entry| entry.expect("directory entry").path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            files(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
-}
+#[path = "src/producer_inputs.rs"]
+mod producer_inputs;
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut inputs = vec![root.join("Cargo.toml"), root.join("build.rs")];
-    files(&root.join("src"), &mut inputs);
-    let mut hasher = Sha256::new();
+    let inputs = producer_inputs::producer_inputs(&root).expect("producer inputs are readable");
     for path in &inputs {
         println!("cargo:rerun-if-changed={}", path.display());
-        let relative = path.strip_prefix(&root).expect("inputs live in the crate");
-        hasher.update(relative.to_string_lossy().as_bytes());
-        hasher.update([0]);
-        let bytes = fs::read(path).expect("crate source is readable");
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
     }
+    // A new source file changes the directory, so the fingerprint is redone.
     println!("cargo:rerun-if-changed={}", root.join("src").display());
+    let workspace = producer_inputs::workspace_root(&root).expect("workspace root");
+    let mut hasher = Sha256::new();
+    producer_inputs::feed_producer_inputs(workspace, &inputs, &mut |bytes| hasher.update(bytes))
+        .expect("producer inputs are readable");
     let digest: String = hasher
         .finalize()
         .iter()

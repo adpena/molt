@@ -13,6 +13,8 @@ pub mod facts;
 pub mod lower;
 pub mod mask;
 pub mod module_names;
+#[cfg(test)]
+mod producer_inputs;
 pub mod source;
 pub mod symtable;
 pub mod tree;
