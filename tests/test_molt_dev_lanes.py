@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 import os
 from pathlib import Path
 import py_compile
@@ -1098,10 +1099,8 @@ def test_lane_start_reserves_protected_slot_numbers(
         # Preserve the directory while making its real Git registration stale.
         saved = family / "held-checkout"
         held.rename(saved)
-    row = next(
-        row for row in lanes._worktrees(molt_dev.Git(main)) if Path(row["path"]) == held
-    )
-    assert row[protection] is True
+    row = next(row for row in lanes._worktrees(molt_dev.Git(main)) if row.path == held)
+    assert getattr(row, protection) is True
     before_readme = (saved / "README.md").read_bytes()
     before_record = _record(family, "held")
     caller = held if prefer else main
@@ -1120,10 +1119,8 @@ def test_lane_start_reserves_protected_slot_numbers(
     )
     assert (saved / "README.md").read_bytes() == before_readme
     assert _record(family, "held") == before_record
-    row = next(
-        row for row in lanes._worktrees(molt_dev.Git(main)) if Path(row["path"]) == held
-    )
-    assert row[protection] is True
+    row = next(row for row in lanes._worktrees(molt_dev.Git(main)) if row.path == held)
+    assert getattr(row, protection) is True
     if protection == "locked":
         _assert_released(main, held)
     else:
@@ -1639,6 +1636,38 @@ def test_lane_retire_refuses_to_remove_the_running_checkout(
     with pytest.raises(DriverError, match="run lane retire from another checkout"):
         lanes.cmd_lane_retire(_args(family, slug="self"))
     assert worktree.is_dir()
+
+
+def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> None:
+    """The runner retires only the lane it lands. A lane whose commits reached
+    main another way retires at the next reconcile once idle past the fresh
+    window; a dirty landed lane and an unlanded lane stay, each named."""
+    main = family / "molt-src"
+    elsewhere = _start(family, "elsewhere")
+    _commit_file(elsewhere, "elsewhere.txt", "landed\n", "landed elsewhere")
+    _git(elsewhere, "push", "-q", "origin", "HEAD:main")
+    held = _start(family, "held")
+    (held / "notes.txt").write_text("unsaved\n", encoding="utf-8")
+    unlanded = _start(family, "unlanded")
+    _commit_file(unlanded, "unlanded.txt", "wip\n", "unlanded work")
+
+    def reconcile(now: float) -> list[str]:
+        return lanes.reconcile_lanes(main, remote="origin", branch="main", now=now)
+
+    # Fresh: a worker may still be on its landed branch.
+    assert reconcile(time.time()) == []
+    assert _record(family, "elsewhere")["status"] == "running"
+
+    needs = reconcile(time.time() + 3 * 86400)
+    assert _record(family, "elsewhere")["status"] == "landed"
+    assert _ref(main, "refs/heads/lane/elsewhere") is None
+    _assert_released(main, elsewhere)
+    assert _record(family, "held")["status"] == "running"
+    assert (held / "notes.txt").is_file()
+    assert any(line.startswith("lane/held landed but kept") for line in needs)
+    assert _record(family, "unlanded")["status"] == "running"
+    assert _ref(main, "refs/heads/lane/unlanded") is not None
+    assert any(line.startswith("lane/unlanded unlanded, idle") for line in needs)
 
 
 def test_lane_list_reports_each_lane(

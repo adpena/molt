@@ -1828,8 +1828,7 @@ def _storage_path_selection(
             if old_root == primary:
                 old_root = primary.parent
             return old_root.joinpath(
-                *rule.relative,
-                f"landing-sandbox-{custody_layout.repository_storage_key(common)}",
+                *rule.relative, custody_layout.landing_sandbox_name(common)
             )
         if kind == "replaced-lane-evidence":
             return repo_root / "logs" / "agents"
