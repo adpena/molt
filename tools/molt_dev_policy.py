@@ -547,6 +547,30 @@ class GateConfig:
             if cell.get("profile") == "portability" and cell.get("os") != host_os
         )
 
+    def admitted_toolchain_names(
+        self, gates: Sequence[SelectedGate]
+    ) -> tuple[str, ...]:
+        """The toolchains ``prepare`` fingerprints when it admits every gate:
+        the closure of each gate's declared toolchains. A remote landing's
+        request names this set, so its receipt is checked against exactly
+        what the remote host admitted (it adds git, for one)."""
+        from tools.proof_plan import load_toolchain_policies, toolchain_closure
+
+        gates = tuple(gates)
+        names = tuple(dict.fromkeys(name for gate in gates for name in gate.toolchains))
+        policies = load_toolchain_policies(
+            self.prerequisite_policy, root=self.root, names=names
+        )
+        return tuple(
+            sorted(
+                {
+                    name
+                    for tools in dict.fromkeys(gate.toolchains for gate in gates)
+                    for name in toolchain_closure(policies, tools)
+                }
+            )
+        )
+
     @staticmethod
     def runs_on(gate: SelectedGate, foreign: frozenset[str]) -> bool:
         """Whether a host whose foreign cells are ``foreign`` can run ``gate``:

@@ -1636,7 +1636,7 @@ def _integrate_exclusive(
         from tools.trunk_landing import run_remote
 
         remote_seconds, _remote_logs = run_remote(
-            repo, selected_commit, gate_cmds, host=farm_host
+            repo, selected_commit, gate_cmds, host=farm_host, config=config
         )
         gate_seconds.extend(remote_seconds)
     else:
