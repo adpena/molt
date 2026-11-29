@@ -208,6 +208,7 @@ tests/differential/stdlib/collections_defaultdict_missing.py
 tests/differential/stdlib/collections_deque.py
 tests/differential/stdlib/collections_deque_rc_ownership.py
 tests/differential/stdlib/collections_deque_rotate.py
+tests/differential/stdlib/collections_namedtuple_class_publication.py
 tests/differential/stdlib/collections_parity.py
 tests/differential/stdlib/colorsys_basic.py
 tests/differential/stdlib/compileall_basic.py
