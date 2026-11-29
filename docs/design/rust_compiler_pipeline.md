@@ -1,0 +1,78 @@
+# The compiler pipeline moves from Python to Rust
+
+Status: decided 2026-11-28 (integrator, under the owner's grant of architecture decisions). First
+phase in flight: discovery and binding analysis (HF-938). This document owns the decision, the
+boundary and the order; each phase's design lives with its finding.
+
+## Why
+
+The compiler's build path runs about 222,000 lines of Python (`src/molt/frontend` 48,036,
+`src/molt/compiler_analysis` 38,588, `src/molt/cli` 135,221; 2026-11-28). The emitted programs
+never need Python; the compiler still does, and Python sets its cost floor.
+
+| Evidence (macOS arm64, 2026-11-28) | Python today | Rust reference |
+|---|---|---|
+| SQLGlot discovery and binding analysis, cold (181 modules) | 686 s wall, 677 s CPU, 2.96 GB peak, 33,225 fixpoints | Pyrefly 1.5.0 checks the same 84,549 lines with full type inference in 0.16-0.25 s wall, ~1.05 s CPU, ~280 MB |
+| Same, at one fixpoint per scan unit (best Python design) | about 70 s (5,891 units x 12.4 ms) | about 1 CPU s at Pyrefly's rate |
+| No-change rebuild | 0.20-0.29 s, mostly interpreter startup and imports | uv, Ruff and ty answer in about 10 ms |
+
+The owner's target is 100x: cold SQLGlot discovery at or below 0.3 s and an edit's discovery at or
+below 30 ms. No Python design reaches it; the discovery lane measured the floor above.
+
+## Decision
+
+1. **Rust, phase by phase, from the front of the pipeline.** Each phase moves whole: its Rust
+   implementation lands with the deletion of the Python one, in the same change. There is never a
+   second implementation of a phase, a fallback to the old one, or a flag that selects between them.
+2. **One boundary: the Rust compiler process.** Moved phases run in the existing Rust compiler
+   (the `molt-backend` binary and daemon), behind the existing CLI-to-backend protocol with typed
+   MessagePack framing (`backend_compile_daemon.md`). The Rust side reads source files itself and
+   returns typed results (for discovery: the module graph and scan outputs). As phases move, the
+   Rust process becomes the driver and the Python CLI shrinks to nothing.
+3. **Parser: Ruff's `ruff_python_parser` and `ruff_python_ast`** (MIT), the parser Ruff, ty and
+   Pyrefly share. They are not on crates.io: pin a git revision with provenance, apply the
+   newest-release-at-least-7-days rule, and record the license notice. Parse acceptance must match
+   CPython for every target minor (3.12-3.15), proven by a differential against CPython's `ast`
+   over the stdlib and the parser test corpus.
+4. **Structure: per-module work, then one solve** (Pyrefly's split). Each module's binding table
+   is computed from its source alone, with typed premise guards where Molt's flow-sensitive
+   analysis reads a cross-module fact; one global solve resolves those facts. Tables are keyed by
+   content and import closure, so they are reused across builds, programs and (for the stdlib) the
+   toolchain release.
+
+## Alternatives rejected
+
+- **PyO3 extension modules.** A second boundary beside the daemon protocol; an extension module to
+  build, package and admit into every CLI environment and target; the GIL around calls; FFI
+  marshalling of Python AST objects; and Python stays the driver forever. Acceptable only for a phase
+  that must be called at fine grain from Python, and none is planned.
+- **Depyler or other Python-to-Rust transpilers.** Translated code keeps Python's dynamic data
+  (string-keyed dicts, untyped values), which contradicts the typed-identity rules, and leaves
+  unidiomatic Rust to review and maintain. The point of the move is a better design, not the same
+  design in another language.
+- **Self-hosting: compile the Python compiler with Molt.** Attractive later, but today the compiler
+  uses Python outside the verified subset and Molt's generated code does not yet meet the C bar.
+  Revisit when it does.
+- **Optimizing the Python implementation.** Kept only as bridge work that the Rust design reuses
+  (the discovery lane's typed premise questions, M1). The measured floor is still ~70 s.
+
+## Order
+
+By measured share of user compile latency; each phase states its before and after numbers.
+
+1. Discovery and binding analysis: `runtime/molt-discovery`, guarded module-local tables, global
+   solve, shipped stdlib tables (HF-938; lane in flight).
+2. Frontend lowering, Python AST to SimpleIR (`src/molt/frontend`): the largest remaining Python
+   phase of a cold build.
+3. The no-change check: answer an unchanged build from the build record in Rust before any
+   Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
+4. The rest of the CLI driver, until no Python runs on the build path.
+
+## Invariants
+
+- One implementation per phase; deletion lands with replacement.
+- Equal outputs: every moved phase passes a differential that compares its outputs (module graph,
+  scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
+  before the Python code is deleted.
+- One typed boundary schema, generated from one source for both sides.
+- Emitted programs are unchanged: this moves compiler work only.
