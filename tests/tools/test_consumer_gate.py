@@ -748,6 +748,54 @@ def test_the_owners_bypass_runs_static_gates_and_own_tests_and_records_the_rest(
     assert consumer_gate.check(repo, paths) == 0
 
 
+def test_the_bypass_leaves_own_landing_built_tests_to_the_landing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2026-11-29: a bypass ran a changed test_cli_smoke.py, whose proof command
+    # needs a compiler build; it built backends cold under host load and timed
+    # out. The landing builds those artifacts and runs such tests, as it does
+    # for landing-built importers.
+    (repo / "tests/test_built.py").write_text(
+        "def test_built():\n    assert False, 'needs a landing-built artifact'\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "a landing-built test")
+    _graph(monkeypatch, ("tests/test_lib.py",))
+    monkeypatch.setattr(
+        consumer_gate,
+        "landing_built_tests",
+        lambda root, tests: {
+            test: ("wasm.build.shared-runtime",)
+            for test in tests
+            if test == "tests/test_built.py"
+        },
+    )
+    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (repo / "tests/test_built.py").write_text(
+        "def test_built():\n    assert False, 'still needs the artifact'\n",
+        encoding="utf-8",
+    )
+    paths = ["lib.py", "tests/test_built.py"]
+    assert (
+        consumer_gate.run(
+            repo,
+            paths,
+            pytest_args=["-p", "no:cacheprovider"],
+            bypass_importers="unblock landings",
+        )
+        == 0
+    )
+    receipt = json.loads(
+        consumer_gate.receipt_path(
+            repo, consumer_gate.commit_tree(repo, paths)
+        ).read_text(encoding="utf-8")
+    )
+    assert receipt["importers"] == []
+    assert receipt["landing_built_importers"] == {
+        "tests/test_built.py": ["wasm.build.shared-runtime"]
+    }
+
+
 def _commit_all(repo: Path, message: str) -> None:
     _git(repo, "add", "-A")
     _commit(repo, message)

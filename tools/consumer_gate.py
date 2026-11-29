@@ -483,12 +483,15 @@ def run(
             and PurePosixPath(path).name.startswith("test_")
             and (root / path).is_file()
         ]
+        # The landing builds what these own tests consume and runs them, as on
+        # the importer path; a local run would build the artifacts cold.
+        landing_built |= landing_built_tests(root, own_tests)
         bypassed = [test for test in run_now if test not in own_tests]
-        run_now = own_tests
+        run_now = [test for test in own_tests if test not in landing_built]
         print(
             f"consumer-gate: BYPASS ({bypass_importers}): running the change's own "
-            f"{len(own_tests)} test file(s); {len(bypassed)} importer file(s) are "
-            "left to the landing and postsubmit",
+            f"{len(run_now)} test file(s); {len(bypassed)} importer file(s) and the "
+            "landing-built tests are left to the landing and postsubmit",
             flush=True,
         )
     print(f"consumer-gate: {len(changed)} changed path(s), tree {tree[:12]}")
