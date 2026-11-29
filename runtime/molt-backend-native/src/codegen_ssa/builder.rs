@@ -136,6 +136,11 @@ pub(crate) enum SiteBody {
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.
     ListItemSet,
+    /// One step of an unproven sequence iterator
+    /// (`molt_codegen_abi::iter_step::generate_iter_step`), answering the done
+    /// word and writing one owned item to `out`; words `[iterator, out]`; the
+    /// miss is `molt_iter_next_unboxed(iterator, out)`.
+    IterStep,
     /// A module global's slot `index`, owned (`generate_global_slot_read`);
     /// words `[base, module, name]`; the miss is `molt_module_get_global`.
     GlobalSlotRead { index: u32 },

@@ -826,6 +826,13 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     },
                 )
             }
+            (SiteBody::IterStep, &[iterator, out, _]) => {
+                let cold = self.runtime_callee(RuntimeFn::IterNextUnboxed);
+                emit_iter_step(self.words.builder, sites, iterator, out, |builder| {
+                    let call = builder.ins().call(cold, &[iterator, out]);
+                    builder.inst_results(call)[0]
+                })
+            }
             (SiteBody::GlobalSlotRead { index }, &[base, module, name, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ModuleGetGlobal);
                 emit_global_slot_read(
