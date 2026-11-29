@@ -858,7 +858,9 @@ def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
         program.write_text(primitive.program(), encoding="utf-8")
         n = str(primitive.iterations // 10)
         c_out = run_guarded_test_process(
-            [str(binary), n], timeout=600, check=True  # first launch scan
+            [str(binary), n],
+            timeout=600,
+            check=True,  # first launch scan
         ).stdout
         py_out = run_guarded_test_process(
             [sys.executable, "-I", str(program), n], timeout=120, check=True
@@ -988,7 +990,9 @@ def test_compile_cells_count_runs_after_the_first(
         assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
         return Done()
 
-    monkeypatch.setattr(pi.harness_memory_guard, "guarded_completed_process", fake_timer)
+    monkeypatch.setattr(
+        pi.harness_memory_guard, "guarded_completed_process", fake_timer
+    )
     axes = {a["axis"]: a for a in pi.measure_compile(tmp_path / "compile")}
     cold = axes["compile_etl_orders/cranelift/cold"]
     assert cold["first"] == {"cpu_s": 300.0, "wall_s": 10.0}
