@@ -11,9 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 import ast
-import re
-import symtable
-from molt.typed_cache import typed_cache
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -148,7 +145,7 @@ class PythonNamespacePremise:
         every other field takes its default. Lowering-only facts
         (``exact_receivers``, escape writer sites, namespace reflection, the
         instance-class and cell writers) therefore never revise or re-key
-        a scan. With ``universe`` (``python_namespace_name_universe``) the
+        a scan. With ``universe`` (the module's syntax facts, ``SyntaxFactsTable``) the
         foreign names shrink to those the source can spell: the binding
         analysis reaches any other name only through a computed key, and then
         treats it as foreign-written. A write of a name the module never spells
@@ -176,49 +173,6 @@ class PythonNamespacePremise:
     def escape_writer(self, name: str) -> str | None:
         """The first site that may write ``name`` through an escaped value."""
         return dict(self.escape_writes).get(name)
-
-
-# Module names the binding analysis and export check consult without a
-# spelling in the source: loader metadata, builtins and export controls.
-_IMPLICIT_MODULE_NAMES = frozenset(
-    {
-        "__name__",
-        "__package__",
-        "__spec__",
-        "__path__",
-        "__file__",
-        "__cached__",
-        "__loader__",
-        "__doc__",
-        "__builtins__",
-        "__all__",
-        "__annotations__",
-        "__annotate__",
-        "__conditional_annotations__",
-        "__dict__",
-        "__getattr__",
-        "__dir__",
-        "__class__",
-        "__debug__",
-    }
-)
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-def _module_scope_names(table: symtable.SymbolTable) -> set[str]:
-    """Names that resolve in the module namespace from any scope: every
-    module-level symbol, and each nested scope's global references."""
-    names = {symbol.get_name() for symbol in table.get_symbols()}
-    pending = list(table.get_children())
-    while pending:
-        child = pending.pop()
-        names.update(
-            symbol.get_name()
-            for symbol in child.get_symbols()
-            if symbol.is_global() or symbol.is_declared_global()
-        )
-        pending.extend(child.get_children())
-    return names
 
 
 def python_namespace_stability_reason(
@@ -330,77 +284,24 @@ def python_module_publications(tree: ast.Module) -> PythonModulePublications:
 
 @dataclass(frozen=True, slots=True)
 class SourceModuleNames:
+    """A module's namespace declarations, computed from its source by the
+    Rust producer (``molt.cli.syntax_facts``, ``molt-discovery``):
+
+    ``universe`` every name its own code can reach in its namespace by
+    spelling (module symbols, nested scopes' global symbols, string-literal
+    identifiers, annotation names and the implicit module dunders); a name
+    outside it reaches the namespace only through a computed key, which the
+    binding analysis treats as foreign-written under a scan view.
+    ``initializer_bindings`` the module symbols that are assigned, imported
+    or define a namespace; ``isolate_spawn_line`` the first line whose string
+    literal names ``molt_thread_spawn``; ``callable_candidates`` its
+    undecorated top-level defs whose bodies only bind plainly.
+    """
+
     universe: frozenset[str]
     initializer_bindings: frozenset[str]
     isolate_spawn_line: int | None
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
-
-
-@typed_cache(maxsize=512)
-def python_source_module_names(text: str) -> SourceModuleNames | None:
-    """Source namespace declarations shared by discovery and integration."""
-    try:
-        table = symtable.symtable(text, "<module>", "exec")
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return None
-    names = _module_scope_names(table) | _IMPLICIT_MODULE_NAMES
-    isolate_spawn_line: int | None = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            # Literal keys, __all__ rows and string annotations name globals
-            # by value; escapes are already decoded here.
-            names.update(_IDENTIFIER.findall(node.value))
-            if node.value == "molt_thread_spawn" and (
-                isolate_spawn_line is None or node.lineno < isolate_spawn_line
-            ):
-                # The intrinsic loader admits this operation by literal id.
-                # Any source that names it may enter another isolate.
-                isolate_spawn_line = node.lineno
-        annotation = (
-            node.annotation
-            if isinstance(node, (ast.arg, ast.AnnAssign))
-            else node.returns
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            else None
-        )
-        if annotation is not None:
-            # PEP 563 annotations are never compiled, so the symbol table
-            # omits their names; annotation introspection still reads them.
-            names.update(
-                name.id for name in ast.walk(annotation) if isinstance(name, ast.Name)
-            )
-    from molt.compiler_analysis.python_body_materialization import (
-        flat_callable_declarations,
-    )
-
-    return SourceModuleNames(
-        frozenset(names),
-        frozenset(
-            symbol.get_name()
-            for symbol in table.get_symbols()
-            if symbol.is_assigned() or symbol.is_imported() or symbol.is_namespace()
-        ),
-        isolate_spawn_line,
-        flat_callable_declarations(tree),
-    )
-
-
-def python_namespace_name_universe(text: str | None) -> frozenset[str] | None:
-    """Every name a module's own code can reach in its namespace by spelling.
-
-    The module's symbols and the global references of its nested scopes
-    (function locals and parameters excluded), identifiers in its string
-    literals, its annotation names, and the module dunders the analysis
-    consults unspelled. A name outside it reaches the namespace only through a
-    computed key, which the binding analysis treats as foreign-written under
-    a scan view. None (no projection) when the text is unavailable or does not
-    compile.
-    """
-    if text is None:
-        return None
-    names = python_source_module_names(text)
-    return None if names is None else names.universe
 
 
 def python_namespace_binding_policy[P: PythonBindingFlowPolicy](

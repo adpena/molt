@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 from molt.compilation_target import Target, is_wasm_target
+from molt.cli.syntax_facts import (
+    build_syntax_facts_table,
+    operation_syntax_facts_table,
+)
+from molt.default_paths import _default_molt_cache
 
 import ast
 import json
@@ -70,7 +75,6 @@ from molt.cli.module_source import (
 from molt.compiler_analysis.python_imports import ModuleExecutionKind
 from molt.compiler_analysis.python_namespace_graph import (
     SourceModuleNames,
-    python_source_module_names,
 )
 from molt.cli.frontend_integration import module_global_layout
 from molt.cli.build_request import (
@@ -326,14 +330,40 @@ def _prepare_frontend_analysis(
     module_trees: dict[str, ast.AST] = {}
     module_path_stats: dict[str, os.stat_result | None] = {}
     syntax_error_modules: dict[str, ModuleSyntaxErrorInfo] = {}
+    # One wave describes every module of the graph; most are already in the
+    # operation's table from discovery.
+    syntax_facts = module_resolution_cache.syntax_facts
+    snapshots: dict[str, PythonSourceSnapshot] = {}
     for module_name, module_path in module_graph.items():
         try:
-            snapshot = PythonSourceSnapshot.capture(module_path)
+            snapshot = snapshots[module_name] = PythonSourceSnapshot.capture(
+                module_path
+            )
+            syntax_facts.expect(
+                snapshot.text,
+                target_python,
+                snapshot.path,
+                utf8_file=snapshot.utf8_file,
+            )
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            # The module's own load below reports it.
+            continue
+    syntax_facts.flush()
+    for module_name, module_path in module_graph.items():
+        try:
+            snapshot = snapshots.get(module_name) or PythonSourceSnapshot.capture(
+                module_path
+            )
             source_authorities[module_name].validate_generation(snapshot.sha256)
             module_source_leases[module_name] = _ModuleSourceLease.path_backed(
                 module_path, snapshot=snapshot
             )
-            if names := python_source_module_names(snapshot.text):
+            if names := syntax_facts.names(
+                snapshot.text,
+                target_python,
+                snapshot.path,
+                utf8_file=snapshot.utf8_file,
+            ):
                 namespace_declarations[module_name] = names
             (
                 tree,
@@ -759,6 +789,18 @@ def _prepare_frontend_stage_state(
         return None, import_admission_policy_error
     assert import_admission_policy is not None
     _progress.phase("module_graph")
+    # Module syntax facts come from this build's own backend compiler (HF-938).
+    syntax_facts = operation_syntax_facts_table(
+        build_syntax_facts_table(
+            molt_root=prepared_build_roots.molt_root,
+            backend_cargo_profile=prepared_build_config.backend_cargo_profile,
+            is_wasm=is_wasm_target(target),
+            codegen_backend=prepared_build_config.codegen.backend,
+            rust_cpu=prepared_build_preamble.rust_cpu,
+            cargo_timeout=prepared_build_config.cargo_timeout,
+            cache_root=_default_molt_cache(),
+        )
+    )
     scan_diagnostics = _ImportScanDiagnostics() if diagnostics_enabled else None
     if diagnostics_enabled:
         phase_starts["module_graph"] = time.perf_counter()
@@ -784,6 +826,7 @@ def _prepare_frontend_stage_state(
             frozenset(_stdlib_allowlist()),
             runtime_normal_none_intrinsics(target, stdlib_profile),
             scan_diagnostics=scan_diagnostics,
+            syntax_facts=syntax_facts,
         )
         replayed_plan = replay_import_graph(graph_context)
     prepared_module_graph: _PreparedEntryModuleGraph | _ImportPlan | None
@@ -831,6 +874,7 @@ def _prepare_frontend_stage_state(
                         else graph_context.normal_none_intrinsics
                     ),
                     scan_diagnostics=scan_diagnostics,
+                    syntax_facts=syntax_facts,
                     stdlib_allowlist=(
                         None
                         if graph_context is None
@@ -994,6 +1038,9 @@ def _prepare_frontend_stage_state(
             runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
         )
     )
+    # Every module's syntax facts are in hand; the producer's child exits.
+    frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()
+    syntax_facts.close()
     if prepared_frontend_analysis_error is not None:
         return None, return_after_build_diagnostics(prepared_frontend_analysis_error)
     assert prepared_frontend_analysis is not None

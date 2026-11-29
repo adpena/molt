@@ -62,6 +62,7 @@ from molt.target_python import (
     _parse_source_for_target,
 )
 from molt.cli.project_roots import _is_path_within
+from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.logical_source_paths import ToolchainPackageRoot
 
 _ModuleRootAliases = tuple[tuple[str, Path], ...]
@@ -522,6 +523,23 @@ class _ModuleResolutionCache:
     _import_query_source_leases: dict[
         tuple[Path, str], _module_source._ModuleSourceLease
     ] = field(default_factory=dict, init=False, repr=False)
+    # Module-local syntax facts from the Rust producer, one wave at a time.
+    syntax_facts: SyntaxFactsTable = field(
+        default_factory=default_syntax_facts_table, repr=False, compare=False
+    )
+
+    def module_universe(
+        self,
+        text: str | None,
+        target_python: TargetPythonVersion,
+        snapshot: _module_source.PythonSourceSnapshot | None = None,
+    ) -> frozenset[str] | None:
+        """The names a module's own code can spell (``SyntaxFactsTable.universe``)."""
+        if snapshot is not None and text is not None:
+            return self.syntax_facts.universe(
+                text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
+            )
+        return self.syntax_facts.universe(text, target_python)
 
     def observe_import_foreign_writes(
         self, module: str, premise: PythonNamespacePremise

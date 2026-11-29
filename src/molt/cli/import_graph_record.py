@@ -14,6 +14,7 @@ from typing import Mapping, Sequence, TypeVar, cast
 
 from molt.compilation_target import Target, target_name
 from molt.cli import module_graph_cache as codec
+from molt.cli.syntax_facts import SyntaxFactsTable
 from molt.cli.cache_fingerprints import (
     _frontend_semantic_tooling_fingerprint,
 )
@@ -53,7 +54,6 @@ from molt.compiler_analysis.python_namespace_graph import (
     PythonModulePublications,
     PythonNamespacePremise,
     python_module_publications,
-    python_namespace_name_universe,
 )
 from molt.compiler_analysis.python_source_keys import (
     PythonAstLineIdentity,
@@ -381,6 +381,10 @@ class ImportGraphContext:
     stdlib_allowlist: frozenset[str]
     normal_none_intrinsics: int
     scan_diagnostics: _ImportScanDiagnostics | None = field(
+        default=None, compare=False, repr=False
+    )
+    # The build's module syntax facts (its own backend compiler).
+    syntax_facts: SyntaxFactsTable | None = field(
         default=None, compare=False, repr=False
     )
 
@@ -858,6 +862,11 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
         import_scan_diagnostics=context.scan_diagnostics,
         module_root_aliases=context.entry.module_root_aliases,
         normal_none_intrinsics=context.normal_none_intrinsics,
+        **(
+            {}
+            if context.syntax_facts is None
+            else {"syntax_facts": context.syntax_facts}
+        ),
     )
     query_sources = tuple(
         _RecordedQuerySource.decode(raw) for raw in _list(value["query_sources"])
@@ -1081,7 +1090,9 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
             writer_view = (path, source.module, premise.foreign_universe)
             if writer_view not in checked_writes:
                 if path not in name_universes:
-                    name_universes[path] = python_namespace_name_universe(snapshot.text)
+                    name_universes[path] = resolver.module_universe(
+                        snapshot.text, context.target_python, snapshot
+                    )
                 names = name_universes[path]
                 module = source.module
                 if module not in writer_names:

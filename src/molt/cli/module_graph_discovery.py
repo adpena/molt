@@ -81,7 +81,6 @@ from molt.compiler_analysis.python_namespace_graph import (
     UNKNOWN_GRAPH_NAMESPACE_WRITES,
     graph_python_namespace_writes,
     join_python_namespace_premises,
-    python_namespace_name_universe,
 )
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceWrite,
@@ -1842,6 +1841,42 @@ def _discovery_pass(
             )
         return job._replace(arguments=arguments)
 
+    syntax_facts = resolution_cache.syntax_facts
+    described: set[Path] = set()
+    prefetched: dict[Path, _module_source.PythonSourceSnapshot] = {}
+
+    def describe_wave(
+        current: _SourceEntryJob | _SourceScanJob,
+    ) -> None:
+        """Send every queued source the producer has not described as one
+        wave (HF-938 R2), before the first scan that needs one of them."""
+        for item in (current, *queue):
+            if isinstance(item, _SourceEntryJob):
+                path = item.path
+                generation = None
+            else:
+                path = graph[item.module_name]
+                generation = source_generations.get(item.module_name)
+            resolved = resolution_cache.resolved_path(path)
+            if resolved in described:
+                continue
+            described.add(resolved)
+            snapshot = generation[1] if generation is not None else None
+            if snapshot is None:
+                snapshot = prefetched.get(path)
+            try:
+                if snapshot is None:
+                    snapshot = _module_source.PythonSourceSnapshot.capture(path)
+                text = snapshot.text
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                # The scan reports an unreadable source where it stands.
+                continue
+            prefetched[path] = snapshot
+            syntax_facts.expect(
+                text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
+            )
+        syntax_facts.flush()
+
     while True:
         if not queue and not scan_revisions and not deferred_bodies:
             current_return_dispatch.cache_clear()
@@ -1873,6 +1908,12 @@ def _discovery_pass(
             queued_scans.update(ready_revisions)
             scan_revisions.difference_update(ready_revisions)
         job = queue.pop()
+        if (
+            resolution_cache.resolved_path(job.path)
+            if isinstance(job, _SourceEntryJob)
+            else graph[job.module_name]
+        ) not in described:
+            describe_wave(job)
         if isinstance(job, _SourceScanJob):
             queued_scans.discard(job)
             module_name = job.module_name
@@ -2007,7 +2048,8 @@ def _discovery_pass(
                 ),
                 source_owner=job.source,
                 source_arguments=job.arguments,
-                source_snapshot=source_generations.get(module_name, (None, None))[1],
+                source_snapshot=source_generations.get(module_name, (None, None))[1]
+                or prefetched.get(path),
                 resolution_cache=resolution_cache,
                 project_root=source_context.project_root,
                 roots=source_context.roots,
@@ -2027,8 +2069,8 @@ def _discovery_pass(
             if scan_memo is not None:
                 scan_memo[memo_key] = loaded
             if loaded.snapshot is not None:
-                scan_universes[module_name] = python_namespace_name_universe(
-                    loaded.snapshot.text
+                scan_universes[module_name] = resolution_cache.module_universe(
+                    loaded.snapshot.text, target_python, loaded.snapshot
                 )
             if job.source is None:
                 scan_premises[module_name] = premise
@@ -2249,7 +2291,8 @@ def _discovery_pass(
                 precomputed_scan=precomputed,
                 namespace_premise=authority.namespace_premise,
                 native_support_function_roots=authority.body_selection.roots,
-                source_snapshot=source_generations.get(module_name, (None, None))[1],
+                source_snapshot=source_generations.get(module_name, (None, None))[1]
+                or prefetched.get(path),
                 record_premise_reads=True,
             )
         except (OSError, SyntaxError, UnicodeDecodeError):
@@ -2263,8 +2306,8 @@ def _discovery_pass(
         if scan_memo is not None:
             scan_memo[entry_memo_key] = loaded
         if loaded.snapshot is not None:
-            scan_universes[module_name] = python_namespace_name_universe(
-                loaded.snapshot.text
+            scan_universes[module_name] = resolution_cache.module_universe(
+                loaded.snapshot.text, target_python, loaded.snapshot
             )
         scan_premises[module_name] = authority.namespace_premise
         module_job = _SourceScanJob(module_name, None)
@@ -2549,7 +2592,9 @@ def _load_module_import_scan(
         premise = namespace_premise
         if premise is not None and premise.foreign_universe is None:
             text = snapshot.text if snapshot is not None else source
-            premise = premise.scan_view(python_namespace_name_universe(text))
+            premise = premise.scan_view(
+                resolution_cache.module_universe(text, target_python, snapshot)
+            )
         query = ImportScanQuery(
             source_path=resolution_cache.resolved_path(path),
             source_lease=lease,
@@ -2687,7 +2732,7 @@ def _load_module_import_scan(
     if namespace_premise is not None:
         # The scan, its persisted record and its key read only this view.
         namespace_premise = namespace_premise.scan_view(
-            python_namespace_name_universe(source)
+            resolution_cache.module_universe(source, target_python, snapshot)
         )
 
     def complete(requests: _ImportScanRequests) -> _CompleteImportScan:
@@ -2822,7 +2867,7 @@ def _load_module_import_scan(
             )
     cutoff = None
     if premise_reads is not None:
-        universe = None if source is None else python_namespace_name_universe(source)
+        universe = resolution_cache.module_universe(source, target_python, snapshot)
         scanned_view = namespace_premise
 
         def view(

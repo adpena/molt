@@ -531,6 +531,12 @@ def frontend_record_files_root(cache_root: Path) -> Path:
     )
 
 
+def syntax_facts_store_root(cache_root: Path) -> Path:
+    """Content-addressed module syntax tables (HF-938): one record per
+    producer, target minor and source text, written by the Rust producer."""
+    return hot_path(cache_root.parent, cache_root.name, "syntax-facts")
+
+
 def cache_control_root(cache_root: Path) -> Path:
     """Persistent lock ownership within one selected cache namespace."""
     return hot_path(cache_root.parent, cache_root.name, "locks")

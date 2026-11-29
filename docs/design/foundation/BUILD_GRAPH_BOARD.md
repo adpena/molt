@@ -22,7 +22,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | radius | crate | layer | downstream cone (first 6) |
 | ---: | --- | ---: | --- |
 | 30 | `molt-codegen-abi` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit... |
-| 26 | `molt-lang-obj-model` | L1 | molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi, molt-runtime... |
+| 27 | `molt-lang-obj-model` | L1 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
 | 23 | `molt-runtime-core` | L2 | molt-cext-discovery, molt-gpu-runtime, molt-jit, molt-runtime, molt-runtime-asyncio, molt-runtime-capi... |
 | 11 | `molt-runtime-platform` | L0 | molt-cext-discovery, molt-lang-cpython-abi, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto... |
 | 8 | `molt-lang-cpython-abi` | L3 | molt-cext-discovery, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto, molt-runtime-http... |
@@ -62,11 +62,11 @@ None  -  every dependency edge respects the declared layer ordering.
 | 2 | `molt-runtime-zoneinfo` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-stdlib-graphlib` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-stdlib-text` | L3 | molt-cext-discovery, molt-runtime |
+| 1 | `molt-discovery` | L2 | molt-backend |
 | 1 | `molt-runtime` | L6 | molt-cext-discovery |
 | 1 | `molt-wasm-facts` | L1 | molt-wasm-host |
 | 0 | `molt-backend` | L4 |  |
 | 0 | `molt-cext-discovery` | L7 |  |
-| 0 | `molt-discovery` | L2 |  |
 | 0 | `molt-embed` | L5 |  |
 | 0 | `molt-harness` | L0 |  |
 | 0 | `molt-jit` | L4 |  |

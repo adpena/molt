@@ -24,6 +24,7 @@ from molt.cli.backend_generation import (
 )
 from molt.cli.build_locks import BuildLockAcquisitionError, _build_lock
 from molt.cli.cache_fingerprints import (
+    _SOURCE_TREE_FINGERPRINT_TRANSACTION,
     _backend_source_identity_inputs,
     _backend_source_paths,
 )
@@ -934,6 +935,59 @@ def _admit_stored_backend(
 
 @_structured_backend_lock_failure
 def _ensure_backend_binary(
+    backend_bin: Path,
+    *,
+    cargo_timeout: float | None,
+    json_output: bool,
+    cargo_profile: str,
+    project_root: Path,
+    backend_features: tuple[str, ...],
+    rust_cpu: RustCpuPolicy,
+    stage_timings_ms: dict[str, float] | None = None,
+    product: HostToolProduct = HostToolProduct.BACKEND,
+    environment: Mapping[str, str] | None = None,
+    cargo_preparation: _CargoPreparation | None = None,
+) -> _BackendBinaryEnsureResult:
+    """Admit a host tool once per operation (see ``_admit_backend_binary``).
+
+    Inside a build's fingerprint transaction a successful admission is
+    reused, so discovery's syntax facts and code generation run one
+    generation and the build pays one admission. A caller's Cargo
+    preparation then runs on its own (the caller builds what it planned).
+    """
+    transaction = _SOURCE_TREE_FINGERPRINT_TRANSACTION.get()
+    key = (
+        backend_bin,
+        cargo_profile,
+        project_root,
+        backend_features,
+        rust_cpu,
+        product,
+        None if environment is None else tuple(sorted(environment.items())),
+    )
+    if transaction is not None:
+        admitted = transaction.admitted_host_tools.get(key)
+        if isinstance(admitted, _BackendBinaryEnsureResult):
+            return admitted
+    result = _admit_backend_binary(
+        backend_bin,
+        cargo_timeout=cargo_timeout,
+        json_output=json_output,
+        cargo_profile=cargo_profile,
+        project_root=project_root,
+        backend_features=backend_features,
+        rust_cpu=rust_cpu,
+        stage_timings_ms=stage_timings_ms,
+        product=product,
+        environment=environment,
+        cargo_preparation=cargo_preparation,
+    )
+    if transaction is not None and result:
+        transaction.admitted_host_tools[key] = result
+    return result
+
+
+def _admit_backend_binary(
     backend_bin: Path,
     *,
     cargo_timeout: float | None,

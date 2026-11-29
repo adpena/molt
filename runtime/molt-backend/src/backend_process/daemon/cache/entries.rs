@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::super::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonCacheKey;
 use super::shared::DaemonCache;
 use crate::backend_process::origin::DaemonCacheEntry;
 

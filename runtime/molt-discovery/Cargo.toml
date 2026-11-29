@@ -21,5 +21,8 @@ ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68
 # Each target minor's Unicode database (generated from pinned CPython source).
 molt-obj-model = { package = "molt-lang-obj-model", path = "../molt-obj-model" }
 
+[build-dependencies]
+sha2 = "0.11"
+
 [lints]
 workspace = true

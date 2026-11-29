@@ -10,6 +10,7 @@ pub(crate) fn daemon_error_response(
         jobs: Vec::new(),
         error: Some(error.into()),
         health,
+        syntax_facts: None,
     }
 }
 
@@ -20,6 +21,7 @@ pub(crate) fn daemon_ping_response(health: DaemonHealthResponse) -> DaemonRespon
         jobs: Vec::new(),
         error: None,
         health: Some(health),
+        syntax_facts: None,
     }
 }
 
@@ -31,6 +33,7 @@ pub(crate) fn daemon_retire_response(health: DaemonHealthResponse) -> DaemonResp
         jobs: Vec::new(),
         error: None,
         health: Some(health),
+        syntax_facts: None,
     }
 }
 
@@ -45,5 +48,6 @@ pub(crate) fn daemon_jobs_response(
         jobs,
         error: None,
         health,
+        syntax_facts: None,
     }
 }

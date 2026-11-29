@@ -267,6 +267,10 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         # Discovery keys the normal-result mask in its namespace premise.
         "cli/runtime_features.py": _BUILD,
         "cli/rust_cpu_policy.py": _BUILD,
+        # Fetches module syntax facts from the Rust producer (HF-938). Records
+        # see them only as keyed values: the scan view's universe and the
+        # namespace declarations lowering reads.
+        "cli/syntax_facts.py": _BUILD,
         "cli/typecheck.py": _BUILD,
         "compiler_process.py": _BUILD,
         "default_paths.py": _BUILD,
@@ -296,7 +300,6 @@ _IMPORT_SCAN_PRODUCER_SOURCES = (
     "compiler_analysis/native_support_slice.py",
     "compiler_analysis/python_binding_facts.py",
     "compiler_analysis/python_binding_flow.py",
-    "compiler_analysis/python_body_materialization.py",
     "compiler_analysis/python_builtin_shapes.py",
     "compiler_analysis/python_call_arguments.py",
     "compiler_analysis/python_effects.py",
@@ -439,6 +442,14 @@ class _SourceTreeFingerprintTransaction:
     source_records: SourceRecordStore | None = None
     # The record-file view whose index this operation publishes once.
     frontend_records: FrontendRecordFiles | None = None
+    # Each host tool this operation admits, resolved once: discovery's syntax
+    # facts and code generation run the same generation (backend_binary).
+    admitted_host_tools: dict[tuple[object, ...], object] = field(
+        default_factory=dict
+    )
+    # The operation's module syntax facts table (molt.cli.syntax_facts): one
+    # producer and one table per build, whichever caller asks.
+    syntax_facts: object | None = None
 
 
 _SOURCE_TREE_FINGERPRINT_TRANSACTION: ContextVar[

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
 use super::super::cache::{DaemonCache, DaemonStats};
-use super::super::protocol::DaemonHealthResponse;
+use crate::backend_process::protocol::DaemonHealthResponse;
 
 /// Everything concurrent connections share in one daemon process.
 pub(crate) struct DaemonState {

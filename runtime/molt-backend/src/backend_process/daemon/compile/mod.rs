@@ -4,7 +4,7 @@ mod response;
 mod target;
 
 use super::cache::{DaemonCache, Flight, try_write_cached_daemon_job_output};
-use super::protocol::{
+use crate::backend_process::protocol::{
     DaemonArtifactCacheKeys, DaemonIrSource, DaemonJobRequest, DaemonJobResponse,
 };
 use target::ResolvedJobTarget;

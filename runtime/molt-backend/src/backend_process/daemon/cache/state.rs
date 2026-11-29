@@ -4,7 +4,7 @@ use molt_ir::FunctionIR;
 use molt_ir::addressed_program::FunctionDigest;
 use molt_passes::resident_cache::ResidentCache;
 
-use super::super::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonCacheKey;
 use crate::backend_process::origin::DaemonCacheEntry;
 
 /// What the daemon keeps resident: compiled artifacts by their typed cache

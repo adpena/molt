@@ -166,10 +166,7 @@ from molt.frontend import ClassId, MoltValue, SimpleTIRGenerator
 from molt.node_runtime import NodeRuntime, NodeRuntimeError
 from molt.source_root import compiler_source_root
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION, TargetPythonVersion
-from molt.compiler_analysis.python_namespace_graph import (
-    PythonNamespacePremise,
-    python_namespace_name_universe,
-)
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.type_facts import Fact, FunctionFacts, ModuleFacts, TypeFacts
 from molt.wasm_linking_symbols import parse_wasm_linking_symbols
 from molt.cli.rust_cpu_policy import RustCpuPolicy
@@ -14750,7 +14747,7 @@ def test_shared_module_resolution_cache_reuses_graph_import_scans(
                 None
                 if record.namespace_premise is None
                 else record.namespace_premise.scan_view(
-                    python_namespace_name_universe(source)
+                    cache.syntax_facts.universe(source, _DEFAULT_TARGET_PYTHON_VERSION)
                 )
             ),
         )

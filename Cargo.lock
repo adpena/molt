@@ -2575,6 +2575,7 @@ dependencies = [
  "molt-artifact-publish",
  "molt-backend-native",
  "molt-codegen-abi",
+ "molt-discovery",
  "molt-host-process",
  "molt-ir",
  "molt-passes",
@@ -2661,6 +2662,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "ruff_unicode_names2",
+ "sha2 0.11.1",
 ]
 
 [[package]]

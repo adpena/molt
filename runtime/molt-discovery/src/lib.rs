@@ -14,6 +14,9 @@ pub mod source;
 pub mod symtable;
 pub mod tree;
 
+/// The digest of this crate's sources: stored tables are keyed by it.
+pub const PRODUCER: &str = env!("MOLT_DISCOVERY_PRODUCER");
+
 pub use module_names::{ModuleNames, module_names};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};

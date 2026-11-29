@@ -99,10 +99,20 @@ class PythonSourceSnapshot:
         return self._sha256
 
     @functools.cached_property
-    def _decoded_text(self) -> str:
+    def _encoding(self) -> str:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(self.content).readline)
-        source = self.content.decode(encoding)
+        return encoding
+
+    @functools.cached_property
+    def _decoded_text(self) -> str:
+        source = self.content.decode(self._encoding)
         return source.replace("\r\n", "\n").replace("\r", "\n")
+
+    @property
+    def utf8_file(self) -> bool:
+        """Whether the file's bytes are UTF-8 text (PEP 263 ``utf-8``, with
+        or without a BOM), so another process can decode the same text."""
+        return self._encoding in {"utf-8", "utf-8-sig"}
 
     @property
     def text(self) -> str:

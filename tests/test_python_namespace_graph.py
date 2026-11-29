@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+
 from molt.compiler_analysis.python_identity_catalog_generated import (
     CANONICAL_IMPORT_IDENTITIES,
     ALL_INVALID_MEMBERS,
@@ -645,17 +647,17 @@ def test_frame_locals_writes_are_namespace_rows(source: str, rows: int) -> None:
 
 
 def test_name_universe_keeps_module_scope_names_only() -> None:
-    from molt.compiler_analysis.python_namespace_graph import (
-        python_namespace_name_universe,
-    )
+    from molt.cli.syntax_facts import default_syntax_facts_table
 
-    universe = python_namespace_name_universe(
+    table = default_syntax_facts_table()
+    universe = table.universe(
         "from __future__ import annotations\n"
         "import os.path\n"
         "KEYS = ('\\x41BC',)\n"
         "def f(x: Foo, y: 'Str[int]') -> Bar:\n"
         "    local = obj.attribute + f'{inner}'\n"
-        "    return local\n"
+        "    return local\n",
+        _DEFAULT_TARGET_PYTHON_VERSION,
     )
     assert universe is not None
     # Module bindings, global reads from nested scopes, PEP 563 annotation
@@ -665,8 +667,9 @@ def test_name_universe_keeps_module_scope_names_only() -> None:
     assert {"__name__", "__spec__", "__builtins__", "__all__"} <= universe
     # Locals, parameters and attribute names never resolve in the namespace.
     assert not {"x", "y", "local", "attribute", "path"} & universe
-    assert python_namespace_name_universe("def broken(:\n") is None
-    assert python_namespace_name_universe(None) is None
+    assert table.universe("def broken(:\n", _DEFAULT_TARGET_PYTHON_VERSION) is None
+    assert table.universe(None, _DEFAULT_TARGET_PYTHON_VERSION) is None
+    table.close()
 
 
 def test_scan_view_drops_lowering_facts_and_unnamed_foreign_writes() -> None:
@@ -740,13 +743,13 @@ def test_scan_view_yields_the_same_scan_as_the_whole_premise(
 
     from molt.cli.module_resolution import _stdlib_root_path
     from molt.compiler_analysis.python_import_scan import _collect_imports_for_graph
-    from molt.compiler_analysis.python_namespace_graph import (
-        python_namespace_name_universe,
-    )
+    from molt.cli.syntax_facts import default_syntax_facts_table
 
     path = _stdlib_root_path() / relative
     text = path.read_text(encoding="utf-8")
-    universe = python_namespace_name_universe(text)
+    universe = default_syntax_facts_table().universe(
+        text, _DEFAULT_TARGET_PYTHON_VERSION
+    )
     assert universe is not None and "__getattr__" in universe
     spelled = {
         token.string

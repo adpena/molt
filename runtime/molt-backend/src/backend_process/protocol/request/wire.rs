@@ -21,6 +21,13 @@ impl DaemonRequest {
             include_health: optional_bool(obj, "include_health", "request")?,
             config_digest: optional_string(obj, "config_digest", "request")?,
             jobs,
+            syntax_facts: match obj.get("syntax_facts") {
+                None | Some(JsonValue::Null) => None,
+                Some(value) => Some(
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.syntax_facts: {err}"))?,
+                ),
+            },
             environment,
         })
     }

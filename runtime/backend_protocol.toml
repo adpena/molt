@@ -1,0 +1,117 @@
+# The CLI-to-backend protocol: the one schema authority for both sides.
+#
+# tools/gen_backend_protocol.py renders the Rust types
+# (runtime/molt-backend/src/backend_process/protocol/schema_generated.rs), the
+# Python types (src/molt/backend_protocol_generated.py) and the protocol
+# version file both sides read (src/molt/backend_daemon_protocol_version.txt).
+# One request or response is one JSON line; the daemon socket and the stdio
+# child (`molt-backend --stdio`) carry the same lines (backend_compile_daemon.md).
+#
+# Field types: bool, u8, u32, u64, str, a declared struct or enum name, `T?`
+# (absent is null) and `[T]` (an array). Enum variants are snake_case wire
+# spellings. Every struct refuses unknown fields on both sides.
+#
+# The compile request and response envelopes (`jobs`, `health`, ...) are still
+# hand-written on both sides; HF-987 migrates them here.
+
+version = 8
+
+[[enum]]
+name = "SyntaxFactsOutcome"
+doc = "What the Rust producer could say about one source."
+variants = [
+  # The target minor admits the source and its symbol table builds.
+  "facts",
+  # The target minor's parser refuses the source (`SyntaxError`).
+  "parse_refused",
+  # The parser admits it, but its symbol table raises a compile-time `SyntaxError`.
+  "symtable_refused",
+]
+
+[[enum]]
+name = "SyntaxFactsStoreRead"
+doc = "Why one source's facts came from the store or were computed (a build diagnostic)."
+variants = [
+  # A stored record for this producer, target minor and content was used.
+  "hit",
+  # The request names no store.
+  "disabled",
+  # No record exists yet for this content.
+  "absent",
+  # A record exists but does not decode or names other content; it was replaced.
+  "invalid_record",
+]
+
+[[struct]]
+name = "SyntaxFactsSource"
+doc = "One source to describe, identified by its content."
+fields = [
+  { name = "key", type = "str", doc = "The SHA-256 of the source text as UTF-8 (`\\n` line ends, no BOM): the store key." },
+  { name = "path", type = "str?", doc = "A UTF-8 file whose decoded text has this key; read only when no record is stored." },
+  { name = "text", type = "str?", doc = "The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file)." },
+]
+
+[[struct]]
+name = "SyntaxFactsRequest"
+doc = "One discovery wave: every newly admitted source, described for one target minor."
+fields = [
+  { name = "target_minor", type = "u8", doc = "The CPython 3.x minor whose grammar and symbol table apply (12-15)." },
+  { name = "store", type = "str?", doc = "The content-addressed table store root, or null for none." },
+  { name = "sources", type = "[SyntaxFactsSource]" },
+]
+
+[[struct]]
+name = "SourceKey"
+doc = "A node's CPython location and class name (`PythonSourceKey`)."
+fields = [
+  { name = "line", type = "u32" },
+  { name = "col", type = "u32" },
+  { name = "end_line", type = "u32" },
+  { name = "end_col", type = "u32" },
+  { name = "kind", type = "str" },
+]
+
+[[struct]]
+name = "CallableCandidate"
+doc = "An undecorated top-level def whose body only binds plainly."
+fields = [
+  { name = "key", type = "SourceKey" },
+  { name = "name", type = "str" },
+]
+
+[[struct]]
+name = "ModuleNamesFacts"
+doc = "A module's namespace declarations (`SourceModuleNames`)."
+fields = [
+  { name = "universe", type = "[str]", doc = "Sorted names the module's own code can reach in its namespace by spelling." },
+  { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
+  { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
+  { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
+]
+
+[[struct]]
+name = "ModuleSyntaxFacts"
+doc = "One source's module-local syntax facts for one target minor: the stored table record."
+fields = [
+  { name = "key", type = "str" },
+  { name = "outcome", type = "SyntaxFactsOutcome" },
+  { name = "names", type = "ModuleNamesFacts?", doc = "Present exactly when the outcome is `facts`." },
+  { name = "refusal", type = "str?", doc = "The parser or symbol-table message of a refused source." },
+]
+
+[[struct]]
+name = "SyntaxFactsResult"
+doc = "One requested source's facts and where they came from."
+fields = [
+  { name = "facts", type = "ModuleSyntaxFacts?", doc = "Null when the file's text no longer has the requested key; the caller then sends the text." },
+  { name = "store", type = "SyntaxFactsStoreRead" },
+]
+
+[[struct]]
+name = "SyntaxFactsResponse"
+doc = "The facts of one wave, in request order."
+fields = [
+  { name = "producer", type = "str", doc = "The producer fingerprint: the digest of the molt-discovery sources that computed the facts." },
+  { name = "results", type = "[SyntaxFactsResult]" },
+  { name = "elapsed_us", type = "u64", doc = "Producer wall time for the wave, in microseconds." },
+]

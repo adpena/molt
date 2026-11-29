@@ -1,4 +1,4 @@
-use super::super::super::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonCacheKey;
 use super::super::entries::insert_daemon_cache_entries;
 use super::super::shared::DaemonCache;
 use crate::backend_process::input::ContentIdentity;
@@ -96,7 +96,7 @@ mod tests {
         )
         .unwrap();
         let _scope = molt_backend::backend_environment::enter(std::sync::Arc::default());
-        let mut job = crate::backend_process::daemon::protocol::DaemonJobRequest::from_json_value(
+        let mut job = crate::backend_process::protocol::DaemonJobRequest::from_json_value(
             &serde_json::json!({"id":"capture", "native_output_kind":"object",
                 "output":output.to_string_lossy(), "cache_key":"captured-output", "probe_cache_only":true,
                 "function_digests":""}), "job"

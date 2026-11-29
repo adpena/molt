@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+from molt.cli.syntax_facts import SyntaxFactsTable
 from molt.cli import module_dependencies as _module_dependency_authority
 from molt.cli import module_graph_discovery as _graph_discovery
 from molt.cli import module_import_scanner as _module_import_scanner
@@ -1893,6 +1894,7 @@ def _prepare_entry_module_graph(
     stdlib_allowlist: set[str] | None = None,
     normal_none_intrinsics: int | None = None,
     scan_diagnostics: _module_resolution._ImportScanDiagnostics | None = None,
+    syntax_facts: SyntaxFactsTable | None = None,
 ) -> tuple[_PreparedEntryModuleGraph | None, _CliFailure | None]:
     """``stdlib_profile`` is the build's resolved intent (resolve_stdlib_profile);
     ``runtime_import_machinery`` is the target fact from
@@ -1909,6 +1911,7 @@ def _prepare_entry_module_graph(
         import_scan_diagnostics=scan_diagnostics,
         module_root_aliases=module_root_aliases,
         normal_none_intrinsics=normal_none_intrinsics,
+        **({} if syntax_facts is None else {"syntax_facts": syntax_facts}),
     )
     try:
         module_resolution_cache.import_topology.validate()

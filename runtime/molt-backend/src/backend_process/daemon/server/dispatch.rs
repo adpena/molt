@@ -42,6 +42,13 @@ pub(crate) fn handle_daemon_request_bytes(raw_bytes: &[u8], state: &DaemonState)
         return daemon_retire_response(state.health());
     }
 
+    if let Some(request) = &req.syntax_facts {
+        return crate::backend_process::serve_protocol_syntax_facts(
+            request,
+            include_health.then(|| state.health()),
+        );
+    }
+
     let config_digest = request_config_digest(&req);
     state.record_config_digest(config_digest.as_deref());
     let Some(jobs) = req.jobs else {

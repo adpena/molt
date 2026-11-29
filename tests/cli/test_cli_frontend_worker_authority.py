@@ -131,17 +131,15 @@ def test_lowering_reuses_inventory_binding_facts_for_the_same_source(
         python_binding_core_computations,
     )
     from molt.compiler_analysis.python_import_scan import SourceImportPurpose
-    from molt.compiler_analysis.python_namespace_graph import (
-        PythonNamespacePremise,
-        python_source_module_names,
-    )
+    from molt.cli.syntax_facts import default_syntax_facts_table
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
     path = tmp_path / "app.py"
     source = "base = (1, 2, 3)\ndef total():\n    return len(base)\n"
     path.write_text(source, encoding="utf-8")
     target = TargetPythonVersion(3, 12, 0)
     premise = PythonNamespacePremise(("unspelled_writer",), 0, 0, ())
-    names = python_source_module_names(source)
+    names = default_syntax_facts_table().names(source, target)
     assert names is not None
     catalog = _ModuleSourceCatalog(
         {"app": _ModuleSourceLease.path_backed(path)},

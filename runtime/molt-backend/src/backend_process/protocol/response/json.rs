@@ -130,6 +130,12 @@ impl DaemonResponse {
         if let Some(health) = &self.health {
             obj.insert("health".to_string(), health.to_json_value());
         }
+        if let Some(facts) = &self.syntax_facts {
+            obj.insert(
+                "syntax_facts".to_string(),
+                serde_json::to_value(facts).expect("generated protocol types serialize"),
+            );
+        }
         JsonValue::Object(obj)
     }
 }

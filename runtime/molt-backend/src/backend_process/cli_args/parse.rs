@@ -12,6 +12,7 @@ enum BackendOption {
     EmissionScope,
     Daemon,
     Socket,
+    Stdio,
     NativeBatchJobFile,
     ExpectedWorkerImage,
     Target,
@@ -26,12 +27,13 @@ enum BackendOption {
 }
 
 impl BackendOption {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Features,
         Self::CaptureOrigin,
         Self::EmissionScope,
         Self::Daemon,
         Self::Socket,
+        Self::Stdio,
         Self::NativeBatchJobFile,
         Self::ExpectedWorkerImage,
         Self::Target,
@@ -52,6 +54,7 @@ impl BackendOption {
             Self::EmissionScope => "--emission-scope",
             Self::Daemon => "--daemon",
             Self::Socket => "--socket",
+            Self::Stdio => "--stdio",
             Self::NativeBatchJobFile => "--native-batch-job-file",
             Self::ExpectedWorkerImage => "--expected-worker-image",
             Self::Target => "--target",
@@ -67,7 +70,7 @@ impl BackendOption {
     }
 
     fn takes_value(self) -> bool {
-        !matches!(self, Self::Features | Self::Daemon)
+        !matches!(self, Self::Features | Self::Daemon | Self::Stdio)
     }
 
     /// The `--target` whose backend reads this option, if only one does.
@@ -145,6 +148,10 @@ impl<'a> BackendCommand<'a> {
         if supplied.has(BackendOption::Features) {
             supplied.only(BackendOption::Features, &[])?;
             return Ok(Self::Features);
+        }
+        if supplied.has(BackendOption::Stdio) {
+            supplied.only(BackendOption::Stdio, &[])?;
+            return Ok(Self::Stdio);
         }
         if supplied.has(BackendOption::Daemon) {
             supplied.only(

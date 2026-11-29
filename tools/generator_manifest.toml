@@ -373,6 +373,22 @@ closed_domains = []
 discovery_only = false
 
 [[generator]]
+tool = "tools/gen_backend_protocol.py"
+outputs = [
+  "runtime/molt-backend/src/backend_process/protocol/schema_generated.rs",
+  "src/molt/backend_protocol_generated.py",
+  "src/molt/backend_daemon_protocol_version.txt",
+]
+source = "runtime/backend_protocol.toml + tools/generator_io.py"
+check_mode = true
+check_command = "tools/gen_backend_protocol.py --check"
+toolchains = ["rustfmt"]
+idempotent = true
+sync_test = "tests/test_gen_backend_protocol.py"
+closed_domains = ["SyntaxFactsOutcome", "SyntaxFactsStoreRead"]
+discovery_only = false
+
+[[generator]]
 tool = "tools/gen_op_kinds.py"
 outputs = [
   "runtime/molt-ir/src/tir/op_kinds_generated.rs",

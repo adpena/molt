@@ -26,10 +26,8 @@ from molt.cli.module_graph_cache import (
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
-from molt.compiler_analysis.python_namespace_graph import (
-    PythonNamespacePremise,
-    python_namespace_name_universe,
-)
+from molt.cli.syntax_facts import default_syntax_facts_table
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
 from molt.compiler_analysis.python_source_keys import (
     PythonAstLineIdentity,
@@ -125,9 +123,19 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
     line_identities: dict[PythonAstLineIdentity, int] = {}
     archive_bytes = io.BytesIO()
     topology = PythonImportTopology()
+    paths = sorted(stdlib_root.rglob("*.py"))
+    captures = {path: PythonSourceSnapshot.capture(path) for path in paths}
+    syntax_facts = default_syntax_facts_table()
+    # One wave per target minor describes the whole standard library.
+    for target in _SUPPORTED_TARGET_PYTHON_VERSIONS:
+        for captured in captures.values():
+            syntax_facts.expect(
+                captured.text, target, captured.path, utf8_file=captured.utf8_file
+            )
+    syntax_facts.flush()
     with ZipFile(archive_bytes, "w") as archive:
-        for path in sorted(stdlib_root.rglob("*.py")):
-            captured = PythonSourceSnapshot.capture(path)
+        for path in paths:
+            captured = captures[path]
             relative = path.relative_to(stdlib_root).parts
             package = ".".join(relative[:-1])
             module = _module_name_from_relative_parts(relative, fallback_parent="")
@@ -143,10 +151,15 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
                 if is_package
                 else ()
             )
-            premise = PythonNamespacePremise(children, 0, 0, (), ()).scan_view(
-                python_namespace_name_universe(captured.text)
-            )
             for target in _SUPPORTED_TARGET_PYTHON_VERSIONS:
+                premise = PythonNamespacePremise(children, 0, 0, (), ()).scan_view(
+                    syntax_facts.universe(
+                        captured.text,
+                        target,
+                        captured.path,
+                        utf8_file=captured.utf8_file,
+                    )
+                )
                 try:
                     tree = _parse_source_for_target(
                         captured.text, filename=str(path), target_python=target

@@ -5562,12 +5562,13 @@ def test_scan_view_keeps_a_computed_key_outside_its_universe_foreign_written(
     """HF-926: a scan view drops the foreign names its source cannot spell.
     A computed key can still reach one ("ab" here), so the view must answer
     as the whole premise that names it: a callback may rebind it."""
-    from molt.compiler_analysis.python_namespace_graph import (
-        python_namespace_name_universe,
-    )
+    from molt.cli.syntax_facts import default_syntax_facts_table
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
     source = f"key = {key}\nglobals()[key] = 2\nunknown()\nselected = globals()[key]\n"
-    universe = python_namespace_name_universe(source)
+    universe = default_syntax_facts_table().universe(
+        source, _DEFAULT_TARGET_PYTHON_VERSION
+    )
     assert universe is not None and "ab" not in universe
     selected = ast.parse(source).body[-1].value
 

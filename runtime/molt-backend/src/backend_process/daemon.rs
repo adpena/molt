@@ -3,7 +3,6 @@
 
 mod cache;
 mod compile;
-mod protocol;
 mod server;
 
 #[cfg(test)]
@@ -12,8 +11,8 @@ pub(crate) use cache::{
 };
 #[cfg(test)]
 pub(crate) use compile::compile_single_job;
-pub(crate) use protocol::DaemonHealthResponse;
-pub(crate) use protocol::{
+pub(crate) use super::protocol::DaemonHealthResponse;
+pub(crate) use super::protocol::{
     DaemonIrSource, DaemonJobRequest, DaemonJobResponse, DaemonJobTarget, DaemonRequest,
     DaemonResponse, daemon_response_payload, read_daemon_request_bytes,
 };

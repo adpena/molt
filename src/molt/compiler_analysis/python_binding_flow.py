@@ -457,7 +457,7 @@ class PythonBindingFlowPolicy:
     # None: any name may change, the only premise without a graph.
     foreign_namespace_writes: tuple[str, ...] | None = None
     # A source scan's view (``PythonNamespacePremise.scan_view``) keeps only
-    # the foreign names its source can spell (``python_namespace_name_universe``)
+    # the foreign names its source can spell (``SourceModuleNames.universe``)
     # so a write of any other name neither re-keys nor revises the scan. A name
     # outside this universe can reach the namespace only through a computed
     # key; the analysis then treats it as foreign-written, as the whole premise

@@ -79,6 +79,7 @@ fn daemon_response_payload_omits_false_optional_fields() {
         }],
         error: None,
         health: None,
+        syntax_facts: None,
     })
     .expect("response payload");
 

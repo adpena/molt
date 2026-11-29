@@ -487,10 +487,9 @@ def test_module_layout_uses_source_bindings_and_deferred_writes() -> None:
     import ast
 
     from molt.cli.frontend_integration import module_global_layout
-    from molt.compiler_analysis.python_namespace_graph import (
-        python_source_module_names,
-    )
+    from molt.cli.syntax_facts import default_syntax_facts_table
     from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
     source = """\
 import other
@@ -502,7 +501,7 @@ def write():
     global counter
     counter = 1
 """
-    names = python_source_module_names(source)
+    names = default_syntax_facts_table().names(source, _DEFAULT_TARGET_PYTHON_VERSION)
     deferred = python_namespace_summary(ast.parse(source)).own_names
     assert names is not None and deferred is not None
     assert module_global_layout(names.initializer_bindings | deferred) == (

@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use molt_ir::FunctionIR;
 use molt_ir::addressed_program::FunctionDigest;
 
-use super::super::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonCacheKey;
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
 

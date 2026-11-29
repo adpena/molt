@@ -48,4 +48,5 @@ pub(crate) struct DaemonResponse {
     pub(crate) jobs: Vec<DaemonJobResponse>,
     pub(crate) error: Option<String>,
     pub(crate) health: Option<DaemonHealthResponse>,
+    pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsResponse>,
 }

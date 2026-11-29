@@ -64,6 +64,7 @@ fn main() -> io::Result<()> {
             println!("molt-backend features: {}", features.join(", "));
             Ok(())
         }
+        BackendCommand::Stdio => run_stdio(),
         #[cfg(molt_backend_daemon)]
         BackendCommand::Daemon {
             socket_path,

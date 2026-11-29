@@ -6,6 +6,9 @@ mod emit;
 mod input;
 mod io_limits;
 mod memory_guard;
+pub(crate) mod protocol;
+mod stdio;
+mod syntax_facts;
 #[cfg(feature = "native-backend")]
 mod native_artifact;
 #[cfg(feature = "native-backend")]
@@ -32,6 +35,7 @@ pub(crate) use input::*;
 pub(crate) use io_limits::*;
 pub(crate) use io_limits::{read_bounded_request_bytes, stdin_request_limit_bytes};
 pub(crate) use memory_guard::*;
+pub(crate) use stdio::{run_stdio, serve_protocol_syntax_facts};
 #[cfg(feature = "native-backend")]
 pub(crate) use native_artifact::{NativeArtifactKind, shared_stdlib_archive_path_from_env};
 #[cfg(feature = "native-backend")]

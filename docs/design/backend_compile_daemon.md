@@ -291,7 +291,9 @@ does not establish authenticated compiler-input or release provenance.
 
 ### IR transport and admission
 
-`src/molt/backend_daemon_protocol_version.txt` owns the protocol version. Python
+`runtime/backend_protocol.toml` owns the protocol version and every message type
+migrated to it; `tools/gen_backend_protocol.py` renders the Rust serde types, the
+Python msgspec types and `src/molt/backend_daemon_protocol_version.txt`. Python
 reads that packaged integer; Rust includes the same expression at compile time.
 The file participates in backend source identity, package data and release
 source inventory. Protocol 2 retired inline IR. Protocol 5 sends each function
@@ -470,6 +472,35 @@ MessagePack, with 5.19/4.01 MB emitted and 7.91/4.39 MB traced temporary Python
 peaks. The source and decoded values are held equal. Filesystem wall timings
 are noisy; this does not establish whole-build speed, decoder performance or
 release acceptance.
+
+### Module syntax facts and the stdio carrier (protocol 8)
+
+Discovery reads each module's namespace declarations (the universe of names
+its code can spell, its initializer bindings, its isolate spawn line and its
+flat callable declarations) from the Rust compiler (HF-938 R2;
+[rust_compiler_pipeline.md](rust_compiler_pipeline.md)). A `syntax_facts`
+request carries one discovery wave: each source's key (the SHA-256 of its text
+as UTF-8 with `\n` line ends), a UTF-8 file path or the text itself, the target
+minor and the record store root. The backend answers every source in request
+order, in parallel across sources. A source is parsed once per producer
+(the digest of `runtime/molt-discovery`'s sources), target minor and key: the
+record it writes under `<MOLT_CACHE>/syntax-facts/<producer>/py3<minor>/`
+answers every later wave without parsing. Each result reports its store read
+(`hit`, `disabled`, `absent`, `invalid_record`); the build diagnostics carry the
+counts, waves, producer time and round-trip time (`frontend_parallel_details`
+`syntax_facts`). A file whose text no longer has the requested key is
+answered with no facts, and the CLI sends its text.
+
+The same JSON lines travel on two carriers. The daemon socket serves them with
+compile jobs. `molt-backend --stdio` reads one request line on stdin and writes
+one response line on stdout until stdin closes, so it never outlives the build
+that started it and needs no socket, which Windows lacks. The stdio carrier
+answers `ping` and `syntax_facts` and refuses compile jobs, whose cache lives
+in the daemon. Both carriers share the framing, the request parser and the
+response encoder (`backend_process/protocol`). A build admits its backend
+compiler once (`_ensure_backend_binary` memoizes a successful admission in the
+operation's fingerprint transaction), so discovery's facts and code generation
+run one generation and the build pays one admission.
 
 ### Retirement
 

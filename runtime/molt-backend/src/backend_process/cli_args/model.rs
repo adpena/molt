@@ -15,6 +15,9 @@ use crate::backend_process::NativeArtifactKind;
 pub(crate) enum BackendCommand<'a> {
     /// `--features`: print the backends compiled into this binary.
     Features,
+    /// `--stdio`: serve protocol requests on stdin and stdout, one JSON line
+    /// each, until stdin closes (the daemon protocol's second carrier).
+    Stdio,
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.
     #[cfg(molt_backend_daemon)]
     Daemon {

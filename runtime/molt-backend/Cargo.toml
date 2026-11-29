@@ -17,6 +17,7 @@ build-inputs = [
 
 [dependencies]
 molt-artifact-publish = { path = "../molt-artifact-publish" }
+molt-discovery = { path = "../molt-discovery" }
 molt-ir = { path = "../molt-ir" }
 molt-passes = { path = "../molt-passes" }
 molt-host-process = { path = "../molt-host-process" }

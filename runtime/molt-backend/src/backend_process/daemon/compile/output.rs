@@ -4,7 +4,7 @@ use std::path::Path;
 use super::super::cache::DaemonCache;
 #[cfg(feature = "native-backend")]
 use super::super::cache::capture_native_output;
-use super::super::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonCacheKey;
 use super::target::DaemonCompiledOutput;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use crate::backend_process::origin::EmissionOrigin;

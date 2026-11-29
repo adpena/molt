@@ -41,6 +41,8 @@ pub(crate) struct DaemonRequest {
     pub(crate) include_health: Option<bool>,
     pub(crate) config_digest: Option<String>,
     pub(crate) jobs: Option<Vec<DaemonJobRequest>>,
+    /// One discovery wave's module-local syntax facts (HF-938).
+    pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsRequest>,
     /// The request's backend settings, installed per compiling thread.
     pub(crate) environment: std::sync::Arc<molt_backend::backend_environment::BackendEnvironment>,
 }
