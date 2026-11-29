@@ -6251,6 +6251,9 @@ def test_pinned_controller_is_reused_per_tree_and_replaced_when_main_changes(
     assert (third / "src" / "sitecustomize.py").read_text(encoding="utf-8") == startup
 
 
+# 187 s in the 2026-11-28 consumer gate: a real landing through the
+# pinned controller; postsubmit runs it.
+@pytest.mark.slow
 def test_real_driver_lands_and_retires_a_worktree_as_pinned_controller(
     driver_origin_and_clone, tmp_path
 ):
