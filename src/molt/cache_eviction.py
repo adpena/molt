@@ -27,6 +27,8 @@ from molt.default_paths import (
     FRONTEND_RECORD_INDEX_SUFFIX,
     FRONTEND_RECORD_PACK_INDEX_SUFFIX,
     frontend_record_files_root,
+    SYNTAX_FACTS_DIRECTORY,
+    syntax_facts_store_root,
     RETIRED_CACHE_LOCK_NAMES,
     HOT_STATE_MIN_FREE_BYTES,
     RETIRED_LOCK_MIN_IDLE_S,
@@ -138,6 +140,7 @@ def _hot_volume_free(root: Path) -> int:
 
 _HEX2 = re.compile(r"[0-9a-f]{2}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_PY3_MINOR = re.compile(r"py3[0-9]{2}")
 _BACKEND_IDLE_SECONDS = 5 * 24 * 60 * 60
 
 
@@ -729,6 +732,36 @@ def _collect_entries(
                     and not leaf.is_symlink()
                 ):
                     append(leaf)
+    # Module syntax facts (HF-938 R2): immutable records the Rust producer
+    # writes, one file per producer digest, target minor and source text. A
+    # reader that loses one recomputes it, so each file is its own entry.
+    for store in sorted(
+        {syntax_facts_store_root(cache_root), cache_root / SYNTAX_FACTS_DIRECTORY}
+    ):
+        if not _is_direct_directory(store):
+            continue
+        for producer in _children(store):
+            if not (_is_direct_directory(producer) and _HEX64.fullmatch(producer.name)):
+                continue
+            for minor in _children(producer):
+                if not (
+                    _is_direct_directory(minor) and _PY3_MINOR.fullmatch(minor.name)
+                ):
+                    continue
+                for shard in _children(minor):
+                    if not (
+                        _is_direct_directory(shard) and _HEX2.fullmatch(shard.name)
+                    ):
+                        continue
+                    for leaf in _children(shard):
+                        if (
+                            leaf.suffix == ".json"
+                            and _HEX64.fullmatch(leaf.stem)
+                            and leaf.stem.startswith(shard.name)
+                            and leaf.is_file()
+                            and not leaf.is_symlink()
+                        ):
+                            append(leaf)
     return entries
 
 

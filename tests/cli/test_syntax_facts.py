@@ -129,3 +129,20 @@ def test_a_refused_request_raises() -> None:
     with pytest.raises(SyntaxFactsError, match="target_minor 11"):
         table.names("x = 1\n", TargetPythonVersion(3, 11, 0))
     table.close()
+
+
+def test_cache_eviction_sees_each_record_file(tmp_path: Path) -> None:
+    from molt.cache_eviction import _collect_entries
+    from molt.default_paths import syntax_facts_store_root
+
+    store = syntax_facts_store_root(tmp_path)
+    table = _table(store)
+    assert table.universe("evicted = 1\n", PY315) is not None
+    table.close()
+    (record,) = store.rglob("*.json")
+    collected = {entry.path for entry in _collect_entries(tmp_path)}
+    assert record in collected
+    assert not any(
+        path in collected for path in record.parents if store in path.parents
+    )
+    assert store not in collected

@@ -531,10 +531,14 @@ def frontend_record_files_root(cache_root: Path) -> Path:
     )
 
 
+SYNTAX_FACTS_DIRECTORY = "syntax-facts"
+
+
 def syntax_facts_store_root(cache_root: Path) -> Path:
     """Content-addressed module syntax tables (HF-938): one record per
-    producer, target minor and source text, written by the Rust producer."""
-    return hot_path(cache_root.parent, cache_root.name, "syntax-facts")
+    producer, target minor and source text, written by the Rust producer;
+    ``molt.cache_eviction`` retires each record file on its own."""
+    return hot_path(cache_root.parent, cache_root.name, SYNTAX_FACTS_DIRECTORY)
 
 
 def cache_control_root(cache_root: Path) -> Path:
