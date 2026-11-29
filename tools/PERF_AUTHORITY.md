@@ -65,7 +65,9 @@ verdict's suspect range. A host or instrument stop writes no record.
 The macmini cell (Intel i5-8500B, macOS 15.8.3, `x86_64-apple-darwin`) counts
 binaries this host cross-builds: `ri_instructions` from `/usr/bin/time -l`, one
 unrecorded launch (the first launch of a new binary pays a launch scan), then
-5 counted launches, one process at a time, with an RSS bound of 2 GiB. Its
+5 counted launches, with an RSS bound of 2 GiB. One counted process runs on
+the mini at a time across every run and checkout: each count holds the mini's
+own `lockf` on `<remote_dir>/count.lock`. Its
 repeat spread is 0.016% on a 9.36 G run. The store is
 `storage_path(<repo>, "benchmark-evidence") / "instructions"` on this host:
 `records/` (write once), `verdicts/` and `cbar/`. `molt_dev.py queue status`
@@ -81,6 +83,19 @@ projected, never RED. `instructions cbar` prints the newest view
 (`cbar/<identity>.md`), regenerated from each record; the repository keeps no
 copy. LLVM prints "not measured on macmini" until the pinned LLVM SDK targets
 X86; wasm32 is not measured.
+
+**Compile latency (HF-222 F2).** A full hourly run also builds
+`tests/benchmarks/bench_etl_orders.py` through `tools/dx_build_timer.py`
+(native, dev profile, `MOLT_BACKEND_DAEMON=0` so the backend's work is inside
+the waited tree) with a fresh application cache (`cold`), unchanged (`warm`)
+and after a one-line body edit (`edit`). The axis is the build tree's CPU
+seconds (`child_cpu_seconds`), 6 runs: run 1 is kept as `first` (it rebuilds
+the host's shared stdlib objects when the tip changed them; 345 CPU s against
+21 s for later cold runs on 2026-11-29) and runs 2-6 are the samples. A
+compile axis is reported NEW until two records measured it; then its bound is
+2 x the cross-record spread of medians (`compile_bounds`). Measured under host
+load 22: cold 21.7, warm 0.25, edit 3.5 CPU s; the cells cost about 11 minutes
+of wall time.
 
 **Declared regressions.** A commit names an expected regression with a trailer
 `Perf-Regression: <program>/<subject>/<phase> <reason>`. A regressed axis that

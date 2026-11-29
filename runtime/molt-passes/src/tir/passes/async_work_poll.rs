@@ -396,6 +396,106 @@ pub(crate) fn retire_inlined_call_polls(
     retired
 }
 
+/// Retire the unconditional polls a splice left serving no back edge and no
+/// call (generator fusion, spliced_frames.md 5.2).
+///
+/// A fused consumer's latch poll ran once per consumer iteration; after the
+/// splice the generator's own loops poll at their back edges, so a consumer
+/// body inside such a loop would poll twice per iteration, and frame-home
+/// placement must write every home before an unconditional poll. The rule is
+/// J4's: a poll stays at a loop back edge or after a call
+/// ([`retire_inlined_call_polls`]). Polls on a cold service arm (dominated by
+/// the taken edge of an `AsyncWorkPending` test) or inside a spliced frame's
+/// bracket are never candidates. If the retirement would
+/// leave any boundary uncovered, nothing is retired.
+pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
+    let serviced: BTreeSet<BlockId> = func
+        .blocks
+        .values()
+        .filter_map(|block| match &block.terminator {
+            Terminator::CondBranch {
+                cond, then_block, ..
+            } if block
+                .ops
+                .iter()
+                .any(|op| op.opcode == OpCode::AsyncWorkPending && op.results == [*cond]) =>
+            {
+                Some(*then_block)
+            }
+            _ => None,
+        })
+        .collect();
+    let dominators = crate::tir::dominators::compute_dominator_tree(
+        func,
+        &crate::tir::dominators::build_pred_map(func),
+    );
+    let on_service_arm =
+        |block: BlockId| serviced.iter().any(|&arm| dominators.dominates(arm, block));
+    let mut polls: Vec<(BlockId, usize)> = func
+        .blocks
+        .iter()
+        .filter(|(id, _)| !on_service_arm(**id))
+        .flat_map(|(&id, block)| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|&(index, op)| {
+                    op.opcode == OpCode::CheckException
+                        && op.is_async_work_poll()
+                        && !in_frame_bracket(&block.ops, index)
+                })
+                .map(move |(index, _)| (id, index))
+        })
+        .collect();
+    polls.sort_unstable();
+    if polls.is_empty() {
+        return 0;
+    }
+    if check_coverage(func).is_err() {
+        return 0;
+    }
+    let before = func.clone();
+    let retired = retire_inlined_call_polls(func, &polls);
+    let coverage = if retired > 0 {
+        check_coverage(func)
+    } else {
+        Ok(())
+    };
+    if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+        eprintln!(
+            "[async-work-poll] {}: {} unconditional poll(s), {retired} retired, coverage {coverage:?}",
+            func.name,
+            polls.len()
+        );
+    }
+    if coverage.is_err() {
+        *func = before;
+        return 0;
+    }
+    retired
+}
+
+/// Whether the poll at `index` services work inside a spliced frame's
+/// published records (a link before it or an unlink after it): that poll
+/// covers its latch as a bracket, which coverage reads by shape.
+fn in_frame_bracket(ops: &[TirOp], index: usize) -> bool {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let linked = |op: &TirOp| {
+        matches!(
+            op.runtime,
+            Some(RuntimeFn::SplicedFrameLink | RuntimeFn::SplicedFrameBindHome)
+        )
+    };
+    index
+        .checked_sub(1)
+        .and_then(|before| ops.get(before))
+        .is_some_and(linked)
+        || ops
+            .get(index + 1)
+            .is_some_and(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
+}
+
 fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacementPlan {
     let loops = am.get::<LoopForest>(func).clone();
     let region_facts = am.get::<ExceptionRegions>(func).clone();

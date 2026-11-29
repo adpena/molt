@@ -250,6 +250,45 @@ pub(super) fn callback_free_steps(
     result
 }
 
+/// Iterator constructions that cannot run Python: a `GetIter` (or its
+/// frontend carrier) of an object the function itself builds as an exact
+/// `range` or `tuple`, through value-forwarding copies. Their `__iter__` is
+/// the builtin one, so a spliced frame needs no publication around them.
+pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId> {
+    let mut producers: HashMap<ValueId, &TirOp> = HashMap::default();
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        for &result in &op.results {
+            producers.insert(result, op);
+        }
+    }
+    let builtin_iterable = |mut value: ValueId| -> bool {
+        while let Some(&op) = producers.get(&value) {
+            if let Some(source) = forwarded_python_value_source(op) {
+                value = source;
+                continue;
+            }
+            if op.results != [value] {
+                return false;
+            }
+            return op
+                .builtin_call()
+                .is_some_and(|call| call.wire_kind == OpKind::RangeNew)
+                || op.opcode == OpCode::BuildTuple
+                || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew));
+        }
+        false
+    };
+    func.blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| is_get_iter_op(op))
+        .filter_map(|op| match (op.operands.as_slice(), op.results.as_slice()) {
+            ([source], [result]) if builtin_iterable(*source) => Some(*result),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Keep the runtime's conditional item and its ownership intact. Give an
 /// independently defined scalar to a binding only where the step succeeded.
 /// The exhaustion word and every original handler argument keep their types.
@@ -333,5 +372,65 @@ pub(super) fn seed_projection_ranges(
         {
             ranges.record_global_range(raw, range);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tir::blocks::Terminator;
+    use crate::tir::types::TirType;
+
+    #[test]
+    fn only_iterators_of_built_ranges_and_tuples_are_callback_free() {
+        let mut func = TirFunction::new(
+            "constructors".into(),
+            vec![TirType::DynBox],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let param = func.blocks[&func.entry_block].args[0].id;
+        let [
+            start,
+            stop,
+            step,
+            range,
+            alias,
+            tuple,
+            of_range,
+            of_tuple,
+            of_param,
+        ] = std::array::from_fn(|_| func.fresh_value());
+        let konst = |result, value| {
+            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
+            op.attrs.insert("value".into(), AttrValue::Int(value));
+            op
+        };
+        let mut range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range]);
+        range_op.origin = Some(OpKind::RangeNew);
+        range_op
+            .attrs
+            .insert("name".into(), AttrValue::Str("range".into()));
+        let entry = func.entry_block;
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![
+            konst(start, 0),
+            konst(stop, 5),
+            konst(step, 1),
+            range_op,
+            TirOp::new(OpCode::Copy, vec![range], vec![alias]).with_origin(OpKind::BindingAlias),
+            TirOp::new(OpCode::BuildTuple, vec![range, range], vec![tuple]),
+            TirOp::new(OpCode::Copy, vec![alias], vec![of_range]).with_origin(OpKind::Iter),
+            TirOp::new(OpCode::GetIter, vec![tuple], vec![of_tuple]),
+            TirOp::new(OpCode::GetIter, vec![param], vec![of_param]),
+        ];
+        block.terminator = Terminator::Return { values: vec![] };
+        let free = callback_free_constructors(&func);
+        assert!(
+            free.contains(&of_range),
+            "iter(range) through a binding alias"
+        );
+        assert!(free.contains(&of_tuple), "iter of a built tuple");
+        assert!(!free.contains(&of_param), "a parameter may define __iter__");
     }
 }

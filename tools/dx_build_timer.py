@@ -1122,6 +1122,11 @@ def main() -> int:
                         )
                     )
                     phase_payload["measurement"] = args.molt_measurement
+                    # CPU seconds of the waited build tree (user + system):
+                    # the compile-latency axis the instruction signal records.
+                    phase_payload["child_cpu_seconds"] = getattr(
+                        proc, "child_cpu_seconds", None
+                    )
                     phase_payload["diagnostics_file"] = (
                         str(diagnostics_file)
                         if args.molt_measurement.instrumentation

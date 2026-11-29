@@ -116,6 +116,8 @@ INSTRUMENT = (
     "tools/perf_scoreboard_measure.py",
     "tools/perf_primitives.py",
     "tools/cross_run.py",
+    # Run as a subprocess (not imported): it produces the compile axes.
+    "tools/dx_build_timer.py",
     "tools/resource_pressure.py",
     "tools/shard_partition.py",
     "tools/safe_run.py",
@@ -148,6 +150,14 @@ class Phase(StrEnum):
     STARTUP = "startup"
     PER_OP = "per_op"
     WHOLE = "whole"
+    # Compile latency (HF-222 F2): CPU seconds of the build tree for a fresh
+    # application cache, an unchanged rebuild and a one-line edit.
+    COLD = "cold"
+    WARM = "warm"
+    EDIT = "edit"
+
+
+COMPILE_PHASES = frozenset({Phase.COLD, Phase.WARM, Phase.EDIT})
 
 
 # The bench build statuses that are the compiler's own failure: a refused
@@ -586,13 +596,15 @@ class RemoteRunner:
     """Counts processes on one inventory host over its SSH transport.
 
     Binaries and programs are staged once into the transport's owned child
-    directory. One remote count runs at a time across this run's build
-    workers (invariant 6): `lock` serializes them.
+    directory. One counted process runs on the host at a time, across every
+    run, worker and checkout (invariant 6): the host's own `lockf` on one lock
+    file in its staging parent serializes them, so a second signal, a lane
+    A/B or another family's run never counts concurrently.
     """
 
     placement = Placement.REMOTE
 
-    def __init__(self, counter: Counter, host_name: str, lock: Path):
+    def __init__(self, counter: Counter, host_name: str):
         from tools import cross_run
 
         hosts = {h.name: h for h in cross_run.parse_inventory(INVENTORY)}
@@ -602,7 +614,6 @@ class RemoteRunner:
         if self.host.transport != "ssh" or self.host.os is None:
             raise ValueError(f"{host_name} is not an SSH host with a declared OS")
         self.counter = counter
-        self.lock = lock
         self.transport = cross_run.SSHTransport(self.host)
         self.transport.prepare()
         self._staged: dict[Path, str] = {}
@@ -634,13 +645,13 @@ class RemoteRunner:
             f"cd {shlex.quote(self.transport.execution_dir)}\n"
             + _remote_count_script(command, launches)
         )
-        import fcntl
-
-        with self.lock.open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            rc, stdout, stderr = self.transport.run(
-                ["sh", "-c", script], timeout=int(timeout * (launches + 1)) + 30
-            )
+        budget = int(timeout * (launches + 1)) + 30
+        lock = self.host.remote_dir.rstrip("/") + "/count.lock"
+        # macOS lockf(1): wait up to the budget for the host lock, then run.
+        rc, stdout, stderr = self.transport.run(
+            ["/usr/bin/lockf", "-k", "-t", str(budget), lock, "sh", "-c", script],
+            timeout=2 * budget,
+        )
         if rc != 0:
             raise RuntimeError(
                 f"{self.host.name}: remote count failed: {stderr[-1000:]}"
@@ -831,7 +842,12 @@ def compare(
     result: dict[str, list[dict[str, Any]]] = {kind.value: [] for kind in AxisVerdict}
     for axis in head["axes"]:
         name = axis["axis"]
-        if AxisId.parse(name).subject.reference:
+        parsed = AxisId.parse(name)
+        if parsed.subject.reference:
+            continue
+        if parsed.phase in COMPILE_PHASES and axis_key(axis) not in bounds:
+            # Not armed until two records measured it (compile_bounds).
+            result[AxisVerdict.NEW].append({"axis": name})
             continue
         before = prior.get(name)
         if (
@@ -1037,12 +1053,38 @@ class RecordStore:
         bounds: dict[str, float] = {}
         for record in self.of_identity(digest):
             for axis in record["axes"]:
+                parsed = AxisId.parse(axis["axis"])
                 if (
                     "samples" in axis
-                    and not AxisId.parse(axis["axis"]).subject.reference
+                    and not parsed.subject.reference
+                    and parsed.phase not in COMPILE_PHASES
                 ):
                     bounds.setdefault(axis_key(axis), calibrated_bound(axis["samples"]))
         return bounds
+
+
+def compile_bounds(records: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """Bounds of compile-latency axes measured by at least two records.
+
+    CPU seconds of a build tree move with host load, so an axis arms only
+    when two records give a cross-record spread: 2 x the largest relative
+    deviation of a record's median from the median of medians, rounded up to
+    0.001. An axis with fewer records has no bound and is reported NEW.
+    """
+    medians: dict[str, list[float]] = {}
+    for record in records:
+        for axis in record["axes"]:
+            if "samples" in axis and AxisId.parse(axis["axis"]).phase in COMPILE_PHASES:
+                medians.setdefault(axis_key(axis), []).append(
+                    statistics.median(axis["samples"])
+                )
+    bounds = {}
+    for key, values in medians.items():
+        if len(values) >= 2:
+            middle = statistics.median(values)
+            spread = max(abs(v / middle - 1) for v in values)
+            bounds[key] = math.ceil(round(2 * spread * 1000, 6)) / 1000
+    return bounds
 
 
 def default_store() -> Path:
@@ -1069,7 +1111,8 @@ def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str
     """The verdict of one record against the nearest measured ancestor."""
     digest = head["identity_digest"]
     base = store.nearest_measured_ancestor(repo, head["commit"], digest)
-    bounds = store.first_bounds(digest)
+    prior = [r for r in store.of_identity(digest) if r["commit"] != head["commit"]]
+    bounds = {**store.first_bounds(digest), **compile_bounds(prior)}
     unmeasured = [
         {"axis": a["axis"], "reason": a["unmeasured"], "detail": a.get("detail", "")}
         for a in head["axes"]
@@ -1518,7 +1561,7 @@ def _measure_shard(
     runner: Runner = (
         LocalRunner(counter, scratch, _run_env())
         if ctx["host"] is None
-        else RemoteRunner(counter, ctx["host"], Path(ctx["scratch"]) / "remote.lock")
+        else RemoteRunner(counter, ctx["host"])
     )
     rows = []
     try:
@@ -1542,6 +1585,7 @@ def measure_record(
     base: Mapping[str, Any] | None,
     repeats: int,
     timeout: float,
+    compile_cells: bool = False,
 ) -> dict[str, Any]:
     started = time.monotonic()
     env = _run_env()
@@ -1570,7 +1614,7 @@ def measure_record(
             counting_python = cpython.executable
             references["cpython"] = {"host": None, "path": counting_python}
         else:
-            probe = RemoteRunner(counter, host, scratch / "remote.lock")
+            probe = RemoteRunner(counter, host)
             try:
                 counting_python, digest = _remote_python(probe)
                 outcome = probe.count(
@@ -1646,6 +1690,8 @@ def measure_record(
             ]
             entries = [row for future in futures for row in future.result()]
         measured_s = time.monotonic() - measured_at
+        compile_axes = measure_compile(out / "compile") if compile_cells else []
+        compile_s = time.monotonic() - measured_at - measured_s
     order = {w.name: index for index, w in enumerate(selected)}
     entries.sort(key=lambda row: order[row["name"]])
     return {
@@ -1661,6 +1707,7 @@ def measure_record(
         "phase_seconds": {
             "preflight": round(measured_at - started, 3),
             "workloads": round(measured_s, 3),
+            "compile": round(compile_s, 3),
             "build_work": round(sum(row["build_s"] or 0 for row in entries), 3),
             "run_work": round(sum(row["run_s"] or 0 for row in entries), 3),
         },
@@ -1668,8 +1715,82 @@ def measure_record(
             {k: row[k] for k in ("name", "build_s", "run_s", "binary_bytes")}
             for row in entries
         ],
-        "axes": [axis for row in entries for axis in row["axes"]],
+        "axes": [axis for row in entries for axis in row["axes"]] + compile_axes,
     }
+
+
+def measure_compile(out: Path) -> list[dict[str, Any]]:
+    """Compile-latency axes of COMPILE_WORKLOAD on this host (F2).
+
+    Never RED until the store holds two records that measured the axis
+    (`compile_bounds`). A failed build is an instrument stop.
+    """
+    source = ROOT / COMPILE_WORKLOAD
+    text = source.read_text(encoding="utf-8")
+    old, new = COMPILE_EDIT
+    if text.count(old) != 1:
+        raise RuntimeError(f"{COMPILE_WORKLOAD}: the compile edit no longer applies")
+    out.mkdir(parents=True, exist_ok=True)
+    edited = out / source.name.replace(".py", ".edited.py")
+    edited.write_text(text.replace(old, new), encoding="utf-8")
+    receipt = out / "compile.json"
+    result = harness_memory_guard.guarded_completed_process(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT / "tools" / "dx_build_timer.py"),
+            "--target-dir",
+            str(out / "cargo-unused"),
+            "--scenarios",
+            "molt-build-native",
+            "--molt-source",
+            str(source),
+            "--molt-edited-source",
+            str(edited),
+            "--runs",
+            str(COMPILE_RUNS),
+            "--json-out",
+            str(receipt),
+        ],
+        prefix="MOLT_BENCH",
+        cwd=ROOT,
+        env={**os.environ, "MOLT_BACKEND_DAEMON": "0"},
+        timeout=COMPILE_TIMEOUT_S,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"compile cells failed (rc={result.returncode}): {(result.stderr or '')[-1000:]}"
+        )
+    with admit_benchmark_workload(
+        source, project_root=ROOT, run_args=[], molt_args=[]
+    ) as admitted:
+        identity = admitted.record
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    phases = payload["results"]["molt-build-native"]["phases"]
+    program = "compile_" + source.stem.removeprefix("bench_")
+    axes = []
+    for phase in (Phase.COLD, Phase.WARM, Phase.EDIT):
+        rows = [row for row in phases if row["phase"] == phase.value]
+        if len(rows) != COMPILE_RUNS or any(
+            row["returncode"] != 0 or row.get("child_cpu_seconds") is None
+            for row in rows
+        ):
+            raise RuntimeError(f"compile cells: incomplete {phase} phase in {receipt}")
+        rows.sort(key=lambda row: row["run"])
+        first, counted = rows[0], rows[1:]
+        axes.append(
+            {
+                "axis": AxisId(program, Subject.CRANELIFT, phase).wire(),
+                "workload": identity,
+                "samples": [float(row["child_cpu_seconds"]) for row in counted],
+                "wall_s": [float(row["elapsed_sec"]) for row in counted],
+                "first": {
+                    "cpu_s": float(first["child_cpu_seconds"]),
+                    "wall_s": float(first["elapsed_sec"]),
+                },
+            }
+        )
+    return axes
 
 
 def _clang_version() -> str:
@@ -1766,6 +1887,7 @@ def run(args: argparse.Namespace) -> int:
             base=base,
             repeats=MIN_REPEATS,
             timeout=args.timeout,
+            compile_cells=tier is Tier.HOURLY and not args.programs,
         )
         store.put(record)
     else:
@@ -1797,6 +1919,7 @@ def measure(args: argparse.Namespace) -> int:
         base=None,
         repeats=args.repeats,
         timeout=args.timeout,
+        compile_cells=args.compile,
     )
     (out / "record.json").write_bytes(_json_bytes(record))
     markdown, table = render_cbar(record)
@@ -1907,6 +2030,20 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
 
 # --- the per-landing signal (F1) ---------------------------------------------
 
+# Compile latency (HF-222 F2): one representative program, built by
+# tools/dx_build_timer.py with a fresh application cache (cold), unchanged
+# (warm) and after a one-line body edit (edit). The axis is the waited build
+# tree's CPU seconds; the backend runs in-process (MOLT_BACKEND_DAEMON=0) so
+# its work is inside that tree. Wall seconds ride along, never compared.
+COMPILE_WORKLOAD = "tests/benchmarks/bench_etl_orders.py"
+COMPILE_EDIT = ("while i < 800:", "while i < 801:")
+# The first run also rebuilds the host's shared caches (the stdlib objects)
+# when the tip changed them: 345 CPU s against 21 for later cold runs, measured
+# 2026-11-29. It is recorded as the axis's `first` and the next MIN_REPEATS
+# runs are its samples.
+COMPILE_RUNS = MIN_REPEATS + 1
+COMPILE_TIMEOUT_S = 20 * 60
+
 SIGNAL_HOST = "macmini"
 # The hard stop of one signal run (design section 6: target 20 minutes).
 SIGNAL_RUN_TIMEOUT_S = 45 * 60
@@ -1963,7 +2100,17 @@ def signal(args: argparse.Namespace) -> int:
     """
     repo = args.repo.resolve()
     sandbox = _instruction_sandbox(repo)
-    store = args.store or default_store()
+    store = args.store or store_of(repo)
+    # The sandbox's own source is the complete import authority of its run;
+    # this process's image and source path must not leak into it.
+    from molt.dx import bind_repo_src_pythonpath
+
+    child_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
+    }
+    bind_repo_src_pythonpath(sandbox, child_env)
     measured: set[str] = set()
     while True:
         _git(repo, "fetch", "--quiet", "origin", "main")
@@ -2005,6 +2152,7 @@ def signal(args: argparse.Namespace) -> int:
             command,
             prefix="MOLT_BENCH",
             cwd=sandbox,
+            env=child_env,
             capture_output=False,
             timeout=SIGNAL_RUN_TIMEOUT_S,
         )
@@ -2112,6 +2260,9 @@ def main(argv: list[str]) -> int:
         help="scratch store (default: the benchmark-evidence store)",
     )
     sub.choices["measure"].add_argument("--repeats", type=int, default=MIN_REPEATS)
+    sub.choices["measure"].add_argument(
+        "--compile", action="store_true", help="also count the compile-latency cells"
+    )
     reader = sub.add_parser("status")
     reader.add_argument("--commits", type=int, default=24)
     reader.add_argument("--ref", default="HEAD")
