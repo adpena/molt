@@ -131,4 +131,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     "https://github.com/joa/mlir-sys",
     "https://github.com/mlir-rs/tblgen-rs",
+    # Ruff's parser crates (not published to crates.io), pinned to release
+    # 0.17.6 in runtime/molt-discovery (PROVENANCE.md there).
+    "https://github.com/astral-sh/ruff",
 ]

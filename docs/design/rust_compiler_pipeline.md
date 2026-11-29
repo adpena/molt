@@ -170,6 +170,23 @@ and is expensive to retrofit:
    rewrites (HF-204), so learned heuristics and AI agents can propose optimizations that the
    compiler verifies instead of trusts.
 
+## Phase 1 progress
+
+- R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor
+  with the Ruff parser crates pinned at release 0.17.6 (`a7ba68b491`) and applies the CPython
+  parse-time rules Ruff does not enforce (`src/admission.rs`: `try`/`else` without `except`, type
+  parameter defaults before 3.13, unknown `__future__` features from 3.14, `lazy from __future__`
+  on 3.15, `\N{...}` names gated by each minor's Unicode database). One maintained repair adds the
+  algorithmic Tangut ideograph names CPython 3.13+ resolves
+  (`vendor/rust/ruff_unicode_names2/molt-repair.diff`). The differential
+  `tests/test_molt_discovery_parse_acceptance.py` compares admission with each minor's own `ast`
+  over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
+  3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
+  CPython's `ast` until the R4 switch deletes it.
+- Next: R2 module syntax facts, R3 guarded binding tables, R4 the global solve and the switch
+  (HF-938). Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+  implementation.
+
 ## Invariants
 
 - One implementation per phase; deletion lands with replacement.
