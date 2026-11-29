@@ -56,15 +56,24 @@ def _read_project_toml(path: Path) -> dict[str, Any]:
 
 def _load_molt_config(project_root: Path) -> dict[str, Any]:
     """The project's `molt.toml` merged with `[tool.molt]` from
-    `pyproject.toml`; unreadable or malformed files contribute nothing."""
+    `pyproject.toml`; unreadable or malformed files contribute nothing.
+
+    Both candidates are lookups the resolved build request depends on: a
+    `molt.toml` created or deleted beside an unchanged `pyproject.toml`
+    changes the configuration, and a stat raises no audit event.
+    """
+    from molt import input_report
+
     config: dict[str, Any] = {}
     molt_toml = project_root / "molt.toml"
+    input_report.report_probe(molt_toml)
     if molt_toml.exists():
         try:
             config.update(_read_project_toml(molt_toml))
         except (OSError, tomllib.TOMLDecodeError):
             pass
     pyproject = project_root / "pyproject.toml"
+    input_report.report_probe(pyproject)
     if pyproject.exists():
         try:
             data = _read_project_toml(pyproject)

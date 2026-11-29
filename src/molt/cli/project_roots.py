@@ -54,7 +54,12 @@ def _find_project_root(start: Path) -> Path:
     override = resolve_path_override("MOLT_PROJECT_ROOT")
     if override is not None:
         return override
-    start = start.expanduser().resolve()
+    start = start.expanduser()
+    if _input_report.active():
+        # The walk starts at the resolved start and its kind: a retargeted
+        # link or a file replaced by a directory moves the root.
+        _input_report.report_probe(start)
+    start = start.resolve()
     directory = start if start.is_dir() else start.parent
     for parent in (directory, *directory.parents):
         found = _has_project_markers(parent)

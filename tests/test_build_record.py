@@ -437,6 +437,75 @@ def test_stat_only_selection_misses_when_an_absent_input_appears(
     assert not _current(record, output), "a stat-only absence is a real dependency"
 
 
+@pytest.mark.parametrize("change", ["create", "delete"])
+def test_project_configuration_lookups_bind_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # A key over argv alone no longer sees resolved configuration values, so
+    # the loader's own lookups must bind the record: creating a `molt.toml`
+    # beside an unchanged `pyproject.toml`, or deleting one, changes the build.
+    # Reads are plain here so that only the two lookups can bind the record.
+    import tomllib
+
+    from molt.cli import config_resolution
+    from molt.cli.config_resolution import _load_molt_config
+
+    monkeypatch.setattr(
+        config_resolution,
+        "_read_project_toml",
+        lambda path: tomllib.loads(path.read_text("utf-8")),
+    )
+
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "pyproject.toml").write_text("[project]\nname = 'app'\n", "utf-8")
+    molt_toml = root / "molt.toml"
+    if change == "delete":
+        molt_toml.write_text("[build]\nprofile = 'dev'\n", "utf-8")
+    ledger = _future_ledger()
+    monkeypatch.setattr(input_report, "_SINK", ledger)
+    _load_molt_config(root)
+    monkeypatch.setattr(input_report, "_SINK", None)
+    output = tmp_path / "app"
+    output.write_bytes(b"compiled output")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None and _current(record, output)
+    if change == "create":
+        molt_toml.write_text("[build]\nprofile = 'dev'\n", "utf-8")
+    else:
+        molt_toml.unlink()
+    assert not _current(record, output), f"a {change}d molt.toml changes the build"
+
+
+def test_a_retargeted_entry_link_moves_the_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The root walk starts at the entry's resolved directory: retargeting a
+    # link from one project to another selects another configuration even
+    # when every marker the first walk probed is unchanged.
+    from molt.cli.project_roots import _find_project_root
+
+    monkeypatch.delenv("MOLT_PROJECT_ROOT", raising=False)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for project in (first, second):
+        (project / "pkg").mkdir(parents=True)
+        (project / "pyproject.toml").write_text("[project]\n", "utf-8")
+    link = tmp_path / "entry"
+    link.symlink_to(first / "pkg", target_is_directory=True)
+    ledger = _future_ledger()
+    monkeypatch.setattr(input_report, "_SINK", ledger)
+    assert _find_project_root(link) == first
+    monkeypatch.setattr(input_report, "_SINK", None)
+    output = tmp_path / "app"
+    output.write_bytes(b"compiled output")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None and _current(record, output)
+    link.unlink()
+    link.symlink_to(second / "pkg", target_is_directory=True)
+    assert not _current(record, output), "a retargeted entry link moves the root"
+
+
 def test_captured_cargo_tool_bytes_and_resolution_are_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -100,7 +100,7 @@ schema = "molt-perf-methodology-v1"
 # axes can move; scan outputs are unchanged (recorded-vector equality).
 # Earlier records keep their identity.
 version = 182
-content_sha256 = "4e8a0cac7bbb83794bb0515e43eb16cbb22c529ae1f8067b554e66456febbc68"
+content_sha256 = "bba71a43473db27da5476503600c11402e4ae3138b688a57bce436f8cc033f4f"
 
 [[methodology]]
 path = "tools/safe_run.py"
