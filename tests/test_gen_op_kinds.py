@@ -2129,11 +2129,19 @@ def test_value_range_rules_delegate_to_generated_tables() -> None:
 
 
 def test_range_devirt_roles_delegate_to_generated_table() -> None:
-    """Range devirt owns range/CFG proof; op_kinds.toml owns opcode roles."""
+    """Range devirt owns range/CFG proof; op_kinds.toml owns opcode roles.
+
+    Since range loops devirtualize by producer (3885131cbd), the iterator
+    constructor role is read by iterator_loop.rs, not by the range_devirt
+    module; every role read in both goes through the generated table.
+    """
     gen = _gen()
     data = gen.load_table()
     rendered = gen.render_rs(data)
-    range_devirt = _read_rs_module_cluster(tir_path("passes/range_devirt.rs"))
+    range_devirt = "\n".join(
+        _read_rs_module_cluster(tir_path(path)).split("#[cfg(test)]", maxsplit=1)[0]
+        for path in ("passes/range_devirt.rs", "passes/iterator_loop.rs")
+    )
 
     expected_rows = [
         {"opcode": "CallBuiltin", "role": "range_call_candidate"},

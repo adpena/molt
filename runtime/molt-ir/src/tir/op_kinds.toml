@@ -1580,6 +1580,10 @@ ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInline
 # TIR-only operands that can name a compiled function without a wire kind.
 late_compiled_function_reference_opcodes = ["DirectCall", "CodeIs", "StringLiteralCellReady"]
 
+# Tests that a boxed word is an immediate (an inline int, a bool or a float
+# word). An immediate owns no heap object, so its release runs no finalizer.
+immediate_tag_test_opcodes = ["IsInlineInt", "IsBoolWord", "IsFloatWord"]
+
 # proven_result_type_seed_opcodes: constants whose intrinsic result type is
 # useful as a proven-map seed. This is intentionally separate from
 # operand_independent_result_types: comparisons, module loads, and builders have

@@ -523,6 +523,10 @@ def _render_rs_unformatted(data: dict) -> str:
             "late_compiled_function_reference",
             "A late operation that can name a compiled function.",
         ),
+        (
+            "immediate_tag_test",
+            "A test that a boxed word is an immediate (inline int, bool or float word).",
+        ),
     ):
         out.append(
             f"/// {description}\n"

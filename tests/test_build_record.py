@@ -1371,6 +1371,34 @@ def test_an_open_is_a_read_exactly_when_it_can_read_or_append_to_old_bytes(
         assert classified == _reads_or_appends_to_old_bytes(tmp_path / "file", flags)
 
 
+def test_the_open_classifier_reads_no_module_attribute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The audit hook classifies inside every open(). On CPython 3.15 a module
+    attribute miss there (O_PATH is absent on macOS) loads a lazy submodule,
+    an import inside an "open" audit event, and the interpreter aborts. The
+    classifier therefore reads only flags bound at import."""
+
+    class NoAttributes:
+        def __getattr__(self, name: str) -> object:
+            raise AssertionError(f"audit hook read os.{name}")
+
+    expected = {
+        flags: input_report._reads_existing_content(flags)
+        for flags in (
+            os.O_RDONLY,
+            os.O_WRONLY,
+            os.O_RDWR | os.O_APPEND,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            os.O_RDWR | os.O_TRUNC,
+        )
+    }
+    monkeypatch.setattr(input_report, "os", NoAttributes())
+    assert {
+        flags: input_report._reads_existing_content(flags) for flags in expected
+    } == expected
+
+
 @pytest.mark.usefixtures("fresh_process")
 def test_an_open_event_without_int_flags_refuses_the_record(
     tmp_path: Path, transient: Path
