@@ -20,11 +20,14 @@ import stat
 import threading
 import time
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, assert_never
+from typing import Any
 
+import msgspec
+
+from molt import build_record_schema_generated as _schema
 from molt import file_publication, input_report
 from molt.durable_file_identity import (
     StatToken,
@@ -40,10 +43,14 @@ from molt.input_report import (
     resolved_probe,
     stat_token,
 )
-from enum import StrEnum
 
-_SCHEMA = "molt-build-record-v18"
-_RECORD_NAMESPACE = _SCHEMA.removeprefix("molt-build-record-")
+# One MessagePack record per request key (runtime/build_record_schema.toml).
+_RECORD_NAMESPACE = "v19"
+_RECORD_SUFFIX = ".rec"
+_SEP = os.fsencode(os.sep)
+_U64_MASK = (1 << 64) - 1
+_ENCODER = msgspec.msgpack.Encoder()
+_DECODER = msgspec.msgpack.Decoder(_schema.BuildRecord)
 # Keys that name the terminal or login session. No build step reads them for
 # its artifact (`TERM` only styles progress output); they change between
 # shells and would defeat every hit. Everything else is keyed, `PWD` included:
@@ -92,11 +99,6 @@ def _file_sha256(path: Path | str) -> str | None:
         return stable_file_sha256(Path(path), label="build record input")
     except (OSError, ValueError):
         return None
-
-
-class FileValidation(StrEnum):
-    METADATA = "metadata"
-    CHECKSUM = "checksum"
 
 
 def _record_path(value: object) -> Path:
@@ -467,7 +469,13 @@ def request_key(
 
 
 def record_path(state_root: Path, key: str) -> Path:
-    return state_root / "build_records" / _RECORD_NAMESPACE / key[:2] / f"{key}.json"
+    return (
+        state_root
+        / "build_records"
+        / _RECORD_NAMESPACE
+        / key[:2]
+        / f"{key}{_RECORD_SUFFIX}"
+    )
 
 
 def _publication_custody(paths: set[str], outputs: tuple[Path, ...]) -> set[str]:
@@ -650,50 +658,170 @@ def resolve_observed(
             ledger.file(name, token, None)
 
 
-def _first_change(
-    files: list[list[Any]],
-    directories: list[list[Any]],
-    probes: list[list[Any]],
-) -> str | None:
-    """The first recorded input that no longer matches, or None."""
-    for name, token in directories:
-        if stat_token(name) != StatToken.from_payload(token):
-            return f"directory {name}"
-    for name, outcome in probes:
-        expected = None if outcome is None else (outcome[0], outcome[1])
-        if resolved_probe(name) != expected:
-            return f"lookup {name}"
-    for name, token, sha256, mode in files:
-        recorded = StatToken.from_payload(token)
-        validation = FileValidation(mode)
+def _wire_token(token: StatToken) -> _schema.StatToken:
+    return _schema.StatToken(
+        inode_hi=token.inode >> 64,
+        inode_lo=token.inode & _U64_MASK,
+        mode=token.mode,
+        size=token.size,
+        mtime_ns=token.mtime_ns,
+        ctime_ns=token.ctime_ns,
+    )
+
+
+class _PathTable:
+    """Interns paths as parent-linked components (the record's path table)."""
+
+    def __init__(self) -> None:
+        self.nodes: list[_schema.PathNode] = []
+        self._index: dict[tuple[int, bytes], int] = {}
+
+    def intern(self, path: Path | str) -> int:
+        node = _schema.NO_PATH
+        for name in os.fsencode(path).split(_SEP):
+            key = (node, name)
+            found = self._index.get(key)
+            if found is None:
+                found = len(self.nodes)
+                self.nodes.append(_schema.PathNode(parent=node, name=name))
+                self._index[key] = found
+            node = found
+        return node
+
+
+def _decoded_paths(nodes: tuple[_schema.PathNode, ...]) -> list[str]:
+    """Every node's path; a parent always precedes its children."""
+    paths: list[str] = []
+    for index, node in enumerate(nodes):
+        name = os.fsdecode(node.name)
+        if node.parent == _schema.NO_PATH:
+            paths.append(name)
+        elif node.parent < index:
+            paths.append(paths[node.parent] + os.sep + name)
+        else:
+            raise ValueError("path node precedes its parent")
+    return paths
+
+
+def _probe_row(table: _PathTable, name: str, outcome: ProbeOutcome) -> _schema.ProbeRow:
+    path = table.intern(name)
+    if outcome is None:
+        return _schema.ProbeRow(
+            path=path,
+            kind=_schema.ProbeKind.ABSENT,
+            errno=0,
+            target=_schema.NO_PATH,
+            file_type=0,
+        )
+    resolved, detail = outcome
+    if not resolved:
+        return _schema.ProbeRow(
+            path=path,
+            kind=_schema.ProbeKind.FAILED,
+            errno=detail,
+            target=_schema.NO_PATH,
+            file_type=0,
+        )
+    return _schema.ProbeRow(
+        path=path,
+        kind=_schema.ProbeKind.RESOLVED,
+        errno=0,
+        target=table.intern(resolved),
+        file_type=detail,
+    )
+
+
+def _row_outcome(row: _schema.ProbeRow, paths: list[str]) -> ProbeOutcome:
+    if row.kind is _schema.ProbeKind.ABSENT:
+        return None
+    if row.kind is _schema.ProbeKind.FAILED:
+        return "", row.errno
+    return paths[row.target], row.file_type
+
+
+def _listing(directory: str) -> tuple[_schema.ListingEntry, ...] | None:
+    """The sorted entries of ``directory`` with kinds following links; None
+    when it cannot be listed.
+
+    The record is written after the build published its outputs, so its own
+    products are entries of both listings. A publication in progress leaves a
+    journal or stage entry, which is a miss.
+    """
+    try:
+        with os.scandir(directory) as scan:
+            entries = list(scan)
+    except OSError:
+        return None
+    listed = []
+    for entry in entries:
+        try:
+            if entry.is_dir():
+                kind = _schema.EntryKind.DIRECTORY
+            elif entry.is_file():
+                kind = _schema.EntryKind.FILE
+            else:
+                kind = _schema.EntryKind.OTHER
+        except OSError:
+            kind = _schema.EntryKind.OTHER
+        listed.append(_schema.ListingEntry(name=os.fsencode(entry.name), kind=kind))
+    return tuple(sorted(listed, key=lambda item: item.name))
+
+
+def _publication_residue(directory: Path) -> Path | None:
+    """A publication journal or journal stage left in ``directory``."""
+    from molt.artifact_publication import publication_residue
+
+    return publication_residue(directory)
+
+
+def _first_change(record: _schema.BuildRecord, paths: list[str]) -> str | None:
+    """The first recorded fact that no longer holds, in row order, or None."""
+    current = stat_token(paths[record.output])
+    if current is None or _wire_token(current) != record.output_token:
+        return f"output {paths[record.output]} changed"
+    parents: dict[str, None] = {}
+    for row in record.products:
+        current = stat_token(paths[row.path])
+        if current is None or _wire_token(current) != row.token:
+            return f"product {paths[row.path]} changed"
+        parents[os.path.dirname(paths[row.path])] = None
+    for parent in parents:
+        residue = _publication_residue(Path(parent))
+        if residue is not None:
+            return f"publication residue {residue}"
+    for row in record.files:
+        name = paths[row.path]
         current = stat_token(name)
-        if validation is FileValidation.CHECKSUM:
-            if (
-                not isinstance(sha256, str)
-                or len(sha256) != 64
-                or any(c not in "0123456789abcdef" for c in sha256)
-            ):
-                raise ValueError(f"invalid checksum input {name}")
+        expected = None if row.sha256 is None else row.sha256.hex()
+        if row.validation is _schema.FileValidation.CHECKSUM:
             if (
                 current is None
-                or current.size != recorded.size
-                or _file_sha256(name) != sha256
+                or current.size != row.token.size
+                or _file_sha256(name) != expected
             ):
                 return f"file {name}"
             continue
-        if validation is not FileValidation.METADATA:
-            assert_never(validation)
-        if current == recorded:
+        if current is not None and _wire_token(current) == row.token:
             continue
         # A rewritten file with equal bytes (a touch, a checkout) is unchanged
         # when its content digest was recorded.
         if (
-            sha256 is None
+            expected is None
             or current is None
-            or current.size != recorded.size
-            or _file_sha256(name) != sha256
+            or current.size != row.token.size
+            or _file_sha256(name) != expected
         ):
             return f"file {name}"
+    for row in record.directories:
+        current = stat_token(paths[row.path])
+        if current is None or _wire_token(current) != row.token:
+            return f"directory {paths[row.path]}"
+    for row in record.probes:
+        if resolved_probe(paths[row.path]) != _row_outcome(row, paths):
+            return f"lookup {paths[row.path]}"
+    for row in record.listings:
+        if _listing(paths[row.path]) != row.entries:
+            return f"listing {paths[row.path]}"
     return None
 
 
@@ -705,6 +833,8 @@ def write_record(
     Returns why no record was written: a ledger refusal, a racy input, an
     input that no longer matches what the build read, or a failed write.
     """
+    from molt.cli import progress
+
     if ledger.refusals:
         return ledger.refusals[0]
     if ledger.pending_reads():
@@ -712,82 +842,109 @@ def write_record(
     racy = ledger.racy_inputs()
     if racy:
         return f"input changed after the recording process started: {racy[0]}"
-    files = [
-        [
-            name,
-            fact.token.payload(),
-            fact.sha256,
-            FileValidation.CHECKSUM
-            if fact.evidence & FileEvidence.CONSUMED
-            else FileValidation.METADATA,
-        ]
-        for name, fact in sorted(ledger.files.items())
-    ]
-    directories = [
-        [name, token.payload()] for name, token in sorted(ledger.directories.items())
-    ]
-    probes = [
-        [name, None if outcome is None else list(outcome)]
-        for name, outcome in sorted(ledger.probes.items())
-    ]
-    changed = _first_change(files, directories, probes)
-    if changed is not None:
-        return f"input changed during the build: {changed}"
     linked_selection = ledger.output_selections.get(BuildOutputRole.LINKED_WASM)
     product_paths = () if ledger.products is None else ledger.products.paths()
-    publication_path = output.publication_path(product_paths)
+    probes = dict(ledger.probes)
+    listed: set[str] = set()
     try:
-        import_topologies = [
-            owner.record() for owner in ledger.import_topologies.values()
-        ]
+        for owner in ledger.import_topologies.values():
+            lookups, listings = owner.lookup_paths()
+            for lookup in lookups:
+                name = os.fspath(lookup)
+                outcome = resolved_probe(name)
+                if probes.setdefault(name, outcome) != outcome:
+                    return f"input changed during the build: lookup {name}"
+            listed.update(map(os.fspath, listings))
+        selections = [output]
         output.verify()
         if linked_selection is not None:
             linked_selection.verify()
             if linked_selection.publication_path(product_paths) not in product_paths:
                 return "selected WASM link output is not a published product"
+            selections.append(linked_selection)
+        for selection in selections:
+            for lookup in selection.lookups():
+                name = os.fspath(lookup)
+                outcome = resolved_probe(name)
+                if probes.setdefault(name, outcome) != outcome:
+                    return f"input changed during the build: lookup {name}"
     except (OSError, ValueError) as exc:
         return str(exc)
     output_token = stat_token(output.path)
     if output_token is None or not stat.S_ISREG(output_token.mode):
         return f"output {output.path} is not a regular file"
-    products: list[list[object]] = []
+    table = _PathTable()
     consumer = output.path
+    products: list[_schema.ProductRow] = []
     if ledger.products is not None:
-        if publication_path not in product_paths:
+        if output.publication_path(product_paths) not in product_paths:
             return "selected output is not one of the published products"
         consumer = ledger.products.consumer
         published = dict(ledger.products.publication_tokens)
-        for role, product in ledger.products.products:
+        for _role, product in sorted(
+            ledger.products.products, key=lambda item: os.fsencode(item[1])
+        ):
             token = stat_token(product)
             if token is None or not stat.S_ISREG(token.mode):
                 return f"product {product} is not a regular file"
             if published and token != published[product]:
                 return f"product {product} changed after publication"
-            products.append([role, os.fspath(product), token.payload()])
-    payload = {
-        "schema": _SCHEMA,
-        "key": key,
-        "output": {
-            "selection": output.to_dict(),
-            "token": output_token.payload(),
-            "consumer": os.fspath(consumer),
-            "products": products,
-            **(
-                {"linked_selection": linked_selection.to_dict()}
-                if linked_selection is not None
-                else {}
-            ),
-        },
-        "files": files,
-        "directories": directories,
-        "probes": probes,
-        "import_topologies": import_topologies,
-    }
+            products.append(
+                _schema.ProductRow(path=table.intern(product), token=_wire_token(token))
+            )
+    listings = []
+    for directory in sorted(listed, key=os.fsencode):
+        entries = _listing(directory)
+        if entries is None:
+            return f"input changed during the build: listing {directory}"
+        listings.append(
+            _schema.ListingRow(path=table.intern(directory), entries=entries)
+        )
+    record = _schema.BuildRecord(
+        schema_digest=_schema.SCHEMA_DIGEST,
+        key=bytes.fromhex(key),
+        paths=(),
+        output=table.intern(output.path),
+        output_token=_wire_token(output_token),
+        consumer=table.intern(consumer),
+        quiet=not progress.success_is_visible(),
+        products=tuple(products),
+        files=tuple(
+            _schema.FileRow(
+                path=table.intern(name),
+                token=_wire_token(fact.token),
+                validation=_schema.FileValidation.CHECKSUM
+                if fact.evidence & FileEvidence.CONSUMED
+                else _schema.FileValidation.METADATA,
+                sha256=None if fact.sha256 is None else bytes.fromhex(fact.sha256),
+            )
+            for name, fact in sorted(
+                ledger.files.items(), key=lambda item: os.fsencode(item[0])
+            )
+        ),
+        directories=tuple(
+            _schema.DirectoryRow(path=table.intern(name), token=_wire_token(token))
+            for name, token in sorted(
+                ledger.directories.items(), key=lambda item: os.fsencode(item[0])
+            )
+        ),
+        probes=tuple(
+            _probe_row(table, name, outcome)
+            for name, outcome in sorted(
+                probes.items(), key=lambda item: os.fsencode(item[0])
+            )
+        ),
+        listings=tuple(listings),
+    )
+    record = msgspec.structs.replace(record, paths=tuple(table.nodes))
+    changed = _first_change(record, _decoded_paths(record.paths))
+    if changed is not None:
+        return f"input changed during the build: {changed}"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         file_publication.atomic_write_bytes(
             path,
-            json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            _ENCODER.encode(record),
             durability=file_publication.PublicationDurability.RECONSTRUCTIBLE,
         )
     except OSError as error:
@@ -800,102 +957,37 @@ def write_record(
 class BuildRecordHit:
     output: Path
     # The product a user runs: the selected output, or a member of its family.
-    consumer: Path | None = None
-    products: tuple[tuple[str, Path], ...] = ()
+    consumer: Path
 
 
-def check(
-    path: Path,
-    key: str,
-    *,
-    linked_output: str | None = None,
-) -> BuildRecordHit | str:
+def check(path: Path, key: str) -> BuildRecordHit | str:
     """The verified output when current, otherwise the first difference.
 
-    Current means every recorded input matches and ``output`` still holds the
-    binary that build published. Never raises.
+    Current means every recorded fact still holds and the output and every
+    product still hold what that build published. Never raises.
     """
     try:
         metadata = os.stat(path)
         with open(path, "rb") as handle:
-            payload = json.loads(handle.read())
-        if not isinstance(payload, dict):
-            return "unreadable record: expected a JSON object"
-        if payload.get("schema") != _SCHEMA or payload.get("key") != key:
+            record = _DECODER.decode(handle.read())
+        if record.schema_digest != _schema.SCHEMA_DIGEST:
+            return "no record for this schema"
+        if record.key != bytes.fromhex(key):
             return "no record for this request"
-        recorded_output = payload["output"]
-        selection = BuildOutputSelection.from_dict(recorded_output["selection"])
-        tokens = [
-            ("output", selection.path, StatToken.from_payload(recorded_output["token"]))
-        ]
-        consumer = _record_path(recorded_output["consumer"])
-        products = recorded_output["products"]
-        if not isinstance(products, list):
-            return "unreadable record: invalid products"
-        product_roles: dict[str, Path] = {}
-        for role, product, token in products:
-            if not isinstance(role, str) or not role or role in product_roles:
-                return "unreadable record: invalid product role"
-            product_path = _record_path(product)
-            product_roles[role] = product_path
-            tokens.append(("product", product_path, StatToken.from_payload(token)))
-        product_paths = set(product_roles.values())
-        recorded_linked = recorded_output.get("linked_selection")
-        linked_selection = None
-        if linked_output is not None:
-            if recorded_linked is None:
-                return "no named WASM link output for this request"
-            linked_selection = BuildOutputSelection.from_dict(recorded_linked)
-            if linked_selection.output != linked_output:
-                return "named WASM link output differs from the request"
-            if linked_selection.publication_path(product_paths) not in product_paths:
-                return "unreadable record: named WASM link output is not a product"
-        elif recorded_linked is not None:
-            return "unexpected named WASM link output"
-        if consumer != selection.path and consumer not in product_paths:
-            return "unreadable record: consumer is not a product"
-        # Only a multi-file publication has a journal and an existing lock.
-        # Creating a lock for a standalone binary would itself change the
-        # directory generation an independent input probe may depend on.
-        if product_roles:
-            from molt.artifact_publication import publication_locks
-
-            custody = publication_locks(member for _role, member, _token in tokens)
-        else:
-            custody = nullcontext()
-        with custody:
-            selection.verify()
-            if linked_selection is not None:
-                linked_selection.verify()
-            for role, member, expected in tokens:
-                if stat_token(member) != expected:
-                    return f"{role} {member} changed"
-            changed = _first_change(
-                payload["files"], payload["directories"], payload["probes"]
-            )
-            if changed is not None:
-                return changed
-            topologies = payload["import_topologies"]
-            if not isinstance(topologies, list):
-                return "unreadable record: invalid import topologies"
-            if topologies:
-                from molt.cli.python_import_topology import PythonImportTopology
-
-                for topology in topologies:
-                    PythonImportTopology.from_record(topology)
-            if time.time_ns() - metadata.st_mtime_ns > _RECORD_REFRESH_INTERVAL_NS:
-                os.utime(path)
-        return BuildRecordHit(selection.path, consumer, tuple(product_roles.items()))
+        paths = _decoded_paths(record.paths)
+        changed = _first_change(record, paths)
+        if changed is not None:
+            return changed
+        if time.time_ns() - metadata.st_mtime_ns > _RECORD_REFRESH_INTERVAL_NS:
+            os.utime(path)
+        return BuildRecordHit(Path(paths[record.output]), Path(paths[record.consumer]))
     except FileNotFoundError:
         return "no record for this request"
     except (
         OSError,
         ValueError,
-        TypeError,
-        KeyError,
         IndexError,
-        OverflowError,
-        RecursionError,
+        msgspec.DecodeError,
     ) as error:
         return f"unreadable record: {error}"
 

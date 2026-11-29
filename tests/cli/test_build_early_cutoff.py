@@ -316,6 +316,34 @@ def test_import_fact_scope_controls_unrelated_parent_churn(
         assert len(calls) == 2, "a previously absent exact import now resolves"
 
 
+def test_a_new_entry_in_a_listed_import_directory_misses(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The record keeps a listed directory's entries, not the topology's name
+    # projections: an unrelated entry created after the build (an editor swap
+    # file) is a miss, and the output the build published there is not.
+    from molt.cli.python_import_topology import PythonImportTopology
+
+    output = tmp_path / "app"
+    _judge_changes_during_the_build(monkeypatch)
+    calls: list[str] = []
+    emit = _fake_build(calls)
+
+    def compile_listing(request: BuildRequest) -> int:
+        topology = PythonImportTopology()
+        assert "project" in topology.directory_names(tmp_path)
+        topology.validate()
+        return emit(request)
+
+    build = build_command._with_early_cutoff(compile_listing)
+    _run(build, project, output)
+    _run(build, project, output)
+    assert len(calls) == 1, "the output published into the listing holds"
+    (tmp_path / ".app.py.swp").write_text("swap", encoding="utf-8")
+    _run(build, project, output)
+    assert len(calls) == 2, "an unrelated new entry in a listed directory misses"
+
+
 @pytest.mark.parametrize("change", ["kind", "symlink-target"])
 def test_a_changed_positive_import_fact_rebuilds(
     project: Path,
@@ -907,7 +935,7 @@ def test_named_wasm_link_output_reselects_a_retargeted_directory(
     assert input_report.stat_token(product) == previous
     _run_wasm(build, request)
     assert len(calls) == 2
-    assert "output selection changed" in capsys.readouterr().err
+    assert "Build record: lookup " in capsys.readouterr().err
     _run_wasm(build, request)
     assert len(calls) == 2
 

@@ -128,7 +128,7 @@ def resolved_probe(path: Path | str) -> ProbeOutcome:
 class ImportTopologyEvidence(Protocol):
     """The import resolver's own validated semantic snapshot."""
 
-    def record(self) -> dict[str, object]: ...
+    def lookup_paths(self) -> tuple[tuple[Path, ...], tuple[Path, ...]]: ...
 
 
 class FactSink(Protocol):

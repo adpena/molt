@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
-"""Generate both sides of the CLI-to-backend protocol from one TOML authority.
+"""Generate both sides of each cross-language schema from its one TOML authority.
 
-``runtime/backend_protocol.toml`` declares the protocol version and every
-message type. This renders the Rust serde types, the Python msgspec types and
-the version file both sides read (``backend_protocol.py`` and the backend's
-``config``), so neither side hand-mirrors the other.
+``runtime/backend_protocol.toml`` declares the CLI-to-backend protocol version
+and every message type, sent as JSON lines. This renders the Rust serde types,
+the Python msgspec types and the version file both sides read
+(``backend_protocol.py`` and the backend's ``config``), so neither side
+hand-mirrors the other.
+
+``runtime/build_record_schema.toml`` declares the build record, MessagePack
+with every struct an array (HF-250). Its enums are integer-tagged and its
+Python module carries ``SCHEMA_DIGEST``, the SHA-256 of the TOML bytes, which
+the record and its key bind.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -42,6 +50,10 @@ OUT_RUST = (
 )
 OUT_PYTHON = ROOT / "src" / "molt" / "backend_protocol_generated.py"
 OUT_VERSION = ROOT / "src" / "molt" / "backend_daemon_protocol_version.txt"
+RECORD_SOURCE = ROOT / "runtime" / "build_record_schema.toml"
+OUT_RECORD_PYTHON = ROOT / "src" / "molt" / "build_record_schema_generated.py"
+
+type Encoding = Literal["json", "msgpack-array"]
 
 _TYPE_NAME = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -53,6 +65,29 @@ _SCALARS = {
     "u64": ("u64", "int"),
     "str": ("String", "str"),
 }
+# MessagePack schemas also carry signed integers and byte strings. Python
+# bounds each integer to its Rust width, so either side refuses what the
+# other could not decode.
+_MSGPACK_SCALARS = {
+    "bool": "bool",
+    "u8": "U8",
+    "u32": "U32",
+    "u64": "U64",
+    "i32": "I32",
+    "i64": "I64",
+    "str": "str",
+    "bytes": "bytes",
+    "bytes32": "Bytes32",
+}
+_MSGPACK_ALIASES = (
+    "U8 = Annotated[int, msgspec.Meta(ge=0, le=0xFF)]",
+    "U32 = Annotated[int, msgspec.Meta(ge=0, le=0xFFFF_FFFF)]",
+    # MessagePack integers end at 2**64 - 1, which msgspec bounds cannot state.
+    "U64 = Annotated[int, msgspec.Meta(ge=0)]",
+    "I32 = Annotated[int, msgspec.Meta(ge=-(1 << 31), le=(1 << 31) - 1)]",
+    "I64 = Annotated[int, msgspec.Meta(ge=-(1 << 63), le=(1 << 63) - 1)]",
+    "Bytes32 = Annotated[bytes, msgspec.Meta(min_length=32, max_length=32)]",
+)
 
 
 class SchemaError(ValueError):
@@ -81,10 +116,21 @@ class Enum:
 
 
 @dataclass(frozen=True, slots=True)
+class Constant:
+    name: str
+    doc: str
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
 class Schema:
-    version: int
+    version: int | None
     enums: tuple[Enum, ...]
     structs: tuple[Struct, ...]
+    encoding: Encoding = "json"
+    constants: tuple[Constant, ...] = ()
+    # SHA-256 of the TOML bytes: the MessagePack record binds it.
+    digest: str = ""
 
 
 def _string(value: object, context: str) -> str:
@@ -102,11 +148,16 @@ def _base(type_: str) -> str:
     return type_
 
 
-def load_schema(path: Path = SOURCE) -> Schema:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+def load_schema(path: Path = SOURCE, *, encoding: Encoding = "json") -> Schema:
+    source_bytes = path.read_bytes()
+    data = tomllib.loads(source_bytes.decode("utf-8"))
     version = data.get("version")
-    if type(version) is not int or not 0 < version < 1 << 32:
-        raise SchemaError("version must be a positive u32")
+    if encoding == "json":
+        if type(version) is not int or not 0 < version < 1 << 32:
+            raise SchemaError("version must be a positive u32")
+    elif version is not None:
+        raise SchemaError("a MessagePack schema is versioned by its digest")
+    scalars = set(_SCALARS) if encoding == "json" else set(_MSGPACK_SCALARS)
     enums: list[Enum] = []
     for row in data.get("enum", []):
         name = _string(row.get("name"), "enum.name")
@@ -141,17 +192,37 @@ def load_schema(path: Path = SOURCE) -> Schema:
         structs.append(
             Struct(name, _string(row.get("doc"), f"{name}.doc"), tuple(fields))
         )
+    constants: list[Constant] = []
+    for row in data.get("constant", []):
+        name = _string(row.get("name"), "constant.name")
+        value = row.get("value")
+        if (
+            encoding == "json"
+            or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+            or row.get("type") != "u32"
+            or type(value) is not int
+            or not 0 <= value < 1 << 32
+        ):
+            raise SchemaError(f"constant {name}: a MessagePack schema's u32 constant")
+        constants.append(Constant(name, _string(row.get("doc"), f"{name}.doc"), value))
     names = [item.name for item in (*enums, *structs)]
     if len(set(names)) != len(names) or not all(_TYPE_NAME.fullmatch(n) for n in names):
         raise SchemaError("type names must be unique CamelCase names")
-    known = set(names) | set(_SCALARS)
+    known = set(names) | scalars
     for struct in structs:
         for field in struct.fields:
             if _base(field.type) not in known:
                 raise SchemaError(
                     f"{struct.name}.{field.name}: unknown type {field.type}"
                 )
-    return Schema(version, tuple(enums), tuple(structs))
+    return Schema(
+        version,
+        tuple(enums),
+        tuple(structs),
+        encoding,
+        tuple(constants),
+        hashlib.sha256(source_bytes).hexdigest(),
+    )
 
 
 def _rust_type(type_: str) -> str:
@@ -244,6 +315,73 @@ def render_python(schema: Schema) -> str:
     return "\n".join(lines)
 
 
+def _msgpack_python_type(type_: str) -> str:
+    if type_.endswith("?"):
+        return f"{_msgpack_python_type(type_[:-1])} | None"
+    if type_.startswith("[") and type_.endswith("]"):
+        return f"tuple[{_msgpack_python_type(type_[1:-1])}, ...]"
+    return _MSGPACK_SCALARS.get(type_, type_)
+
+
+def render_record_python(schema: Schema) -> str:
+    """Python types of a MessagePack schema: array-like structs, int enums."""
+    lines = [
+        f"# @generated by tools/gen_backend_protocol.py from {RECORD_SOURCE.relative_to(ROOT).as_posix()}. DO NOT EDIT.",
+        '"""The build-record schema types (one authority, HF-250)."""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "import enum",
+        "from typing import Annotated, Final",
+        "",
+        "import msgspec",
+        "",
+        "# The SHA-256 of the schema TOML; a record and its key bind it.",
+        f'SCHEMA_DIGEST: Final = bytes.fromhex("{schema.digest}")',
+        *(
+            line
+            for constant in schema.constants
+            for line in (
+                *_doc_lines(constant.doc, "#"),
+                f"{constant.name}: Final = 0x{constant.value:X}",
+            )
+        ),
+        "",
+        *_MSGPACK_ALIASES,
+        "",
+    ]
+    for enum in schema.enums:
+        lines += [
+            "",
+            f"class {enum.name}(enum.IntEnum):",
+            f'    """{enum.doc}"""',
+            "",
+            *(
+                f"    {variant.upper()} = {index}"
+                for index, variant in enumerate(enum.variants)
+            ),
+            "",
+        ]
+    for struct in schema.structs:
+        lines += [
+            "",
+            f"class {struct.name}(",
+            "    msgspec.Struct,",
+            "    frozen=True,",
+            "    kw_only=True,",
+            "    array_like=True,",
+            "    forbid_unknown_fields=True,",
+            "):",
+            f'    """{struct.doc}"""',
+            "",
+        ]
+        for field in struct.fields:
+            lines += _doc_lines(field.doc, "    #")
+            lines.append(f"    {field.name}: {_msgpack_python_type(field.type)}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def render_all(schema: Schema) -> dict[Path, str]:
     return {
         OUT_RUST: rustfmt_source(render_rust(schema), label="backend protocol Rust"),
@@ -252,9 +390,20 @@ def render_all(schema: Schema) -> dict[Path, str]:
     }
 
 
+def render_record(schema: Schema) -> dict[Path, str]:
+    return {
+        OUT_RECORD_PYTHON: ruff_format_source(
+            render_record_python(schema), path=OUT_RECORD_PYTHON
+        ),
+    }
+
+
 def generated_outputs() -> dict[Path, str]:
     """Each output path mapped to its exact generated text."""
-    return render_all(load_schema())
+    return {
+        **render_all(load_schema()),
+        **render_record(load_schema(RECORD_SOURCE, encoding="msgpack-array")),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

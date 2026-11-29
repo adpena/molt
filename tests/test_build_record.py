@@ -22,7 +22,23 @@ from molt.build_output_selection import BuildOutputSelection
 from molt.input_report import BuildOutputRole
 from molt.process_birth import current_process_started_ns
 
-KEY = "k" * 64
+KEY = "a1" * 32
+
+
+def _decoded(record: Path):
+    import msgspec
+
+    from molt import build_record_schema_generated as schema
+
+    return msgspec.msgpack.decode(record.read_bytes(), type=schema.BuildRecord)
+
+
+def _rewrite_raw(record: Path, mutate) -> None:
+    """Rewrite the record's raw MessagePack value (arrays of fields)."""
+    import msgspec
+
+    value = msgspec.msgpack.decode(record.read_bytes())
+    record.write_bytes(msgspec.msgpack.encode(mutate(value)))
 
 
 def _age(path: Path, seconds: int = 3_600) -> None:
@@ -91,7 +107,7 @@ def _current(record: Path, output: Path, key: str = KEY) -> bool:
 def test_an_unchanged_build_is_current(tmp_path: Path) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
     assert _current(record, output)
-    assert not _current(record, output, "j" * 64), "the key binds"
+    assert not _current(record, output, "b2" * 32), "the key binds"
 
 
 @pytest.fixture
@@ -352,24 +368,27 @@ def test_reported_output_selection_uses_the_existing_worker_fact_protocol(
     assert worker_ledger.output_selections[BuildOutputRole.PRIMARY] == selection
 
 
-@pytest.mark.parametrize(
-    "field", ["default", "out_dir", "project_root", "path", "resolved_path"]
-)
-def test_record_rejects_relative_output_selection_context(tmp_path, field):
+def test_a_path_node_before_its_parent_misses(tmp_path):
     _source, _tool, _output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["output"]["selection"][field] = "relative"
-    record.write_text(json.dumps(payload), encoding="utf-8")
+
+    def forward_parent(value):
+        nodes = value[2]
+        nodes[0] = [len(nodes) - 1, nodes[0][1]]
+        return value
+
+    _rewrite_raw(record, forward_parent)
     assert isinstance(build_record.check(record, KEY), str)
 
 
-@pytest.mark.parametrize("schema", ["molt-build-record-v6", "molt-build-record-v7"])
-def test_previous_coordinate_record_schema_is_rejected(tmp_path, schema):
+def test_another_schema_digest_is_no_record(tmp_path):
     _source, _tool, _output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["schema"] = schema
-    record.write_text(json.dumps(payload), encoding="utf-8")
-    assert build_record.check(record, KEY) == "no record for this request"
+
+    def other_schema(value):
+        value[0] = bytes(32)
+        return value
+
+    _rewrite_raw(record, other_schema)
+    assert build_record.check(record, KEY) == "no record for this schema"
 
 
 def test_equal_bytes_rewritten_stay_current_only_with_a_digest(tmp_path: Path) -> None:
@@ -725,11 +744,9 @@ def test_a_rustup_candidate_becoming_the_selected_proxy_invalidates_output(
     assert not _current(record, output)
 
 
-def test_incomplete_previous_record_schema_cannot_reuse_output(tmp_path: Path) -> None:
+def test_a_record_missing_trailing_fields_cannot_reuse_output(tmp_path: Path) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["schema"] = "molt-build-record-v5"
-    record.write_text(json.dumps(payload), encoding="utf-8")
+    _rewrite_raw(record, lambda value: value[:-1])
     assert not _current(record, output)
 
 
@@ -952,10 +969,14 @@ def test_refusals_and_changes_after_the_read_block_the_record(tmp_path: Path) ->
 
 def test_a_damaged_record_is_never_current(tmp_path: Path) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
-    record.write_text("{not json", encoding="utf-8")
+    record.write_bytes(b"\xc1 not msgpack")
     assert not _current(record, output)
-    record.write_text(
-        json.dumps({"schema": build_record._SCHEMA, "key": KEY}), encoding="utf-8"
+    import msgspec
+
+    from molt import build_record_schema_generated as schema
+
+    record.write_bytes(
+        msgspec.msgpack.encode([schema.SCHEMA_DIGEST, bytes.fromhex(KEY)])
     )
     assert not _current(record, output)
 
@@ -1522,27 +1543,33 @@ def test_a_removed_temporary_file_adds_no_input(
 
 
 @pytest.mark.parametrize("payload", [None, False, True, 0, 1.5, "text", [], [1, {}]])
-def test_non_object_json_records_miss_without_failing_builds(tmp_path, payload):
+def test_non_record_values_miss_without_failing_builds(tmp_path, payload):
+    import msgspec
+
     _source, _tool, output, record = _fixture(tmp_path)
-    record.write_text(json.dumps(payload), encoding="utf-8")
+    record.write_bytes(msgspec.msgpack.encode(payload))
     assert isinstance(build_record.check(record, KEY), str)
 
 
-@pytest.mark.parametrize("field", ["files", "directories", "probes"])
+# BuildRecord field indices: files 8, directories 9, probes 10, listings 11.
+@pytest.mark.parametrize("field", [8, 9, 10, 11])
 @pytest.mark.parametrize(
-    "value", [None, False, 42, "text", [None], [[10**100, [], None]]]
+    "value", [None, False, 42, "text", [None], [[2**40, [], None]], [[2**31, 0]]]
 )
 def test_malformed_record_collections_miss_without_raising(tmp_path, field, value):
     _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload[field] = value
-    record.write_text(json.dumps(payload), encoding="utf-8")
+
+    def replace(raw):
+        raw[field] = value
+        return raw
+
+    _rewrite_raw(record, replace)
     assert isinstance(build_record.check(record, KEY), str)
 
 
-def test_excessively_nested_json_record_misses(tmp_path):
+def test_excessively_nested_record_misses(tmp_path):
     _source, _tool, output, record = _fixture(tmp_path)
-    record.write_text("[" * 2_000 + "0" + "]" * 2_000, encoding="utf-8")
+    record.write_bytes(b"\x91" * 2_000 + b"\x00")
     assert isinstance(build_record.check(record, KEY), str)
 
 
@@ -2112,14 +2139,6 @@ def _check_unmapped_bytecode(tmp_path: Path, filename: str) -> None:
     assert set(ledger.files) == {str(path)}
 
 
-def test_source_only_record_epoch_is_rejected(tmp_path: Path) -> None:
-    _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["schema"] = "molt-build-record-v4"
-    record.write_text(json.dumps(payload), encoding="utf-8")
-    assert build_record.check(record, KEY) == "no record for this request"
-
-
 @pytest.mark.parametrize("digests", [("a", "b"), ("a", "b", "a")])
 def test_equal_metadata_conflicting_digests_permanently_refuse(tmp_path, digests):
     source = tmp_path / "source.py"
@@ -2360,16 +2379,30 @@ def test_checksum_validation_survives_aging_and_equal_metadata(
     assert ledger.files[str(source)].evidence == input_report.FileEvidence.CONSUMED
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    row = next(row for row in payload["files"] if row[0] == str(source))
-    assert row[3] == "checksum"
-    # Present an old, unchanged metadata generation. Replay must retain its
-    # checksum obligation even when both timestamp clocks are long past.
-    row[1][3] = row[1][4] = 1
+    import msgspec
+
+    from molt import build_record_schema_generated as schema
     from molt.durable_file_identity import StatToken
 
-    frozen_token = StatToken.from_payload(row[1])
-    record.write_text(json.dumps(payload), encoding="utf-8")
+    decoded = _decoded(record)
+    paths = build_record._decoded_paths(decoded.paths)
+    index, row = next(
+        (index, row)
+        for index, row in enumerate(decoded.files)
+        if paths[row.path] == str(source)
+    )
+    assert row.validation is schema.FileValidation.CHECKSUM
+    # Present an old, unchanged metadata generation. Replay must retain its
+    # checksum obligation even when both timestamp clocks are long past.
+    old = msgspec.structs.replace(row.token, mtime_ns=1, ctime_ns=1)
+    files = list(decoded.files)
+    files[index] = msgspec.structs.replace(row, token=old)
+    record.write_bytes(
+        msgspec.msgpack.encode(msgspec.structs.replace(decoded, files=tuple(files)))
+    )
+    frozen_token = StatToken(
+        (old.inode_hi << 64) | old.inode_lo, old.mode, old.size, 1, 1
+    )
     real_stat_token = build_record.stat_token
 
     def equal_source_metadata(path, metadata=None):
@@ -2379,26 +2412,32 @@ def test_checksum_validation_survives_aging_and_equal_metadata(
 
     monkeypatch.setattr(build_record, "stat_token", equal_source_metadata)
     assert _current(record, output)
-    assert json.loads(record.read_text(encoding="utf-8"))["files"] == payload["files"]
+    assert _decoded(record).files == tuple(files)
     source.write_bytes(b"x = 2\n")
     assert source.read_bytes() == b"x = 2\n", "the independent byte oracle changed"
     assert build_record.check(record, KEY) == f"file {source}"
 
 
-@pytest.mark.parametrize("mode", ["unknown", None, 0, {}, ["checksum"]])
+@pytest.mark.parametrize("mode", ["metadata", None, 2, {}, [1]])
 def test_unknown_file_validation_mode_refuses_record(tmp_path, mode):
     _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["files"][0][3] = mode
-    record.write_text(json.dumps(payload), encoding="utf-8")
+
+    def replace(raw):
+        raw[8][0][2] = mode
+        return raw
+
+    _rewrite_raw(record, replace)
     assert not _current(record, output)
 
 
 def test_missing_file_validation_mode_refuses_record(tmp_path):
     _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-    payload["files"][0].pop()
-    record.write_text(json.dumps(payload), encoding="utf-8")
+
+    def drop(raw):
+        raw[8][0].pop()
+        return raw
+
+    _rewrite_raw(record, drop)
     assert not _current(record, output)
 
 
@@ -2559,40 +2598,16 @@ def test_paths_inside_an_output_stage_directory_are_publication_custody(
     assert ledger.directories.keys() == {os.fspath(out)}
 
 
-@pytest.mark.parametrize(
-    "legacy_version,renumbered", [(10, False), (10, True), (11, False)]
-)
-def test_legacy_build_record_is_a_cold_miss_without_rewriting_it(
-    tmp_path, legacy_version, renumbered
-):
+@pytest.mark.parametrize("namespace", ["v11", "v18"])
+def test_legacy_build_record_is_a_cold_miss_without_rewriting_it(tmp_path, namespace):
     _source, _tool, output, record = _fixture(tmp_path)
-    payload = json.loads(record.read_text(encoding="utf-8"))
-
-    def old_token(name, token):
-        metadata = Path(name).stat()
-        if legacy_version == 11:
-            return ["apple-uuid:" + "1" * 32, f"{metadata.st_ino:032x}", *token[1:]]
-        return [
-            metadata.st_dev + int(renumbered),
-            metadata.st_ino,
-            *token[1:],
-        ]
-
-    for row in payload["files"]:
-        if row[1] is not None:
-            row[1] = old_token(row[0], row[1])
-    for row in payload["directories"]:
-        row[1] = old_token(row[0], row[1])
-    payload["output"]["token"] = old_token(output, payload["output"]["token"])
-    payload["schema"] = f"molt-build-record-v{legacy_version}"
     root = record.parent.parent.parent
-    legacy = (
-        root / "v11" / record.parent.name / record.name
-        if legacy_version == 11
-        else root / record.parent.name / record.name
-    )
+    legacy = root / namespace / record.parent.name / record.with_suffix(".json").name
     legacy.parent.mkdir(parents=True, exist_ok=True)
-    legacy.write_text(json.dumps(payload), encoding="utf-8")
+    legacy.write_text(
+        json.dumps({"schema": f"molt-build-record-{namespace}", "key": KEY}),
+        encoding="utf-8",
+    )
     record.unlink()
     before = legacy.read_bytes()
     assert not _current(record, output)

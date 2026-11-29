@@ -321,11 +321,10 @@ def _with_early_cutoff(
         if cutoff is None:
             return build_function(request)
         key, record = cutoff
-        change = _build_record.check(record, key, linked_output=request.linked_output)
+        change = _build_record.check(record, key)
         if isinstance(change, _build_record.BuildRecordHit):
             _success(
-                f"Successfully built {change.consumer or change.output} "
-                "(inputs unchanged)",
+                f"Successfully built {change.consumer} (inputs unchanged)",
                 file=sys.stderr,
             )
             return 0

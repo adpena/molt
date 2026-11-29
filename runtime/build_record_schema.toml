@@ -1,0 +1,132 @@
+# The build-record schema: one authority for the writer and every reader of a
+# record (docs/design/build_early_cutoff.md, HF-250).
+#
+# tools/gen_backend_protocol.py renders the Python types
+# (src/molt/build_record_schema_generated.py). A record is one MessagePack
+# value; every struct is an array of its fields in this order, and every enum
+# is the integer index of its variant. SCHEMA_DIGEST, the SHA-256 of this file,
+# is in the record, so any edit here makes every older record a miss.
+#
+# Paths are interned: `paths` is a table of nodes, each a parent index and one
+# component (OS bytes); a path field holds the index of its last node, and
+# NO_PATH (0xFFFFFFFF) names no path. Rows are sorted by path bytes.
+#
+# Field types: bool, u8, u32, u64, i32, i64, str, bytes, bytes32, a declared
+# struct or enum name, `T?` (absent is nil) and `[T]` (an array).
+
+[[constant]]
+name = "NO_PATH"
+type = "u32"
+value = 0xFFFFFFFF
+doc = "The path field value that names no path."
+
+[[enum]]
+name = "FileValidation"
+doc = "How a recorded file is checked: its stat token, or its bytes."
+variants = [
+  # Token equal; a changed token with a recorded digest compares the digest.
+  "metadata",
+  # The build consumed these bytes: size and SHA-256 equal.
+  "checksum",
+]
+
+[[enum]]
+name = "ProbeKind"
+doc = "What one strict lookup (`realpath(strict=True)` and `stat`) found."
+variants = ["absent", "failed", "resolved"]
+
+[[enum]]
+name = "EntryKind"
+doc = "One listed directory entry's kind, following links."
+variants = ["file", "directory", "other"]
+
+[[struct]]
+name = "StatToken"
+doc = "A file's identity and change stamp (`molt.durable_file_identity.StatToken`)."
+fields = [
+  { name = "inode_hi", type = "u64", doc = "High 64 bits of the file id (Windows file ids are 128-bit)." },
+  { name = "inode_lo", type = "u64" },
+  { name = "mode", type = "u32" },
+  { name = "size", type = "u64" },
+  { name = "mtime_ns", type = "i64" },
+  { name = "ctime_ns", type = "i64" },
+]
+
+[[struct]]
+name = "PathNode"
+doc = "One interned path component under its parent node."
+fields = [
+  { name = "parent", type = "u32", doc = "The parent node's index, or NO_PATH for a root." },
+  { name = "name", type = "bytes" },
+]
+
+[[struct]]
+name = "ProductRow"
+doc = "A published file of the build, which must still hold what the build left."
+fields = [
+  { name = "path", type = "u32" },
+  { name = "token", type = "StatToken" },
+]
+
+[[struct]]
+name = "FileRow"
+doc = "A file the build read."
+fields = [
+  { name = "path", type = "u32" },
+  { name = "token", type = "StatToken" },
+  { name = "validation", type = "FileValidation" },
+  { name = "sha256", type = "bytes32?" },
+]
+
+[[struct]]
+name = "DirectoryRow"
+doc = "A directory whose entries the build depended on as a whole."
+fields = [
+  { name = "path", type = "u32" },
+  { name = "token", type = "StatToken" },
+]
+
+[[struct]]
+name = "ProbeRow"
+doc = "A lookup the build made, with its outcome."
+fields = [
+  { name = "path", type = "u32" },
+  { name = "kind", type = "ProbeKind" },
+  { name = "errno", type = "i32", doc = "The error of a failed lookup, else 0." },
+  { name = "target", type = "u32", doc = "The resolved path of a resolved lookup, else NO_PATH." },
+  { name = "file_type", type = "u32", doc = "`S_IFMT` of a resolved lookup, else 0." },
+]
+
+[[struct]]
+name = "ListingEntry"
+doc = "One entry of a listed directory."
+fields = [
+  { name = "name", type = "bytes" },
+  { name = "kind", type = "EntryKind" },
+]
+
+[[struct]]
+name = "ListingRow"
+doc = "A directory whose entry names the build depended on, sorted by name bytes, as listed after the build published its outputs."
+fields = [
+  { name = "path", type = "u32" },
+  { name = "entries", type = "[ListingEntry]" },
+]
+
+[[struct]]
+name = "BuildRecord"
+doc = "What one successful build read and published."
+fields = [
+  { name = "schema_digest", type = "bytes32" },
+  { name = "key", type = "bytes32", doc = "The SHA-256 of the request's key material." },
+  { name = "paths", type = "[PathNode]" },
+  { name = "output", type = "u32", doc = "The selected output." },
+  { name = "output_token", type = "StatToken" },
+  { name = "consumer", type = "u32", doc = "The product a user runs: the output or one of the products." },
+  { name = "quiet", type = "bool", doc = "The request hides its success line." },
+  { name = "products", type = "[ProductRow]" },
+  { name = "files", type = "[FileRow]" },
+  { name = "directories", type = "[DirectoryRow]" },
+  { name = "probes", type = "[ProbeRow]" },
+  { name = "listings", type = "[ListingRow]" },
+]
