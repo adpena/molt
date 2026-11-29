@@ -29,10 +29,11 @@
 //! Selection is an optimistic fixpoint over the loop: an exact-int `Add` or
 //! `Mul` is selected when both operands are raw-capable (inline-safe by the
 //! representation authority, a constant, a selected result, or a loop phi
-//! whose incomings are all raw-capable). An exact-int call can also seed a
-//! raw lane when its boxed result carries the inline-int tag. A tag miss
-//! transfers the original result into the slow loop after the call: calls,
-//! side effects, and exception checks keep their original order.
+//! whose incomings are all raw-capable). An exact-int call, or a field read
+//! whose field fact is an exact int (type flow's field facts), can also seed
+//! a raw lane when its boxed result carries the inline-int tag. A tag miss
+//! transfers the original result into the slow loop after the producer:
+//! calls, side effects, and exception checks keep their original order.
 //! The representation plan then makes
 //! each selected result and accumulator phi a checked full-range raw carrier
 //! (`Repr::RawI64FullDeopt`), and codegen emits a machine add with an
@@ -870,7 +871,9 @@ fn select(
             {
                 stores.push((bid, index));
             } else if final_tir
-                && matches!(op.opcode, OpCode::Call | OpCode::CallRuntime)
+                && (matches!(op.opcode, OpCode::Call | OpCode::CallRuntime)
+                    || op.opcode == OpCode::LoadAttr
+                        && op.exact_result_proof() == Some(TirType::I64))
                 && let [result] = op.results[..]
                 && is_int(&result)
                 && !inline_safe.contains(&result)

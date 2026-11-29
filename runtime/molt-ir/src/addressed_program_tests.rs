@@ -14,6 +14,7 @@ fn function(name: &str, ops: Vec<OpIR>) -> FunctionIR {
         execution_context: ExecutionContextPolicy::None,
         codegen_partition: false,
         frame_locals_exposed: false,
+        entries_resolved: false,
         code_temperature: Default::default(),
         parameter_custody: Vec::new(),
     }

@@ -155,6 +155,28 @@ def test_every_registry_workload_admits_before_any_build(tmp_path: Path) -> None
                     assert admitted.record["entry"] == workload.bench
 
 
+def test_cbar_cells_build_for_the_tier1_target(tmp_path: Path) -> None:
+    """A C-bar cell measures the loop the hot-code lanes optimize, so it
+    builds for the default target: a 3.12 target exposes every generator's
+    frame and refuses fusion. Other primitives keep the oracle's minor."""
+    from molt.target_python_policy import DEFAULT_TARGET_PYTHON_SHORT_VERSION
+
+    seen = set()
+    for workload in pi.workloads(pi.Tier.HOURLY):
+        if workload.primitive is None:
+            continue
+        _, _, molt_args = pi.workload_inputs(workload, tmp_path)
+        if workload.primitive.c_loop is not None:
+            assert molt_args == [
+                "--python-version",
+                DEFAULT_TARGET_PYTHON_SHORT_VERSION,
+            ], workload.name
+            seen.add(workload.name)
+        else:
+            assert molt_args == [], workload.name
+    assert {"generator_chain", "descriptor_property"} <= seen
+
+
 def test_the_instrument_is_exactly_the_imported_measurement_path() -> None:
     """The run identity hashes INSTRUMENT; a new import must join it."""
     source = (REPO_ROOT / "tools/perf_instructions.py").read_text(encoding="utf-8")

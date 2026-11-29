@@ -127,6 +127,7 @@ FrontendOpKind = Literal[
     'CALL_GUARDED',
     'CALL_INDIRECT',
     'CALL_INTERNAL',
+    'CALL_KEYWORDS',
     'CALL_LOADED_METHOD',
     'CALL_METHOD',
     'CAST_BOOL',
@@ -651,6 +652,7 @@ WireOpKind = Literal[
     'call_guarded',
     'call_indirect',
     'call_internal',
+    'call_keywords',
     'call_loaded_method',
     'call_method',
     'callargs_expand_kwstar',
@@ -1168,6 +1170,7 @@ class FrontendKinds:
     CALL_GUARDED: Final = 'CALL_GUARDED'
     CALL_INDIRECT: Final = 'CALL_INDIRECT'
     CALL_INTERNAL: Final = 'CALL_INTERNAL'
+    CALL_KEYWORDS: Final = 'CALL_KEYWORDS'
     CALL_LOADED_METHOD: Final = 'CALL_LOADED_METHOD'
     CALL_METHOD: Final = 'CALL_METHOD'
     CAST_BOOL: Final = 'CAST_BOOL'
@@ -1692,6 +1695,7 @@ class WireKinds:
     CALL_GUARDED: Final = 'call_guarded'
     CALL_INDIRECT: Final = 'call_indirect'
     CALL_INTERNAL: Final = 'call_internal'
+    CALL_KEYWORDS: Final = 'call_keywords'
     CALL_LOADED_METHOD: Final = 'call_loaded_method'
     CALL_METHOD: Final = 'call_method'
     CALLARGS_EXPAND_KWSTAR: Final = 'callargs_expand_kwstar'
@@ -2210,6 +2214,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'CALL_GUARDED': 'call_guarded',
     'CALL_INDIRECT': 'call_indirect',
     'CALL_INTERNAL': 'call_internal',
+    'CALL_KEYWORDS': 'call_keywords',
     'CALL_LOADED_METHOD': 'call_loaded_method',
     'CALL_METHOD': 'call_method',
     'CAST_BOOL': 'cast_bool',
@@ -2727,6 +2732,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "call_guarded",
         "call_indirect",
         "call_internal",
+        "call_keywords",
         "call_loaded_method",
         "call_method",
         "callargs_expand_kwstar",
@@ -3245,6 +3251,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CALL_GUARDED",
         "CALL_INDIRECT",
         "CALL_INTERNAL",
+        "CALL_KEYWORDS",
         "CALL_LOADED_METHOD",
         "CALL_METHOD",
         "CAST_BOOL",
@@ -3809,6 +3816,7 @@ CANONICAL_KIND: dict[str, str] = {
     "call_bind": "call",
     "call_function": "call",
     "call_guarded": "call",
+    "call_keywords": "call",
     "invoke_ffi": "call",
     "call_class_candidate": "call_class_candidate",
     "gpu_thread_id": "gpu_thread_id",
@@ -4214,6 +4222,7 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "CALL_GUARDED": True,
     "CALL_INDIRECT": True,
     "CALL_INTERNAL": True,
+    "CALL_KEYWORDS": True,
     "CALL_LOADED_METHOD": True,
     "CALL_METHOD": True,
     "CAST_BOOL": True,
@@ -4469,6 +4478,7 @@ SIMPLEIR_FUNCTION_REFERENCE_KINDS: frozenset[WireOpKind] = frozenset(
         "call_class_candidate",
         "call_guarded",
         "call_internal",
+        "call_keywords",
         "func_new",
         "func_new_closure",
         "stateful_locals_register",
@@ -4498,6 +4508,7 @@ SIMPLEIR_CALL_TARGET_ROLES: dict[str, SimpleIrCallTargetRole] = {
     "call_guarded": "opaque",
     "call_indirect": "opaque",
     "call_internal": "internal_required",
+    "call_keywords": "opaque",
     "invoke_ffi": "opaque",
 }
 
@@ -4638,6 +4649,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "call_guarded": 512,
     "call_indirect": 512,
     "call_internal": 512,
+    "call_keywords": 512,
     "call_loaded_method": 512,
     "call_method": 512,
     "callargs_expand_kwstar": 576,

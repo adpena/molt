@@ -33,6 +33,8 @@ use crate::tir::types::TirType;
 #[derive(Default)]
 pub struct ExactMembers {
     fields: HashMap<ClassId, HashMap<String, i64>>,
+    /// The class statement each stamp names, for diagnostics.
+    definitions: HashMap<ClassId, String>,
     methods: HashMap<String, MethodCandidates>,
 }
 
@@ -64,6 +66,21 @@ impl ExactMembers {
 
     pub(super) fn has_methods(&self) -> bool {
         !self.methods.is_empty()
+    }
+
+    /// Each class statement's fixed field offsets by attribute name.
+    pub(super) fn field_slots(&self) -> &HashMap<ClassId, HashMap<String, i64>> {
+        &self.fields
+    }
+
+    /// The class statement `class` names, for diagnostics.
+    pub(super) fn definition(&self, class: ClassId) -> &str {
+        self.definitions.get(&class).map_or("?", String::as_str)
+    }
+
+    /// The body `__init__` selects on an exact instance of `class`.
+    pub(super) fn initializer(&self, class: ClassId) -> Option<FunctionId> {
+        Some(self.candidates("__init__")?.entry(class)?.callee)
     }
 
     pub(super) fn late_modules(&self) -> impl Iterator<Item = &str> {
@@ -129,6 +146,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     && let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition")
                 {
                     let class = ClassId::of_definition(definition);
+                    table.definitions.insert(class, definition.clone());
                     stamps
                         .entry(class)
                         .and_modify(|unique| *unique = false)

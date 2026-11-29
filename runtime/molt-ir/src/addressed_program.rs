@@ -462,6 +462,7 @@ impl FunctionIR {
             execution_context: _,
             codegen_partition: _,
             frame_locals_exposed: _,
+            entries_resolved: _,
             code_temperature: _,
             parameter_custody,
         } = self;
@@ -527,6 +528,8 @@ fn op_heap_bytes(op: &OpIR) -> usize {
         method_site: _,
         proven_target: _,
         direct_shape: _,
+        python_signature,
+        keyword_names,
         task_vararg_slot: _,
         release_plan: _,
         callee: _,
@@ -563,6 +566,14 @@ fn op_heap_bytes(op: &OpIR) -> usize {
             custody.capacity() * std::mem::size_of::<crate::ParameterCustody>()
         })
         + text(type_hint)
+        + python_signature.as_ref().map_or(0, |signature| {
+            strings_bytes(&signature.positional)
+                + strings_bytes(&signature.keyword_only)
+                + strings_bytes(&signature.keyword_only_defaults)
+        })
+        + keyword_names
+            .as_ref()
+            .map_or(0, |names| strings_bytes(&names.0))
         + global_slot
             .as_ref()
             .map_or(0, |slot| slot.module.capacity())

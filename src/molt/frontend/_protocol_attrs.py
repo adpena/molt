@@ -120,6 +120,7 @@ class _GeneratorProtocolAttrs(Protocol):
     dict_key_hints: dict[str, TypeHint]
     dict_value_hints: dict[str, TypeHint]
     direct_call_modules: Any
+    direct_constructions: set[PythonSourceKey]
     eager_annotations: Any
     enable_phi: Any
     exact_class_token: int
@@ -146,3 +147,4 @@ class _GeneratorProtocolAttrs(Protocol):
     global_imported_attr_names: dict[str, str]
     global_imported_module_attr_mutations: set[tuple[str, str]]
     global_imported_module_provenance: dict[str, frozenset[str]]
+    global_imported_modules: dict[str, str]

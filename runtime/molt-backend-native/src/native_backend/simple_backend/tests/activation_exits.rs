@@ -54,6 +54,7 @@ fn poll_function(name: &str, body: Vec<OpIR>) -> FunctionIR {
         is_extern: false,
         codegen_partition: false,
         frame_locals_exposed: false,
+        entries_resolved: false,
         code_temperature: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),

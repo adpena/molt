@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from molt.frontend.lowering.function_lifecycle import PythonFrameContextScope
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_lexical_scope import PythonScopeCellCaptures
+    from molt.compiler_analysis.python_signature import PythonSignature
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
     from molt.frontend.sema import SemaResult
     from molt.frontend.lowering.serialization_context import SerializationContext
@@ -109,7 +110,6 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
-    global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
     globals: dict[str, MoltValue]
     imported_attr_names: dict[str, str]
@@ -119,6 +119,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     imported_names: dict[str, str]
     in_annotation: Any
     in_generator: Any
+    initializer_sites: dict[str, tuple[PythonSourceKey, ...]]
     instance_attr_mutations: dict[ClassId, set[str]]
     is_entry_module: bool
     known_classes: dict[ClassId, ClassModel]
@@ -180,6 +181,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     python_binding_index: PythonBindingIndex | None
     python_class_frame_owner: ClassId | None
     python_frame_context_active: Any
+    python_signatures: dict[str, PythonSignature]
     qualname_stack: list[tuple[str, bool]]
     reserved_func_symbols: dict[CallableId | GeneratedCallableId, str]
     reserved_python_identifiers: set[str]
@@ -1259,6 +1261,15 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, node: ast.For, iterable: MoltValue, *, loop_break_flag: ScratchCell | None
     ) -> bool: ...
 
+    def _emit_keyword_call(
+        self,
+        node: ast.Call,
+        callee: MoltValue,
+        *,
+        target: str | None,
+        result_hint: TypeHint,
+    ) -> MoltValue: ...
+
     def _emit_known_module_task_func_call(
         self, target_module: str, func_id: str, node: ast.Call, *, needs_bind: bool
     ) -> MoltValue | None: ...
@@ -1857,6 +1868,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     @staticmethod
     def _is_internal_module(module_name: str | None) -> bool: ...
 
+    def _is_keyword_stack_call(self, node: ast.Call) -> bool: ...
+
     def _is_known_project_module(self, module_name: str | None) -> bool: ...
 
     def _is_linkable_module_function_symbol(
@@ -2204,6 +2217,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> None: ...
 
     def _record_imported_module_attr_mutation(self, target: ast.Attribute) -> None: ...
+
+    def _record_initializer_entries(
+        self, class_node: ast.ClassDef, item: ast.FunctionDef, symbol: str
+    ) -> None: ...
 
     def _record_instance_attr_mutation(self, class_id: ClassId, attr: str) -> None: ...
 

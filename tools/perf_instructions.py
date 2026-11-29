@@ -79,6 +79,7 @@ from molt.python_interpreter import (  # noqa: E402
     benchmark_python_environment,
     benchmark_python_metadata,
 )
+from molt.target_python_policy import DEFAULT_TARGET_PYTHON_SHORT_VERSION  # noqa: E402
 
 if TYPE_CHECKING:
     from tools import cross_run
@@ -90,6 +91,12 @@ MIN_REPEATS = 5
 PROGRAMS_DIR = Path("proof-receipts/instruction-programs")
 CPYTHON_VERSION = (3, 12, 16)
 CPYTHON_SELECTOR = ".".join(map(str, CPYTHON_VERSION))
+# Molt builds every workload for the CPython it is checked against, except a
+# C-bar cell: it measures the loop the hot-code lanes optimize, so it builds
+# for the Tier 1 target (V1 is 3.15-first). Its CPython output still checks
+# it; the cells print the same values on 3.12 and 3.15.
+BUILD_TARGET_PYTHON = f"{CPYTHON_VERSION[0]}.{CPYTHON_VERSION[1]}"
+CBAR_TARGET_PYTHON = DEFAULT_TARGET_PYTHON_SHORT_VERSION
 # The base is the nearest measured first-parent ancestor inside this window.
 BASE_WINDOW = 500
 CREEP_DAYS = 7
@@ -1273,7 +1280,11 @@ def workload_inputs(
         return (
             programs / f"{workload.name}.py",
             [str(workload.primitive.iterations)],
-            [],
+            (
+                ["--python-version", CBAR_TARGET_PYTHON]
+                if workload.primitive.c_loop is not None
+                else []
+            ),
         )
     assert workload.bench is not None
     script = ROOT / workload.bench
@@ -1450,8 +1461,11 @@ def _measure(
             binary = bench.prepare_molt_binary(
                 str(script),
                 extra_args=[
-                    "--python-version",
-                    "3.12",
+                    *(
+                        ()
+                        if "--python-version" in molt_args
+                        else ("--python-version", BUILD_TARGET_PYTHON)
+                    ),
                     "--backend",
                     lane.codegen_backend,
                     *molt_args,
@@ -2047,7 +2061,9 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         f"{identity['counter']}, {record['commit'][:12]})",
         "",
         "Generated from the instruction record; never edit. The bar: Molt within "
-        "2x of clang -O2 per iteration (AGENTS.md).",
+        "2x of clang -O2 per iteration (AGENTS.md). Molt builds each cell for "
+        f"Python {CBAR_TARGET_PYTHON} (Tier 1); CPython {CPYTHON_SELECTOR} checks "
+        "its output.",
         "",
         "| cell | Molt Cranelift | Molt LLVM | C | CPython | Cranelift/C | LLVM/C "
         "| Cranelift bytes | LLVM bytes | wasm32 |",

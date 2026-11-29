@@ -194,6 +194,7 @@ fn program() -> SimpleIR {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
             code_temperature: Default::default(),

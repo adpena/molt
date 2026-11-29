@@ -585,6 +585,11 @@ pub struct FunctionIR {
     /// An observable splice must keep the ordinary activation in either case.
     #[serde(default)]
     pub frame_locals_exposed: bool,
+    /// Only resolved call sites enter this body: the frontend proved every
+    /// entry (`PythonSourceDemands.resolved_initializers`), so no unseen
+    /// caller runs it and whole-program facts need not join its generic body.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entries_resolved: bool,
     /// How much machine code the body is worth (cold: runs once).
     #[serde(default, skip_serializing_if = "CodeTemperature::is_hot")]
     pub code_temperature: CodeTemperature,
@@ -837,6 +842,14 @@ pub struct OpIR {
     /// task allocations. An exact positional call binds nothing.
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub direct_shape: bool,
+    /// The parameter shape of the def a `func_new` or `func_new_closure`
+    /// creates (HF-670): TIR binds keyword calls of that function against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python_signature: Option<crate::call_binding::PythonSignature>,
+    /// A `call_keywords`'s keyword identifiers in source order (HF-670); its
+    /// last `len()` argument operands are their values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword_names: Option<crate::call_binding::KeywordNames>,
     /// An `object_new_bound` whose class layout proves the instance plan
     /// (frontend `class_model.release_plan`, HF-202): the field word count.
     /// The allocation compiles the plan word in
@@ -956,6 +969,8 @@ impl OpIR {
             method_site: None,
             proven_target: false,
             direct_shape: false,
+            python_signature: None,
+            keyword_names: None,
             release_plan: None,
             callee: None,
         }
@@ -1038,6 +1053,7 @@ impl FunctionIR {
             execution_context: self.execution_context,
             codegen_partition: self.codegen_partition,
             frame_locals_exposed: self.frame_locals_exposed,
+            entries_resolved: self.entries_resolved,
             code_temperature: self.code_temperature,
             parameter_custody: self.parameter_custody.clone(),
         })
@@ -1644,6 +1660,7 @@ impl FunctionIR {
             is_extern: optional_bool(obj, "is_extern", ctx)?.unwrap_or(false),
             codegen_partition: optional_bool(obj, "codegen_partition", ctx)?.unwrap_or(false),
             frame_locals_exposed: optional_bool(obj, "frame_locals_exposed", ctx)?.unwrap_or(false),
+            entries_resolved: optional_bool(obj, "entries_resolved", ctx)?.unwrap_or(false),
             code_temperature: match obj.get("code_temperature") {
                 None | Some(JsonValue::Null) => CodeTemperature::Hot,
                 Some(value) => CodeTemperature::deserialize(value)
@@ -2108,6 +2125,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
@@ -2531,6 +2549,8 @@ mod json_parse_tests {
             passes_execution_context: true,
             proven_target: true,
             direct_shape: true,
+            python_signature: None,
+            keyword_names: None,
             release_plan: Some(2),
             callee: Some(crate::FunctionId(3)),
             runtime: None,
@@ -2744,6 +2764,7 @@ mod json_parse_tests {
             is_extern: true,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
@@ -2759,6 +2780,7 @@ mod json_parse_tests {
             is_extern: true,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Inherited,
@@ -2794,6 +2816,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
@@ -2845,6 +2868,7 @@ mod json_parse_tests {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
@@ -4245,6 +4269,7 @@ mod json_parse_tests {
                 name: "__molt_chunk_v1_ordinary_name".into(),
                 codegen_partition: partitioned,
                 frame_locals_exposed: exposed,
+                entries_resolved: false,
                 code_temperature: Default::default(),
                 ops: vec![OpIR {
                     kind: crate::OpKind::RetVoid,

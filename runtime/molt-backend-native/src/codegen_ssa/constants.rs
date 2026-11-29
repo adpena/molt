@@ -76,7 +76,7 @@ pub(crate) fn fill_literal_cell<B: CodegenBuilder>(
 /// (HF-856). The result is a borrowed immortal object; releasing it is a
 /// no-op. On a failed construction the fill returns None with the exception
 /// pending, and the check after the op observes it.
-fn literal<B: CodegenBuilder>(b: &mut B, kind: LiteralKind, bytes: &[u8]) -> B::Value {
+pub(crate) fn literal<B: CodegenBuilder>(b: &mut B, kind: LiteralKind, bytes: &[u8]) -> B::Value {
     let cell = literal_cell(b, kind, bytes);
     let cached = b.load_word(cell, 0);
     let cached = b.word_value(cached);

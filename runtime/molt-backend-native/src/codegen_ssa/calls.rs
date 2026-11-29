@@ -394,11 +394,70 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         view.finish(b, custody, result, "owned_call_result", |_| {})
     }
 
+    /// A source call with named keywords that no compile-time binding entered
+    /// (`call_keywords`, HF-670): `molt_call_vector_owned(callable, words,
+    /// npos, nkw)`. The words are the positional values and the keyword
+    /// values, which the call adopted with its callable, then each keyword
+    /// name as its literal's word; no builder object and no tuple. The
+    /// runtime releases every adopted input once; a failed materialization
+    /// skips entry and releases them through operation-local custody.
+    pub(crate) fn call_vector_owned_runtime(&self, b: &mut B, op: &TirOp) -> B::Word {
+        let names = op
+            .keyword_names()
+            .expect("admission gives every call_keywords its names");
+        let view = self.operands();
+        let mut custody = view.begin_call(
+            b,
+            &op.operands,
+            &op.operands[1..],
+            Some(op.operands[0]),
+            "keyword_call",
+        );
+        let words: Vec<B::Word> = op
+            .operands
+            .iter()
+            .map(|&operand| view.operand(b, &mut custody, operand))
+            .collect();
+        let mut spilled = words[1..].to_vec();
+        for name in &names.0 {
+            let literal = super::constants::literal(
+                b,
+                molt_codegen_abi::literal_cell::LiteralKind::Str,
+                name.as_bytes(),
+            );
+            spilled.push(b.expect_word(literal));
+        }
+        let (words_ptr, _) = spill_words(b, &spilled, "keyword_call_words");
+        let positional = op.operands.len() - 1 - names.len();
+        let npos = b.constant(positional as u64);
+        let nkw = b.constant(names.len() as u64);
+        let entry = b.runtime_callee(RuntimeFn::CallVectorOwned);
+        view.surrender(b, &custody, &op.operands, &[]);
+        let call_args = [
+            b.word_value(words[0]),
+            b.word_value(words_ptr),
+            b.word_value(npos),
+            b.word_value(nkw),
+        ];
+        let result = b
+            .call(entry, &call_args)
+            .expect("molt_call_vector_owned returns a word");
+        b.set_name(result, "call_vector_owned");
+        let result = b.expect_word(result);
+        view.finish(b, custody, result, "keyword_call_result", |_| {})
+    }
+
     /// `Call`: an ordinary source call, a builder-consuming call, a guarded
     /// call, a direct call of linked compiled code, a call of a runtime entry
     /// by its role, or a dynamic call of operand 0.
     pub(crate) fn call_op(&mut self, b: &mut B, op: &TirOp) {
         let origin = op.origin;
+        if origin == Some(OpKind::CallKeywords) {
+            let result = self.call_vector_owned_runtime(b, op);
+            let result = b.word_value(result);
+            self.bind_owned(b, op, result);
+            return;
+        }
         if op.opcode == OpCode::CallClassCandidate && op.operands.is_empty() {
             self.fatal("class call candidate requires its captured callable");
             return;

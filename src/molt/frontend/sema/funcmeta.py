@@ -28,6 +28,7 @@ from molt.compiler_analysis.python_function_kind import (
     FunctionKind,
     STATEFUL_FUNCTION_KINDS,
 )
+from molt.compiler_analysis.python_signature import PythonSignature
 
 
 _CALLABLE_TASK_KINDS = {
@@ -177,18 +178,22 @@ class StatefulFunctionFramePlan:
             "task_kind": _CALLABLE_TASK_KINDS[self.kind],
             "task_closure_size": closure_size,
         }
+        signature = (
+            PythonSignature.from_arguments(parameters)
+            if parameters is not None
+            else None
+        )
         if (
-            parameters is not None
+            signature is not None
             and not self.has_closure
-            and not parameters.kwonlyargs
-            and parameters.kwarg is None
+            and not signature.keyword_only
+            and not signature.var_keyword
         ):
-            if parameters.vararg is None:
+            if signature.direct_shape():
                 metadata["direct_shape"] = True
             else:
-                metadata["task_vararg_slot"] = len(parameters.posonlyargs) + len(
-                    parameters.args
-                )
+                # The final positional slot takes the surplus as one tuple.
+                metadata["task_vararg_slot"] = len(signature.positional)
         return metadata
 
     @property

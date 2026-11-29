@@ -180,6 +180,7 @@ mod tests {
             }],
             codegen_partition: true,
             frame_locals_exposed: false,
+            entries_resolved: false,
             parameter_custody: Vec::new(),
             ..FunctionIR::default()
         };

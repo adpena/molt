@@ -35,6 +35,7 @@
 
 mod analysis;
 mod class_tests;
+mod fields;
 mod ranges;
 mod relevance;
 mod sites;
@@ -269,6 +270,7 @@ pub(in crate::tir) fn run_with_registry(
         &mut outcome,
         &mut report,
     );
+    report.append(&mut outcome.report);
     outcome.report = report;
     outcome
 }
@@ -300,6 +302,9 @@ fn optimize_bodies(
         }
     }
     cells.publish(module, &mut outcome.changed);
+    // Every field access on an exact receiver is now a fixed-offset load or
+    // store: join the stores and type the loads (design 78, 3.3).
+    fields::type_field_loads(module, members, &mut outcome.changed, &mut outcome.report);
     for (func, id) in module.functions.iter_mut().zip(&module.ids) {
         if outcome.changed.contains(id) {
             let _ = super::reoptimize(func, tti);

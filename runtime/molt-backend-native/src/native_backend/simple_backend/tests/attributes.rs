@@ -34,6 +34,7 @@ fn attr_program(kind: OpKind) -> SimpleIR {
             is_extern: false,
             codegen_partition: false,
             frame_locals_exposed: false,
+            entries_resolved: false,
             code_temperature: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),

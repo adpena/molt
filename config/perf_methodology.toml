@@ -89,12 +89,18 @@ schema = "molt-perf-methodology-v1"
 # v179: a full hourly instruction run adds compile-latency axes (dx_build_timer,
 # CPU seconds of the waited build tree; HF-222 F2), and every remote count holds
 # the counting host's own lockf. Earlier records keep their identity.
-# v180: module namespace declarations come from molt-discovery in the backend
+# v180: field facts type exact field reads (resolved initializers in binding
+# flow), so instruction counts of object-model cells can move. Earlier records
+# keep their identity.
+# v181: the C-bar cells build for the Tier 1 target (Python 3.15, V1's default),
+# not 3.12; a pre-3.13 target exposes every generator's frame and refuses
+# fusion, so generator_chain counts move. Earlier records keep their identity.
+# v182: module namespace declarations come from molt-discovery in the backend
 # process (HF-938 R2a; the Python producers are deleted), so compile-latency
 # axes can move; scan outputs are unchanged (recorded-vector equality).
 # Earlier records keep their identity.
-version = 180
-content_sha256 = "5d6790f06e22981a626813b293da19650e51f2197f2b55c169087010472cb117"
+version = 182
+content_sha256 = "4e8a0cac7bbb83794bb0515e43eb16cbb22c529ae1f8067b554e66456febbc68"
 
 [[methodology]]
 path = "tools/safe_run.py"

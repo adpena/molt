@@ -14,6 +14,7 @@ pub mod addressed_program;
 pub mod backend_environment;
 pub mod backend_product;
 pub mod call_argument_form;
+pub mod call_binding;
 pub mod class_identity;
 pub mod code_slots;
 pub mod content_digest;

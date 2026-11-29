@@ -974,9 +974,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--mode",
-        # Postsubmit (every reached crate) until the plan binds {landing_mode};
-        # the next commit makes it required.
-        default="postsubmit",
         choices=LANDING_MODES,
         help="presubmit defers members reached only through root Cargo or "
         "toolchain inputs to postsubmit; postsubmit runs every reached crate",
@@ -1002,6 +999,8 @@ def main(argv: list[str] | None = None) -> int:
         except ToolchainNotProvisioned as exc:
             print(f"changed-crate-tests: {exc}", file=sys.stderr)
             return 2
+    if args.mode is None:
+        parser.error("--mode is required unless --rerun-failed reruns a logged run")
     selection = selection_for(args.base, mode=args.mode)
     for line in describe(selection):
         print(line)

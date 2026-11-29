@@ -482,8 +482,9 @@ _Entry = tuple[tuple[str, int], bool]
 # Ops that name a function's code without running it.
 _INERT_REFERENCES = frozenset({"code_slot_set", "trace_enter_slot"})
 # Ops that name a function and also hold its object as an operand: a guarded
-# call (the callee word) and a generator frame allocation (the function).
-_OBJECT_MEDIATED = frozenset({"call_guarded", "alloc_task"})
+# or keyword call (the callee word) and a generator frame allocation (the
+# function).
+_OBJECT_MEDIATED = frozenset({"call_guarded", "call_keywords", "alloc_task"})
 # The call that records a new function object's metadata; it runs nothing.
 _FUNCTION_METADATA = "molt_function_init_metadata_packed"
 # Stores that publish a value into a module namespace without running it.
@@ -923,26 +924,30 @@ def _proven_call_reason(
     producer: Mapping[str, Any] | None,
     callee_entry: Mapping[str, Any] | None,
 ) -> str | None:
-    """Why a guarded call whose callee is a dominated read of an
+    """Why a guarded or keyword call whose callee is a dominated read of an
     ``InitOnce(function)`` cell is not a proven call of its target, or None.
 
     The cell holds the object its one ``func_new`` created; the program
     reaches no code object (``code_rebinding``), so no code replaces that
     object's code. An exact positional call of a positional-only, synchronous
     def binds nothing, so ``__defaults__`` and ``__kwdefaults__`` cannot
-    change it either. The entry adopts its arguments exactly when the call
-    instruction does, which is the shape the admission call would check."""
+    change it either. A keyword call proves only its callee's identity: TIR
+    binds its arguments against the callee's signature, or the call takes
+    the runtime's vector entry (HF-670). The entry adopts its arguments
+    exactly when the call instruction does, which is the shape the admission
+    call would check."""
     target = call.get("s_value")
+    keyword_call = call.get("kind") == "call_keywords"
     if producer is None or producer.get("kind") != "func_new":
         return "the cell's store is not a func_new without a closure"
     if producer.get("task_kind") is not None:
         return "the cell holds a stateful task factory"
     if producer.get("s_value") != target:
         return f"the cell holds {producer.get('s_value')}, not {target}"
-    if producer.get(DIRECT_SHAPE_FIELD) is not True:
-        return f"{target} has a parameter shape that needs binding"
     supplied = len(call.get("args") or ()) - 1
-    if producer.get("value") != supplied:
+    if not keyword_call and producer.get(DIRECT_SHAPE_FIELD) is not True:
+        return f"{target} has a parameter shape that needs binding"
+    if not keyword_call and producer.get("value") != supplied:
         return f"the call passes {supplied} of {producer.get('value')} parameters"
     if callee_entry is None:
         return f"{target} has no function record"
@@ -1358,7 +1363,7 @@ def prove_init_once_calls(
 
             for index, op in enumerate(ops):
                 kind = op.get("kind")
-                if kind not in {"call_guarded", "call_func"}:
+                if kind not in {"call_guarded", "call_func", "call_keywords"}:
                     continue
                 args = op.get("args") or ()
                 read = reads.get(args[0]) if args else None
@@ -1422,9 +1427,10 @@ def prove_init_once_calls(
                 callee = functions[position[target]] if target in position else None
                 reason = _proven_call_reason(op, producer, callee)
                 if reason is not None:
+                    form = "keyword" if kind == "call_keywords" else "guarded"
                     diagnostics.append(
                         f"{module}:{op.get('source_line')} {global_name}(): "
-                        f"guarded call: {reason}"
+                        f"{form} call: {reason}"
                     )
                     continue
                 changed[index] = [{**op, "proven_target": True}]

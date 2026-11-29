@@ -278,6 +278,8 @@ def test_scan_authority_merge_and_payload_preserve_namespace_proof(
             "exact_receivers": expected.exact_receivers,
             "foreign_universe": expected.foreign_universe,
             "normal_none_intrinsics": expected.normal_none_intrinsics,
+            "resolved_initializers": expected.resolved_initializers,
+            "initializer_refusals": expected.initializer_refusals,
         }
     )
 

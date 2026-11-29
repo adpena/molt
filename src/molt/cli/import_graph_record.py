@@ -48,6 +48,7 @@ from molt.cli.module_resolution import (
 from molt.cli.module_source import PythonSourceSnapshot, PythonSourceChangedError
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
+from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_imports import ImportScanMode, _ImportScanRequests
 from molt.compiler_analysis.python_namespace_graph import (
@@ -194,6 +195,18 @@ class _ReplayLocations:
             exact_receivers=tuple(
                 (self.key(module, method), self.key(module, receiver))
                 for method, receiver in premise.exact_receivers
+            ),
+            resolved_initializers=tuple(
+                ResolvedInitializer(
+                    self.key(module, row.initializer),
+                    self.key(module, row.owner),
+                    tuple(self.key(module, site) for site in row.sites),
+                )
+                for row in premise.resolved_initializers
+            ),
+            initializer_refusals=tuple(
+                (self.key(module, owner), reason)
+                for owner, reason in premise.initializer_refusals
             ),
         )
 

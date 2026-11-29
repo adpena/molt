@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
 from typing import TYPE_CHECKING, Any, Literal
@@ -41,6 +42,7 @@ from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
 from molt.logical_source_paths import is_stdlib_logical_path
 from molt.frontend.sema import SemaResult
 from molt.frontend.module_publication import CallableDeclaration
+from molt.compiler_analysis.python_signature import PythonSignature
 from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.native_callable_exports import (
     NativeCallableExportError,
@@ -395,9 +397,18 @@ class GeneratorStateMixin(GeneratorMixinBase):
         # Serialization carries them as assembly metadata; integration
         # publishes them with the closed-world binding diagnostics.
         self.constructor_fallbacks: dict[str, list[str]] = {}
+        # Initializer symbol -> every construction site of its class, when
+        # only resolved constructions enter it; and the construction sites
+        # lowered to a direct entry (allocation plus inline or direct
+        # initializer). Serialization keeps an initializer's
+        # ``entries_resolved`` only when each of its sites is direct.
+        self.initializer_sites: dict[str, tuple[PythonSourceKey, ...]] = {}
+        self.direct_constructions: set[PythonSourceKey] = set()
         self.module_chunk_globals: set[str] = set()
         self.func_symbol_names: dict[str, str] = {}
         self.func_default_specs: dict[str, dict[str, Any]] = {}
+        # Each def's parameter shape, keyed by its code symbol (HF-670).
+        self.python_signatures: dict[str, PythonSignature] = {}
         self.callable_declarations: dict[str, CallableDeclaration] = {}
         self.declaration_only_symbols: set[str] = set()
         self.source_callable_symbols: dict[CallableId, str] = {}

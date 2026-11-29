@@ -714,10 +714,45 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     if op.proven_target
         && !matches!(
             op.kind,
-            crate::OpKind::CallGuarded | crate::OpKind::LoadMethod | crate::OpKind::LoadSuperMethod
+            crate::OpKind::CallGuarded
+                | crate::OpKind::CallKeywords
+                | crate::OpKind::LoadMethod
+                | crate::OpKind::LoadSuperMethod
         )
     {
         return Err(format!("op `{}` cannot carry proven_target", op.kind));
+    }
+    if let Some(signature) = &op.python_signature
+        && (!matches!(
+            op.kind,
+            crate::OpKind::FuncNew | crate::OpKind::FuncNewClosure
+        ) || !signature.is_well_formed()
+            || op.task_kind.is_some()
+            || op.value != i64::try_from(signature.parameter_count()).ok())
+    {
+        return Err(format!("invalid python_signature on op `{}`", op.kind));
+    }
+    match (&op.keyword_names, op.kind == crate::OpKind::CallKeywords) {
+        (None, false) => {}
+        // A keyword CALL adopts its whole value stack: the callable and
+        // every value (the vector entry's custody contract, HF-670).
+        (Some(names), true)
+            if names.is_well_formed()
+                && op
+                    .args
+                    .as_ref()
+                    .is_some_and(|args| args.len() > names.len())
+                && op.argument_custody.as_ref().is_some_and(|custody| {
+                    custody
+                        .iter()
+                        .all(|&operand| operand == crate::ParameterCustody::Transferred)
+                }) => {}
+        _ => {
+            return Err(format!(
+                "op `{}` needs keyword_names exactly when it is call_keywords, one distinct name per keyword value, adopting every operand",
+                op.kind
+            ));
+        }
     }
     if let Some(slot) = op.task_vararg_slot
         && (op.kind != crate::OpKind::FuncNew

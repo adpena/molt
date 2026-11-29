@@ -51,9 +51,12 @@ its own row) follows that checker.
   (HF-63, HF-66). Rule synthesis waits for a reviewed design.
 - **Startup and the image heap.** Family W (HF-673, HF-507, HF-856, HF-737, HF-747, HF-750) with the
   wasm size budget (HF-869) as a constraint and HF-226, HF-181 and HF-628 as prerequisites. Slice 0
-  (phase attribution and a startup axis at today's ~189M-instruction baseline) starts now; static
-  heap literals (HF-507, HF-856) come next. An image object is immortal only when its finalization is
-  unobservable; build-time strings carry no cached hash.
+  is done (2026-11-29, HF-673): startup is 62.6M instructions on macOS arm64 against CPython's 94M
+  and C's 12M. It splits into pre-main 20.4M, runtime init 12.8M, module bodies 11.9M and teardown
+  19.5M, and about 16M is reachable. The `empty` startup axis is armed in the instruction signal.
+  Work follows measured share: teardown (HF-747), static heap literals (HF-856), builtin classes as
+  image data, then pre-main. An image object is immortal only when its finalization is unobservable;
+  build-time strings carry no cached hash.
 - **Runtime library LTO** (HF-979): only for runtime library bodies the late TIR stage never expands,
   after a release-build census shows unproven-site calls hold a measured share, and after the
   attached execution context (HF-198 stage 2). Fast-path meaning stays in `molt-codegen-abi`.

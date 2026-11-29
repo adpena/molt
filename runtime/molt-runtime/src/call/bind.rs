@@ -727,4 +727,60 @@ pub(crate) unsafe fn call_owned_arguments(
     }
 }
 
+/// A source CALL with named keywords that no compile-time binding entered
+/// (`call_keywords`, HF-670). `words_ptr_bits` addresses the call's spill:
+/// `npos` positional values, `nkw` keyword values, then the `nkw` keyword
+/// names. The call adopted its callable and every value, as CPython's CALL
+/// adopts its value stack; the names are borrowed literals. Binding runs
+/// through the one binder, and every adopted input ends once on every path.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub(crate) fn molt_call_vector_owned_attached_body(
+    _py: &PyToken<'_>,
+    callable_bits: u64,
+    words_ptr_bits: u64,
+    npos: u64,
+    nkw: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let total = npos.checked_add(nkw.saturating_mul(2));
+        let words = total.and_then(|total| unsafe { EntryArguments::copy(words_ptr_bits, total) });
+        let Some(words) = words else {
+            // The arguments are unreachable; the callable still ends here.
+            dec_ref_bits(_py, callable_bits);
+            return raise_exception::<u64>(
+                _py,
+                BuiltinExc::RuntimeError,
+                "call argument range is invalid for the active target",
+            );
+        };
+        let (values, names) = words.as_slice().split_at((npos + nkw) as usize);
+        let (positional, keyword_values) = values.split_at(npos as usize);
+        unsafe {
+            if exception_pending(_py) {
+                // A pending error means argument preparation failed: the
+                // operands end as the ended instruction's inputs, the callable
+                // last.
+                release_stack_arguments(_py, None, values);
+                dec_ref_bits(_py, callable_bits);
+                return MoltObject::none().bits();
+            }
+            let arguments = match CallArguments::adopted_with_keywords(
+                _py,
+                positional,
+                names,
+                keyword_values,
+            ) {
+                Ok(arguments) => arguments,
+                Err(err) => {
+                    dec_ref_bits(_py, callable_bits);
+                    return err;
+                }
+            };
+            call_with_adopted_callable(_py, callable_bits, arguments, |callable, arguments| {
+                call_bind_with_arguments(_py, callable, arguments)
+            })
+        }
+    })
+}
+
 include!("../attached_exports_generated/call/bind.rs");

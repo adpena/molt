@@ -1877,3 +1877,158 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         }
     }
 }
+
+/// Field facts (design 78, 3.3): `make` allocates `C`, stores a field and
+/// reads it back; `init` is `C.__init__`, whose generic body stores its
+/// argument into the same field. `extra` is one more writer.
+fn field_fact_module(entries_resolved: bool, extra: Option<serde_json::Value>) -> TirModule {
+    use crate::tir::lower_from_simple::lower_to_tir;
+    use molt_ir::{FunctionIR, OpKind, ParameterCustody};
+    use serde_json::json;
+
+    let class = "class:m:C";
+    let mut make = method_fixture_function(
+        "make",
+        &["cls"],
+        json!([
+            {"kind":"func_new", "value":2, "out":"fn", "exact_method":[class, "__init__"]},
+            {"kind":"class_set_definition", "args":["cls"], "class_definition":class,
+             "exact_field_slots":[["x", 8]]},
+            {"kind":"object_new_bound", "args":["cls"], "out":"obj",
+             "class_definition":class, "stable_instance_class":true},
+            {"kind":"const", "value":1, "out":"one"},
+            {"kind":"store", "args":["obj","one"], "value":8},
+            {"kind":"load", "args":["obj"], "value":8, "out":"read"},
+            {"kind":"ret","args":["read"]}
+        ]),
+    );
+    make.blocks
+        .values_mut()
+        .flat_map(|b| &mut b.ops)
+        .find(|op| op.origin == Some(OpKind::FuncNew))
+        .unwrap()
+        .callee = Some(FunctionId(1));
+    let mut init = lower_to_tir(&FunctionIR {
+        name: "init".into(),
+        params: vec!["self".into(), "x".into()],
+        ops: serde_json::from_value(json!([
+            {"kind":"store", "args":["self","x"], "value":8},
+            {"kind":"const_none", "out":"none"},
+            {"kind":"ret","args":["none"]}
+        ]))
+        .unwrap(),
+        return_abi: molt_ir::FunctionReturnAbi::Value,
+        entries_resolved,
+        ..Default::default()
+    });
+    init.set_parameter_custody(&[ParameterCustody::Transferred, ParameterCustody::Transferred]);
+    let mut functions = vec![make, init];
+    if let Some(ops) = extra {
+        functions.push(method_fixture_function("extra", &["obj", "value"], ops));
+    }
+    TirModule::with_own_table("m", functions)
+}
+
+fn field_read_proof(module: &TirModule) -> Option<TirType> {
+    body(module, "make")
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.origin == Some(molt_ir::OpKind::Load))
+        .expect("the field read survives")
+        .exact_result_proof()
+}
+
+#[test]
+fn a_field_whose_every_store_is_an_int_types_its_reads() {
+    let mut module = field_fact_module(true, None);
+    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    assert_eq!(
+        field_read_proof(&module),
+        Some(TirType::I64),
+        "{:#?}",
+        outcome.report
+    );
+    assert!(
+        outcome
+            .report
+            .iter()
+            .any(|line| line == "[field_facts] class:m:C.x: I64"),
+        "{:#?}",
+        outcome.report
+    );
+}
+
+#[test]
+fn an_initializer_with_unseen_entries_joins_its_generic_store() {
+    // Without the frontend's proof, the generic `__init__` may run for any
+    // caller: its store of an unknown argument keeps the field generic.
+    let mut module = field_fact_module(false, None);
+    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    assert_eq!(field_read_proof(&module), None);
+    assert!(
+        outcome
+            .report
+            .iter()
+            .any(|line| line.starts_with("[field_facts] class:m:C.x: no fact: a writer or entry")),
+        "{:#?}",
+        outcome.report
+    );
+}
+
+#[test]
+fn every_other_writer_of_the_field_withdraws_the_fact() {
+    use serde_json::json;
+    let writers = [
+        // A fixed-offset store on an instance of no proven class.
+        (
+            json!([{"kind":"store", "args":["obj","value"], "value":8},
+                   {"kind":"ret","args":["value"]}]),
+            "stores at this offset",
+        ),
+        // A named store on an instance of no proven class.
+        (
+            json!([{"kind":"set_attr_generic_ptr", "args":["obj","value"], "s_value":"x",
+                    "out":"none"},
+                   {"kind":"ret","args":["value"]}]),
+            "writes `x`",
+        ),
+        // A named delete: the next read raises, and no store wrote that.
+        (
+            json!([{"kind":"del_attr_generic_ptr", "args":["obj"], "s_value":"x",
+                    "out":"none"},
+                   {"kind":"ret","args":["value"]}]),
+            "writes `x`",
+        ),
+    ];
+    for (ops, reason) in writers {
+        let mut module = field_fact_module(true, Some(ops));
+        let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+        assert_eq!(field_read_proof(&module), None, "{reason}");
+        assert!(
+            outcome.report.iter().any(|line| line
+                .starts_with("[field_facts] class:m:C.x: no fact: extra")
+                && line.contains(reason)),
+            "{reason}: {:#?}",
+            outcome.report
+        );
+    }
+}
+
+#[test]
+fn a_store_of_another_exact_type_joins_to_no_fact() {
+    use serde_json::json;
+    // `extra` allocates its own C and stores a float into the field.
+    let mut module = field_fact_module(
+        true,
+        Some(json!([
+            {"kind":"object_new_bound", "args":["obj"], "out":"other",
+             "class_definition":"class:m:C", "stable_instance_class":true},
+            {"kind":"const_float", "f_value":0.5, "out":"half"},
+            {"kind":"store", "args":["other","half"], "value":8},
+            {"kind":"ret","args":["other"]}
+        ])),
+    );
+    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    assert_eq!(field_read_proof(&module), None, "{:#?}", outcome.report);
+}

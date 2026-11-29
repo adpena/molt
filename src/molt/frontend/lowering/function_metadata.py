@@ -41,6 +41,7 @@ from molt.frontend.diagnostics import (
     FrontendRejection,
 )
 from molt.frontend.module_publication import CallableDeclaration
+from molt.compiler_analysis.python_signature import PythonSignature
 from molt.compiler_analysis.python_function_kind import (
     FunctionKind,
     normalize_function_kind,
@@ -54,6 +55,7 @@ _MARK_SOURCE_CALL_KINDS_2: frozenset[FrontendOpKind] = frozenset(
         "CALL_METHOD",
         "CALL_FUNC",
         "CALL_GUARDED",
+        "CALL_KEYWORDS",
         "CALL_LOADED_METHOD",
         "CALL_INDIRECT",
         "CALL_BIND",
@@ -351,18 +353,21 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         return default_specs
 
     def _record_func_default_specs(self, func_symbol: str, args: ast.arguments) -> None:
-        if args.vararg or args.kwarg:
+        # The def's one parameter-shape fact (HF-670): its FunctionIR row
+        # publishes it for TIR binding, and the default specs below project it.
+        signature = PythonSignature.from_arguments(args)
+        self.python_signatures[func_symbol] = signature
+        if signature.var_positional or signature.var_keyword:
             # Mark as having vararg/kwarg so the direct-call path knows to
             # fall back to CALL_BIND for proper varargs packing.
             self.func_default_specs[func_symbol] = {"has_vararg": True}
             return
-        params = self._function_param_names(args)
         default_specs = self._default_specs_from_args(args)
         self.func_default_specs[func_symbol] = {
-            "params": len(params),
+            "params": signature.parameter_count(),
             "defaults": default_specs,
-            "posonly": len(args.posonlyargs),
-            "kwonly": len(args.kwonlyargs),
+            "posonly": signature.positional_only,
+            "kwonly": len(signature.keyword_only),
             "kind": "sync",
             "has_decorators": False,
         }

@@ -215,6 +215,8 @@ pub enum OpKind {
     CallIndirect,
     #[serde(rename = "call_internal")]
     CallInternal,
+    #[serde(rename = "call_keywords")]
+    CallKeywords,
     #[serde(rename = "call_loaded_method")]
     CallLoadedMethod,
     #[serde(rename = "call_method")]
@@ -1138,6 +1140,7 @@ impl OpKind {
         Self::CallGuarded,
         Self::CallIndirect,
         Self::CallInternal,
+        Self::CallKeywords,
         Self::CallLoadedMethod,
         Self::CallMethod,
         Self::CallargsExpandKwstar,
@@ -1651,6 +1654,7 @@ impl OpKind {
             Self::CallGuarded => "call_guarded",
             Self::CallIndirect => "call_indirect",
             Self::CallInternal => "call_internal",
+            Self::CallKeywords => "call_keywords",
             Self::CallLoadedMethod => "call_loaded_method",
             Self::CallMethod => "call_method",
             Self::CallargsExpandKwstar => "callargs_expand_kwstar",
@@ -2175,6 +2179,7 @@ impl std::str::FromStr for OpKind {
             "call_guarded" => Ok(Self::CallGuarded),
             "call_indirect" => Ok(Self::CallIndirect),
             "call_internal" => Ok(Self::CallInternal),
+            "call_keywords" => Ok(Self::CallKeywords),
             "call_loaded_method" => Ok(Self::CallLoadedMethod),
             "call_method" => Ok(Self::CallMethod),
             "callargs_expand_kwstar" => Ok(Self::CallargsExpandKwstar),
@@ -2711,6 +2716,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -3320,6 +3326,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -3839,6 +3846,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -4357,6 +4365,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -4874,6 +4883,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -5392,6 +5402,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -5910,6 +5921,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -6427,6 +6439,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -6946,6 +6959,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -7463,6 +7477,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -7981,6 +7996,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -8496,6 +8512,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -9016,6 +9033,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -9534,6 +9552,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -10049,6 +10068,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -10568,6 +10588,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -11090,6 +11111,7 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -11613,6 +11635,7 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -12128,6 +12151,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -13059,6 +13083,7 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::CallFunction
         | OpKind::CallGuarded
         | OpKind::CallIndirect
+        | OpKind::CallKeywords
         | OpKind::InvokeFfi => Some(SimpleIrCallTargetRole::Opaque),
         OpKind::CallInternal => Some(SimpleIrCallTargetRole::InternalRequired),
     }
@@ -13172,6 +13197,7 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -13688,6 +13714,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -14203,6 +14230,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -14889,6 +14917,7 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -15431,6 +15460,7 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -16441,6 +16471,7 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CastFloat
@@ -16746,6 +16777,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -17271,6 +17303,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -17793,6 +17826,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -18311,6 +18345,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -19240,6 +19275,7 @@ impl OpKind {
             OpKind::AllocTask
             | OpKind::Call
             | OpKind::CallAsync
+            | OpKind::CallKeywords
             | OpKind::StatefulLocalsRegister => FunctionReferenceRole::Optional,
             OpKind::CallClassCandidate
             | OpKind::CallGuarded
@@ -19628,6 +19664,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::GpuBarrier
         | OpKind::GpuBlockDim
         | OpKind::GpuBlockId
@@ -20563,6 +20600,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::DelAttrGenericObj
             | OpKind::DelAttrGenericPtr
             | OpKind::DelAttrName
@@ -20660,6 +20698,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsPushMethodReceiver
@@ -21210,6 +21249,7 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -21726,6 +21766,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -22241,6 +22282,7 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -22755,6 +22797,7 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -23271,6 +23314,7 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -23786,6 +23830,7 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -24300,6 +24345,7 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -25658,6 +25704,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -26174,6 +26221,7 @@ pub const fn copy_kind_is_nothrow_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -26690,6 +26738,7 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -27613,6 +27662,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallMethod
             | OpKind::InvokeFfi => true,
         }
@@ -27721,6 +27771,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -28238,6 +28289,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -28755,6 +28807,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -29271,6 +29324,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -29789,6 +29843,7 @@ impl OpKind {
             | OpKind::CallGuarded
             | OpKind::CallIndirect
             | OpKind::CallInternal
+            | OpKind::CallKeywords
             | OpKind::CallLoadedMethod
             | OpKind::CallMethod
             | OpKind::CallargsExpandKwstar
@@ -43339,6 +43394,7 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::CallFunction
         | OpKind::CallGuarded
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -44261,6 +44317,7 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod => true,
     }
@@ -44776,6 +44833,7 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::CallFunc
         | OpKind::CallGuarded
         | OpKind::CallIndirect
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod => Some(0),
     }
@@ -44883,6 +44941,7 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -45570,6 +45629,7 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -46088,6 +46148,7 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
@@ -46606,6 +46667,7 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::CallGuarded
         | OpKind::CallIndirect
         | OpKind::CallInternal
+        | OpKind::CallKeywords
         | OpKind::CallLoadedMethod
         | OpKind::CallMethod
         | OpKind::CallargsExpandKwstar
