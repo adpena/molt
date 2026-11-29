@@ -539,7 +539,8 @@ def test_each_threshold_term_bounds_the_verdict(
 @pytest.mark.parametrize("reason", list(pi.Unmeasured))
 def test_an_axis_the_head_cannot_measure_is_lost(reason: pi.Unmeasured) -> None:
     verdicts = _verdicts(
-        [_axis("x/cranelift/whole", (1000,) * 5)], [_axis("x/cranelift/whole", unmeasured=reason.value)]
+        [_axis("x/cranelift/whole", (1000,) * 5)],
+        [_axis("x/cranelift/whole", unmeasured=reason.value)],
     )
     assert verdicts["lost"] == ["x/cranelift/whole"]
 
@@ -630,12 +631,18 @@ def test_verdicts_against_the_nearest_measured_ancestor(
     store = pi.RecordStore(tmp_path / "store")
     store.put(_record(c1, [_axis("x/cranelift/whole", (1000,) * 5)]))
     assert (
-        pi.verdict(store, repo, _record(c1, [_axis("x/cranelift/whole", (1000,) * 5)]))["status"]
+        pi.verdict(store, repo, _record(c1, [_axis("x/cranelift/whole", (1000,) * 5)]))[
+            "status"
+        ]
         == pi.PerfStatus.UNARMED
     )
-    green = pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1005,) * 5)]))
+    green = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1005,) * 5)])
+    )
     assert (green["status"], green["base"], green["suspects"]) == ("green", c1, [])
-    red = pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)]))
+    red = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)])
+    )
     assert (red["status"], red["base"]) == ("red", c1)
     assert [row["axis"] for row in red["regressed"]] == ["x/cranelift/whole"]
     # Postsubmit's field names and its restoration commands, newest first.
@@ -647,7 +654,9 @@ def test_verdicts_against_the_nearest_measured_ancestor(
     # A nearer measured ancestor becomes the base; the window bounds the walk.
     store.put(_record(c2, [_axis("x/cranelift/whole", (1100,) * 5)]))
     assert (
-        pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)]))["base"]
+        pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)]))[
+            "base"
+        ]
         == c2
     )
     assert store.nearest_measured_ancestor(repo, c3, DIGEST, window=0) is None
@@ -661,9 +670,13 @@ def test_creep_compares_with_the_record_nearest_a_week_before(
     for commit in (c0, c1, c2):
         store.put(_record(commit, [_axis("x/cranelift/whole", (1000,) * 5)]))
     assert store.nearest_before(repo, c3, DIGEST)["commit"] == c1
-    payload = pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1050,) * 5)]))
+    payload = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1050,) * 5)])
+    )
     assert payload["creep"]["base"] == c1
-    assert [row["axis"] for row in payload["creep"]["regressed"]] == ["x/cranelift/whole"]
+    assert [row["axis"] for row in payload["creep"]["regressed"]] == [
+        "x/cranelift/whole"
+    ]
 
 
 def test_run_answers_from_the_stored_record_without_measuring(
@@ -757,9 +770,17 @@ def test_reference_axes_are_never_classified() -> None:
 
 
 def test_a_declared_regression_is_declared_and_an_undeclared_one_red() -> None:
-    base = [_axis("x/cranelift/whole", (1000,) * 5), _axis("y/cranelift/whole", (1000,) * 5)]
-    head = [_axis("x/cranelift/whole", (1200,) * 5), _axis("y/cranelift/whole", (1200,) * 5)]
-    note = pi.Declaration(pi.AxisId.parse("x/cranelift/whole"), "c" * 40, "inline cache")
+    base = [
+        _axis("x/cranelift/whole", (1000,) * 5),
+        _axis("y/cranelift/whole", (1000,) * 5),
+    ]
+    head = [
+        _axis("x/cranelift/whole", (1200,) * 5),
+        _axis("y/cranelift/whole", (1200,) * 5),
+    ]
+    note = pi.Declaration(
+        pi.AxisId.parse("x/cranelift/whole"), "c" * 40, "inline cache"
+    )
     result = pi.compare(
         _record("a" * 40, base),
         _record("b" * 40, head),
@@ -792,7 +813,9 @@ def test_trailers_declare_by_axis_and_malformed_ones_are_kept(
     assert [key for key in found if key.startswith("malformed:")]
     store = pi.RecordStore(tmp_path / "store")
     store.put(_record(c3, [_axis("x/cranelift/whole", (1000,) * 5)]))
-    payload = pi.verdict(store, repo, _record(head, [_axis("x/cranelift/whole", (1300,) * 5)]))
+    payload = pi.verdict(
+        store, repo, _record(head, [_axis("x/cranelift/whole", (1300,) * 5)])
+    )
     assert payload["status"] == "green"
     assert [row["axis"] for row in payload["declared"]] == ["x/cranelift/whole"]
     assert payload["malformed_declarations"][0]["trailer"] == "not-an-axis because"
@@ -802,7 +825,6 @@ def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
     """Each C-bar body computes the loop it stands for (an independent oracle:
     the managed CPython running the Python body)."""
     import shutil
-    import subprocess
 
     from tools.perf_primitives import PRIMITIVES
 
@@ -823,11 +845,15 @@ def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
         source = tmp_path / f"{primitive.name}.c"
         source.write_text(primitive.c_program(), encoding="utf-8")
         binary = tmp_path / primitive.name
-        subprocess.run([clang, "-O2", "-o", str(binary), str(source)], check=True)
+        run_guarded_test_process(
+            [clang, "-O2", "-o", str(binary), str(source)], timeout=120, check=True
+        )
         program = tmp_path / f"{primitive.name}.py"
         program.write_text(primitive.program(), encoding="utf-8")
         n = str(primitive.iterations // 10)
-        c_out = run_guarded_test_process([str(binary), n], timeout=60, check=True).stdout
+        c_out = run_guarded_test_process(
+            [str(binary), n], timeout=60, check=True
+        ).stdout
         py_out = run_guarded_test_process(
             [sys.executable, "-I", str(program), n], timeout=120, check=True
         ).stdout
@@ -848,9 +874,15 @@ def test_cbar_view_projects_per_iteration_ratios_from_the_record() -> None:
             _axis("id/cranelift/per_op", (50.0,) * 5),
         ],
     )
-    record["identity"] = {**record["identity"], "target": "x86_64-apple-darwin",
-                          "counter": "macos-ri_instructions", "host": "macmini"}
-    record["workloads"] = [{"name": "struct", "binary_bytes": {"cranelift": 12_700_000}}]
+    record["identity"] = {
+        **record["identity"],
+        "target": "x86_64-apple-darwin",
+        "counter": "macos-ri_instructions",
+        "host": "macmini",
+    }
+    record["workloads"] = [
+        {"name": "struct", "binary_bytes": {"cranelift": 12_700_000}}
+    ]
     markdown, table = pi.render_cbar(record)
     rows = {row["cell"]: row for row in table["rows"]}
     # Only cells with a C reference appear; id has none.

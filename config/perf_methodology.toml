@@ -87,7 +87,7 @@ schema = "molt-perf-methodology-v1"
 # with C and CPython reference subjects for the C-bar, and a Perf-Regression
 # trailer declares an expected regression. Earlier records keep their identity.
 version = 177
-content_sha256 = "e29f4052bdb55f23c2b2d2d093313d6ee6e6ed19f4c794eae7d0e7ae996db661"
+content_sha256 = "28806909fae077ec8b4457b210eaa3da4a2f7bc24af2519daae339cbe704e87f"
 
 [[methodology]]
 path = "tools/safe_run.py"

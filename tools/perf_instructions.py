@@ -34,7 +34,7 @@ import sys
 import shlex
 import tempfile
 import time
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -78,6 +78,9 @@ from molt.python_interpreter import (  # noqa: E402
     benchmark_python_environment,
     benchmark_python_metadata,
 )
+
+if TYPE_CHECKING:
+    from tools import cross_run
 
 RECORD_SCHEMA = "molt.instruction-record.v2"
 VERDICT_SCHEMA = "molt.perf-verdict.v1"
@@ -704,7 +707,7 @@ def run_identity(
     }
 
 
-def _inventory_host(name: str) -> Any:
+def _inventory_host(name: str) -> "cross_run.Host":
     from tools import cross_run
 
     hosts = {h.name: h for h in cross_run.parse_inventory(INVENTORY)}
@@ -1034,7 +1037,10 @@ class RecordStore:
         bounds: dict[str, float] = {}
         for record in self.of_identity(digest):
             for axis in record["axes"]:
-                if "samples" in axis and not AxisId.parse(axis["axis"]).subject.reference:
+                if (
+                    "samples" in axis
+                    and not AxisId.parse(axis["axis"]).subject.reference
+                ):
                     bounds.setdefault(axis_key(axis), calibrated_bound(axis["samples"]))
         return bounds
 
@@ -1281,13 +1287,22 @@ def _compile_c(primitive: Primitive, out: Path, triple: str | None) -> Path:
     source.write_text(primitive.c_program(), encoding="utf-8")
     binary = out / f"{primitive.name}-c"
     target = [] if triple is None else ["-target", triple]
-    subprocess.run(
-        ["clang", "-O2", *target, "-o", str(binary), str(source)],
-        check=True,
-        capture_output=True,
-        timeout=120,
-    )
+    _checked_tool(["clang", "-O2", *target, "-o", str(binary), str(source)], 120)
     return binary
+
+
+def _checked_tool(
+    command: Sequence[str], timeout: float, cwd: Path | None = None
+) -> str:
+    """One guarded toolchain command; a failure is an instrument stop."""
+    result = harness_memory_guard.guarded_completed_process(
+        list(command), prefix="MOLT_BENCH", cwd=cwd or ROOT, timeout=timeout
+    )
+    if result.returncode != 0 or result.timed_out or result.infrastructure_failure:
+        raise RuntimeError(
+            f"{command[0]} failed (rc={result.returncode}): {(result.stderr or '')[-1000:]}"
+        )
+    return result.stdout or ""
 
 
 def _measure(
@@ -1659,10 +1674,7 @@ def measure_record(
 
 def _clang_version() -> str:
     """The C-bar compiler's first version line (recorded, never compared)."""
-    result = subprocess.run(
-        ["clang", "--version"], check=True, capture_output=True, text=True, timeout=30
-    )
-    return result.stdout.splitlines()[0]
+    return _checked_tool(["clang", "--version"], 30).splitlines()[0]
 
 
 def _remote_python(runner: RemoteRunner) -> tuple[str, str]:
@@ -1896,6 +1908,8 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
 # --- the per-landing signal (F1) ---------------------------------------------
 
 SIGNAL_HOST = "macmini"
+# The hard stop of one signal run (design section 6: target 20 minutes).
+SIGNAL_RUN_TIMEOUT_S = 45 * 60
 SIGNAL_STATE = "instruction-signal"
 
 
@@ -1987,7 +2001,13 @@ def signal(args: argparse.Namespace) -> int:
         ]
         print(f"[signal] measuring {tip[:12]} on {args.host}", flush=True)
         started = time.monotonic()
-        result = subprocess.run(command, cwd=sandbox, check=False)
+        result = harness_memory_guard.guarded_completed_process(
+            command,
+            prefix="MOLT_BENCH",
+            cwd=sandbox,
+            capture_output=False,
+            timeout=SIGNAL_RUN_TIMEOUT_S,
+        )
         print(
             f"[signal] {tip[:12]} exit {result.returncode} after "
             f"{time.monotonic() - started:.0f} s",
