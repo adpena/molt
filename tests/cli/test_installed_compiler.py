@@ -1331,15 +1331,18 @@ env = dict(os.environ)
 for name in tuple(env):
     if name in {{'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'}} or (name.startswith('UV_') and name not in {{'UV_CACHE_DIR', 'UV_OFFLINE'}}):
         env.pop(name)
-env['UV_OFFLINE'] = '1'
 python = bootstrap['_prepare_environment'](
     uv, Path({str(bundle)!r}), Path({str(environment)!r}), env, install=True,
 )
 print(python)
 """
-    # Offline installation reads uv's cache. Name the run context's canonical
-    # cache, which dx installs for every managed run, instead of whatever cache
-    # the ambient environment happens to leave for uv's default lookup.
+    # Installation reads uv's cache. Name the run context's canonical cache,
+    # which dx installs for every managed run, instead of whatever cache the
+    # ambient environment happens to leave for uv's default lookup. Do not force
+    # UV_OFFLINE: checkout maintenance runs `uv cache prune` on that shared
+    # cache, and a pruned wheel then failed this setup (rich, ty; postsubmit
+    # 82ad411cae and 20422c64c4). A cached wheel still installs without network;
+    # a caller that sets UV_OFFLINE keeps it.
     from molt import dx
 
     setup_env = dict(os.environ)
