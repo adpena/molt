@@ -36,7 +36,15 @@ printf '%s\n' '{"version":1,"roots":[0],"edges":[[0,1],[1,0]]}' > graph.json
 printf '%s\n' '{"version":1,"rows":[{"node":0,"parent":null},{"node":1,"parent":0}]}' > receipt.json
 .lake/build/bin/discovery_receipt graph.json receipt.json
 python3 ../tests/check_discovery_receipt_cli.py .lake/build/bin/discovery_receipt
+python3 ../tests/check_discovery_receipt_cpython.py .lake/build/bin/discovery_receipt
 ```
+
+The second command runs the checker against edges observed in fresh CPython
+processes for eight controlled fixture snapshots. It records the exact fixture
+source before and after execution and checks positive and negative observations
+separately, including the regular package initializer loaded when child
+resolution fails. The traces are fixture oracles, not a static import oracle
+for arbitrary Python or a run of Molt's Rust discovery.
 
 The graph is separate, trusted input. The checker does not authenticate the
 graph or receipt, prove the producer found every import, or implement a
