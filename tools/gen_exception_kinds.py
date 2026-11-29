@@ -677,7 +677,20 @@ def render_static_base_kinds(table: dict) -> str:
     base_str = [code for code in static if slots.get(code) == "Base"]
 
     def alternatives(codes: list[int] | set[int]) -> str:
-        return " | ".join(str(code) for code in sorted(codes))
+        """A Rust pattern; runs of three or more codes become ranges."""
+        ordered = sorted(codes)
+        parts: list[str] = []
+        start = 0
+        while start < len(ordered):
+            end = start
+            while end + 1 < len(ordered) and ordered[end + 1] == ordered[end] + 1:
+                end += 1
+            if end - start >= 2:
+                parts.append(f"{ordered[start]}..={ordered[end]}")
+            else:
+                parts.extend(str(code) for code in ordered[start : end + 1])
+            start = end + 1
+        return " | ".join(parts)
 
     arms = "".join(
         f"        {code} => matches!(base, {alternatives(ancestors[code])}),\n"
