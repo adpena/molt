@@ -2740,6 +2740,58 @@ def test_secure_wip_captures_staged_and_unstaged(drv, origin_and_clone):
     assert git.status_porcelain() == []
 
 
+def _start_merge(work: Path, *, conflict: bool) -> None:
+    """Leave `work` mid-merge: a side branch merged with --no-commit."""
+    _git(work, "checkout", "-q", "-b", "side")
+    path = "README.md" if conflict else "side.txt"
+    (work / path).write_text("side\n", encoding="utf-8")
+    _git(work, "add", "--", path)
+    _git(work, "commit", "-q", "-m", "side")
+    _git(work, "checkout", "-q", "-")
+    (work / "README.md").write_text("seed\nmain\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "main")
+    _git(work, "merge", "--no-commit", "--no-ff", "side", check=False)
+
+
+def test_secure_wip_commits_a_clean_merge_with_both_parents(
+    drv: ModuleType, origin_and_clone: tuple[Path, Path]
+) -> None:
+    origin, work = origin_and_clone
+    _start_merge(work, conflict=False)
+    ns = _ns(
+        drv,
+        repo=str(work),
+        dry_run=False,
+        message=None,
+        ignore=None,
+        include_untracked=False,
+    )
+    assert drv.cmd_secure_wip(ns) == EXIT_OK
+    parents = _git(work, "log", "-1", "--format=%P").stdout.split()
+    assert len(parents) == 2
+    assert _git(work, "show", "HEAD:side.txt").stdout == "side\n"
+    assert drv.Git(work).status_porcelain() == []
+
+
+def test_secure_wip_refuses_an_unresolved_merge(
+    drv: ModuleType, origin_and_clone: tuple[Path, Path]
+) -> None:
+    origin, work = origin_and_clone
+    _start_merge(work, conflict=True)
+    head_before = drv.Git(work).head_sha()
+    ns = _ns(
+        drv,
+        repo=str(work),
+        dry_run=False,
+        message=None,
+        ignore=None,
+        include_untracked=False,
+    )
+    with pytest.raises(drv.DriverError, match="unresolved paths: README.md"):
+        drv.cmd_secure_wip(ns)
+    assert drv.Git(work).head_sha() == head_before
+
+
 def test_secure_wip_honors_ignore_set(drv, origin_and_clone):
     origin, work = origin_and_clone
     git = drv.Git(work)

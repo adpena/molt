@@ -1808,6 +1808,22 @@ def cmd_secure_wip(args: argparse.Namespace) -> int:
     # additions): both index ('staged') and worktree ('unstaged') changes, plus
     # added files that git is tracking ('A'). Untracked ('??') files are
     # captured only with --include-untracked (off by default: scratch stays out).
+    # A merge in progress is committed as a merge: the index holds its result,
+    # and only a commit of the whole index records both parents. Git refuses a
+    # pathspec commit during a merge, and an unresolved merge has no result.
+    merging = git._run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False)
+    in_merge = merging.returncode == 0
+    if in_merge:
+        unmerged = sorted(
+            path
+            for xy, path in git.status_porcelain()
+            if xy in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+        )
+        if unmerged:
+            raise DriverError(
+                "secure-wip refuses a merge with unresolved paths: "
+                + ", ".join(unmerged)
+            )
     to_add: list[str] = []
     skipped_ignored: list[str] = []
     untracked: list[str] = []
@@ -1822,7 +1838,7 @@ def cmd_secure_wip(args: argparse.Namespace) -> int:
             continue
         to_add.append(path)
 
-    if not to_add:
+    if not to_add and not in_merge:
         _ok("no tracked modifications to secure (working tree clean)")
         if untracked and not args.include_untracked:
             _warn(
@@ -1868,8 +1884,9 @@ def cmd_secure_wip(args: argparse.Namespace) -> int:
     # `git commit -- <paths>` leaves it out of THIS commit, so the ignore set is
     # honored even against a pre-staged index. Untracked-but-now-added paths
     # were just `git add`ed above so they are in the pathspec too.
+    pathspec = [] if in_merge else ["--", *to_add]
     commit = git._run(
-        ["commit", "--no-verify", "-m", subject, "-m", body, "--", *to_add],
+        ["commit", "--no-verify", "-m", subject, "-m", body, *pathspec],
         check=False,
     )
     if commit.returncode != 0:
