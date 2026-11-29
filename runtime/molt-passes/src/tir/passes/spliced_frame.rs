@@ -422,6 +422,7 @@ pub(super) fn starts_with_poll_bracket(ops: &[TirOp]) -> bool {
 pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
     let plan = crate::tir::type_refine::ExactScalarPlan::new(func);
     let native_steps = super::native_iterator::callback_free_steps(func, &plan);
+    let native_constructors = super::native_iterator::callback_free_constructors(func);
     let exact = crate::tir::type_refine::exact_scalar_map_from_plan(plan);
     let snapshots: HashMap<_, _> = func
         .blocks
@@ -485,6 +486,10 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
                                 .results
                                 .first()
                                 .is_some_and(|item| native_steps.contains(item)))
+                        && !op
+                            .results
+                            .first()
+                            .is_some_and(|iterator| native_constructors.contains(iterator))
                 })
             {
                 dead.extend(start..end);
