@@ -118,7 +118,9 @@ def load_schema(path: Path = SOURCE) -> Schema:
             or not all(isinstance(v, str) and _VARIANT.fullmatch(v) for v in variants)
         ):
             raise SchemaError(f"enum {name}: variants must be unique snake_case names")
-        enums.append(Enum(name, _string(row.get("doc"), f"{name}.doc"), tuple(variants)))
+        enums.append(
+            Enum(name, _string(row.get("doc"), f"{name}.doc"), tuple(variants))
+        )
     structs: list[Struct] = []
     for row in data.get("struct", []):
         name = _string(row.get("name"), "struct.name")
@@ -128,11 +130,17 @@ def load_schema(path: Path = SOURCE) -> Schema:
             if not _FIELD_NAME.fullmatch(field_name):
                 raise SchemaError(f"{name}.{field_name}: invalid field name")
             fields.append(
-                Field(field_name, _string(raw.get("type"), f"{name}.{field_name}.type"), raw.get("doc", ""))
+                Field(
+                    field_name,
+                    _string(raw.get("type"), f"{name}.{field_name}.type"),
+                    raw.get("doc", ""),
+                )
             )
         if len({field.name for field in fields}) != len(fields):
             raise SchemaError(f"struct {name}: duplicate field")
-        structs.append(Struct(name, _string(row.get("doc"), f"{name}.doc"), tuple(fields)))
+        structs.append(
+            Struct(name, _string(row.get("doc"), f"{name}.doc"), tuple(fields))
+        )
     names = [item.name for item in (*enums, *structs)]
     if len(set(names)) != len(names) or not all(_TYPE_NAME.fullmatch(n) for n in names):
         raise SchemaError("type names must be unique CamelCase names")
@@ -140,7 +148,9 @@ def load_schema(path: Path = SOURCE) -> Schema:
     for struct in structs:
         for field in struct.fields:
             if _base(field.type) not in known:
-                raise SchemaError(f"{struct.name}.{field.name}: unknown type {field.type}")
+                raise SchemaError(
+                    f"{struct.name}.{field.name}: unknown type {field.type}"
+                )
     return Schema(version, tuple(enums), tuple(structs))
 
 
@@ -214,7 +224,11 @@ def render_python(schema: Schema) -> str:
     ]
     for enum in schema.enums:
         variants = ", ".join(f'"{variant}"' for variant in enum.variants)
-        lines += [*_doc_lines(enum.doc, "#"), f"type {enum.name} = Literal[{variants}]", ""]
+        lines += [
+            *_doc_lines(enum.doc, "#"),
+            f"type {enum.name} = Literal[{variants}]",
+            "",
+        ]
     for struct in schema.structs:
         lines += [
             "",

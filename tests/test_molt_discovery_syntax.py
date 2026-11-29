@@ -190,7 +190,16 @@ def _cpython(target: TargetPythonVersion, script: str, stdin: str) -> str:
 
 def _rust(example: str, minor: int, paths: list[str]) -> str:
     return run_guarded_test_process(
-        ["cargo", "run", "--quiet", "--release", "-p", "molt-discovery", "--example", example],
+        [
+            "cargo",
+            "run",
+            "--quiet",
+            "--release",
+            "-p",
+            "molt-discovery",
+            "--example",
+            example,
+        ],
         cwd=ROOT,
         check=True,
         capture_output=True,

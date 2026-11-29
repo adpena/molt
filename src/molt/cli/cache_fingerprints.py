@@ -444,9 +444,7 @@ class _SourceTreeFingerprintTransaction:
     frontend_records: FrontendRecordFiles | None = None
     # Each host tool this operation admits, resolved once: discovery's syntax
     # facts and code generation run the same generation (backend_binary).
-    admitted_host_tools: dict[tuple[object, ...], object] = field(
-        default_factory=dict
-    )
+    admitted_host_tools: dict[tuple[object, ...], object] = field(default_factory=dict)
     # The operation's module syntax facts table (molt.cli.syntax_facts): one
     # producer and one table per build, whichever caller asks.
     syntax_facts: object | None = None
