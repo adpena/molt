@@ -9,6 +9,7 @@ use molt_codegen_abi::iter_step::generate_iter_step;
 use molt_codegen_abi::list_item::{
     ItemContainers, ListLocking, generate_list_item_get, generate_list_item_set,
 };
+use molt_codegen_abi::tee_step::generate_tee_next;
 use molt_codegen_abi::word::WordBuilder;
 
 impl<'ctx> LlvmBackend<'ctx> {
@@ -65,6 +66,31 @@ impl<'ctx> LlvmBackend<'ctx> {
                 b.words
                     .builder
                     .build_execution_call(cold_fn, &[iterator.into(), out.into()], "iter_step_miss")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_int_value()
+            })
+        })
+    }
+
+    /// `next(reader)` on a proven tee reader (`molt_codegen_abi::tee_step`),
+    /// whose miss calls `molt_next_builtin(reader, default)`: `(context,
+    /// reader, default, admission) -> owned item`.
+    pub(super) fn tee_next_helper(&self) -> FunctionValue<'ctx> {
+        let cold_fn = self.runtime_import(RuntimeFn::NextBuiltin);
+        self.site_helper("__molt_tee_next", 3, |b, words| {
+            let &[reader, default] = words else {
+                unreachable!("the tee step helper's parameters")
+            };
+            generate_tee_next(b, reader, ListLocking::BUILD, |b| {
+                b.words
+                    .builder
+                    .build_execution_call(
+                        cold_fn,
+                        &[reader.into(), default.into()],
+                        "tee_next_miss",
+                    )
                     .unwrap()
                     .try_as_basic_value()
                     .unwrap_basic()

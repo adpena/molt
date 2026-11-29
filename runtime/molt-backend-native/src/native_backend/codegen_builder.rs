@@ -833,6 +833,13 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     builder.inst_results(call)[0]
                 })
             }
+            (SiteBody::TeeNext, &[reader, default, _]) => {
+                let cold = self.runtime_callee(RuntimeFn::NextBuiltin);
+                emit_tee_next(self.words.builder, sites, reader, |builder| {
+                    let call = builder.ins().call(cold, &[reader, default]);
+                    builder.inst_results(call)[0]
+                })
+            }
             (SiteBody::GlobalSlotRead { index }, &[base, module, name, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ModuleGetGlobal);
                 emit_global_slot_read(

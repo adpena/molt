@@ -141,6 +141,10 @@ pub(crate) enum SiteBody {
     /// word and writing one owned item to `out`; words `[iterator, out]`; the
     /// miss is `molt_iter_next_unboxed(iterator, out)`.
     IterStep,
+    /// `next(reader)` on a proven tee reader, owned
+    /// (`molt_codegen_abi::tee_step::generate_tee_next`); words `[reader,
+    /// default]`; the miss is `molt_next_builtin(reader, default)`.
+    TeeNext,
     /// A module global's slot `index`, owned (`generate_global_slot_read`);
     /// words `[base, module, name]`; the miss is `molt_module_get_global`.
     GlobalSlotRead { index: u32 },

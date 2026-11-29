@@ -8,9 +8,9 @@ use crate::bridge::{
     raise_exception, raise_not_iterable, seq_read_item_gil_borrowed, seq_read_item_owned,
     seq_read_len, seq_snapshot, tuple_from_iter_bits,
 };
+use molt_codegen_abi::tee_step::{TEE_BLOCK_CAPACITY, TeeBlock, TeeCursor};
 use molt_runtime_core::ObjectShapeId;
 use molt_runtime_core::RuntimeCallableRef;
-use molt_runtime_core::itertools_tee::{TEE_BLOCK_CAPACITY, TeeBlock, TeeCursor};
 use molt_runtime_core::prelude::*;
 include!("public_types_generated.rs");
 
@@ -1110,7 +1110,7 @@ fn tee_new_cursor<'py>(
     py: &'py PyToken,
     class: u64,
     block: u64,
-    index: u32,
+    index: u64,
 ) -> Option<OwnedRuntimeValue<'py>> {
     let bits = alloc_instance_for_class(py, class);
     let ptr = obj_from_bits(bits).as_ptr()?;
