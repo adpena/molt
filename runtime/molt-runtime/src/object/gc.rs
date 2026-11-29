@@ -2290,6 +2290,37 @@ unsafe fn header_refcount(ptr: *mut u8) -> u32 {
     }
 }
 
+/// A tracked member that holds no heap reference has no outgoing edge: its
+/// traversal visits nothing, so trial deletion skips it (CPython traverses it
+/// anyway). It stays a full candidate: other candidates' edges still subtract
+/// from its trial count and mark it reachable, so the unreachable set, the
+/// collected count, `DEBUG_SAVEALL` and membership stay CPython's. An exact
+/// builtin list keeps its heap-edge count exact
+/// (`tracked_vec_heap_edge_count`), so it answers with a few loads; a list
+/// with a class edge or a C view keeps its traversal. The answer is read at
+/// each traversal, never snapshotted: a finalizer between deductions may give
+/// the list an edge.
+#[inline]
+unsafe fn holds_no_heap_edge(ptr: *mut u8) -> bool {
+    unsafe {
+        if object_type_id(ptr) != crate::TYPE_ID_LIST
+            || super::object_class_bits(ptr) != 0
+            || (*header_from_obj_ptr(ptr)).has_flag(HEADER_FLAG_HAS_ABI_VIEW)
+        {
+            return false;
+        }
+        let storage = super::layout::seq_vec_ptr(ptr);
+        !storage.is_null() && super::backing::tracked_vec_heap_edge_count(storage) == 0
+    }
+}
+
+/// [`holds_no_heap_edge`] for a candidate node; a native node always traverses.
+#[inline(always)]
+unsafe fn node_holds_no_heap_edge(node: GcNode) -> bool {
+    node.runtime_ptr()
+        .is_some_and(|ptr| unsafe { holds_no_heap_edge(ptr) })
+}
+
 #[inline]
 unsafe fn effective_gc_refcount(ptr: *mut u8) -> i64 {
     // Use a target-independent signed lane. On wasm32, `u32 as isize` turns
@@ -3340,6 +3371,9 @@ unsafe fn deduce(
 
     let subtracted = domain.try_for_each(candidates, |candidates, index| {
         let source = candidates[index].node;
+        if unsafe { node_holds_no_heap_edge(source) } {
+            return true;
+        }
         unsafe {
             traverse_node(py, source, |child| {
                 if let Some(child_index) = lookup.index_of(candidates, child) {
@@ -3379,6 +3413,9 @@ unsafe fn deduce(
 
     while let Some(index) = queue.pop() {
         let source = candidates[index].node;
+        if unsafe { node_holds_no_heap_edge(source) } {
+            continue;
+        }
         let traversed = unsafe {
             traverse_node(py, source, |child| {
                 if let Some(child_index) = lookup.index_of(candidates, child)
