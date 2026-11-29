@@ -722,15 +722,18 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     {
         return Err(format!("op `{}` cannot carry proven_target", op.kind));
     }
-    if let Some(signature) = &op.python_signature
-        && (!matches!(
+    if let Some(signature) = &op.python_signature {
+        // A def's shape on the op that creates its function, or on a keyword
+        // call integration proved enters that function (HF-670).
+        let creation = matches!(
             op.kind,
             crate::OpKind::FuncNew | crate::OpKind::FuncNewClosure
-        ) || !signature.is_well_formed()
-            || op.task_kind.is_some()
-            || op.value != i64::try_from(signature.parameter_count()).ok())
-    {
-        return Err(format!("invalid python_signature on op `{}`", op.kind));
+        ) && op.task_kind.is_none()
+            && op.value == i64::try_from(signature.parameter_count()).ok();
+        let proven_call = op.kind == crate::OpKind::CallKeywords && op.proven_target;
+        if !signature.is_well_formed() || !(creation || proven_call) {
+            return Err(format!("invalid python_signature on op `{}`", op.kind));
+        }
     }
     match (&op.keyword_names, op.kind == crate::OpKind::CallKeywords) {
         (None, false) => {}

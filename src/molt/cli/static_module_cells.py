@@ -1431,7 +1431,15 @@ def prove_init_once_calls(
                         f"{form} call: {reason}"
                     )
                     continue
-                changed[index] = [{**op, "proven_target": True}]
+                proven = {**op, "proven_target": True}
+                signature = (
+                    producer.get("python_signature") if producer is not None else None
+                )
+                if kind == "call_keywords" and signature is not None:
+                    # The callee's parameter shape travels with its proven
+                    # identity, so TIR binds the call in any document (HF-670).
+                    proven["python_signature"] = signature
+                changed[index] = [proven]
             if changed:
                 rewritten[name] = {
                     **func,

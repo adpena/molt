@@ -204,6 +204,15 @@ class CallModuleDispatchMixin(GeneratorMixinBase):
         )
         if lowered_task_func is not None:
             return lowered_task_func
+        if needs_bind and self._is_keyword_stack_call(node):
+            callee = self.visit(node.func)
+            if callee is None:
+                raise FrontendRejection(
+                    Diagnostic.CALL_TARGET, "Unsupported call target"
+                )
+            return self._emit_keyword_call(
+                node, callee, target=target_name, result_hint="Any"
+            )
         if needs_bind:
             return self._emit_call_bind_for_known_module_func(
                 node,

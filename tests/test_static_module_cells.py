@@ -863,6 +863,34 @@ def test_a_guarded_call_keeps_its_guards_when_a_fact_fails(
     assert len(diagnostics) == 1 and reason in diagnostics[0], diagnostics
 
 
+def test_a_proven_keyword_call_carries_its_callees_signature() -> None:
+    # HF-670: integration proves the keyword call's callee identity only; the
+    # callee's parameter shape travels with the proof so TIR binds the call
+    # in whichever document compiles it, a shape that needs binding included.
+    funcs, call = _call_program(shape=False, arity=2, supplied=2)
+    signature = {
+        "positional": ["x", "memo"],
+        "positional_only": 0,
+        "keyword_only": [],
+        "positional_defaults": 0,
+        "keyword_only_defaults": [],
+        "var_positional": False,
+        "var_keyword": False,
+    }
+    init = funcs[0]
+    maker = next(op for op in init["ops"] if op.get("s_value") == "mod__helper")
+    maker["python_signature"] = signature
+    call["kind"] = "call_keywords"
+    call["keyword_names"] = ["memo"]
+    functions, diagnostics = _prove(funcs)
+    assert diagnostics == []
+    proven = next(
+        op for func in functions for op in func["ops"] if op["kind"] == "call_keywords"
+    )
+    assert proven["proven_target"] is True
+    assert proven["python_signature"] == signature
+
+
 def test_a_zero_argument_call_of_a_borrowing_entry_is_proven() -> None:
     funcs, _call = _call_program(supplied=0, arity=0, entry_custody=())
     functions, diagnostics = _prove(funcs)

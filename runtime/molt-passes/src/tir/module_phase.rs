@@ -121,21 +121,17 @@ pub fn run_module_pipeline(
     // any whole-program consumer reads a call's shape: a bound call is an
     // ordinary proven positional call for type flow, the call graph and the
     // inliner alike. A refused call keeps its keyword form and says why.
-    let binding = super::passes::call_binding::run(module);
+    let binding = super::passes::call_binding::run(module, linkage);
     let bound_functions: Vec<String> = binding
         .changed
         .iter()
         .map(|&index| module.table.symbol(module.ids[index]).to_string())
         .collect();
-    if !binding.refused.is_empty()
-        && backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
+    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
+        && (binding.keyword_calls != 0 || binding.builder_keyword_calls != 0)
     {
-        let mut text = format!(
-            "[call-binding] module '{}': {} keyword call(s) bound, {} left to the runtime\n",
-            module.name,
-            binding.bound,
-            binding.refused.len()
-        );
+        let mut text = binding.summary(&module.name);
+        text.push('\n');
         for line in &binding.refused {
             text.push_str(line);
             text.push('\n');
