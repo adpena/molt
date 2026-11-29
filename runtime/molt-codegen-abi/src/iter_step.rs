@@ -24,7 +24,7 @@
 //!   }
 //! ```
 //!
-//! Global invariants (artifacts/design.md section 5, cited as G1-G7):
+//! Global invariants (the 2026-11-28 design, cited as G1-G7):
 //!
 //! 1. G1, one meaning: the inline step exists only here. The runtime's
 //!    `sequence_iterator_next` stays the authority for every case this body
