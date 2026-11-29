@@ -34,7 +34,7 @@ bench_struct 0.115, bench_itertools_tee 0.136, bench_gc_pressure 0.163, bench_ge
 | 3 compile-time binding | partial | direct runtime calls (2c9c0c1493); typed literal IDs (1752480285); literal-table design (1f72bfa18a); module global slot tables and compiled global slot reads and stores on Cranelift, LLVM and WASM (lane module-slots; section 4.5); closed-world module attribute calls: a proven `m.f(args)` is one direct intrinsic call, `bench_math_numeric` -89.5% instructions on LLVM, -86.9% on Cranelift (section 4.5a); module globals as static cells for cell-eligible modules: a store is an inline swap, no runtime call, `bench_math_numeric` a further -62.1% on LLVM and -44.2% on Cranelift, `bench_method_defaults` -50.5% and -33.0% (section 4.5a); init-dominated cell reads are one load: `bench_math_numeric` a further -19.3% on LLVM and -17.2% on Cranelift (HF-846 slice 1, section 4.5a); list item reads and stores inline on every backend from one generator: `fannkuch_redux.py 9` -17.2% instructions on LLVM, -10.4% on Cranelift (section 4.5a, "List items"); a proven builtin called with plain positional arguments is one direct runtime call, no function object, name lookup or binder: `bench_itertools_tee` -81.4% instructions on LLVM; a proven pair loop steps and unpacks in one call with no new tuple: an `enumerate` loop -31.0%, phase C of `bench_dict_comprehension` -20.1% instructions on LLVM (section 4.5a, "Pair loops") | guarded call promotion design (HF-773 slice D); the late-TIR float `sqrt` (HF-843); compiled foreign cell sites (HF-845); stdlib cell eligibility (HF-844) | HF-507, HF-79, HF-200 |
 | 4 inline caches | partial | method sites on Cranelift, LLVM and WASM: an inline class-version guard against a per-site record, a direct call of the recorded entry with up to two trailing defaults, `molt_load_method` and the thread-local method cache deleted (section 4.5, "Implementation (method sites)"); closed-world constructor sites: a proven `C(args)` allocates inline and enters the compiled `__init__` directly, `bench_struct` -73.5% instructions on LLVM, -73.3% on Cranelift (section 4.5, "Implementation (constructor sites)"); a proven field read or store is machine code on Cranelift and LLVM from one generator, `molt_codegen_abi::field_slot` (section 4.5, "Implementation (field slots)") ; constructor results stay exact when no code can assign `__class__` (`bench_struct` -29.4% on LLVM, -27.8% on Cranelift; section 4.5, "Exact construction results"); a property read on an exact receiver is the field load or a direct getter call, and `@property` and operators on instances no longer expose a class (`bench_descriptor_property` -98.6% on LLVM, -97.3% on Cranelift; section 4.5, "Closed-world properties"); a method call binds its receiver, and a method whose every entry binds an instance of one class compiles with an exact `self`, whose field accesses need no guard (`method_call` -79.1% instructions on LLVM, -70.0% on Cranelift; `78_whole_program_type_flow.md` 5.6); each sealed class carries a lifecycle plan, a plain instance holding no pointer frees outside the bounded-release frame, and an exact `object()` is never GC-tracked (`bench_struct` -39.3% instructions on LLVM, -37.7% on Cranelift; section 4.5, "Implementation (object lifecycle)", S1); a plain class allocates from its plan with no re-validation (`bench_struct` a further -54.2% on LLVM, -52.3% on Cranelift; S2); compiled code allocates and frees a plain instance inline and tracks a heap-class instance through the runtime's GC record (`bench_struct` a further -39.2% on LLVM; S3, S4); a proven `C()` compiles its plan in, and `type(x)` and the `object` reference are header and thread-record loads (`object()` probe -28.2% on LLVM, `bench_struct` -13.1%; S4b, S5); an instance holding references frees inline, its fields' references dropping first (`Pair` probe -67.3% on LLVM, -60.2% on Cranelift; S6); a class declaring empty `__slots__` constructs inline (`Plain()` loop -94.4% on LLVM; S7); an unproven `for` loop over an exact list, tuple or unit-step range steps inline from one generator (`bench_generator_chain` -34.6% on LLVM; section 4.5a, "Sequence iterator steps") | direct calls of methods resolved at compile time and inlining them (closed-world objects lane, HF-847; `GuardedFieldGet/Set` stay runtime calls where `self` is not exact); an identity test `type(x) is C` exposes `C` and keeps its class call (HF-971) | HF-202, HF-206 |
 | 5 exceptions | partial | faster raise path (2c9c0c1493); normal try completion split from dispatch (87036f1ea6); builtin exception slot rendering (38dd361449); builtin handler class-code matching (S0); local transfer to shared dispatch (430daa171e); lazy-args rendering and exact-string integer parsing (stage 5, "Rendering and parsing in a handler"); shared builtin constructor projections and inline integer arguments (stage 5, "Typed constructor arguments") | static local clause selection, lazy state, scalar replacement (S1-S3); handler-entry push (I2) | HF-561, HF-207, HF-906 |
-| 6 unboxed loop carriers | partial | counted loops whose bodies branch get raw induction variables (2ddc51c3dc: `for i in range(N)` with an `if` in the body, LLVM 14.57G -> 2.09G instructions over 30M iterations, Cranelift 6.98G -> 5.06G); exact-int accumulators in any loop body are full-range raw carriers through loop versioning with exact transfer (`checked_int_loops`, HF-857 slice 1: the same loop 2.09G -> 1.72G, no tag guard or reference count left in the fast loop); an innermost loop writes its frame homes and location word only where a reader can run, home stores that box nothing are nothrow and lose their checks (`frame_home_placement`, section 4.7: `while_counter` 32.0 -> 17.0 instructions per iteration on LLVM) | - | HF-229, HF-857, HF-866 |
+| 6 unboxed loop carriers | partial | counted loops whose bodies branch get raw induction variables (2ddc51c3dc: `for i in range(N)` with an `if` in the body, LLVM 14.57G -> 2.09G instructions over 30M iterations, Cranelift 6.98G -> 5.06G); exact-int accumulators in any loop body are full-range raw carriers through loop versioning with exact transfer (`checked_int_loops`, HF-857 slice 1: the same loop 2.09G -> 1.72G, no tag guard or reference count left in the fast loop); an innermost loop writes its frame homes and location word only where a reader can run, home stores that box nothing are nothrow and lose their checks (`frame_home_placement`, section 4.7: `while_counter` 32.0 -> 17.0 instructions per iteration on LLVM); a loop over a function-built tuple runs one body per item and a range loop is counted by its iterator's producer, so a fused `chain(range(a), range(b))` runs counted inner loops (`bench_generator_chain` 262 -> 103 instructions per element on LLVM; section 4.5a, "Fused tuple loops and range loops by producer") | a fused accumulator that enters an inner loop boxed (`checked_int_loops` entry guard) | HF-229, HF-857, HF-866, HF-847 |
 | 7 TIR inlining | partial | proven guarded calls are static call-graph edges, and a body no observer can reach links no frame record, so the inliner splices a nothrow type-flow clone on LLVM (`78_whole_program_type_flow.md` 5.5) | inline frames for callees that can raise (HF-824); Cranelift (late stage, HF-821) | HF-773, HF-824 |
 
 Outside the call path, contained runtime-library costs dominate some of the worst cells (measured
@@ -2352,6 +2352,57 @@ hot unproven loops. Cranelift (same method): `bench_generator_chain` 537.1 M ->
 bytes (+0.11%). The LLVM native probe moved 290 -> 112 instructions per element.
 Next: `next(it)` through the same generator with a constant default
 sentinel.
+
+#### Fused tuple loops and range loops by producer (2026-11-28)
+
+After generator fusion, `chain(range(500), range(500))` iterated its
+`*iterables` tuple with a tuple iterator and each inner loop stepped an
+iterator whose iterable no type proved (the tuple's item): 262 instructions
+per element on LLVM against C's 7.9. Two TIR passes now open the producers.
+`tuple_unroll` turns a loop over a tuple the function builds
+(`BuildTuple` or the `tuple_new` carrier) into one copy of the body per item,
+with the item bound in its copy; the last copy runs the exhausted test.
+`range_devirt` now recognizes a range loop by the producer of its iterator,
+not by syntax: the iterator may reach its one step through copies and
+header arguments, the step need not sit in the header, and the range object
+and its iterator may keep other uses (a tuple or frame state holding the
+range, a frame state binding the hidden iterator), since a range never
+changes and the step is the iterator's only consumer. The shared
+recognizer is `iterator_loop::StepLoop` (one step per iteration, the step's
+test dominating every latch, the iterator one `GetIter` outside the loop,
+every other use of every value that may carry it an observation). The
+counter advances at the body's entry, so a latch keeps its async-work poll
+as its last action. Placement follows code temperature
+(`FastPathBlocks`); the bound is 4 items and 4,096 operations in all
+copies, so a `*args` forwarding chain or a short literal tuple fits and
+code grows by at most the copies of one bounded body. `TIR_OPT_STATS=1`
+prints each unrolled or kept tuple loop with its reason. A join the copies
+create at an exception handler rides the edge's payload (the shared SSA
+updater's payload mode).
+
+Measured (release, macOS arm64, three interleaved pairs, output identical,
+against main 33be80e88f): LLVM native `bench_generator_chain` 324.2 M ->
+165.4 M instructions (-49.0%; 262 -> 103 per element, C 7.9, bar 16);
+`bench_struct`, `bench_itertools_tee`, `bench_gc_pressure`,
+`bench_descriptor_property` and `bench_exception_heavy` within 0.15%.
+Cranelift `bench_generator_chain` 381.6 M -> 185.4 M (-51.4%; 319 -> 123
+per element). LLVM wasm32 under `molt-wasm-host` with a precompiled
+module: the 2,000-outer-iteration program 1,152.5 M -> 616.1 M (-46.5%),
+473 -> 205 per element (slope between 1,000 and 2,000 outer iterations).
+Size: LLVM `__text` of `bench_generator_chain` +3,136 bytes, the other five
+unchanged, file sizes unchanged (page padding); wasm app module 142,937 ->
+146,030 bytes (+2.2%), linked module +2,437 bytes (+0.03%). SQLGlot size was
+not measured (its compiled build exceeds the 600 s cutoff, HF-847 V1-07
+notes).
+
+What remains per element on LLVM (103): `total` stays a boxed word (tag
+test, unbox, add, rebox, a release and a retain), because `checked_int_loops`
+refuses the outer loop (`Repair(JoinAtExceptionTarget)`) and each inner loop
+(`NoProfitableRewrite`: the accumulator enters boxed); two async-work polls
+(the consumer's latch and the generator's inner latch) and the spliced-frame
+observed word. Next: guard the accumulator's entry value in
+`checked_int_loops` as it already guards loop invariants, so each inner
+loop carries `total` raw.
 
 #### Pair loops (lane pair-unpack, 2026-11-17)
 

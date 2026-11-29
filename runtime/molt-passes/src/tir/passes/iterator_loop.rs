@@ -25,7 +25,7 @@
 //!    observation lies in `next`'s dominance region.
 //! 3. The iterator is the result of a `GetIter` outside the loop, reached
 //!    through value-forwarding copies and joins whose every input carries
-//!    the same value ([`DefUse::resolve`]).
+//!    the same value ([`DefUse::root`]).
 //! 4. S is the iterator's only consumer. Every other use of every value that
 //!    may carry it (a copy, a join an edge passes it to, a handler argument
 //!    an exception edge's payload binds) observes the object without
@@ -82,13 +82,25 @@ enum Use {
     },
 }
 
-/// How a value resolves through copies and joins.
+/// What one value is known to carry, in the optimistic join lattice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Resolved {
+enum Carried {
+    /// No input has reached the join yet (only cycles so far).
+    Nothing,
     /// Every path carries this producer's value.
     Root(ValueId),
-    /// Only a cycle back to a join under resolution reaches here.
-    Cycle,
+    /// Paths carry different values: the join is its own producer.
+    Mixed,
+}
+
+impl Carried {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, x) | (x, Self::Nothing) => x,
+            (Self::Root(a), Self::Root(b)) if a == b => self,
+            _ => Self::Mixed,
+        }
+    }
 }
 
 /// Definitions and executable uses of every value, and each join's inputs.
@@ -100,6 +112,8 @@ pub(super) struct DefUse {
     uses: HashMap<ValueId, Vec<Use>>,
     exception_targets: HashSet<BlockId>,
     labels: HashMap<i64, BlockId>,
+    /// Each value's root ([`DefUse::root`]), solved once.
+    roots: HashMap<ValueId, ValueId>,
 }
 
 impl DefUse {
@@ -158,13 +172,86 @@ impl DefUse {
                 | Terminator::Unreachable => {}
             }
         }
-        Self {
+        let mut def_use = Self {
             defs,
             incoming,
             uses,
             exception_targets,
             labels: exception_label_to_block(func),
+            roots: HashMap::default(),
+        };
+        def_use.roots = def_use.solve_roots(func);
+        def_use
+    }
+
+    /// Solve every value's root at once: the optimistic fixpoint of "the one
+    /// value every path carries", as SSA copy propagation through phis
+    /// computes it (Wegman and Zadeck's lattice: nothing, one value, mixed).
+    /// A join starts at nothing and rises; a copy carries its source; any
+    /// other producer, and a join an exception edge reaches, carries itself.
+    fn solve_roots(&self, func: &TirFunction) -> HashMap<ValueId, ValueId> {
+        let mut state: HashMap<ValueId, Carried> = HashMap::default();
+        let mut joins: Vec<ValueId> = Vec::new();
+        for (&value, def) in &self.defs {
+            match def {
+                Def::Arg(block)
+                    if !self.exception_targets.contains(block)
+                        && self.incoming.contains_key(&value) =>
+                {
+                    joins.push(value);
+                    state.insert(value, Carried::Nothing);
+                }
+                _ => {}
+            }
         }
+        joins.sort_unstable();
+        // A copy chain is acyclic: follow it to the first non-copy, which is
+        // a join (whose state the fixpoint owns) or a producer.
+        let source_of = |value: ValueId| -> ValueId {
+            let mut value = value;
+            while let Some(source) = self.op(func, value).and_then(forwarded_python_value_source) {
+                value = source;
+            }
+            value
+        };
+        let carried = |state: &HashMap<ValueId, Carried>, value: ValueId| -> Carried {
+            let source = source_of(value);
+            match state.get(&source) {
+                Some(Carried::Mixed) => Carried::Root(source),
+                Some(&known) => known,
+                None => Carried::Root(source),
+            }
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &join in &joins {
+                let inputs = &self.incoming[&join];
+                let next = inputs.iter().fold(Carried::Nothing, |acc, &input| {
+                    if source_of(input) == join {
+                        acc
+                    } else {
+                        acc.join(carried(&state, input))
+                    }
+                });
+                let current = state[&join];
+                let next = current.join(next);
+                if next != current {
+                    state.insert(join, next);
+                    changed = true;
+                }
+            }
+        }
+        let mut roots = HashMap::default();
+        for &value in self.defs.keys() {
+            let source = source_of(value);
+            let root = match state.get(&source) {
+                Some(Carried::Root(root)) => *root,
+                Some(Carried::Nothing | Carried::Mixed) | None => source,
+            };
+            roots.insert(value, root);
+        }
+        roots
     }
 
     fn op<'f>(&self, func: &'f TirFunction, value: ValueId) -> Option<&'f TirOp> {
@@ -177,58 +264,13 @@ impl DefUse {
     /// The producer whose value `value` always carries: through
     /// value-forwarding copies, and through joins whose every executable input
     /// (ignoring cycles back to the join) carries one value.
-    pub(super) fn root(&self, func: &TirFunction, value: ValueId) -> ValueId {
-        match self.resolve(func, value, &mut Vec::new()) {
-            Resolved::Root(root) => root,
-            Resolved::Cycle => value,
-        }
+    pub(super) fn root(&self, value: ValueId) -> ValueId {
+        self.roots.get(&value).copied().unwrap_or(value)
     }
 
     /// The operation that produces `value`'s root, if an operation does.
     pub(super) fn root_op<'f>(&self, func: &'f TirFunction, value: ValueId) -> Option<&'f TirOp> {
-        self.op(func, self.root(func, value))
-    }
-
-    fn resolve(&self, func: &TirFunction, value: ValueId, stack: &mut Vec<ValueId>) -> Resolved {
-        match self.defs.get(&value) {
-            Some(Def::Op { .. }) => {
-                match self.op(func, value).and_then(forwarded_python_value_source) {
-                    Some(source) => self.resolve(func, source, stack),
-                    None => Resolved::Root(value),
-                }
-            }
-            Some(&Def::Arg(block)) => {
-                if self.exception_targets.contains(&block) {
-                    return Resolved::Root(value);
-                }
-                if stack.contains(&value) {
-                    return Resolved::Cycle;
-                }
-                let Some(inputs) = self.incoming.get(&value) else {
-                    return Resolved::Root(value);
-                };
-                stack.push(value);
-                let mut root = None;
-                let mut mixed = false;
-                for &input in inputs {
-                    match self.resolve(func, input, stack) {
-                        Resolved::Cycle => {}
-                        Resolved::Root(found) => match root {
-                            None => root = Some(found),
-                            Some(seen) if seen == found => {}
-                            Some(_) => mixed = true,
-                        },
-                    }
-                }
-                stack.pop();
-                match (mixed, root) {
-                    (true, _) => Resolved::Root(value),
-                    (false, Some(found)) => Resolved::Root(found),
-                    (false, None) => Resolved::Cycle,
-                }
-            }
-            None => Resolved::Root(value),
-        }
+        self.op(func, self.root(value))
     }
 
     /// The handler arguments an exception edge of `op` binds to `value`.
@@ -481,7 +523,7 @@ impl StepLoopFacts {
             }
         }
         // Fact 3: the iterator is one `GetIter` outside the loop.
-        let iterator = self.def_use.root(func, *iterator_use);
+        let iterator = self.def_use.root(*iterator_use);
         let constructor = self.def_use.op(func, iterator)?;
         let Def::Op {
             block: constructor_block,
@@ -510,7 +552,7 @@ impl StepLoopFacts {
             test,
             next,
             iterator,
-            iterable: self.def_use.root(func, *source),
+            iterable: self.def_use.root(*source),
         })
     }
 }
