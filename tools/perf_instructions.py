@@ -2208,10 +2208,22 @@ def signal(args: argparse.Namespace) -> int:
 
 
 def store_of(repo: Path) -> Path:
-    """The instruction store of a repository's custody (benchmark evidence)."""
+    """One repository's instruction store: its benchmark-evidence class,
+    keyed by the repository's Git common directory, as the landing queue keys
+    its receipts. The artifact root is shared by every repository on a host;
+    the key keeps a test repository (or another clone) out of main's series.
+    """
+    from molt import custody_layout
     from molt.dx import storage_path
 
-    return storage_path(repo, "benchmark-evidence", os.environ) / "instructions"
+    directories = custody_layout.git_directories(repo)
+    if directories is None:
+        raise ValueError(f"{repo} is not a Git checkout; it has no instruction store")
+    return (
+        storage_path(repo, "benchmark-evidence", os.environ)
+        / "instructions"
+        / custody_layout.repository_storage_key(directories[1])
+    )
 
 
 def latest_verdict_line(store: Path) -> str | None:

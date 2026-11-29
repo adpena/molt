@@ -69,7 +69,10 @@ unrecorded launch (the first launch of a new binary pays a launch scan), then
 the mini at a time across every run and checkout: each count holds the mini's
 own `lockf` on `<remote_dir>/count.lock`. Its
 repeat spread is 0.016% on a 9.36 G run. The store is
-`storage_path(<repo>, "benchmark-evidence") / "instructions"` on this host:
+`storage_path(<repo>, "benchmark-evidence") / "instructions" / <repository
+key>` on this host (the key is the repository's Git common directory, as the
+landing queue keys its receipts, so a test repository or another clone never
+shares main's series):
 `records/` (write once), `verdicts/` and `cbar/`. `molt_dev.py queue status`
 prints the newest verdict line.
 

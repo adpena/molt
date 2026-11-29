@@ -1009,3 +1009,19 @@ def test_compile_cells_count_runs_after_the_first(
     edit = axes["compile_etl_orders_daemon/cranelift/edit"]
     assert edit["unit"] == "wall_s"
     assert edit["samples"] == [20.0, 30.0, 40.0, 50.0, 60.0]
+
+
+def test_each_repository_has_its_own_instruction_store(tmp_path: Path) -> None:
+    """The artifact root is host-wide; the store is keyed by the repository's
+    Git common directory, so a test repository never sees main's records."""
+    stores = []
+    for name in ("one", "two"):
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        stores.append(pi.store_of(repo))
+    assert stores[0] != stores[1]
+    assert stores[0].parent == stores[1].parent
+    assert pi.store_of(pi.ROOT) not in stores
+    with pytest.raises(ValueError, match="not a Git checkout"):
+        pi.store_of(tmp_path)
