@@ -82,8 +82,12 @@ schema = "molt-perf-methodology-v1"
 # sealed recipe inputs and explicit deployment ownership replace batch defaults.
 # v162: exact managed isolated CPython, shared workload custody and parity,
 # complete baseline samples, and matching observed oracle identities for comparisons.
-version = 176
-content_sha256 = "edaa1b68ec79c7b6e6a8004d57e87a0b6b9ab95fcf9fe8d607d0f08467c0761e"
+# v177: the instruction signal counts on an inventory host (the Intel Mac mini,
+# x86_64-apple-darwin, cross-built here), axes become <program>/<subject>/<phase>
+# with C and CPython reference subjects for the C-bar, and a Perf-Regression
+# trailer declares an expected regression. Earlier records keep their identity.
+version = 177
+content_sha256 = "e29f4052bdb55f23c2b2d2d093313d6ee6e6ed19f4c794eae7d0e7ae996db661"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -124,6 +128,30 @@ role = "declares the primitive programs, their operations and per-op axes"
 [[methodology]]
 path = "tools/perf_instructions.py"
 role = "declares the instruction workloads, counters, slope normalization, run identity, calibrated bounds and verdicts"
+
+[[methodology]]
+path = "tools/cross_run.py"
+role = "stages cross-built instruction workloads on an inventory host and runs their counted launches"
+
+[[mechanics]]
+path = "tools/release/__init__.py"
+reason = "package marker of the release tools cross_run imports; no count"
+
+[[mechanics]]
+path = "tools/release/execution_root.py"
+reason = "places cross_run's local work root; outside every counted process"
+
+[[mechanics]]
+path = "src/molt/custody_layout.py"
+reason = "names the instruction sandbox worktree; outside every counted process"
+
+[[mechanics]]
+path = "tools/detached_execution.py"
+reason = "launches the per-landing signal worker; it runs before any count"
+
+[[mechanics]]
+path = "tools/driver_errors.py"
+reason = "the error type a busy signal launch raises; no count or verdict"
 
 [[mechanics]]
 path = "tools/resource_pressure.py"

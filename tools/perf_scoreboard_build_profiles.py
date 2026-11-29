@@ -33,9 +33,13 @@ def profile_selection_for_backend(backend: str, profile: str) -> ReleaseLane:
 
 
 def profile_binding_problems(
-    observation: object, *, backend: str, profile: str
+    observation: object, *, backend: str, profile: str, cross_target: str | None = None
 ) -> list[str]:
-    """Require every selected lane fact; this is not loaded-byte attestation."""
+    """Require every selected lane fact; this is not loaded-byte attestation.
+
+    A native lane built for an explicit cross target observes that triple as
+    its backend and target (tools/perf_instructions.py, remote placement).
+    """
     try:
         expected = profile_selection_for_backend(backend, profile)
     except ValueError as exc:
@@ -50,6 +54,10 @@ def profile_binding_problems(
     selected = expected.as_record()
     if expected.target == "wasm":
         selected["backend"] = expected.codegen_backend
+    if cross_target is not None:
+        if expected.target != "native":
+            return [f"cross target {cross_target} needs a native lane, not {backend}"]
+        selected["backend"] = selected["target"] = cross_target
     return [
         f"selected {key}: expected {value!r}, observed {facts.get(key)!r}"
         for key, value in selected.items()

@@ -133,6 +133,12 @@ A queued landing starts the runner, and since HF-937 a fast landing does too,
 after its push is confirmed (`molt_dev_land_fast._start_postsubmit`): main took
 hundreds of fast landings while postsubmit last ran on 2026-11-16.
 
+Each postsubmit start also requests the instruction signal for main's head
+(`_request_instruction_signal`, HF-222 F1): a detached, single-flight worker
+counts the tip on the Intel Mac mini and writes its verdict to the
+instruction store (tools/PERF_AUTHORITY.md). Postsubmit never waits for,
+reads or fails on it; `queue status` prints its newest verdict line.
+
 `_run_postsubmit_gates` uses the ordinary gate preparation and executor with
 `keep_going`: every selected gate runs, read-only checks one at a time, and one
 `CandidateFailure` names each failed gate. A first-failure stop let a red static
