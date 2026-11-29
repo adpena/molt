@@ -4990,6 +4990,22 @@ def _entry_build_graph(
     module_roots_env: Path,
 ) -> dict[str, Path]:
     """Resolve an entry as `molt build` does and return its module graph."""
+    prepared, error = _prepare_entry_build_graph(
+        tmp_path, module=module, file_path=file_path, module_roots_env=module_roots_env
+    )
+    assert error is None
+    assert prepared is not None
+    return prepared.module_graph
+
+
+def _prepare_entry_build_graph(
+    tmp_path: Path,
+    *,
+    module: str | None = None,
+    file_path: Path | None = None,
+    module_roots_env: Path,
+) -> tuple[Any, Any]:
+    """Resolve an entry as `molt build` does and prepare its module graph."""
     project = tmp_path / "project"
     project.mkdir(exist_ok=True)
     resolved, failure = cli_build_inputs._resolve_build_entry(
@@ -5026,9 +5042,7 @@ def _entry_build_graph(
         import_admission_policy=policy,
         target_sys_platform=None,
     )
-    assert error is None
-    assert prepared is not None
-    return prepared.module_graph
+    return prepared, error
 
 
 def _write_entry_package_with_external_neighbor(root: Path) -> None:
@@ -5065,6 +5079,13 @@ def test_module_entry_package_under_external_root_compiles_its_closure(
     """
     roots = tmp_path / "roots"
     _write_entry_package_with_external_neighbor(roots)
+    (roots / "probe_pkg" / "helper.py").write_text(
+        "from .sibling import SIBLING\n"
+        "from probe_pkg.absolute_sibling import VALUE\n"
+        "def ping():\n"
+        "    return SIBLING + VALUE\n",
+        encoding="utf-8",
+    )
 
     graph = _entry_build_graph(tmp_path, module="probe_pkg", module_roots_env=roots)
 
@@ -5077,6 +5098,23 @@ def test_module_entry_package_under_external_root_compiles_its_closure(
     } <= set(graph)
     assert "neighbor" not in graph
     assert "neighbor.heavy" not in graph
+
+
+def test_module_entry_package_refuses_its_unadmitted_external_neighbor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The neighbor stays third-party under the external-root contract, so
+    the helper's unconditional import of it refuses the build instead of
+    compiling a program that raises ImportError (HF-938 R6)."""
+    roots = tmp_path / "roots"
+    _write_entry_package_with_external_neighbor(roots)
+
+    prepared, error = _prepare_entry_build_graph(
+        tmp_path, module="probe_pkg", module_roots_env=roots
+    )
+
+    assert prepared is None and error is not None
+    assert "module 'probe_pkg.helper' imports 'neighbor'" in capsys.readouterr().err
 
 
 def test_script_entry_root_named_as_module_root_stays_program_source(
@@ -5244,7 +5282,7 @@ def test_external_static_package_admission_closes_transitive_children(
 
 
 def test_external_package_parent_closure_cannot_backdoor_children(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = tmp_path / "project"
     external_root = tmp_path / "site"
@@ -5283,13 +5321,67 @@ def test_external_package_parent_closure_cannot_backdoor_children(
         target_sys_platform=None,
     )
 
-    assert error is None
-    assert prepared is not None
-    assert {"externalpkg", "externalpkg.sub", "externalpkg.sub.leaf"} <= set(
-        prepared.module_graph
+    # The parent closure still admits no child, and the dropped imports the
+    # package initializers execute refuse the build instead of failing later
+    # with ImportError in the compiled program.
+    assert prepared is None
+    assert error is not None
+    message = capsys.readouterr().err
+    assert "'externalpkg.massive'" in message
+    assert "'externalpkg.sub.massive'" in message
+
+
+def test_external_module_refused_import_fails_the_build_early(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An entry-admitted external module's own dropped import is a build
+    error naming the importer, the refused module and the admission remedy,
+    never a binary that raises ImportError at run time (HF-938 R6)."""
+    project = tmp_path / "project"
+    external_root = tmp_path / "site"
+    project.mkdir()
+    package = external_root / "hugepkg"
+    package.mkdir(parents=True)
+    entry = project / "main.py"
+    entry.write_text("import hugepkg\nprint(hugepkg.VALUE)\n", encoding="utf-8")
+    (package / "__init__.py").write_text(
+        "from hugepkg import heavy\nVALUE = heavy.VALUE\n", encoding="utf-8"
     )
-    assert "externalpkg.massive" not in prepared.module_graph
-    assert "externalpkg.sub.massive" not in prepared.module_graph
+    (package / "heavy.py").write_text("VALUE = 2\n", encoding="utf-8")
+    stdlib_root = cli_module_resolution._stdlib_root_path()
+
+    def prepare(policy: cli_models._ImportAdmissionPolicy) -> tuple[object, object]:
+        return cli_module_graph._prepare_entry_module_graph(
+            source_path=entry,
+            entry_module="main",
+            module_roots=[project.resolve(), external_root.resolve()],
+            stdlib_root=stdlib_root,
+            project_root=project,
+            entry_tree=ast.parse(entry.read_text(encoding="utf-8")),
+            diagnostics_enabled=False,
+            module_reasons={},
+            json_output=False,
+            target=admit_target("native"),
+            import_admission_policy=policy,
+            target_sys_platform=None,
+        )
+
+    prepared, error = prepare(
+        cli_models._ImportAdmissionPolicy(external_roots=(external_root.resolve(),))
+    )
+    assert prepared is None and error is not None
+    message = capsys.readouterr().err
+    assert "module 'hugepkg' imports 'hugepkg.heavy'" in message
+    assert "admit its package ('hugepkg')" in message
+
+    prepared, error = prepare(
+        cli_models._ImportAdmissionPolicy(
+            external_roots=(external_root.resolve(),),
+            admitted_external_packages=frozenset({"hugepkg"}),
+        )
+    )
+    assert error is None and prepared is not None
+    assert {"hugepkg", "hugepkg.heavy"} <= set(prepared.module_graph)
 
 
 def test_native_artifact_source_package_denies_fallback_source_root(
