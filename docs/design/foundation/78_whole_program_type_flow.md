@@ -892,10 +892,32 @@ gives a method the implicit `__class__` cell, and 5.7 refused every closure targ
 **Order and status.**
 1. HF-955, HF-968: landed.
 2. Function cells (5.9): landed (d93fea9125).
-3. Class facts before method lowering. A class model needs its members, and a member exists
-   only after its method compiles, so this is a split of model building from emission in
-   `classes.py`. It serves only a `super()` whose receiver is a *later* subclass (`Mid.compute`
-   below `Leaf`), so it follows 4 and 5.
+3. `super()` whose receiver is a *later* subclass (`Mid.compute` below `Leaf`), resolved per
+   receiver class by the frontend and selected per clone by the type flow (revised 2026-11-29,
+   integrator). `Leaf` has no model when `Mid`'s body is emitted, so emission cannot decide it;
+   the earlier plan split model building from emission in `classes.py` to reorder that. The
+   module's serialization runs after its class model is final, and a type-flow clone already
+   proves the receiver's exact class, so each half of the fact goes to the layer that owns it:
+   - At emission, a `load_super_method` that step 4 cannot prove records its defining class
+     when the receiver-independent premises hold (`_super_premise`: the `__class__` cell holds
+     the class, no reachable code object, the builtin `super`, plain positional arguments).
+   - At serialization, `_super_owners` runs step 4's selection rule (`_super_selection`, the
+     one authority both steps call) for every class of the module, and the load carries
+     `super_owners`: the defining class and `[receiver, owner]` class statements. A subclass in
+     another module keeps the runtime lookup, since a module's output depends only on itself and
+     its imports.
+   - `ExactMembers` maps each (defining class, name) to the owner's published entry per
+     receiver class (`Lookup::Super`), so the existing exact-receiver site kind resolves the
+     pair per clone context. The load consumes `self`, which makes `self` a relevant parameter
+     (3.4): `Mid.compute` gets one clone per proven receiver class and stays generic for every
+     other caller.
+   - The resolved pair requires the owner's function cell (5.9): the clone reads the callee from
+     the cell and binds the receiver itself. A super load that stays a runtime call can return a
+     bound method and the null sentinel (an unprepared namespace takes the generic `super`
+     path), which a direct call cannot take, so without a cell no clone forms.
+   Measured target: `bench_class_hierarchy` 1,760 instructions per iteration (LLVM, after step
+   4) with the last `molt_load_super_method` and `call_loaded_method` gone from the loop; with
+   stage 7 inlining the chain, the loop body is `total += (i + 1) * 2` (C: 2).
 4. Static `super()` with the premises above, in a method whose receiver is its own class or an
    earlier one (`Leaf.compute`), reading the selected callee from its function cell.
 5. Closure targets: (a) direct calls, below; (b) inlining proven calls with

@@ -936,3 +936,63 @@ class Hook:
         assert publications == {
             (("class:mod:Plain", name), f"py.mod.Plain_{name}", 2) for name in expected
         }
+
+
+_LATER_SUPER = """\
+class Base:
+    def compute(self, x):
+        return x
+class Mid(Base):
+    def compute(self, x):
+        return super().compute(x) + 1
+class Leaf(Mid):
+    def compute(self, x):
+        return super().compute(x) * 2
+class Shadow(Mid):
+    compute = 3
+"""
+
+
+@pytest.mark.parametrize("case", ["resolved", "cell_writer", "code_rebinding"])
+def test_super_load_publishes_owners_for_later_subclasses(case: str) -> None:
+    """A `super()` load in `Mid.compute` may run on an exact `Leaf`, which the
+    frontend has not modeled when it lowers `Mid`. Serialization resolves the
+    selection for every class of the module under the final model and
+    publishes `[receiver, owner]` pairs for the type flow (design 78, S4 step
+    3). The receiver-independent premises gate the whole table; a receiver
+    whose own namespace shadows the name with data (`Shadow`) still resolves
+    past `Mid`, since `super()` starts after the defining class."""
+    premise = PythonNamespacePremise(
+        (),
+        0,
+        0,
+        (),
+        (),
+        cell_writer="other:3" if case == "cell_writer" else None,
+        code_rebinding=case == "code_rebinding",
+    )
+    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator.visit(ast.parse(_LATER_SUPER))
+    owners = {
+        function["name"]: op.get("super_owners")
+        for function in generator.to_json()["functions"]
+        for op in function["ops"]
+        if op["kind"] == "load_super_method"
+    }
+    if case != "resolved":
+        assert owners == {"py.mod.Mid_compute": None, "py.mod.Leaf_compute": None}
+        return
+    assert owners == {
+        "py.mod.Mid_compute": {
+            "defining": "class:mod:Mid",
+            "owners": [
+                ["class:mod:Leaf", "class:mod:Base"],
+                ["class:mod:Mid", "class:mod:Base"],
+                ["class:mod:Shadow", "class:mod:Base"],
+            ],
+        },
+        "py.mod.Leaf_compute": {
+            "defining": "class:mod:Leaf",
+            "owners": [["class:mod:Leaf", "class:mod:Mid"]],
+        },
+    }

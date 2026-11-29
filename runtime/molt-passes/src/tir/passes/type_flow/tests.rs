@@ -2032,3 +2032,107 @@ fn a_store_of_another_exact_type_joins_to_no_fact() {
     let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
     assert_eq!(field_read_proof(&module), None, "{:#?}", outcome.report);
 }
+
+#[test]
+fn super_load_resolves_per_exact_receiver_clone() {
+    // `Mid.compute`'s `super().read(arg)` on an exact `Leaf` (design 78, S4
+    // step 3): the frontend published Leaf -> Base, so the clone for a `Leaf`
+    // receiver reads `Base.read` from its function cell and enters it
+    // directly, while the generic body keeps the runtime super lookup. With
+    // no function cell the load would stay a runtime call that may return a
+    // bound method, so no clone forms.
+    use molt_ir::{OpKind, ParameterCustody};
+    use serde_json::json;
+
+    let base = "class:m:Base";
+    let leaf = "class:m:Leaf";
+    for published in [true, false] {
+        let mut ops = vec![json!({"kind":"func_new_closure", "value":2, "args":["cells"],
+                                  "out":"fn", "exact_method":[base, "read"]})];
+        if published {
+            ops.push(json!({"kind":"static_cell_set","args":["module","fn"],
+                            "global_slot":{"module":"m","index":4,"cell":true,"init_once":true}}));
+        }
+        ops.extend([
+            json!({"kind":"class_set_definition", "args":["base_cls"], "class_definition":base}),
+            json!({"kind":"class_set_definition", "args":["leaf_cls"], "class_definition":leaf}),
+            json!({"kind":"object_new_bound", "args":["leaf_cls"], "out":"receiver",
+                   "class_definition":leaf, "stable_instance_class":true}),
+            json!({"kind":"ret","args":["receiver"]}),
+        ]);
+        let mut factory = method_fixture_function(
+            "factory",
+            &["module", "base_cls", "leaf_cls", "cells"],
+            serde_json::Value::Array(ops),
+        );
+        factory
+            .blocks
+            .values_mut()
+            .flat_map(|b| &mut b.ops)
+            .find(|op| op.origin == Some(OpKind::FuncNewClosure))
+            .unwrap()
+            .callee = Some(FunctionId(1));
+        let mut read = method_fixture_function(
+            "read",
+            &[molt_ir::MOLT_CLOSURE_PARAM_NAME, "self", "arg"],
+            json!([
+                {"kind":"const", "value":1, "out":"one"},
+                {"kind":"add", "args":["arg","one"], "out":"sum"},
+                {"kind":"ret","args":["sum"]}
+            ]),
+        );
+        read.set_parameter_custody(&[
+            ParameterCustody::Borrowed,
+            ParameterCustody::Transferred,
+            ParameterCustody::Transferred,
+        ]);
+        let compute = method_fixture_function(
+            "compute",
+            &["cell", "receiver", "arg"],
+            json!([
+                {"kind":"load_super_method","args":["cell","receiver"],"s_value":"read",
+                 "var":"f","out":"s",
+                 "super_owners":{"defining":"class:m:Mid","owners":[[leaf, base]]}},
+                {"kind":"call_loaded_method","args":["f","s","arg"],"out":"answer",
+                 "argument_custody":["transferred","transferred","transferred"]},
+                {"kind":"ret","args":["answer"]}
+            ]),
+        );
+        let mut main = function("main", 5);
+        let entry = main.entry_block;
+        let args: Vec<_> = main.blocks[&entry].args.iter().map(|arg| arg.id).collect();
+        let receiver = proven_call(&mut main, entry, FunctionId(0), &args[..4]);
+        let arg = const_int(&mut main, entry, 40);
+        let result = proven_call(&mut main, entry, FunctionId(2), &[args[4], receiver, arg]);
+        main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+            values: vec![result],
+        };
+
+        let mut module = TirModule::with_own_table("m", vec![factory, read, compute, main]);
+        let flow = run(&mut module, &llvm(), &HashSet::default(), true);
+        let clone_of = |origin| {
+            flow.clones
+                .iter()
+                .find(|clone| clone.origin == FunctionId(origin))
+                .map(|clone| clone.id)
+        };
+        let generic = body(&module, "compute");
+        let generic_ops: Vec<_> = generic.blocks.values().flat_map(|b| &b.ops).collect();
+        assert!(generic_ops.iter().any(|op| op.opcode == OpCode::LoadSuperMethod
+            && !op.proven_target()));
+        assert!(generic_ops.iter().any(|op| op.opcode == OpCode::CallLoadedMethod));
+        if !published {
+            assert_eq!(clone_of(2), None, "{:#?}", flow.report);
+            continue;
+        }
+        let read_clone = clone_of(1).unwrap_or_else(|| panic!("{:#?}", flow.report));
+        let compute_clone = clone_of(2).unwrap_or_else(|| panic!("{:#?}", flow.report));
+        let specialized = body(&module, module.table.symbol(compute_clone));
+        let ops: Vec<_> = specialized.blocks.values().flat_map(|b| &b.ops).collect();
+        assert!(!ops.iter().any(|op| op.opcode == OpCode::LoadSuperMethod));
+        assert!(ops.iter().any(|op| op.opcode == OpCode::StaticCellLoad));
+        let direct = calls(specialized);
+        assert_eq!(direct[0].callee, Some(read_clone));
+        assert_eq!(direct[0].exact_result_proof(), Some(TirType::I64));
+    }
+}

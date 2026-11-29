@@ -97,6 +97,27 @@ def _plan_module_code_slots(
                 raise ValueError(
                     f"Invalid method publication {method!r} in module {module_name}"
                 )
+            if (owners := op.get("super_owners")) is not None and not (
+                kind == "load_super_method"
+                and isinstance(owners, dict)
+                and owners.keys() == {"defining", "owners"}
+                and owners["defining"] in class_definitions
+                and isinstance(owners["owners"], list)
+                and owners["owners"]
+                and all(
+                    isinstance(pair, list)
+                    and len(pair) == 2
+                    and pair[0] in class_definitions
+                    and isinstance(pair[1], str)
+                    and pair[1]
+                    for pair in owners["owners"]
+                )
+            ):
+                # The method's class and every receiver are this module's
+                # statements; an owner may be an imported base.
+                raise ValueError(
+                    f"Invalid super owners {owners!r} in module {module_name}"
+                )
             definition = op.get("class_definition")
             if definition is not None:
                 # A stamp names its own module's statement; a layout guard may

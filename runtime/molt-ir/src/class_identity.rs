@@ -142,6 +142,61 @@ impl ExactMethod {
     }
 }
 
+/// The members a zero-argument `super()` load selects on exact receivers
+/// (design 78, S4 step 3). A method of class `defining` may run on an
+/// instance of any later subclass, which the frontend has not modeled when it
+/// lowers the method. The frontend resolves the selection once the module's
+/// class model is final, under the premises that hold for every receiver: the
+/// `__class__` cell holds `defining`, `super` is the builtin, and no code
+/// object is reachable. Each `(receiver, owner)` pair names the class
+/// statement an exact receiver instantiates and the statement whose own
+/// function the lookup after `defining` selects. TIR enters that function
+/// only in a context that proves the receiver's exact class.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuperOwners {
+    pub defining: String,
+    pub owners: Vec<(String, String)>,
+}
+
+impl SuperOwners {
+    pub const ATTR: &'static str = "super_owners";
+
+    pub fn validate(&self, kind: Option<crate::OpKind>) -> Result<(), String> {
+        if kind != Some(crate::OpKind::LoadSuperMethod)
+            || self.defining.is_empty()
+            || self.owners.is_empty()
+            || self
+                .owners
+                .iter()
+                .any(|(receiver, owner)| receiver.is_empty() || owner.is_empty())
+        {
+            return Err("super_owners requires a super method load, its defining class statement and at least one (receiver, owner) pair".into());
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> crate::tir::ops::AttrValue {
+        crate::tir::ops::AttrValue::Bytes(rmp_serde::to_vec(self).expect("super owners serialize"))
+    }
+
+    pub fn from_tir(op: &crate::tir::ops::TirOp) -> Result<Option<Self>, String> {
+        use crate::tir::ops::AttrValue;
+        let Some(attr) = op.attrs.get(Self::ATTR) else {
+            return Ok(None);
+        };
+        let AttrValue::Bytes(bytes) = attr else {
+            return Err("invalid super_owners payload".into());
+        };
+        if op.opcode != crate::tir::ops::OpCode::LoadSuperMethod {
+            return Err("super_owners must describe a super method load".into());
+        }
+        let owners: Self = rmp_serde::from_slice(bytes).map_err(|err| err.to_string())?;
+        owners.validate(Some(crate::OpKind::LoadSuperMethod))?;
+        Ok(Some(owners))
+    }
+}
+
 /// The TIR attribute that carries a class definition stamp's exact field
 /// slots (`OpIR::exact_field_slots`).
 pub const EXACT_FIELD_SLOTS_ATTR: &str = "exact_field_slots";

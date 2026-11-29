@@ -229,6 +229,12 @@ impl<'a> SsaContext<'a> {
                 method.encode(),
             );
         }
+        if let Some(owners) = &op.super_owners {
+            attrs.insert(
+                crate::class_identity::SuperOwners::ATTR.into(),
+                owners.encode(),
+            );
+        }
         if let Some(slots) = &op.exact_field_slots {
             attrs.insert(
                 crate::class_identity::EXACT_FIELD_SLOTS_ATTR.into(),

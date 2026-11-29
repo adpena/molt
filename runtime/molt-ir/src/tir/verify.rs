@@ -222,6 +222,10 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
+            if let Err(error) = crate::class_identity::SuperOwners::from_tir(op) {
+                errors.push(VerifyError::op(*bid, op_index, error));
+                continue;
+            }
             let original_kind = op.origin;
             let kind = if op.opcode == super::ops::OpCode::Copy
                 || (op.opcode == super::ops::OpCode::Call

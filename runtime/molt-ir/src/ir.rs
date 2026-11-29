@@ -761,6 +761,9 @@ pub struct OpIR {
     /// Ordinary lookup on this exact class selects the function being created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_method: Option<crate::class_identity::ExactMethod>,
+    /// The members this `load_super_method` selects on exact receivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub super_owners: Option<crate::class_identity::SuperOwners>,
     /// Generated target-admission requirement bits for conservative acquisition
     /// provenance that is not an executable runtime/link symbol.
     #[serde(default)]
@@ -954,6 +957,7 @@ impl OpIR {
             exact_field_slots: Default::default(),
             runtime_candidate: None,
             exact_method: Default::default(),
+            super_owners: Default::default(),
             runtime_requirement_bits: Default::default(),
             passes_execution_context: Default::default(),
             runtime: None,
@@ -2545,6 +2549,7 @@ mod json_parse_tests {
             stable_instance_class: false,
             runtime_candidate: None,
             exact_method: None,
+            super_owners: None,
             runtime_requirement_bits: 3,
             passes_execution_context: true,
             proven_target: true,

@@ -199,8 +199,8 @@ pub(super) fn sites_of<'a>(
     let mut loads = HashMap::default();
     if members.has_methods() {
         for op in func.blocks.values().flat_map(|block| &block.ops) {
-            if let Some((pair, receiver, name)) = method_load(op)
-                && let Some(candidates) = members.candidates(name)
+            if let Some((pair, receiver, lookup)) = method_load(op)
+                && let Some(candidates) = members.candidates(&lookup)
             {
                 loads.insert(pair, (receiver, candidates));
             }

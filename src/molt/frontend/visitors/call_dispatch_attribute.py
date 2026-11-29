@@ -94,36 +94,25 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
             return None
         return receiver
 
-    def _proven_super_member(self, call: ast.Call, method_name: str) -> Member | None:
-        """The member zero-argument ``super().method_name(...)`` selects when the
-        compiler can decide it, or None (design 78, 5.10 step 4).
+    def _super_premise(self, call: ast.Call) -> ClassId | None:
+        """The defining class ``C`` when zero-argument ``super()`` in this method
+        selects through ``C`` for every receiver, or None (design 78, 5.10).
 
-        ``super()`` in a method of class ``C`` selects the member after ``C`` in
-        ``type(first).__mro__``, where ``C`` is the ``__class__`` cell's value.
-        The selection is a compile-time fact when:
-
-        - the cell holds ``C``: ``C`` has no custom metaclass (``type.__new__``
-          fills the cell before ``__set_name__`` or ``__init_subclass__`` runs),
-          its body holds no ``nonlocal __class__``, and no code in the graph
-          writes a cell by reflection (``cell_writer``);
-        - the first parameter holds exactly class ``E``, so the MRO is ``E``'s;
-        - every class on that MRO is namespace-closed with a proven binding,
-          and no builtin class but ``object`` sits after ``C`` (``resolve``
-          skips builtin namespaces, whose members no model describes);
-        - the selected member is a plain function (a classmethod, staticmethod
-          or property keeps the descriptor protocol) entered by an exact
-          positional call whose entry adopts its arguments, with no code object
-          reachable (``code_rebinding``).
-
-        The ``super`` name is the builtin (``_try_emit_guarded_super_method_call``
-        proves it before this runs, HF-955).
+        The ``__class__`` cell holds ``C``: ``C`` has no custom metaclass
+        (``type.__new__`` fills the cell before ``__set_name__`` or
+        ``__init_subclass__`` runs), its body holds no ``nonlocal __class__``,
+        and no code in the graph writes a cell by reflection
+        (``cell_writer``). No code object is reachable (``code_rebinding``), so
+        no assignment replaces a selected body. The call passes plain
+        positional arguments. The ``super`` name is the builtin
+        (``_try_emit_guarded_super_method_call`` proves it before this runs,
+        HF-955).
         """
-        first = self.current_python_first_arg
         defining = self.method_classes.get(self.current_func_name)
         premise = self.namespace_premise
         if (
             defining is None
-            or not isinstance(first, str)
+            or not isinstance(self.current_python_first_arg, str)
             or premise is None
             or premise.code_rebinding
             or premise.cell_writer is not None
@@ -135,9 +124,23 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
         defining_view = self.classes.get(defining)
         if defining_view is None or defining_view.custom_metaclass:
             return None
-        receiver = self._exact_class_for_name(first, fields=True)
-        if receiver is None:
-            return None
+        return defining
+
+    def _super_selection(
+        self, defining: ClassId, receiver: ClassId, method_name: str
+    ) -> Resolved | None:
+        """The member ``super()`` in a method of ``defining`` selects on an exact
+        instance of ``receiver``, or None. The caller proves ``_super_premise``.
+
+        ``super()`` selects the member after ``defining`` in
+        ``type(first).__mro__``. The selection is a compile-time fact when every
+        class on ``receiver``'s MRO is namespace-closed with a proven binding,
+        no builtin class but ``object`` sits after ``defining`` (``resolve``
+        skips builtin namespaces, whose members no model describes), and the
+        selected member is a plain function (a classmethod, staticmethod or
+        property keeps the descriptor protocol) with a plain positional shape
+        whose entry adopts its arguments. The call's arity is the caller's.
+        """
         linearization = self._class_mro(receiver)
         if defining not in linearization:
             return None
@@ -168,13 +171,53 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
             or shape.varkw
             or shape.defaults
             or shape.kwonly
-            or len(call.args) != shape.params - 1
             or symbol is None
             or symbol not in self.func_symbol_names
             or not self._entry_adopts_symbol(symbol)
         ):
             return None
-        return member
+        return found
+
+    def _proven_super_member(self, call: ast.Call, method_name: str) -> Member | None:
+        """The member zero-argument ``super().method_name(...)`` selects when the
+        first parameter holds exactly one class, so the MRO is that class's
+        (design 78, 5.10 step 4), or None."""
+        defining = self._super_premise(call)
+        first = self.current_python_first_arg
+        if defining is None or not isinstance(first, str):
+            return None
+        receiver = self._exact_class_for_name(first, fields=True)
+        if receiver is None:
+            return None
+        found = self._super_selection(defining, receiver, method_name)
+        if found is None or found.member.shape is None:
+            return None
+        if len(call.args) != found.member.shape.params - 1:
+            return None
+        return found.member
+
+    def _super_owners(
+        self, defining: ClassId, method_name: str
+    ) -> list[list[str]]:
+        """``[receiver, owner]`` class statements for each class of this module
+        whose exact instances a ``super()`` load past ``defining`` resolves
+        (design 78, S4 step 3). Serialization calls this once the module's
+        class model is final, so a subclass defined after the method counts.
+        A subclass in another module keeps the runtime lookup: its module
+        lowers later, and a module's output depends only on itself and its
+        imports."""
+        owners: list[list[str]] = []
+        for receiver in sorted(self.classes, key=ClassId.sort_key):
+            if receiver.module != self.module_name:
+                continue
+            found = self._super_selection(defining, receiver, method_name)
+            if found is None:
+                continue
+            receiver_definition = self._class_layout_definition(receiver)
+            owner_definition = self._class_layout_definition(found.owner)
+            if receiver_definition is not None and owner_definition is not None:
+                owners.append([receiver_definition, owner_definition])
+        return owners
 
     def _emit_super_method_call(self, node: ast.Call) -> Any:
         """CPython's LOAD_SUPER_ATTR in method form, then CALL.
@@ -205,6 +248,10 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
             # The selection runs no code and cannot fail, so a load whose call
             # reads its callable from a function cell is dead (5.9, 5.10).
             metadata["proven_target"] = True
+        elif (defining := self._super_premise(node)) is not None:
+            # A later subclass may be the receiver: serialization resolves the
+            # selection per exact receiver class for the type flow (S4 step 3).
+            metadata["super_defining"] = defining
         load = MoltOp(
             kind="LOAD_SUPER_METHOD",
             args=[class_cell, receiver, func.attr],

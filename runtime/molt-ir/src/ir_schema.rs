@@ -774,6 +774,9 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             return Err("a task factory cannot publish an exact method".into());
         }
     }
+    if let Some(owners) = &op.super_owners {
+        owners.validate(Some(op.kind))?;
+    }
     if op.release_plan.is_some() && op.kind != crate::OpKind::ObjectNewBound {
         return Err(format!("op `{}` cannot carry release_plan", op.kind));
     }

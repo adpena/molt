@@ -262,9 +262,21 @@ class SerializationObjectAttrOpsMixin(GeneratorMixinBase):
                 "var": op.result.name,
                 "out": loaded_method_self_name(op),
             }
-            if (op.metadata or {}).get("proven_target") is True:
+            metadata = op.metadata or {}
+            if metadata.get("proven_target") is True:
                 # The selection resolves a proven member (design 78, 3.8).
                 method_entry["proven_target"] = True
+            defining = metadata.get("super_defining")
+            if defining is not None:
+                # Only the final class model knows every subclass whose exact
+                # instances this load resolves (design 78, S4 step 3).
+                defining_definition = self._class_layout_definition(defining)
+                owners = self._super_owners(defining, attr)
+                if defining_definition is not None and owners:
+                    method_entry["super_owners"] = {
+                        "defining": defining_definition,
+                        "owners": owners,
+                    }
             ctx.json_ops.append(method_entry)
         elif op.kind == FrontendKinds.GETATTR_SPECIAL_OBJ:
             ctx.json_ops.append(

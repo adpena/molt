@@ -19,7 +19,9 @@ mod late_cells;
 use crate::tir::blocks::BlockId;
 use crate::tir::values::ValueId;
 pub(super) use late_cells::CellRequests;
-use molt_ir::class_identity::{EXACT_FIELD_SLOTS_ATTR, ExactMethod, decode_field_slots};
+use molt_ir::class_identity::{
+    EXACT_FIELD_SLOTS_ATTR, ExactMethod, SuperOwners, decode_field_slots,
+};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::GlobalSlotRef;
 use molt_ir::tir::dominators::ProgramPointDominance;
@@ -36,6 +38,16 @@ pub struct ExactMembers {
     /// The class statement each stamp names, for diagnostics.
     definitions: HashMap<ClassId, String>,
     methods: HashMap<String, MethodCandidates>,
+    /// Per zero-argument `super()` lookup (defining class, name): the entry
+    /// each exact receiver's lookup after the defining class selects.
+    supers: HashMap<(ClassId, String), MethodCandidates>,
+}
+
+/// The lookup a method load performs: ordinary lookup of a name on the
+/// receiver, or `super()` lookup past the method's defining class.
+pub(super) enum Lookup<'o> {
+    Own(&'o str),
+    Super(ClassId, &'o str),
 }
 
 #[derive(Default)]
@@ -60,8 +72,11 @@ impl MethodCandidates {
 }
 
 impl ExactMembers {
-    pub(super) fn candidates(&self, name: &str) -> Option<&MethodCandidates> {
-        self.methods.get(name)
+    pub(super) fn candidates(&self, lookup: &Lookup<'_>) -> Option<&MethodCandidates> {
+        match *lookup {
+            Lookup::Own(name) => self.methods.get(name),
+            Lookup::Super(defining, name) => self.supers.get(&(defining, name.to_owned())),
+        }
     }
 
     pub(super) fn has_methods(&self) -> bool {
@@ -80,7 +95,7 @@ impl ExactMembers {
 
     /// The body `__init__` selects on an exact instance of `class`.
     pub(super) fn initializer(&self, class: ClassId) -> Option<FunctionId> {
-        Some(self.candidates("__init__")?.entry(class)?.callee)
+        Some(self.methods.get("__init__")?.entry(class)?.callee)
     }
 
     pub(super) fn late_modules(&self) -> impl Iterator<Item = &str> {
@@ -99,6 +114,7 @@ struct Maker {
     value: ValueId,
 }
 
+#[derive(Clone)]
 struct MethodEntry {
     callee: FunctionId,
     arity: usize,
@@ -136,6 +152,9 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
     let mut table = ExactMembers::default();
     let mut stamps = HashMap::default();
     let mut cell_stores = HashMap::default();
+    // (defining, name) -> the (receiver, owner) pairs every site agrees on.
+    let mut super_owners: HashMap<(ClassId, String), Option<Vec<(ClassId, ClassId)>>> =
+        HashMap::default();
     for (body_index, function) in module.functions.iter().enumerate() {
         let mut publications = HashMap::default();
         let mut class_points = HashMap::default();
@@ -171,6 +190,27 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     {
                         publications.insert(value, (block, index, slot));
                     }
+                } else if let Ok(Some(owners)) = SuperOwners::from_tir(op)
+                    && let Some(AttrValue::Str(name)) = op.attrs.get("name")
+                {
+                    let pairs: Vec<(ClassId, ClassId)> = owners
+                        .owners
+                        .iter()
+                        .map(|(receiver, owner)| {
+                            (
+                                ClassId::of_definition(receiver),
+                                ClassId::of_definition(owner),
+                            )
+                        })
+                        .collect();
+                    super_owners
+                        .entry((ClassId::of_definition(&owners.defining), name.clone()))
+                        .and_modify(|agreed| {
+                            if agreed.as_ref() != Some(&pairs) {
+                                *agreed = None;
+                            }
+                        })
+                        .or_insert(Some(pairs));
                 } else if let Ok(Some(ExactMethod(definition, name, owner))) =
                     ExactMethod::from_tir(op)
                 {
@@ -246,6 +286,28 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
         });
         !methods.0.is_empty()
     });
+    // A super lookup enters the owner's own published entry, for receivers
+    // whose class statement is stamped once, through its function cell.
+    for ((defining, name), pairs) in super_owners {
+        let (Some(pairs), Some(own)) = (pairs, table.methods.get(&name)) else {
+            continue;
+        };
+        let candidates: HashMap<ClassId, Option<MethodEntry>> = pairs
+            .into_iter()
+            .filter(|(receiver, _)| stamps.get(receiver) == Some(&true))
+            .filter_map(|(receiver, owner)| {
+                let entry = own.entry(owner)?;
+                // Only a function cell lets the load go (`run_with_cells`).
+                (entry.cell.is_some() || entry.maker.is_some())
+                    .then(|| (receiver, Some(entry.clone())))
+            })
+            .collect();
+        if !candidates.is_empty() {
+            table
+                .supers
+                .insert((defining, name), MethodCandidates(candidates));
+        }
+    }
     table
 }
 
@@ -261,20 +323,27 @@ fn field_rewrite(op: &TirOp) -> Option<(OpKind, bool)> {
 }
 
 /// A method value and bound receiver are created together, before arguments.
-pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, &str)> {
-    let [receiver] = op.operands[..] else {
-        return None;
-    };
+/// A `super()` load reads the `__class__` cell (operand 0) and binds its
+/// second operand; only a load whose selection the frontend resolved for
+/// exact receivers (`SuperOwners`) has a lookup here.
+pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lookup<'_>)> {
     let [callable, bound_self] = op.results[..] else {
         return None;
     };
-    if op.opcode != OpCode::LoadMethod {
-        return None;
-    }
     let AttrValue::Str(name) = op.attrs.get("name")? else {
         return None;
     };
-    Some(((callable, bound_self), receiver, name))
+    match (op.opcode, &op.operands[..]) {
+        (OpCode::LoadMethod, &[receiver]) => {
+            Some(((callable, bound_self), receiver, Lookup::Own(name)))
+        }
+        (OpCode::LoadSuperMethod, &[_, receiver]) => {
+            let owners = SuperOwners::from_tir(op).ok()??;
+            let defining = ClassId::of_definition(&owners.defining);
+            Some(((callable, bound_self), receiver, Lookup::Super(defining, name)))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn method_call(op: &TirOp) -> Option<((ValueId, ValueId), &[ValueId])> {
@@ -311,6 +380,7 @@ pub(super) fn run_with_cells(
     if !func.blocks.values().flat_map(|b| &b.ops).any(|op| {
         (!table.fields.is_empty() && field_rewrite(op).is_some())
             || (!table.methods.is_empty() && op.opcode == OpCode::LoadMethod)
+            || (!table.supers.is_empty() && op.opcode == OpCode::LoadSuperMethod)
     }) {
         return (0, 0);
     }
@@ -322,10 +392,23 @@ pub(super) fn run_with_cells(
     let mut specialized = 0;
     let mut pairs = HashMap::default();
     if !table.methods.is_empty() {
+        // A super load that stays a runtime call may return a bound method
+        // and the null sentinel (an unprepared namespace takes the generic
+        // `super` path), which a direct call cannot take. Its pair is
+        // admitted only when the load becomes the function cell's read.
+        let uses = (!table.supers.is_empty()).then(|| super::dce::build_use_counts(func));
         for op in func.blocks.values_mut().flat_map(|b| &mut b.ops) {
-            if let Some((pair, receiver, name)) = method_load(op)
+            if let Some((pair, receiver, lookup)) = method_load(op)
                 && let Some(TirType::Class(class)) = exact.get(&receiver)
-                && let Some(entry) = table.candidates(name).and_then(|m| m.entry(*class))
+                && let Some(entry) = table.candidates(&lookup).and_then(|m| m.entry(*class))
+                && (matches!(lookup, Lookup::Own(_))
+                    || (uses.as_ref().is_some_and(|uses| {
+                        uses.get(&pair.0) == Some(&1) && uses.get(&pair.1) == Some(&1)
+                    }) && (entry.cell.is_some()
+                        || entry
+                            .maker
+                            .as_ref()
+                            .is_some_and(|maker| cells.request(maker).is_some()))))
             {
                 pairs.insert(pair, entry);
                 if !op.proven_target() {
@@ -405,8 +488,7 @@ fn replace_cell_loads(
         let ops = std::mem::take(&mut func.blocks.get_mut(&block).unwrap().ops);
         let mut result = Vec::with_capacity(ops.len());
         for op in ops {
-            if op.opcode == OpCode::LoadMethod
-                && let [callable, bound_self] = op.results[..]
+            if let Some(((callable, bound_self), receiver, _)) = method_load(&op)
                 && let Some(entry) = reads.get(&(callable, bound_self))
                 // Retain the pair protocol for builders, phi edges, and
                 // any additional consumer which still needs the loaded pair.
@@ -423,7 +505,7 @@ fn replace_cell_loads(
                 // LOAD_METHOD acquired two owned references before any
                 // argument ran. A cell read is borrowed; retain it and the
                 // original receiver at exactly that point.
-                for (from, to) in [(view, callable), (op.operands[0], bound_self)] {
+                for (from, to) in [(view, callable), (receiver, bound_self)] {
                     let mut alias = TirOp::new(OpCode::Copy, vec![from], vec![to])
                         .with_origin(OpKind::BindingAlias);
                     alias.inherit_source_from(&op);

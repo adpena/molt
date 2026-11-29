@@ -82,6 +82,7 @@ class SimpleIROp(TypedDict):
     stable_instance_class: NotRequired[bool]
     # Wire array containing the class statement identity and method name.
     exact_method: NotRequired[list[str]]
+    super_owners: NotRequired[dict[str, Any]]
     exact_field_slots: NotRequired[list[list[object]]]
     col_offset: NotRequired[Any]
     container_type: NotRequired[Any]
