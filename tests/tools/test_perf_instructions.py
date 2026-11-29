@@ -821,6 +821,9 @@ def test_trailers_declare_by_axis_and_malformed_ones_are_kept(
     assert payload["malformed_declarations"][0]["trailer"] == "not-an-axis because"
 
 
+# Each fresh executable pays macOS's first-launch scan: 72.75 s for one new
+# binary under load on 2026-11-28 (then 0.00 s), and this test launches seven.
+@pytest.mark.slow
 def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
     """Each C-bar body computes the loop it stands for (an independent oracle:
     the managed CPython running the Python body)."""
