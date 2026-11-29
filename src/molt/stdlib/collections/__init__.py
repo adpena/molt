@@ -38,9 +38,6 @@ __all__ = [
 _MISSING = object()
 
 # --- Class-building intrinsics (for namedtuple) ---
-_MOLT_CLASS_NEW = _require_intrinsic("molt_class_new")
-_MOLT_CLASS_SET_BASE = _require_intrinsic("molt_class_set_base")
-_MOLT_CLASS_APPLY_SET_NAME = _require_intrinsic("molt_class_apply_set_name")
 _MOLT_NAMEDTUPLE_VALIDATE = _require_intrinsic("molt_namedtuple_validate_fields")
 
 # --- deque intrinsics ---
@@ -351,8 +348,6 @@ def namedtuple(
         except Exception:
             module = "__main__"
 
-    use_intrinsics = callable(_MOLT_CLASS_NEW) and callable(_MOLT_CLASS_SET_BASE)
-
     def __new__(cls, *args: Any, **kwargs: Any) -> Any:
         if len(args) > num_fields:
             raise TypeError(f"Expected {num_fields} arguments, got {len(args)}")
@@ -403,10 +398,12 @@ def namedtuple(
         return tuple(self)
 
     def __repr__(self) -> str:
+        # CPython names the instance's own class, so a subclass repr shows it.
+        name = type(self).__name__
         if not field_tuple:
-            return f"{typename}()"
-        items = ", ".join(f"{name}={getattr(self, name)!r}" for name in field_tuple)
-        return f"{typename}({items})"
+            return f"{name}()"
+        items = ", ".join(f"{field}={getattr(self, field)!r}" for field in field_tuple)
+        return f"{name}({items})"
 
     def _field_property(index: int):
         def _getter(self):
@@ -414,32 +411,6 @@ def namedtuple(
             return tuple.__getitem__(self, index)
 
         return property(_getter, doc=_sys.intern(f"Alias for field number {index}"))
-
-    if use_intrinsics:
-        cls = _MOLT_CLASS_NEW(typename)
-        base_res = _MOLT_CLASS_SET_BASE(cls, tuple)
-        if base_res is not None:
-            cls = base_res
-        setattr(cls, "__slots__", ())
-        setattr(cls, "__doc__", f"{typename}({', '.join(field_tuple)})")
-        setattr(cls, "__module__", module)
-        setattr(cls, "__qualname__", typename)
-        setattr(cls, "_fields", field_tuple)
-        setattr(cls, "_field_defaults", field_defaults)
-        setattr(cls, "__match_args__", field_tuple)
-        setattr(cls, "__new__", __new__)
-        setattr(cls, "_make", classmethod(_make))
-        setattr(cls, "_replace", _replace)
-        if _sys.version_info >= (3, 13):
-            setattr(cls, "__replace__", _replace)
-        setattr(cls, "_asdict", _asdict)
-        setattr(cls, "__getnewargs__", __getnewargs__)
-        setattr(cls, "__repr__", __repr__)
-        for idx, name in enumerate(field_tuple):
-            setattr(cls, name, _field_property(idx))
-        if callable(_MOLT_CLASS_APPLY_SET_NAME):
-            _MOLT_CLASS_APPLY_SET_NAME(cls)
-        return cls
 
     namespace: dict[str, Any] = {
         "__slots__": (),

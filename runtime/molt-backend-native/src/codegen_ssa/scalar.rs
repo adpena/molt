@@ -478,6 +478,9 @@ pub(crate) mod tests {
                 SiteBody::ItemGet { cold, .. } => self
                     .run_runtime(cold, &words[..2])
                     .expect("an item read's miss answers a word"),
+                SiteBody::IterStep => self
+                    .run_runtime(RuntimeFn::IterNextUnboxed, &words[..2])
+                    .expect("an iterator step's miss answers a word"),
                 SiteBody::ListItemSet => self
                     .run_runtime(RuntimeFn::SetitemMethod, &words[..3])
                     .expect("an item store's miss answers a word"),

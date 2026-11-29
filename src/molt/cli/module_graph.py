@@ -1967,6 +1967,10 @@ def _prepare_entry_module_graph(
         import_admission_policy=import_admission_policy,
         target_python=target_python,
     )
+    if discovered.discovery is not None and (
+        refused := _graph_discovery.refused_external_imports(discovered.discovery)
+    ):
+        return None, _fail("; ".join(refused), json_output, command="build")
     module_graph = discovered.graph
     explicit_imports = discovered.explicit_imports
     scan_authorities = dict(discovered.scan_authority.by_module)

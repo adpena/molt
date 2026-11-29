@@ -2356,6 +2356,65 @@ def _discovery_pass(
     )
 
 
+def refused_external_imports(state: _ModuleGraphDiscovery) -> list[str]:
+    """Diagnostics for graph imports the admission policy refused.
+
+    A module's unconditional import of a source that resolves under an
+    external root, outside every admitted external package, would otherwise
+    vanish from the graph and fail at run time with ImportError. Discovery
+    checks each admitted module's final scan outputs, so a revised scan's
+    stale import never reports. Speculative dynamic relative candidates do not
+    count: CPython may never request them.
+    """
+    diagnostics: list[str] = []
+    for job, scan in sorted(state.scan_outputs.items(), key=lambda item: repr(item[0])):
+        importer = job.module_name
+        context = state.contexts.get(importer)
+        if context is None or importer not in state.graph:
+            continue
+        policy = context.admission_policy
+        for name in scan.imports:
+            for candidate in _module_dependency_authority._expand_module_chain_cached(
+                name
+            ):
+                if (
+                    candidate in state.graph
+                    or candidate in context.stub_parents
+                    or candidate.split(".", 1)[0] in context.skip_modules
+                    or any(
+                        candidate == prefix or candidate.startswith(prefix + ".")
+                        for prefix in PLATFORM_EXCLUDED_SUBMODULES
+                    )
+                ):
+                    continue
+                resolved = state.resolver_cache.resolve_module(
+                    candidate,
+                    context.roots,
+                    context.stdlib_root,
+                    context.stdlib_allowlist,
+                )
+                if (
+                    resolved is None
+                    or policy.owns_source_closure_with_native_artifact_plan(
+                        candidate, resolved
+                    )
+                    or policy.admits_import(
+                        candidate,
+                        resolved,
+                        from_entry_path=context.allow_external_imports,
+                    )
+                ):
+                    continue
+                diagnostics.append(
+                    f"module {importer!r} imports {candidate!r} ({resolved}), "
+                    "which resolves under an external root outside every admitted "
+                    "external package; admit its package "
+                    f"({candidate.split('.', 1)[0]!r}) as an external static "
+                    "package or move it under a program root"
+                )
+    return list(dict.fromkeys(diagnostics))
+
+
 def _discover_module_graph(
     entry_path: Path,
     roots: list[Path],

@@ -1560,6 +1560,9 @@ static HASH_FAIL_BOX: AtomicU64 = AtomicU64::new(0);
 static HASH_BOXES: AtomicU64 = AtomicU64::new(0);
 static mut TOKENS: [u64; MAX_OWNERS] = [0; MAX_OWNERS];
 static mut REFS: [u64; MAX_OWNERS] = [0; MAX_OWNERS];
+/// Bytes of zeroed header before each owner's address.
+const OWNER_HEADER_BYTES: u64 = 32;
+static mut OWNER_HEADERS: [[u64; 8]; MAX_OWNERS] = [[0; 8]; MAX_OWNERS];
 static mut INTEGERS: [i64; MAX_OWNERS] = [0; MAX_OWNERS];
 
 #[export_name = "@GENERATED_OBJECT_ABI_SYMBOL@"]
@@ -1622,7 +1625,11 @@ pub extern "C" fn attached_molt_classmethod_new(_context: u64, _arg0: u64) -> u6
 pub fn molt_classmethod_new(_: u64) -> u64 {
     let index = ALLOCATIONS.fetch_add(1, Ordering::SeqCst) as usize;
     assert!(index < MAX_OWNERS, "cleanup oracle owner table exhausted");
-    let token = PTR_TAG | (0x1000 + ((index as u64 + 1) << 4));
+    // Each owner addresses zeroed memory, so a compiled header read (the
+    // inline sequence iterator step reads the type id) sees type id 0, an
+    // object no inline fast path admits, and takes the modeled runtime entry.
+    let slot = unsafe { core::ptr::addr_of!(OWNER_HEADERS[index]) as u64 };
+    let token = PTR_TAG | (slot + OWNER_HEADER_BYTES);
     unsafe {
         TOKENS[index] = token;
         REFS[index] = 1;
