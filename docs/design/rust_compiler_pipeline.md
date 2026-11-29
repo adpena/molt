@@ -40,6 +40,42 @@ below 30 ms. No Python design reaches it; the discovery lane measured the floor 
    content and import closure, so they are reused across builds, programs and (for the stdlib) the
    toolchain release.
 
+## How Astral engineers the Python and Rust interplay
+
+Astral (uv, Ruff, ty) is the closest prior art for a Python toolchain written in Rust:
+
+- **The Rust binary is the product; Python is a delivery channel.** ty and uv publish per-platform
+  wheels tagged `py3-none` that carry the executable, built with maturin's binary mode, so `pip` and
+  `uv` install the tool like any package while no Python runs on its hot path. PyO3 extension
+  bindings of Ruff exist only as third-party projects.
+- **Shared crates, not shared processes.** Ruff and ty share `ruff_python_parser`,
+  `ruff_python_ast` and their semantic crates; Pyrefly reuses the same parser.
+- **Real Python only as a cached subprocess.** uv learns an interpreter's facts by running a small
+  query script once and caching the answer per executable (`uv-python`, `Interpreter::query` and
+  `InterpreterInfo::query_cached`); build backends run as subprocesses. Python's answers are data.
+- **Incremental by construction.** ty builds on Salsa queries; Pyrefly is module-centric. Both
+  answer an unchanged request in milliseconds.
+- **Every change is measured.** Astral runs per-pull-request benchmarks (CodSpeed).
+
+Molt follows the same shape: the `molt` command becomes a Rust binary shipped in a `py3-none` wheel
+once the driver moves (today it is the setuptools entry point `molt.cli.__main__:run`); host Python
+stays only where its answer is a fact (the pinned CPython stdlib read as data, the CPython oracle
+in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
+own before and after measurement.
+
+## Python-to-Rust transpilers
+
+- **Depyler** (paiml): annotated Python to Rust through HIR and type inference. Its README lists
+  broad feature support, but its own validation reports gaps in generators, exceptions and
+  iterators, and 80% of its internal examples passing in 4.1.1. Molt's compiler relies on exactly
+  those features, and translated code would keep the dynamic structure the move is meant to remove.
+- **py2many and older projects** target a typed subset and share the same limits.
+- **mypyc, Cython, Nuitka, Codon, LPython** compile Python to C or native code. mypyc could speed
+  the current CLI by a constant factor, but it keeps CPython on the build path and adds a second
+  build of the same code: debt for a bridge the Rust move replaces.
+
+None of them produces the typed, per-module, incremental design the targets need.
+
 ## Alternatives rejected
 
 - **PyO3 extension modules.** A second boundary beside the daemon protocol; an extension module to
