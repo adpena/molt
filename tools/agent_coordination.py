@@ -34,6 +34,10 @@ SRC_ROOT = REPO_ROOT / "src"
 
 from molt import process_guard, toolchain_identity  # noqa: E402
 from molt.checkout_state import checkout_state_use  # noqa: E402
+from molt.custody_layout import (  # noqa: E402
+    WorktreeRegistration,
+    parse_worktree_porcelain,
+)
 from molt.dx import (  # noqa: E402
     DX_ENV_KEYS,
     SCRATCH_ENV_KEYS,
@@ -655,40 +659,9 @@ def _required_command_text(
     return result.stdout.strip()
 
 
-def parse_worktree_porcelain(text: str) -> list[dict[str, Any]]:
-    worktrees: list[dict[str, Any]] = []
-    for block in re.split(r"\r?\n\r?\n", text.strip()):
-        if not block.strip():
-            continue
-        record: dict[str, Any] = {
-            "path": "",
-            "head": "unknown",
-            "branch": "detached",
-            "detached": False,
-            "locked": False,
-            "prunable": False,
-        }
-        for line in block.splitlines():
-            key, _, value = line.partition(" ")
-            if key == "worktree":
-                record["path"] = value
-            elif key == "HEAD":
-                record["head"] = value
-            elif key == "branch":
-                record["branch"] = value.removeprefix("refs/heads/")
-            elif key == "detached":
-                record["detached"] = True
-            elif key == "locked":
-                record["locked"] = True
-                if value:
-                    record["locked_reason"] = value
-            elif key == "prunable":
-                record["prunable"] = True
-                if value:
-                    record["prunable_reason"] = value
-        if record["path"]:
-            worktrees.append(record)
-    return worktrees
+#: One worktree in the context JSON: the typed registration's projection
+#: plus its dirty facts (None when `git status` failed).
+WorktreeJson = dict[str, str | bool | int | None]
 
 
 def _porcelain_status_entry_count(text: str) -> int:
@@ -775,12 +748,12 @@ def _git_agent_context(
                 )
             )
 
-    worktrees = parse_worktree_porcelain(worktree_text or "")
+    registrations = parse_worktree_porcelain(worktree_text or "")
 
     def inspect_worktree(
-        record: dict[str, Any],
-    ) -> tuple[dict[str, Any], ContextCommandResult]:
-        path = Path(str(record["path"]))
+        registration: WorktreeRegistration,
+    ) -> tuple[WorktreeJson, ContextCommandResult]:
+        path = registration.path
         result = _run_context_command(
             f"git.worktree_status:{path}",
             (
@@ -794,7 +767,18 @@ def _git_agent_context(
             ),
             cwd=path,
         )
-        enriched = dict(record)
+        # The JSON projection of the typed registration: a detached HEAD has
+        # a null branch.
+        enriched: WorktreeJson = {
+            "path": str(path),
+            "head": registration.head,
+            "branch": registration.branch,
+            "detached": registration.detached,
+            "locked": registration.locked,
+            "locked_reason": registration.locked_reason,
+            "prunable": registration.prunable,
+            "prunable_reason": registration.prunable_reason,
+        }
         if result.ok:
             dirty_count = _porcelain_status_entry_count(result.stdout)
             enriched["dirty"] = dirty_count > 0
@@ -804,13 +788,13 @@ def _git_agent_context(
             enriched["dirty_path_count"] = None
         return enriched, result
 
-    if worktrees:
+    worktrees: list[WorktreeJson] = []
+    if registrations:
         with ThreadPoolExecutor(
-            max_workers=min(8, len(worktrees)),
+            max_workers=min(8, len(registrations)),
             thread_name_prefix="molt-agent-context",
         ) as executor:
-            inspected = list(executor.map(inspect_worktree, worktrees))
-        worktrees = []
+            inspected = list(executor.map(inspect_worktree, registrations))
         for record, result in inspected:
             worktrees.append(record)
             if not result.ok:
@@ -1357,7 +1341,7 @@ def print_text_agent_context(payload: dict[str, Any]) -> None:
             )
     for item in dirty:
         print(
-            f"- dirty {item['path']} branch={item['branch']} "
+            f"- dirty {item['path']} branch={item['branch'] or '(detached)'} "
             f"paths={item['dirty_path_count']}"
         )
     coordination = payload["file_records"]["coordination"]

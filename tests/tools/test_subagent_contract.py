@@ -33,7 +33,6 @@ _BOUNDS = dp.DispatchBounds(
     owned_paths=(),
     reserved_paths=(),
     proof_commands=(),
-    budget_minutes=5,
     stop_when="The retained profile identifies the dominant cost or evidence is insufficient",
 )
 
@@ -48,7 +47,6 @@ _BOUNDS = dp.DispatchBounds(
         "owned_paths",
         "reserved_paths",
         "proof_commands",
-        "budget_minutes",
         "stop_when",
     ],
 )
@@ -59,11 +57,12 @@ def test_dispatch_refuses_each_missing_bound(field: str) -> None:
         dp.DispatchBounds.from_payload(payload)
 
 
-@pytest.mark.parametrize("budget", [0, -1, True, 1.5, "5"])
-def test_dispatch_refuses_invalid_budget(budget) -> None:
+def test_dispatch_refuses_a_time_budget() -> None:
+    """Workers carry no time budget (owner 2026-11-29): a bounds file that
+    still names one is refused, not silently ignored."""
     payload = json.loads(json.dumps(asdict(_BOUNDS)))
-    payload["budget_minutes"] = budget
-    with pytest.raises(ValueError, match="positive integer"):
+    payload["budget_minutes"] = 5
+    with pytest.raises(TypeError, match="budget_minutes"):
         dp.DispatchBounds.from_payload(payload)
 
 
@@ -92,8 +91,9 @@ def test_bounds_are_required_even_without_routing_sections() -> None:
     assert "This read-only assignment authorizes no source changes" in prompt
     assert "Additional proof commands: []" in prompt
     assert "Proof owner: parent" in prompt
-    assert "Work budget: 5 minutes" in prompt
-    assert "Return only for a reserved path" in prompt
+    assert "Work budget" not in prompt
+    assert "There is no time budget" in prompt
+    assert "Check in:" in prompt
     assert "AGENTS.md" in prompt
 
 
@@ -129,10 +129,7 @@ def test_implementation_brief_extends_to_canonical_owners(sections) -> None:
     assert "Extend to the canonical owners of each invariant you change" in prompt
     assert "tests and generated outputs" in prompt
     assert "list each extension in the report" in prompt
-    assert (
-        "Return only for a reserved path, an unsettled semantic decision or the budget"
-        in prompt
-    )
+    assert "There is no time budget: work until the deliverable is landed" in prompt
     assert "Class sweep" in prompt
     assert (
         "mechanism of each defect fixed, siblings found by mechanism, and paths"

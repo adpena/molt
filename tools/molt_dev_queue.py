@@ -1676,6 +1676,15 @@ def _after_landing(
                 )
                 _warn(detail)
         record_result(paths, request, status=status, landed=landed, detail=detail)
+    # Work that reached main by other routes retires here too; the landing is
+    # already published, so a failed sweep only warns.
+    try:
+        for line in molt_dev_lanes.reconcile_lanes(
+            sandbox, remote=args.remote, branch=args.branch, now=time.time()
+        ):
+            _warn(f"reconcile: {line}")
+    except (DriverError, OSError, RuntimeError) as exc:
+        _warn(f"reconcile after landing failed: {exc}")
     return True
 
 
