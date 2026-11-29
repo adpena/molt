@@ -405,7 +405,7 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
     build_default_pipeline_for(target_info, PipelineEntry::First)
 }
 
-/// Build the default 28-pass optimization pipeline in the canonical order.
+/// Build the default 29-pass optimization pipeline in the canonical order.
 ///
 /// ## RC drop insertion runs in a SEPARATE final phase — NOT here (round-7)
 ///
@@ -450,7 +450,7 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
 ///
 /// Mutation classes (each verified against the pass body):
 /// * `Cfg` — may add/remove blocks, redirect edges, or rewrite terminators:
-///   range_devirt, iter_devirt, pair_unpack (deletes an exception observation),
+///   tuple_unroll (clones a loop body per item), range_devirt, iter_devirt, pair_unpack (deletes an exception observation),
 ///   loop_unroll, licm (preheader insertion), sccp (branch
 ///   fold), slice_reverse (splits a statement's chain), branchless_count (folds a CondBranch cond-block to a Branch and
 ///   removes the then/else blocks), check_exception_elim (drops blocks), dce
@@ -469,6 +469,11 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
     // migrated `run` signatures.
     let mut passes: Vec<Box<dyn TirPass>> = vec![
         // ── Lowering ────────────────────────────────────────────────
+        // A loop over a function-built tuple becomes one body per item, so
+        // each item's producer reaches the loops that iterate it.
+        pass("tuple_unroll", Cfg, |f, _am, _tti| {
+            passes::tuple_unroll::run(f)
+        }),
         pass("range_devirt", Cfg, |f, _am, _tti| {
             passes::range_devirt::run(f)
         }),
@@ -931,7 +936,7 @@ mod tests {
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
-    /// The default pipeline must preserve the EXACT canonical pass order (28
+    /// The default pipeline must preserve the EXACT canonical pass order (29
     /// `run` invocations — canonicalize runs twice). The RC drop-insertion passes
     /// (design 20) are NOT in this pipeline — they run in the separate terminal
     /// [`build_drop_pipeline`] (round-7), and block-argument pruning runs only
@@ -981,6 +986,7 @@ mod tests {
         assert_eq!(
             pm.pass_names(),
             vec![
+                "tuple_unroll",
                 "range_devirt",
                 "local_raise_transfer",
                 "iter_devirt",
@@ -1170,6 +1176,7 @@ mod tests {
         assert_eq!(
             cfg_passes,
             vec![
+                "tuple_unroll",
                 "range_devirt",
                 "local_raise_transfer",
                 "iter_devirt",
@@ -1295,11 +1302,11 @@ mod tests {
         let pm = build_default_pipeline(TargetInfo::native_release_fast());
         // Force the per-pass analysis self-check on for this run.
         let stats = pm.run_inner(&mut func, true);
-        // All 27 optimization-pipeline pass invocations ran (canonicalize runs
+        // All 29 optimization-pipeline pass invocations ran (canonicalize runs
         // twice). The RC drop-insertion passes are NOT in this pipeline (round-7
         // moved them to the separate terminal `build_drop_pipeline`), and
         // block-argument pruning waits for that terminal phase.
-        assert_eq!(stats.len(), 28);
+        assert_eq!(stats.len(), 29);
         assert!(
             func.blocks
                 .values()
