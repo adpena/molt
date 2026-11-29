@@ -2342,9 +2342,15 @@ instructions (-34.6%; 433 -> 262 per element, C 7.9); `bench_struct`,
 `bench_gc_pressure`, `bench_descriptor_property`, `bench_exception_heavy` and
 `bench_itertools_tee` within 0.2%. Binary size: -16 bytes on five benchmarks,
 +99,088 bytes (+0.36%) on `bench_itertools_tee`, whose stdlib closure has many
-hot unproven loops. Cranelift and wasm32 cells share the generator and the
-differential `iteration_inline_step.py`; their instruction counts are not yet
-measured. Next: `next(it)` through the same generator with a constant default
+hot unproven loops. Cranelift (same method): `bench_generator_chain` 537.1 M ->
+382.2 M (-28.8%), the unproven-range probe 731.1 M -> 451.2 M (-38.3%), binaries
++16,512 bytes and unchanged. LLVM wasm32 under `molt-wasm-host` with
+`MOLT_WASM_PRECOMPILED=1` (without it, compiling the 8 MB linked module costs about
+437 G host instructions and hides the loop): `bench_generator_chain` 1,381.8 M ->
+851.1 M (-38.4%); per element, the slope between 1,000 and 2,000 outer iterations,
+1,031 -> 503; app module 137,394 -> 142,946 bytes (+4.0%), linked module +9,344
+bytes (+0.11%). The LLVM native probe moved 290 -> 112 instructions per element.
+Next: `next(it)` through the same generator with a constant default
 sentinel.
 
 #### Pair loops (lane pair-unpack, 2026-11-17)
