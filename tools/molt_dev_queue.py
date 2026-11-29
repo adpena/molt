@@ -266,6 +266,142 @@ def _postsubmit_reverts(
     return suspects, commands
 
 
+# Culprit search reruns only the failing tests; more failures than this are
+# a broken main, not one commit's regression, and get a human.
+CULPRIT_MAX_TESTS = 20
+
+
+def bisect_culprit(
+    candidates: Sequence[str], fails: Callable[[str], bool]
+) -> tuple[str, str] | None:
+    """The first commit in ``candidates`` (oldest first, all after a green
+    commit, the last known to fail) whose tests fail, and its predecessor.
+
+    ``fails(commit)`` runs the failing tests at ``commit``. The search is
+    `git bisect run` over first parents: green is the implicit lower bound and
+    the last candidate the upper. Returns (culprit, parent) with the parent
+    the green commit when the first candidate is the culprit.
+    """
+    if len(candidates) < 2:
+        return None
+    lo, hi = 0, len(candidates) - 1  # candidates[0] is the green commit
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fails(candidates[mid]):
+            hi = mid
+        else:
+            lo = mid
+    return candidates[hi], candidates[lo]
+
+
+def _tests_fail_at(sandbox: Git, commit: str, tests: Sequence[str]) -> bool:
+    """Whether ``tests`` fail at ``commit``, run where gates run (gate_host)."""
+    import shlex
+
+    from tools.molt_dev_policy import GateConfig
+    from tools.trunk_landing import gate_host, run_remote_keep_going
+
+    sandbox._run(["switch", "--detach", "--quiet", commit])
+    command = ["python", "-m", "pytest", "-q", "-p", "no:randomly", *tests]
+    host = gate_host(sandbox.repo)
+    if host is not None:
+        run = run_remote_keep_going(
+            sandbox.repo,
+            commit,
+            [SelectedGate(shlex.join(command), ("python",), pytest=True)],
+            host=host,
+            config=GateConfig.load(sandbox.repo / "tools" / "proof_plan.toml"),
+        )
+        return run.failure is not None
+    from molt.process_guard import run_completed_command
+
+    proc = run_completed_command(
+        python_command("tools/venv_exec.py", *command),
+        cwd=sandbox.repo,
+        capture_output=True,
+    )
+    return proc.returncode != 0
+
+
+def find_and_revert_culprit(
+    git: Git,
+    sandbox: Git,
+    green: str,
+    head: str,
+    failing: Sequence[str],
+    *,
+    remote: str,
+    branch: str,
+) -> dict[str, object]:
+    """Find the commit that broke ``failing`` and revert it on main.
+
+    Chromium's auto-revert rule: the culprit fails twice, its parent passes,
+    and the revert applies cleanly on current main; anything less is reported,
+    not reverted. This automates the landing rule "revert within the hour".
+    """
+    outcome: dict[str, object] = {"culprit": None, "reverted": None, "reason": None}
+    if not failing or len(failing) > CULPRIT_MAX_TESTS:
+        outcome["reason"] = (
+            f"{len(failing)} failing test(s): not one commit's regression"
+        )
+        return outcome
+    chain = git._run(
+        ["rev-list", "--first-parent", "--reverse", f"{green}..{head}"]
+    ).stdout.split()
+    found = bisect_culprit(
+        [green, *chain], lambda c: _tests_fail_at(sandbox, c, failing)
+    )
+    if found is None:
+        outcome["reason"] = "no commit between green and head"
+        return outcome
+    culprit, parent = found
+    outcome["culprit"] = culprit
+    if not (
+        _tests_fail_at(sandbox, culprit, failing)
+        and not _tests_fail_at(sandbox, parent, failing)
+    ):
+        outcome["reason"] = "culprit not confirmed (fail twice, parent passes)"
+        return outcome
+    git.fetch(remote, branch)
+    upstream = git.rev_parse(f"{remote}/{branch}")
+    sandbox._run(["switch", "--detach", "--quiet", upstream])
+    parents = sandbox._run(["rev-list", "--parents", "-n", "1", culprit]).stdout.split()
+    revert = [
+        "revert",
+        "--no-edit",
+        *(["-m", "1"] if len(parents) > 2 else []),
+        culprit,
+    ]
+    try:
+        sandbox._run(revert)
+    except DriverError as exc:
+        sandbox._run(["revert", "--abort"], check=False)
+        outcome["reason"] = f"revert does not apply on main: {exc}"
+        return outcome
+    sandbox._run(
+        [
+            "commit",
+            "--amend",
+            "--no-verify",
+            "-m",
+            f"Revert {culprit[:12]}: postsubmit culprit for {len(failing)} test(s)\n\n"
+            f"Automatic revert: {', '.join(failing)} fail at {culprit} and pass at "
+            f"its parent {parent} (twice confirmed). Reland with the fix.",
+        ]
+    )
+    sandbox._run(
+        [
+            "push",
+            "--no-verify",
+            f"--force-with-lease={branch}:{upstream}",
+            remote,
+            f"HEAD:{branch}",
+        ]
+    )
+    outcome["reverted"] = sandbox.head_sha()
+    return outcome
+
+
 def _run_postsubmit_gates(
     git, head: str, green: str | None, cancelled, output: Path
 ) -> tuple[dict, ...]:
@@ -538,6 +674,26 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     if state is not PostsubmitStatus.RED:
         # Only a candidate failure implicates commits or proposes reverts.
         suspects, reverts = [], []
+    culprit: dict[str, object] | None = None
+    if state is PostsubmitStatus.RED and green is not None and failed:
+        try:
+            culprit = find_and_revert_culprit(
+                git,
+                sandbox,
+                green,
+                head,
+                failed,
+                remote=args.remote,
+                branch=args.branch,
+            )
+        except (DriverError, OSError, ValueError) as exc:
+            culprit = {
+                "culprit": None,
+                "reverted": None,
+                "reason": f"search failed: {exc}",
+            }
+        finally:
+            sandbox._run(["switch", "--detach", "--quiet", head], check=False)
     _write_json(
         receipt,
         {
@@ -551,6 +707,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             "flaky_tests": sorted(recorded_flaky_tests(output)),
             "suspects": suspects,
             "revert_commands": reverts,
+            "culprit": culprit,
             "error": error,
             "receipt": str(receipt),
             "gate_output": str(output),

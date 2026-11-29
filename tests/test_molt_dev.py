@@ -694,6 +694,100 @@ def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
     assert queue._postsubmit_failures(tmp_path) == (real,)
 
 
+@pytest.mark.parametrize("length", [2, 3, 4, 7, 16])
+def test_bisect_finds_the_first_failing_commit_at_every_position(length: int) -> None:
+    """Oracle: the first failing index by linear scan, for every culprit
+    position after the green commit (index 0)."""
+    from tools import molt_dev_queue as queue
+
+    commits = [f"c{i}" for i in range(length)]
+    for culprit in range(1, length):
+        runs: list[str] = []
+
+        def fails(commit: str) -> bool:
+            runs.append(commit)
+            return commits.index(commit) >= culprit
+
+        assert queue.bisect_culprit(commits, fails) == (
+            commits[culprit],
+            commits[culprit - 1],
+        )
+        assert len(runs) <= max(1, (length - 1).bit_length())
+    assert queue.bisect_culprit(["green"], lambda _c: True) is None
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    confirmed: bool,
+) -> None:
+    """Chromium's auto-revert rule: a culprit that fails twice while its parent
+    passes is reverted on current main; an unconfirmed one is only reported."""
+    from tools import molt_dev_queue as queue
+
+    origin, work = origin_and_clone
+    green = _git(work, "rev-parse", "HEAD").stdout.strip()
+    commits = []
+    for name in ("good-1", "bad", "good-2"):
+        (work / f"{name}.txt").write_text(name + "\n", encoding="utf-8")
+        _git(work, "add", f"{name}.txt")
+        _git(work, "commit", "-q", "--no-verify", "-m", name)
+        commits.append(_git(work, "rev-parse", "HEAD").stdout.strip())
+    _git(work, "push", "-q", "--no-verify", "origin", "HEAD:main")
+    head = commits[-1]
+    bad = commits[1]
+    calls: list[str] = []
+
+    def fails(_sandbox: object, commit: str, _tests: object) -> bool:
+        calls.append(commit)
+        if not confirmed and commit == bad and calls.count(bad) > 1:
+            return False  # A flake: the confirmation run passes.
+        merged = _git(work, "merge-base", "--is-ancestor", bad, commit, check=False)
+        return merged.returncode == 0
+
+    monkeypatch.setattr(queue, "_tests_fail_at", fails)
+    git = drv.Git(work)
+    outcome = queue.find_and_revert_culprit(
+        git,
+        git,
+        green,
+        head,
+        ["tests/test_x.py::test_y"],
+        remote="origin",
+        branch="main",
+    )
+    assert outcome["culprit"] == bad
+    main = _git(origin, "rev-parse", "main").stdout.strip()
+    if confirmed:
+        assert outcome["reverted"] == main != head
+        subject = _git(origin, "log", "-1", "--format=%s", "main").stdout.strip()
+        assert subject.startswith(f"Revert {bad[:12]}")
+        assert (
+            not _git(origin, "cat-file", "-e", "main:bad.txt", check=False).returncode
+            == 0
+        )
+    else:
+        assert outcome["reverted"] is None and main == head
+        assert "not confirmed" in str(outcome["reason"])
+
+
+def test_many_failing_tests_get_no_automatic_culprit() -> None:
+    from tools import molt_dev_queue as queue
+
+    outcome = queue.find_and_revert_culprit(
+        None,  # type: ignore[arg-type]  # never reached
+        None,  # type: ignore[arg-type]
+        "g",
+        "h",
+        [f"t{i}" for i in range(queue.CULPRIT_MAX_TESTS + 1)],
+        remote="origin",
+        branch="main",
+    )
+    assert outcome["culprit"] is None and "not one commit" in str(outcome["reason"])
+
+
 def test_postsubmit_attributes_failures_in_its_farm_share(tmp_path: Path) -> None:
     """A postsubmit gate the farm ran fails under output/farm: main is red for
     that test, and a test the farm's retry passed alone is not."""
