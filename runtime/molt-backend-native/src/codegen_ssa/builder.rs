@@ -195,6 +195,10 @@ pub(crate) enum SiteBody {
     /// `BUILTIN_TYPE(tag)`, owned (`object_lifecycle::generate_builtin_type`);
     /// words `[tag]`; the miss is `molt_builtin_type`.
     BuiltinType,
+    /// The missing sentinel, unowned (`object_lifecycle::generate_missing`):
+    /// the immortal singleton the thread record's `MissingSlot` lends; words
+    /// `[]`; the miss is `molt_missing`.
+    Missing,
 }
 
 /// One step of the inline recursion charge of a direct call.

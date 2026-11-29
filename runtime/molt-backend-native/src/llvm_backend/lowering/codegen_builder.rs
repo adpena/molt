@@ -984,6 +984,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             SiteBody::ReleaseFields => self.backend.release_fields_helper(),
             SiteBody::TypeOf => self.backend.type_of_helper(),
             SiteBody::BuiltinType => self.backend.builtin_type_helper(),
+            SiteBody::Missing => self.backend.missing_helper(),
             SiteBody::ClosureLoad => self.backend.closure_load_helper(),
             SiteBody::ClosureStore => self.backend.closure_store_helper(),
             SiteBody::GlobalSlotRead { index } => self.backend.global_slot_read_helper(index),

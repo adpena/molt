@@ -28,7 +28,6 @@ const fn nullary_runtime(kind: OpKind) -> Option<RuntimeFn> {
         OpKind::ExceptionClear => RuntimeFn::ExceptionClear,
         OpKind::ConstEllipsis => RuntimeFn::Ellipsis,
         OpKind::ConstNotImplemented => RuntimeFn::NotImplemented,
-        OpKind::Missing => RuntimeFn::Missing,
         _ => return None,
     })
 }
@@ -118,6 +117,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                     return false;
                 };
                 self.class_of(b, op, operand, kind == OpKind::TypeOf);
+                true
+            }
+            // The missing sentinel: the thread record lends its immortal
+            // singleton; the runtime only on a miss.
+            OpKind::Missing => {
+                self.missing_sentinel(b, op);
                 true
             }
             // Representation-identity ops: operand 0 itself, no new value.
@@ -560,6 +565,21 @@ mod tests {
             assert_eq!(run.runtime_calls, [function]);
             assert!(run.refcounts.is_empty(), "{kind}: the frame owns nothing");
         }
+    }
+
+    /// `missing` reads the singleton the thread record lends; a record that
+    /// lends none (the test's) takes the miss, `molt_missing`, and the word
+    /// binds unowned like the other immortal singletons.
+    #[test]
+    fn the_missing_sentinel_is_a_site_whose_miss_is_the_runtime() {
+        let run = lower(preserved(Some(OpKind::Missing), 0), &[]);
+        assert_eq!(run.fact, (true, Some(HeldCarrier::Boxed)));
+        assert_eq!(
+            run.results,
+            [Value::Word(literal_word(RuntimeFn::Missing, &[]))]
+        );
+        assert_eq!(run.runtime_calls, [RuntimeFn::Missing]);
+        assert!(run.refcounts.is_empty(), "the frame owns nothing");
     }
 
     #[test]

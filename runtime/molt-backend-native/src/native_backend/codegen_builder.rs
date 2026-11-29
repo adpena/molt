@@ -800,6 +800,20 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     builder.inst_results(call)[0]
                 })
             }
+            (SiteBody::Missing, &[_]) => {
+                let cold = self.runtime_callee(RuntimeFn::Missing);
+                let record = self.thread_record_word();
+                let missing_slot = self.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    record,
+                    molt_codegen_abi::thread_record::ThreadRecordWord::MissingSlot.offset(),
+                );
+                emit_missing(self.words.builder, sites, missing_slot, |builder| {
+                    let call = builder.ins().call(cold, &[]);
+                    builder.inst_results(call)[0]
+                })
+            }
             (SiteBody::ClosureLoad, &[owner, offset, _]) => {
                 emit_closure_load(self.words.builder, sites, owner, offset)
             }
@@ -1167,8 +1181,7 @@ pub(crate) mod machine {
             unsafe { std::mem::transmute(code) };
         let input_words: Vec<u64> = inputs.iter().copied().map(input_word).collect();
         let mut result_words = vec![0u64; kinds.len()];
-        let mut record =
-            [0u64; (molt_codegen_abi::THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET as usize / 8) + 1];
+        let mut record = [0u64; RECORD_WORDS];
         runtime_stubs::begin(fail_allocation, record.as_mut_ptr() as u64);
         // The exception hint is one byte at its ABI offset, on either byte order.
         let first = &mut record[0];
@@ -1199,6 +1212,13 @@ pub(crate) mod machine {
             origins: stubs.model.origins,
         }
     }
+
+    /// The words of the thread record a run lends its code, through the
+    /// record's last word (the virtual exception depth); each is zero unless
+    /// the run sets it. A shorter array let a thread-record read (the
+    /// `MissingSlot` word, the exception depths) load past it.
+    const RECORD_WORDS: usize =
+        molt_codegen_abi::THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as usize / 8 + 1;
 
     /// A Cranelift SSA value (the walker tests name their model value `Value`).
     type Value_ = cranelift_codegen::ir::Value;
@@ -1279,8 +1299,7 @@ pub(crate) mod machine {
             .unwrap_or_else(|error| panic!("the function compiles: {error:?}"));
         module.finalize_definitions().unwrap();
         let code = module.get_finalized_function(id);
-        let mut record =
-            [0u64; (molt_codegen_abi::THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET as usize / 8) + 1];
+        let mut record = [0u64; RECORD_WORDS];
         record[molt_codegen_abi::THREAD_RECORD_FRAME_TOP_OFFSET as usize / 8] = state.frame_top;
         let work = Box::new(state.work);
         let limit = Box::new(state.limit);

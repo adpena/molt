@@ -466,6 +466,14 @@ pub(crate) mod tests {
                         .expect("an allocation's miss answers a word"),
                 );
             }
+            // The model's thread record lends no missing singleton: the read
+            // takes its miss.
+            if body == SiteBody::Missing {
+                return Value::Word(
+                    self.run_runtime(RuntimeFn::Missing, &[])
+                        .expect("the missing sentinel's miss answers a word"),
+                );
+            }
             assert!(
                 words[0] & (QUIET_NAN | (7 << 48)) != QUIET_NAN | (4 << 48),
                 "the model has no objects for {body:?}"
@@ -510,7 +518,7 @@ pub(crate) mod tests {
                 SiteBody::BuiltinType => self
                     .run_runtime(RuntimeFn::BuiltinType, &words[..1])
                     .expect("a builtin type's miss answers a word"),
-                SiteBody::ObjectAlloc { .. } => unreachable!("taken above"),
+                SiteBody::ObjectAlloc { .. } | SiteBody::Missing => unreachable!("taken above"),
                 SiteBody::ReleaseTerminal | SiteBody::ReleaseFields => {
                     panic!("the model has no plans for {body:?}")
                 }
@@ -1183,6 +1191,7 @@ pub(crate) mod tests {
                 | RuntimeFn::ObjectNewBound
                 | RuntimeFn::ObjectNew
                 | RuntimeFn::BuiltinType
+                | RuntimeFn::Missing
                 | RuntimeFn::ModuleGetAttr
                 | RuntimeFn::FuncNew
                 | RuntimeFn::FuncNewClosure
