@@ -1025,3 +1025,32 @@ def test_each_repository_has_its_own_instruction_store(tmp_path: Path) -> None:
     assert pi.store_of(pi.ROOT) not in stores
     with pytest.raises(ValueError, match="not a Git checkout"):
         pi.store_of(tmp_path)
+
+
+def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
+    """land --fast merges main into a lane and publishes the lane commit, so a
+    measured landing can sit off main's first-parent chain."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    (repo / "f").write_text("0", encoding="utf-8")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-q", "-m", "root", when=1_800_000_000)
+    _git(repo, "switch", "-q", "-c", "lane")
+    (repo / "g").write_text("lane", encoding="utf-8")
+    _git(repo, "add", "g")
+    _git(repo, "commit", "-q", "-m", "lane work", when=1_800_000_100)
+    _git(repo, "switch", "-q", "main")
+    (repo / "f").write_text("1", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "measured landing", when=1_800_000_200)
+    measured = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "switch", "-q", "lane")
+    _git(repo, "merge", "-q", "--no-edit", "main", when=1_800_000_300)
+    head = _git(repo, "rev-parse", "HEAD")  # the lane commit main fast-forwards to
+    assert measured not in _git(repo, "rev-list", "--first-parent", head).split()
+    store = pi.RecordStore(tmp_path / "store")
+    store.put(_record(measured, [_axis("x/cranelift/whole", (1000,) * 5)]))
+    base = store.nearest_measured_ancestor(repo, head, DIGEST)
+    assert base is not None and base["commit"] == measured

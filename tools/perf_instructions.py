@@ -1019,10 +1019,14 @@ class RecordStore:
     def nearest_measured_ancestor(
         self, repo: Path, head: str, digest: str, *, window: int = BASE_WINDOW
     ) -> dict[str, Any] | None:
-        """The first first-parent ancestor of head, excluding head, with a record."""
-        commits = _git(
-            repo, "rev-list", "--first-parent", f"--max-count={window + 1}", head
-        ).split()
+        """The newest ancestor of head, excluding head, with a record.
+
+        Every ancestor, not only first parents: `land --fast` merges main into
+        the lane and publishes the lane commit, so main's first-parent chain
+        follows lane history and skips earlier landings (a measured c810510a5
+        was 8 commits behind bffc381541 yet off its first-parent chain).
+        """
+        commits = _git(repo, "rev-list", f"--max-count={window + 1}", head).split()
         for commit in commits[1:]:
             record = self.get(commit, digest)
             if record is not None:
@@ -1037,7 +1041,6 @@ class RecordStore:
         commits = _git(
             repo,
             "rev-list",
-            "--first-parent",
             f"--until={stamp}",
             f"--max-count={BASE_WINDOW}",
             head,
