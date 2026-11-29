@@ -16,6 +16,7 @@
 use crate::deterministic_hash::{HashMap, HashSet};
 use std::fmt;
 use std::io::BufReader;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -24,7 +25,7 @@ use sha2::{Digest as _, Sha256};
 use crate::code_slots::CodeSlotBindings;
 use crate::content_digest::bytes_to_lower_hex;
 use crate::ir::{
-    BackendIrDocument, FunctionIR, ModuleRegistryIR, OpIR, PgoProfileIR, SimpleIR,
+    BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
     validate_function_transport_contract, validate_module_slots,
     validate_program_transport_contract,
 };
@@ -140,50 +141,113 @@ impl Serialize for WireBytesRef<'_> {
     }
 }
 
+/// Two words of `Arc` reference counts in front of each shared allocation.
+const ARC_HEADER_BYTES: usize = 2 * std::mem::size_of::<usize>();
+
+/// The exact bytes of one function body that passed admission (I1): they
+/// hash to the digest that names them, decode, and pass
+/// [`validate_function_transport_contract`]. Only lease admission constructs
+/// one, so a resident store holds nothing else. Cheap to clone.
+#[derive(Clone)]
+pub struct AdmittedWireBody(Arc<[u8]>);
+
+impl AdmittedWireBody {
+    /// Decode the body again (I2). Decoding is deterministic, so the value
+    /// equals the one admission validated; this skips the per-function check.
+    /// An error means the decoder itself broke its invariant.
+    pub fn decode(&self) -> Result<FunctionIR, String> {
+        rmp_serde::from_slice(&self.0).map_err(|error| {
+            format!(
+                "admitted function body {} no longer decodes: {error}",
+                FunctionDigest::of_body(&self.0)
+            )
+        })
+    }
+
+    /// The bytes a store charges for keeping this body: its length plus the
+    /// `Arc` header.
+    pub fn retained_bytes(&self) -> usize {
+        self.0.len().saturating_add(ARC_HEADER_BYTES)
+    }
+}
+
+/// Whether lease admission keeps each shipped body's bytes beside its decoded
+/// value. Only a receiver with a resident store (the backend daemon) keeps
+/// them; one-shot receivers drop each buffer once it is decoded.
+trait WireRetention {
+    const KEEP: bool;
+}
+
+/// One-shot receivers: the decoded value only.
+struct DropWire;
+
+impl WireRetention for DropWire {
+    const KEEP: bool = false;
+}
+
+/// The backend daemon: the bytes go to the store, the value to the program.
+struct KeepWire;
+
+impl WireRetention for KeepWire {
+    const KEEP: bool = true;
+}
+
+/// One admitted shipped body: its decoded value for this program, and its
+/// bytes when the receiver keeps them.
+struct ShippedBody {
+    function: FunctionIR,
+    wire: Option<AdmittedWireBody>,
+}
+
 /// Decode and admit one body while the lease is read. The decoder can reuse
 /// its wire buffer for the next body once the typed function owns its data.
-struct AdmittedBody(FunctionDigest, Arc<FunctionIR>);
+struct AdmittedBody<R>(FunctionDigest, ShippedBody, PhantomData<R>);
 
-impl<'de> Deserialize<'de> for AdmittedBody {
+impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
+        struct Visitor<R>(PhantomData<R>);
 
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = AdmittedBody;
+        impl<'de, R: WireRetention> serde::de::Visitor<'de> for Visitor<R> {
+            type Value = AdmittedBody<R>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("one MessagePack binary function body")
             }
 
-            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<AdmittedBody, E> {
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<AdmittedBody<R>, E> {
                 let digest = FunctionDigest::of_body(bytes);
                 let function = rmp_serde::from_slice(bytes)
                     .map_err(|error| E::custom(format!("function body {digest}: {error}")))?;
                 validate_function_transport_contract(&function)
                     .map_err(|error| E::custom(format!("invalid SimpleIR contract: {error}")))?;
-                Ok(AdmittedBody(digest, Arc::new(function)))
+                let wire = R::KEEP.then(|| AdmittedWireBody(Arc::from(bytes)));
+                Ok(AdmittedBody(
+                    digest,
+                    ShippedBody { function, wire },
+                    PhantomData,
+                ))
             }
 
             fn visit_byte_buf<E: serde::de::Error>(
                 self,
                 bytes: Vec<u8>,
-            ) -> Result<AdmittedBody, E> {
+            ) -> Result<AdmittedBody<R>, E> {
                 self.visit_bytes(&bytes)
             }
         }
 
-        deserializer.deserialize_byte_buf(Visitor)
+        deserializer.deserialize_byte_buf(Visitor(PhantomData))
     }
 }
 
-struct AdmittedBodies(HashMap<FunctionDigest, Arc<FunctionIR>>);
+struct AdmittedBodies<R>(HashMap<FunctionDigest, ShippedBody>, PhantomData<R>);
 
-impl<'de> Deserialize<'de> for AdmittedBodies {
+impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBodies<R> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
+        struct Visitor<R>(PhantomData<R>);
 
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = AdmittedBodies;
+        impl<'de, R: WireRetention> serde::de::Visitor<'de> for Visitor<R> {
+            type Value = AdmittedBodies<R>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a sequence of MessagePack function bodies")
@@ -192,30 +256,30 @@ impl<'de> Deserialize<'de> for AdmittedBodies {
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
                 self,
                 mut sequence: A,
-            ) -> Result<AdmittedBodies, A::Error> {
+            ) -> Result<AdmittedBodies<R>, A::Error> {
                 let mut bodies = HashMap::default();
-                while let Some(AdmittedBody(digest, function)) = sequence.next_element()? {
-                    if bodies.insert(digest, function).is_some() {
+                while let Some(AdmittedBody::<R>(digest, body, _)) = sequence.next_element()? {
+                    if bodies.insert(digest, body).is_some() {
                         return Err(serde::de::Error::custom(format!(
                             "function body {digest} is shipped twice"
                         )));
                     }
                 }
-                Ok(AdmittedBodies(bodies))
+                Ok(AdmittedBodies(bodies, PhantomData))
             }
         }
 
-        deserializer.deserialize_seq(Visitor)
+        deserializer.deserialize_seq(Visitor(PhantomData))
     }
 }
 
 /// The lease map. Keys are in lexical order, as the CLI writes them.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LeaseWire {
+#[serde(deny_unknown_fields, bound = "R: WireRetention")]
+struct LeaseWire<R> {
     #[serde(default)]
     code_slots: CodeSlotBindings,
-    function_bodies: AdmittedBodies,
+    function_bodies: AdmittedBodies<R>,
     function_digests: WireBytes,
     #[serde(default)]
     module_registry: Option<ModuleRegistryIR>,
@@ -261,18 +325,32 @@ impl fmt::Display for ProgramAssemblyError {
 /// [`validate_function_transport_contract`].
 pub struct AddressedProgram {
     digests: Vec<FunctionDigest>,
-    shipped: HashMap<FunctionDigest, Arc<FunctionIR>>,
+    shipped: HashMap<FunctionDigest, ShippedBody>,
     profile: Option<PgoProfileIR>,
     module_registry: Option<ModuleRegistryIR>,
     code_slots: CodeSlotBindings,
 }
 
 impl AddressedProgram {
-    /// Decode one lease from a bounded reader and require EOF after it.
+    /// Decode one lease from a bounded reader and require EOF after it. Each
+    /// shipped body's buffer is dropped once it is decoded.
     pub fn from_msgpack_reader(reader: &mut impl std::io::Read) -> Result<Self, String> {
+        Self::read::<DropWire>(reader)
+    }
+
+    /// Decode one lease and keep each shipped body's admitted bytes for a
+    /// resident store ([`Self::shipped_wire`]).
+    pub fn from_msgpack_reader_keeping_wire(
+        reader: &mut impl std::io::Read,
+    ) -> Result<Self, String> {
+        Self::read::<KeepWire>(reader)
+    }
+
+    fn read<R: WireRetention>(reader: &mut impl std::io::Read) -> Result<Self, String> {
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let mut deserializer = rmp_serde::Deserializer::new(&mut reader);
-        let wire = LeaseWire::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+        let wire =
+            LeaseWire::<R>::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
         if !crate::ir::ir_frame_at_eof(&mut reader).map_err(|error| error.to_string())? {
             return Err("trailing bytes after the IR value".to_string());
         }
@@ -284,10 +362,10 @@ impl AddressedProgram {
         Self::from_msgpack_reader(&mut bytes)
     }
 
-    fn admit(wire: LeaseWire) -> Result<Self, String> {
+    fn admit<R>(wire: LeaseWire<R>) -> Result<Self, String> {
         let LeaseWire {
             code_slots,
-            function_bodies: AdmittedBodies(shipped),
+            function_bodies: AdmittedBodies(shipped, _),
             function_digests,
             module_registry,
             profile,
@@ -327,20 +405,22 @@ impl AddressedProgram {
         self.shipped.contains_key(digest)
     }
 
-    /// The admitted shipped bodies. A store that keeps them clones these
-    /// handles before [`Self::assemble`].
-    pub fn shipped(&self) -> impl Iterator<Item = (FunctionDigest, &Arc<FunctionIR>)> {
+    /// The admitted bytes of the shipped bodies, for a resident store, before
+    /// [`Self::assemble`]. Empty unless the lease was read with
+    /// [`Self::from_msgpack_reader_keeping_wire`].
+    pub fn shipped_wire(&self) -> impl Iterator<Item = (FunctionDigest, &AdmittedWireBody)> {
         self.shipped
             .iter()
-            .map(|(digest, function)| (*digest, function))
+            .filter_map(|(digest, body)| body.wire.as_ref().map(|wire| (*digest, wire)))
     }
 
     /// Compose the program in order. `resident(position, digest)` supplies a
-    /// function the lease does not ship. A body whose handle is not shared
-    /// moves into the program; a shared one is cloned.
+    /// function the lease does not ship, decoded from an [`AdmittedWireBody`]
+    /// (I2), so it is not validated again. Shipped bodies move into the
+    /// program; nothing is cloned.
     pub fn assemble(
         self,
-        mut resident: impl FnMut(usize, &FunctionDigest) -> Option<Arc<FunctionIR>>,
+        mut resident: impl FnMut(usize, &FunctionDigest) -> Option<FunctionIR>,
     ) -> Result<BackendIrDocument, ProgramAssemblyError> {
         let Self {
             digests,
@@ -349,22 +429,21 @@ impl AddressedProgram {
             module_registry,
             code_slots,
         } = self;
-        let mut handles = Vec::with_capacity(digests.len());
+        let mut functions = Vec::with_capacity(digests.len());
         let mut missing = Vec::new();
         for (position, digest) in digests.iter().enumerate() {
             match shipped
                 .remove(digest)
+                .map(|body| body.function)
                 .or_else(|| resident(position, digest))
             {
-                Some(function) => handles.push(function),
+                Some(function) => functions.push(function),
                 None => missing.push(position),
             }
         }
         if !missing.is_empty() {
             return Err(ProgramAssemblyError::MissingFunctions(missing));
         }
-        let mut functions: Vec<FunctionIR> =
-            handles.into_iter().map(Arc::unwrap_or_clone).collect();
         // Resident bodies stay symbolic (shared across programs); ids are
         // resolved on this program's own copies (HF-847 slice 1, D2).
         crate::function_table::resolve_function_references(&mut functions)
@@ -443,140 +522,6 @@ pub fn lease_function_digests(document: &BackendIrDocument) -> Result<Vec<Functi
                 .map_err(|error| error.to_string())
         })
         .collect()
-}
-
-impl FunctionIR {
-    /// Transitive heap bytes this function owns, plus its inline size: the
-    /// retained-ownership charge of a resident copy. Every field is named, so
-    /// a new field fails this weigher until its allocation is counted.
-    pub fn retained_bytes(&self) -> usize {
-        let Self {
-            name,
-            module,
-            return_abi: _,
-            params,
-            ops,
-            param_types,
-            source_file,
-            is_extern: _,
-            execution_context: _,
-            codegen_partition: _,
-            frame_locals_exposed: _,
-            entries_resolved: _,
-            code_temperature: _,
-            parameter_custody,
-        } = self;
-        std::mem::size_of::<Self>()
-            + name.capacity()
-            + module.as_ref().map_or(0, String::capacity)
-            + strings_bytes(params)
-            + ops.capacity() * std::mem::size_of::<OpIR>()
-            + ops.iter().map(op_heap_bytes).sum::<usize>()
-            + param_types.as_ref().map_or(0, strings_bytes)
-            + source_file.as_ref().map_or(0, String::capacity)
-            + parameter_custody.capacity() * std::mem::size_of::<crate::ParameterCustody>()
-    }
-}
-
-fn strings_bytes(strings: &Vec<String>) -> usize {
-    strings.capacity() * std::mem::size_of::<String>()
-        + strings.iter().map(String::capacity).sum::<usize>()
-}
-
-fn op_heap_bytes(op: &OpIR) -> usize {
-    let OpIR {
-        kind: _,
-        value: _,
-        state_targets,
-        f_value: _,
-        s_value,
-        bytes,
-        var,
-        args,
-        out,
-        arena_eligible: _,
-        defines_del: _,
-        bound_local: _,
-        frame_slot_release: _,
-        await_slot: _,
-        task_kind,
-        task_closure_size: _,
-        container_type,
-        native_callable_export,
-        native_callable_binding,
-        native_callable_symbol,
-        native_callable_abi,
-        builtin_name,
-        runtime_symbol,
-        class_definition,
-        exact_field_slots,
-        stable_instance_class: _,
-        exact_method,
-        runtime_requirement_bits: _,
-        passes_execution_context: _,
-        runtime: _,
-        runtime_candidate: _,
-        async_work_poll: _,
-        argument_custody,
-        type_hint,
-        source_op_idx: _,
-        col_offset: _,
-        end_col_offset: _,
-        source_line: _,
-        bce_safe: _,
-        global_slot,
-        method_site: _,
-        proven_target: _,
-        direct_shape: _,
-        python_signature,
-        keyword_names,
-        task_vararg_slot: _,
-        release_plan: _,
-        callee: _,
-        exception_edge: _,
-        exception_source: _,
-        unwind: _,
-        frame_location: _,
-    } = op;
-    let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
-    state_targets.as_ref().map_or(0, |targets| {
-        targets.capacity() * std::mem::size_of::<(i64, i64)>()
-    }) + text(s_value)
-        + bytes.as_ref().map_or(0, Vec::capacity)
-        + text(var)
-        + args.as_ref().map_or(0, strings_bytes)
-        + text(out)
-        + text(task_kind)
-        + text(container_type)
-        + text(native_callable_export)
-        + text(native_callable_binding)
-        + text(native_callable_symbol)
-        + text(native_callable_abi)
-        + text(builtin_name)
-        + text(runtime_symbol)
-        + text(class_definition)
-        + exact_method
-            .as_ref()
-            .map_or(0, |m| m.0.capacity() + m.1.capacity())
-        + exact_field_slots.as_ref().map_or(0, |slots| {
-            slots.capacity() * std::mem::size_of::<(String, i64)>()
-                + slots.iter().map(|(name, _)| name.capacity()).sum::<usize>()
-        })
-        + argument_custody.as_ref().map_or(0, |custody| {
-            custody.capacity() * std::mem::size_of::<crate::ParameterCustody>()
-        })
-        + text(type_hint)
-        + python_signature.as_ref().map_or(0, |signature| {
-            strings_bytes(&signature.positional)
-                + strings_bytes(&signature.keyword_only)
-                + strings_bytes(&signature.keyword_only_defaults)
-        })
-        + keyword_names
-            .as_ref()
-            .map_or(0, |names| strings_bytes(&names.0))
-        + global_slot
-            .as_ref()
-            .map_or(0, |slot| slot.module.capacity())
 }
 
 #[cfg(test)]

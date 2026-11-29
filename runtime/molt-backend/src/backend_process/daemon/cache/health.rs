@@ -10,11 +10,15 @@ pub(crate) struct DaemonStats {
     pub(crate) cache_misses: u64,
 }
 
+/// The resident store's default budget: physical memory / 512, clamped to
+/// 64..256 MiB, and 128 MiB when memory is unknown. The store keeps wire
+/// bytes, about 12.8x denser than decoded bodies, so 256 MiB holds about
+/// 15,000 average function bodies.
 pub(crate) fn default_daemon_cache_bytes_from_physical_mem_bytes(bytes: Option<u64>) -> usize {
     let default = bytes
-        .and_then(|raw| usize::try_from(raw / 64).ok())
-        .unwrap_or(512 * MIB);
-    default.clamp(128 * MIB, 2 * 1024 * MIB)
+        .and_then(|raw| usize::try_from(raw / 512).ok())
+        .unwrap_or(128 * MIB);
+    default.clamp(64 * MIB, 256 * MIB)
 }
 
 /// The daemon's cache budget is fixed when it starts: the setting is in the

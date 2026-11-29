@@ -1,8 +1,7 @@
 use molt_ir::deterministic_hash::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use molt_ir::FunctionIR;
-use molt_ir::addressed_program::FunctionDigest;
+use molt_ir::addressed_program::{AdmittedWireBody, FunctionDigest};
 
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
@@ -88,12 +87,13 @@ impl DaemonCache {
             .collect()
     }
 
-    /// The resident body of each position `wanted` selects, under one lock.
+    /// The resident bytes of each position `wanted` selects, under one lock.
+    /// The caller decodes them outside it.
     pub(crate) fn resident_functions(
         &self,
         digests: &[FunctionDigest],
         wanted: impl Fn(&FunctionDigest) -> bool,
-    ) -> Vec<Option<Arc<FunctionIR>>> {
+    ) -> Vec<Option<AdmittedWireBody>> {
         let mut lru = lock(&self.lru);
         digests
             .iter()
@@ -104,11 +104,11 @@ impl DaemonCache {
     /// Keep admitted bodies, under one lock.
     pub(crate) fn insert_functions(
         &self,
-        functions: impl IntoIterator<Item = (FunctionDigest, Arc<FunctionIR>)>,
+        functions: impl IntoIterator<Item = (FunctionDigest, AdmittedWireBody)>,
     ) {
         let mut lru = lock(&self.lru);
-        for (digest, function) in functions {
-            lru.insert_function(digest, function);
+        for (digest, wire) in functions {
+            lru.insert_function(digest, wire);
         }
     }
 

@@ -1,5 +1,4 @@
-use std::sync::Arc;
-
+use molt_backend::tir::pipeline_cache::request_parallel_map;
 use molt_ir::addressed_program::{AddressedProgram, ProgramAssemblyError};
 
 use super::super::DaemonIrSource;
@@ -14,7 +13,10 @@ pub(super) enum DaemonJobDocument {
 }
 
 /// Capture the exact lease bytes, admit its shipped bodies, and fill missing
-/// positions from the one resident store. No full-program serialization occurs.
+/// positions from the one resident store. Shipped bytes enter the store before
+/// assembly (resident handles are pinned first, so admission cannot evict
+/// them); resident bodies decode on the request's compiler pool, outside the
+/// store lock. The result is the document a complete lease gives.
 pub(super) fn read_daemon_job_document(
     source: &DaemonIrSource,
     cache: &DaemonCache,
@@ -26,7 +28,7 @@ pub(super) fn read_daemon_job_document(
         |error: String| format!("failed to read MessagePack ir_path {path:?}: {error}");
     let file = open_ir_file(path).map_err(|error| lease_error(error.to_string()))?;
     let mut captured = ContentReader::new(file);
-    let program = AddressedProgram::from_msgpack_reader(&mut captured)
+    let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut captured)
         .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
     let lease = captured.identity();
     let function_digests: String = program
@@ -34,14 +36,18 @@ pub(super) fn read_daemon_job_document(
         .iter()
         .map(|digest| digest.to_string())
         .collect();
-    let mut resident = cache.resident_functions(program.digests(), |digest| !program.ships(digest));
-    // Pin missing inputs before admission can evict them. Charge the shipped
-    // bodies before assembly, so only admitted cache entries force a clone.
+    // Pin missing inputs before admission can evict them.
+    let resident = cache.resident_functions(program.digests(), |digest| !program.ships(digest));
     cache.insert_functions(
         program
-            .shipped()
-            .map(|(digest, body)| (digest, Arc::clone(body))),
+            .shipped_wire()
+            .map(|(digest, wire)| (digest, wire.clone())),
     );
+    let mut resident = request_parallel_map(resident, |wire| wire.map(|wire| wire.decode()))
+        .into_iter()
+        .map(Option::transpose)
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(lease_error)?;
     let assembled = program.assemble(|position, _| resident[position].take());
     match assembled {
         Ok(document) => Ok(DaemonJobDocument::Ready(

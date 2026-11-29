@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi};
+use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, OpIR};
 
 fn function(name: &str, ops: Vec<OpIR>) -> FunctionIR {
     FunctionIR {
@@ -167,24 +167,19 @@ fn a_partial_lease_names_exactly_the_positions_it_cannot_fill() {
 }
 
 #[test]
-fn resident_bodies_fill_the_rest_and_stay_shared() {
+fn resident_bodies_fill_the_rest() {
     let source = three_functions();
     let digests = lease_function_digests(&source).unwrap();
-    let store: HashMap<FunctionDigest, Arc<FunctionIR>> = [0, 2]
+    let store: HashMap<FunctionDigest, FunctionIR> = [0, 2]
         .into_iter()
-        .map(|position| {
-            (
-                digests[position],
-                Arc::new(source.ir.functions[position].clone()),
-            )
-        })
+        .map(|position| (digests[position], source.ir.functions[position].clone()))
         .collect();
     let program = decode(&encode_lease(&source, |position| position == 1).unwrap()).unwrap();
     let mut asked = Vec::new();
     let document = program
         .assemble(|position, digest| {
             asked.push(position);
-            store.get(digest).map(Arc::clone)
+            store.get(digest).cloned()
         })
         .unwrap();
     assert_eq!(asked, [0, 2], "only unshipped positions consult the store");
@@ -192,9 +187,74 @@ fn resident_bodies_fill_the_rest_and_stay_shared() {
         contracts(&document.ir.functions),
         contracts(&source.ir.functions)
     );
-    for handle in store.values() {
-        assert_eq!(Arc::strong_count(handle), 1, "the store keeps its own copy");
+}
+
+#[test]
+fn kept_wire_bytes_are_the_shipped_bytes_and_decode_to_the_admitted_body() {
+    let source = three_functions();
+    let digests = lease_function_digests(&source).unwrap();
+    let lease = encode_lease(&source, |position| position != 0).unwrap();
+    // One-shot receivers keep no bytes.
+    assert_eq!(decode(&lease).unwrap().shipped_wire().count(), 0);
+    let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut &lease[..]).unwrap();
+    let mut kept: Vec<(FunctionDigest, AdmittedWireBody)> = program
+        .shipped_wire()
+        .map(|(digest, wire)| (digest, wire.clone()))
+        .collect();
+    kept.sort_by_key(|(digest, _)| *digest.as_bytes());
+    let mut expected = vec![digests[1], digests[2]];
+    expected.sort_by_key(|digest| *digest.as_bytes());
+    assert_eq!(
+        kept.iter().map(|(digest, _)| *digest).collect::<Vec<_>>(),
+        expected
+    );
+    for (digest, wire) in &kept {
+        let position = digests.iter().position(|d| d == digest).unwrap();
+        // Independent oracle: the producer's own named-field encoding.
+        let shipped = rmp_serde::to_vec_named(&source.ir.functions[position]).unwrap();
+        assert_eq!(
+            wire.retained_bytes(),
+            shipped.len() + 2 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            contracts(&[wire.decode().unwrap()]),
+            contracts(&source.ir.functions[position..=position])
+        );
     }
+    // A program assembled from resident bytes equals one from a complete lease.
+    let resident: HashMap<FunctionDigest, AdmittedWireBody> = kept.into_iter().collect();
+    let first = AddressedProgram::from_msgpack_reader_keeping_wire(
+        &mut &encode_lease(&source, |position| position == 0).unwrap()[..],
+    )
+    .unwrap();
+    let from_resident = first
+        .assemble(|_, digest| resident.get(digest).map(|wire| wire.decode().unwrap()))
+        .unwrap();
+    let complete = decode(&encode_complete_lease(&source).unwrap())
+        .unwrap()
+        .into_complete_document()
+        .unwrap();
+    assert_eq!(
+        contracts(&from_resident.ir.functions),
+        contracts(&complete.ir.functions)
+    );
+}
+
+#[test]
+fn a_body_that_fails_its_contract_never_becomes_wire_to_keep() {
+    let bad = document(vec![function(
+        "bad",
+        vec![OpIR {
+            kind: crate::OpKind::Ret,
+            args: Some(vec!["v0".to_string()]),
+            ..crate::OpIR::new(crate::OpKind::Ret)
+        }],
+    )]);
+    let lease = encode_complete_lease(&bad).unwrap();
+    let error = AddressedProgram::from_msgpack_reader_keeping_wire(&mut &lease[..])
+        .err()
+        .unwrap();
+    assert!(error.contains("invalid SimpleIR contract"), "{error}");
 }
 
 #[test]
@@ -322,19 +382,4 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
         .err()
         .unwrap();
     assert!(error.contains("invalid SimpleIR contract"), "{error}");
-}
-
-#[test]
-fn retained_bytes_count_each_owned_allocation() {
-    let base = function("f", vec![op(crate::OpKind::Nop)]);
-    let mut grown = base.clone();
-    grown.ops[0].s_value = Some(String::with_capacity(1000));
-    assert_eq!(grown.retained_bytes() - base.retained_bytes(), 1000);
-    let mut more_ops = base.clone();
-    more_ops.ops.reserve_exact(10);
-    assert!(
-        more_ops.retained_bytes() - base.retained_bytes()
-            >= (more_ops.ops.capacity() - base.ops.capacity()) * std::mem::size_of::<OpIR>()
-    );
-    assert!(base.retained_bytes() > std::mem::size_of::<FunctionIR>());
 }

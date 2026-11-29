@@ -360,12 +360,19 @@ program's digests and no `ir_path`, or `Lease` with a nonempty MessagePack
 path. A probe without digests, a null probe path or a retired inline `ir` is an
 error.
 
-The daemon keeps decoded, validated `FunctionIR` values in its one resident
-cache, under the one `MOLT_BACKEND_DAEMON_CACHE_MB` budget, beside compiled
-artifacts. An entry charges the exact heap ownership of its function; the
-weigher destructures every field, so a new field fails it until its allocation
-is counted. A compile holds an `Arc` for each function it uses, so eviction
-during a compile drops only the store's reference. Validation splits into a
+The daemon keeps each admitted body as the exact bytes the CLI shipped
+(`AdmittedWireBody`, HF-996 S1) in its one resident cache, under the one
+`MOLT_BACKEND_DAEMON_CACHE_MB` budget, beside compiled artifacts. Only lease
+admission constructs one, after the digest, the decode and the per-function
+validation pass, so a later decode of the same bytes yields an already
+validated value and assembly does not check it again. An entry charges its
+byte length plus its `Arc` header. A compile decodes the resident bodies it
+needs in parallel on the request's compiler pool, outside the store lock, and
+owns the decoded program; eviction during a compile drops only the store's
+bytes. Shipped bodies move into the program without a clone. Until
+2026-11-29 the store kept decoded `FunctionIR` (856 bytes per `OpIR` inline):
+565 MB for the seven-import program's 2,675 bodies against 44 MB of wire
+bytes, and every assembly cloned the resident bodies. Validation splits into a
 per-function part, run once when a body enters the store, and a cross-function
 part (inherited execution contexts, extern call ABIs, direct-call custody,
 source call forms, code slots and module slots), run on every assembly.
@@ -380,13 +387,12 @@ re-encodes every seed. Every shipped body is verified by its receiver.
 
 Costs per build: the CLI reads N memoized digests and hex-joins 32·N bytes into
 the probe; the daemon parses them and does N hash lookups under one lock;
-assembly clones N resident functions (the historical protocol-3 donor measured
-51 ms for 3,638 functions and 677,711 operations at opt-level 1, against 640 ms
-to decode and validate them) and runs
-the cross-function validation. A shipped body costs what every body cost
-before: one encode, one SHA-256, one decode and one validation. A cold daemon
-pays an added clone of each body it admits. The resident decoded IR is the named
-trade: memory for skipped decode and validation.
+assembly decodes N resident bodies in parallel without validating them again
+(2,675 bodies: 103-128 ms serial, 29-39 ms on 16 threads, against a 57-68 ms
+serial clone of decoded bodies before HF-996 S1) and runs the cross-function
+validation. A shipped body costs what every body cost before: one encode, one
+SHA-256, one decode and one validation, plus one copy of its bytes into the
+store.
 
 Historical donor measurements on 2026-10-23 (macOS arm64, the same host,
 alternating builds of base 60166bada and the addressed-transport protocol-3

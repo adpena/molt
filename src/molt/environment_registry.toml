@@ -219,7 +219,7 @@ audience = "user"
 kind = "int"
 default = ""
 owner = "runtime/molt-backend/src/backend_process/daemon/cache/health.rs"
-summary = "In-daemon object cache limit in MiB; a positive integer sets it, otherwise the daemon uses physical memory divided by 64 clamped to 128..2048 MiB (512 MiB when memory is unknown), and CI pins it to 128."
+summary = "In-daemon resident cache limit in MiB (function bodies as wire bytes and compiled artifacts); a positive integer sets it, otherwise the daemon uses physical memory divided by 512 clamped to 64..256 MiB (128 MiB when memory is unknown), and CI pins it to 128."
 
 [[variable]]
 name = "MOLT_BACKEND_DAEMON_CONFIG_DIGEST"
