@@ -40,13 +40,17 @@ for path in sorted(root.rglob("*.py")):
 """
 
 _TREE = r"""
-import ast, re, sys
+import ast, re, struct, sys
+sys.set_int_max_str_digits(0)
 OPS = (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)
 def h(b): return b.hex()
 def const(v):
     if isinstance(v, bool): return f"bool:{v}"
     if isinstance(v, str): return "str:" + h(re.sub("[\ud800-\udfff]", "�", v).encode("utf-8"))
     if isinstance(v, bytes): return "bytes:" + h(v)
+    if isinstance(v, int): return f"int:{v}"
+    if isinstance(v, float): return "float:" + struct.pack(">d", v).hex()
+    if isinstance(v, complex): return f"complex:{struct.pack('>d', v.real).hex()}:{struct.pack('>d', v.imag).hex()}"
     return type(v).__name__
 def attrs(n):
     k = type(n).__name__

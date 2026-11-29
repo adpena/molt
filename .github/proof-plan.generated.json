@@ -5457,7 +5457,8 @@
         "tests/test_profile_python_binding_flow.py",
         "tests/test_debug_ir.py",
         "tests/test_molt_discovery_parse_acceptance.py",
-        "tests/test_molt_discovery_syntax.py"
+        "tests/test_molt_discovery_syntax.py",
+        "tests/test_molt_discovery_facts.py"
       ],
       "pytest_worker_memory_gb": 1.75,
       "resource_class": "python-tests",
@@ -5518,7 +5519,8 @@
         "tests/test_profile_python_binding_flow.py",
         "tests/test_debug_ir.py",
         "tests/test_molt_discovery_parse_acceptance.py",
-        "tests/test_molt_discovery_syntax.py"
+        "tests/test_molt_discovery_syntax.py",
+        "tests/test_molt_discovery_facts.py"
       ],
       "pytest_worker_memory_gb": 1.75,
       "resource_class": "python-tests",

@@ -9,12 +9,14 @@
 
 pub mod admission;
 pub mod catalog_generated;
+pub mod facts;
 pub mod lower;
 pub mod mask;
 pub mod module_names;
 pub mod source;
 pub mod symtable;
 pub mod tree;
+pub mod value;
 
 /// The digest of this crate's sources: stored tables are keyed by it.
 pub const PRODUCER: &str = env!("MOLT_DISCOVERY_PRODUCER");

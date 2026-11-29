@@ -2658,6 +2658,8 @@ name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
  "molt-lang-obj-model",
+ "num-bigint 0.5.1",
+ "num-traits",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",

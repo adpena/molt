@@ -20,6 +20,7 @@ use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, TypeParam};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
+use crate::value::PyInt;
 
 /// Line starts of a source, with CPython's newline rules (`\n`, `\r\n`, `\r`).
 pub struct LineIndex {
@@ -749,10 +750,14 @@ impl<'a> Lower<'a> {
                 );
             }
             Expr::NumberLiteral(number) => {
-                let value = match number.value {
-                    ast::Number::Int(_) => Constant::Int,
-                    ast::Number::Float(_) => Constant::Float,
-                    ast::Number::Complex { .. } => Constant::Complex,
+                let value = match &number.value {
+                    ast::Number::Int(int) => Constant::Int(match int.as_i64() {
+                        Some(small) => PyInt::Small(small),
+                        None => PyInt::parse_literal(&int.to_string())
+                            .expect("the parser admits only valid integer literals"),
+                    }),
+                    ast::Number::Float(value) => Constant::Float(*value),
+                    ast::Number::Complex { real, imag } => Constant::Complex(*real, *imag),
                 };
                 return self.constant(value, number.range, parent);
             }

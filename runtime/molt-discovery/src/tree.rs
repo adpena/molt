@@ -14,6 +14,8 @@
 
 use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
 
+use crate::value::{PyInt, Scalar};
+
 /// A node of one module's tree. Dense, assigned in pre-order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -42,13 +44,13 @@ pub enum Ctx {
 }
 
 /// The value of an `ast.Constant`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Constant {
     Str(Box<str>),
     Bytes(Box<[u8]>),
-    Int,
-    Float,
-    Complex,
+    Int(PyInt),
+    Float(f64),
+    Complex(f64, f64),
     True,
     False,
     None,
@@ -61,13 +63,29 @@ impl Constant {
         match self {
             Self::Str(_) => "str",
             Self::Bytes(_) => "bytes",
-            Self::Int => "int",
-            Self::Float => "float",
-            Self::Complex => "complex",
+            Self::Int(_) => "int",
+            Self::Float(_) => "float",
+            Self::Complex(..) => "complex",
             Self::True | Self::False => "bool",
             Self::None => "NoneType",
             Self::Ellipsis => "ellipsis",
         }
+    }
+
+    /// The scalar `StaticExpressionResult.scalar` folds; `None` for the
+    /// `Ellipsis` singleton, which is no scalar.
+    pub fn scalar(&self) -> Option<Scalar> {
+        Some(match self {
+            Self::Str(value) => Scalar::Str(value.clone()),
+            Self::Bytes(value) => Scalar::Bytes(value.clone()),
+            Self::Int(value) => Scalar::Int(value.clone()),
+            Self::Float(value) => Scalar::Float(*value),
+            Self::Complex(real, imag) => Scalar::Complex(*real, *imag),
+            Self::True => Scalar::Bool(true),
+            Self::False => Scalar::Bool(false),
+            Self::None => Scalar::None,
+            Self::Ellipsis => return None,
+        })
     }
 
     pub fn as_str(&self) -> Option<&str> {

@@ -1,0 +1,667 @@
+//! `StaticExpressionResult` (static_truth.py): what the analysis knows about
+//! one expression's normal result.
+//!
+//! Python builds a frozen object per result and compares results by a
+//! semantic key plus their item and element edges. Here every result is
+//! hash-consed into [`Results`]: equal results share one [`ResultId`], so the
+//! semantic comparison is an id comparison and a result copies as a `u32`.
+//! The constructor ([`Results::make`]) applies `__post_init__`'s
+//! normalizations, so every stored result is canonical.
+
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use crate::catalog_generated::{IdentityMask, OTHER_IDENTITY, PythonIdentity};
+use crate::tree::SourceKey;
+use crate::value::Scalar;
+
+use super::intern::{Id, Interner};
+
+/// `ExpressionKind`: the exact builtin type of a normal result, if known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Kind {
+    Unknown,
+    NoneType,
+    Bool,
+    Int,
+    Float,
+    Complex,
+    Str,
+    Bytes,
+    Bytearray,
+    Tuple,
+    List,
+    Set,
+    Frozenset,
+    Dict,
+    Range,
+    FileText,
+    FileBytes,
+}
+
+impl Kind {
+    /// The Python spelling of the `ExpressionKind` literal.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::NoneType => "NoneType",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Complex => "complex",
+            Self::Str => "str",
+            Self::Bytes => "bytes",
+            Self::Bytearray => "bytearray",
+            Self::Tuple => "tuple",
+            Self::List => "list",
+            Self::Set => "set",
+            Self::Frozenset => "frozenset",
+            Self::Dict => "dict",
+            Self::Range => "range",
+            Self::FileText => "file_text",
+            Self::FileBytes => "file_bytes",
+        }
+    }
+
+    /// The kind of a scalar value (`type(value).__name__`).
+    pub fn of_scalar(value: &Scalar) -> Self {
+        match value {
+            Scalar::None => Self::NoneType,
+            Scalar::Bool(_) => Self::Bool,
+            Scalar::Int(_) => Self::Int,
+            Scalar::Float(_) => Self::Float,
+            Scalar::Complex(..) => Self::Complex,
+            Scalar::Str(_) => Self::Str,
+            Scalar::Bytes(_) => Self::Bytes,
+        }
+    }
+
+    /// `_EXACT_SCALAR_EXPRESSION_KINDS`.
+    pub fn is_exact_scalar(self) -> bool {
+        matches!(
+            self,
+            Self::NoneType
+                | Self::Bool
+                | Self::Int
+                | Self::Float
+                | Self::Complex
+                | Self::Str
+                | Self::Bytes
+        )
+    }
+
+    /// `_MUTABLE_EXPRESSION_KINDS`.
+    pub fn is_mutable(self) -> bool {
+        matches!(self, Self::Bytearray | Self::List | Self::Set | Self::Dict)
+    }
+
+    /// `_STABLE_LEAF_EXPRESSION_KINDS`.
+    fn is_stable_leaf(self) -> bool {
+        self.is_exact_scalar() || self == Self::Range
+    }
+
+    /// `_PUBLICATION_RELEASE_STABLE_LEAF_KINDS`.
+    fn is_publication_release_stable_leaf(self) -> bool {
+        self.is_stable_leaf() || self == Self::Bytearray
+    }
+}
+
+/// A set of [`Kind`]s (`frozenset[ExpressionKind]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KindSet(u32);
+
+impl KindSet {
+    pub const EMPTY: Self = Self(0);
+
+    pub fn of(kind: Kind) -> Self {
+        Self(1 << kind as u8)
+    }
+
+    pub fn insert(&mut self, kind: Kind) {
+        self.0 |= 1 << kind as u8;
+    }
+
+    pub fn contains(self, kind: Kind) -> bool {
+        self.0 & (1 << kind as u8) != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn len(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub fn is_subset(self, other: Self) -> bool {
+        self.0 & !other.0 == 0
+    }
+
+    /// The kinds in declaration order.
+    pub fn iter(self) -> impl Iterator<Item = Kind> {
+        ALL_KINDS
+            .into_iter()
+            .filter(move |kind| self.contains(*kind))
+    }
+}
+
+const ALL_KINDS: [Kind; 17] = [
+    Kind::Unknown,
+    Kind::NoneType,
+    Kind::Bool,
+    Kind::Int,
+    Kind::Float,
+    Kind::Complex,
+    Kind::Str,
+    Kind::Bytes,
+    Kind::Bytearray,
+    Kind::Tuple,
+    Kind::List,
+    Kind::Set,
+    Kind::Frozenset,
+    Kind::Dict,
+    Kind::Range,
+    Kind::FileText,
+    Kind::FileBytes,
+];
+
+const EXACT_SCALAR_KINDS: KindSet = KindSet(
+    1 << Kind::NoneType as u8
+        | 1 << Kind::Bool as u8
+        | 1 << Kind::Int as u8
+        | 1 << Kind::Float as u8
+        | 1 << Kind::Complex as u8
+        | 1 << Kind::Str as u8
+        | 1 << Kind::Bytes as u8,
+);
+
+/// `SourceDemandPhase`: why a source value's deferred code may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DemandPhase {
+    Read,
+    Call,
+    Factory,
+    Class,
+    Resume,
+    Escape,
+    Expose,
+    OpaqueArgument,
+    Release,
+    ReleaseContents,
+    Protocol,
+    Truth,
+    ClassSubscription,
+    InitSubclass,
+    Descriptor,
+    Mutate,
+    Method,
+    Iterate,
+    AsyncIterate,
+    GetIter,
+    GetAsyncIter,
+    Next,
+    AsyncNext,
+    Await,
+    ContextEnter,
+    ContextExit,
+    ContextUnpack,
+    AsyncContextEnter,
+    AsyncContextExit,
+    AsyncContextUnpack,
+}
+
+impl DemandPhase {
+    /// The Python literal.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Call => "call",
+            Self::Factory => "factory",
+            Self::Class => "class",
+            Self::Resume => "resume",
+            Self::Escape => "escape",
+            Self::Expose => "expose",
+            Self::OpaqueArgument => "opaque_argument",
+            Self::Release => "release",
+            Self::ReleaseContents => "release_contents",
+            Self::Protocol => "protocol",
+            Self::Truth => "truth",
+            Self::ClassSubscription => "class_subscription",
+            Self::InitSubclass => "init_subclass",
+            Self::Descriptor => "descriptor",
+            Self::Mutate => "mutate",
+            Self::Method => "method",
+            Self::Iterate => "iterate",
+            Self::AsyncIterate => "async_iterate",
+            Self::GetIter => "get_iter",
+            Self::GetAsyncIter => "get_async_iter",
+            Self::Next => "next",
+            Self::AsyncNext => "async_next",
+            Self::Await => "await",
+            Self::ContextEnter => "context_enter",
+            Self::ContextExit => "context_exit",
+            Self::ContextUnpack => "context_unpack",
+            Self::AsyncContextEnter => "async_context_enter",
+            Self::AsyncContextExit => "async_context_exit",
+            Self::AsyncContextUnpack => "async_context_unpack",
+        }
+    }
+}
+
+/// `DeferredExecution`: source code a value may run later, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Deferred {
+    pub source: SourceKey,
+    pub phase: DemandPhase,
+    pub argument_call: Option<SourceKey>,
+}
+
+/// `ClassCallProof` bits.
+pub const DEFAULT_CONSTRUCTOR: u8 = 1;
+pub const DEFAULT_INIT_SUBCLASS: u8 = 2;
+
+pub type KeySet = Id<Box<[SourceKey]>>;
+pub type DeferredSet = Id<Box<[Deferred]>>;
+pub type Items = Id<Box<[Item]>>;
+pub type ResultId = Id<ResultData>;
+
+/// `ExpressionSequenceItem`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Item {
+    pub result: ResultId,
+    pub expanded: bool,
+}
+
+/// A scalar keyed by `literal_identity_key`: same type and value, floats by
+/// bits (the semantic key of `StaticExpressionResult.value`).
+#[derive(Clone, Debug)]
+pub struct LiteralKey(pub Scalar);
+
+impl PartialEq for LiteralKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_literal(&other.0)
+    }
+}
+impl Eq for LiteralKey {}
+impl Hash for LiteralKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match &self.0 {
+            Scalar::None => 0u8.hash(state),
+            Scalar::Bool(value) => (1u8, value).hash(state),
+            Scalar::Int(value) => (2u8, value).hash(state),
+            Scalar::Float(value) => (3u8, value.to_bits()).hash(state),
+            Scalar::Complex(real, imag) => (4u8, real.to_bits(), imag.to_bits()).hash(state),
+            Scalar::Str(value) => (5u8, value).hash(state),
+            Scalar::Bytes(value) => (6u8, value).hash(state),
+        }
+    }
+}
+
+/// One canonical result: the fields of `StaticExpressionResult` after
+/// `__post_init__`. Build it with [`Results::make`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResultData {
+    pub truth: Option<bool>,
+    /// `value` when `value_known`.
+    pub value: Option<LiteralKey>,
+    pub kind: Kind,
+    pub scalar_kinds: KindSet,
+    pub evaluation_required: bool,
+    pub items: Option<Items>,
+    pub release_may_call: bool,
+    pub fresh_container: bool,
+    pub length: Option<u64>,
+    pub element: Option<ResultId>,
+    pub identities: IdentityMask,
+    pub exposes_module_globals: bool,
+    pub source_origins: KeySet,
+    pub exposed_source_origins: KeySet,
+    pub deferred: DeferredSet,
+    pub exposed_deferred: DeferredSet,
+    pub deferred_complete: bool,
+    pub attribute_hooks: Option<DeferredSet>,
+    pub instance_attribute_hooks: Option<DeferredSet>,
+    pub class_call_proofs: u8,
+    pub publication_release_stable: bool,
+    pub recursively_stable: bool,
+}
+
+/// The constructor arguments of `StaticExpressionResult`. `Default` is
+/// `StaticExpressionResult()` (the unknown result).
+#[derive(Clone, Debug)]
+pub struct Fields {
+    pub truth: Option<bool>,
+    pub value: Option<Scalar>,
+    pub kind: Kind,
+    pub evaluation_required: bool,
+    pub items: Option<Items>,
+    pub release_may_call: bool,
+    pub fresh_container: bool,
+    pub length: Option<u64>,
+    pub element: Option<ResultId>,
+    pub identities: IdentityMask,
+    pub exposes_module_globals: bool,
+    pub source_origins: KeySet,
+    pub exposed_source_origins: KeySet,
+    pub deferred: DeferredSet,
+    pub exposed_deferred: DeferredSet,
+    pub deferred_complete: bool,
+    pub attribute_hooks: Option<DeferredSet>,
+    pub instance_attribute_hooks: Option<DeferredSet>,
+    pub class_call_proofs: u8,
+    pub scalar_kinds: KindSet,
+    /// `_publication_release_stable`: `None` derives it from the graph.
+    pub publication_release_stable: Option<bool>,
+}
+
+/// One analysis's results and the sets they reference.
+pub struct Results {
+    results: Interner<ResultData>,
+    key_sets: Interner<Box<[SourceKey]>>,
+    deferred_sets: Interner<Box<[Deferred]>>,
+    items: Interner<Box<[Item]>>,
+    pub empty_keys: KeySet,
+    pub empty_deferred: DeferredSet,
+    pub unknown: ResultId,
+}
+
+impl Default for Results {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Results {
+    pub fn new() -> Self {
+        let mut key_sets = Interner::default();
+        let mut deferred_sets = Interner::default();
+        let empty_keys = key_sets.intern(Box::default());
+        let empty_deferred = deferred_sets.intern(Box::default());
+        let mut results = Self {
+            results: Interner::default(),
+            key_sets,
+            deferred_sets,
+            items: Interner::default(),
+            empty_keys,
+            empty_deferred,
+            unknown: Id::placeholder(),
+        };
+        let fields = results.fields();
+        results.unknown = results.make(fields);
+        results
+    }
+
+    /// `StaticExpressionResult()`'s arguments, ready to override.
+    pub fn fields(&self) -> Fields {
+        Fields {
+            truth: None,
+            value: None,
+            kind: Kind::Unknown,
+            evaluation_required: true,
+            items: None,
+            release_may_call: true,
+            fresh_container: false,
+            length: None,
+            element: None,
+            identities: OTHER_IDENTITY,
+            exposes_module_globals: false,
+            source_origins: self.empty_keys,
+            exposed_source_origins: self.empty_keys,
+            deferred: self.empty_deferred,
+            exposed_deferred: self.empty_deferred,
+            deferred_complete: false,
+            attribute_hooks: None,
+            instance_attribute_hooks: None,
+            class_call_proofs: 0,
+            scalar_kinds: KindSet::EMPTY,
+            publication_release_stable: None,
+        }
+    }
+
+    /// The arguments that rebuild `result` (`dataclasses.replace` source).
+    pub fn fields_of(&self, result: ResultId) -> Fields {
+        let data = self.get(result);
+        Fields {
+            truth: data.truth,
+            value: data.value.as_ref().map(|key| key.0.clone()),
+            kind: data.kind,
+            evaluation_required: data.evaluation_required,
+            items: data.items,
+            release_may_call: data.release_may_call,
+            fresh_container: data.fresh_container,
+            length: data.length,
+            element: data.element,
+            identities: data.identities,
+            exposes_module_globals: data.exposes_module_globals,
+            source_origins: data.source_origins,
+            exposed_source_origins: data.exposed_source_origins,
+            deferred: data.deferred,
+            exposed_deferred: data.exposed_deferred,
+            deferred_complete: data.deferred_complete,
+            attribute_hooks: data.attribute_hooks,
+            instance_attribute_hooks: data.instance_attribute_hooks,
+            class_call_proofs: data.class_call_proofs,
+            scalar_kinds: data.scalar_kinds,
+            publication_release_stable: Some(data.publication_release_stable),
+        }
+    }
+
+    pub fn get(&self, result: ResultId) -> &ResultData {
+        self.results.get(result)
+    }
+
+    pub fn keys(&self, set: KeySet) -> &[SourceKey] {
+        self.key_sets.get(set)
+    }
+
+    pub fn deferred_set(&self, set: DeferredSet) -> &[Deferred] {
+        self.deferred_sets.get(set)
+    }
+
+    pub fn item_list(&self, items: Items) -> Rc<Box<[Item]>> {
+        self.items.shared(items)
+    }
+
+    pub fn intern_keys(&mut self, mut keys: Vec<SourceKey>) -> KeySet {
+        keys.sort_unstable();
+        keys.dedup();
+        self.key_sets.intern(keys.into_boxed_slice())
+    }
+
+    pub fn intern_deferred(&mut self, mut deferred: Vec<Deferred>) -> DeferredSet {
+        deferred.sort_unstable_by_key(deferred_order);
+        deferred.dedup();
+        self.deferred_sets.intern(deferred.into_boxed_slice())
+    }
+
+    pub fn intern_items(&mut self, items: Vec<Item>) -> Items {
+        self.items.intern(items.into_boxed_slice())
+    }
+
+    pub fn union_keys(&mut self, left: KeySet, right: KeySet) -> KeySet {
+        if left == right || self.keys(right).is_empty() {
+            return left;
+        }
+        if self.keys(left).is_empty() {
+            return right;
+        }
+        let mut keys = self.keys(left).to_vec();
+        keys.extend_from_slice(self.keys(right));
+        self.intern_keys(keys)
+    }
+
+    pub fn union_deferred(&mut self, left: DeferredSet, right: DeferredSet) -> DeferredSet {
+        if left == right || self.deferred_set(right).is_empty() {
+            return left;
+        }
+        if self.deferred_set(left).is_empty() {
+            return right;
+        }
+        let mut deferred = self.deferred_set(left).to_vec();
+        deferred.extend_from_slice(self.deferred_set(right));
+        self.intern_deferred(deferred)
+    }
+
+    /// `StaticExpressionResult(...)`: normalize like `__post_init__`, then
+    /// intern.
+    ///
+    /// Panics where Python raises `ValueError`: scalar alternatives outside
+    /// the exact scalar kinds, or conflicting with a singleton kind. Both are
+    /// analysis defects, never source properties.
+    pub fn make(&mut self, fields: Fields) -> ResultId {
+        let mut kind = fields.kind;
+        let mut scalar_kinds = fields.scalar_kinds;
+        assert!(
+            scalar_kinds.is_subset(EXACT_SCALAR_KINDS),
+            "scalar alternatives must be exact builtin scalar kinds"
+        );
+        if kind.is_exact_scalar() {
+            assert!(
+                scalar_kinds.is_empty() || scalar_kinds == KindSet::of(kind),
+                "singleton kind conflicts with scalar alternatives"
+            );
+            scalar_kinds = KindSet::of(kind);
+        } else if kind != Kind::Unknown {
+            assert!(
+                scalar_kinds.is_empty(),
+                "non-scalar kind cannot carry scalar alternatives"
+            );
+        } else if scalar_kinds.len() == 1 {
+            kind = scalar_kinds.iter().next().expect("one kind");
+        }
+        let items = fields.items.map(|items| self.item_list(items));
+        let has_items = items.as_ref().is_some_and(|items| !items.is_empty());
+        let (exposed_source_origins, exposed_deferred) = if !has_items && fields.element.is_none() {
+            (
+                self.union_keys(fields.exposed_source_origins, fields.source_origins),
+                self.union_deferred(fields.exposed_deferred, fields.deferred),
+            )
+        } else {
+            let mut keys = self.keys(fields.exposed_source_origins).to_vec();
+            keys.extend_from_slice(self.keys(fields.source_origins));
+            let mut deferred = self.deferred_set(fields.exposed_deferred).to_vec();
+            deferred.extend_from_slice(self.deferred_set(fields.deferred));
+            let children = items
+                .iter()
+                .flat_map(|items| items.iter().map(|item| item.result))
+                .chain(fields.element);
+            for child in children {
+                let child = self.get(child);
+                let (child_keys, child_deferred) =
+                    (child.exposed_source_origins, child.exposed_deferred);
+                keys.extend_from_slice(self.keys(child_keys));
+                deferred.extend_from_slice(self.deferred_set(child_deferred));
+            }
+            (self.intern_keys(keys), self.intern_deferred(deferred))
+        };
+        let child_exposes = |results: &Self| {
+            items
+                .iter()
+                .flat_map(|items| items.iter())
+                .any(|item| results.get(item.result).exposes_module_globals)
+                || fields
+                    .element
+                    .is_some_and(|element| results.get(element).exposes_module_globals)
+        };
+        let exposes_module_globals = fields.exposes_module_globals
+            || fields.identities.intersects(GLOBAL_NAMESPACE_IDENTITIES)
+            || child_exposes(self);
+        let tuple_like = matches!(kind, Kind::Tuple | Kind::Frozenset);
+        let recursively_stable = !scalar_kinds.is_empty()
+            || kind.is_stable_leaf()
+            || tuple_like
+                && items.as_ref().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| self.get(item.result).recursively_stable)
+                });
+        let publication_release_stable = fields.publication_release_stable.unwrap_or_else(|| {
+            !fields.release_may_call
+                && (!scalar_kinds.is_empty()
+                    || kind.is_publication_release_stable_leaf()
+                    || tuple_like
+                        && items.as_ref().is_some_and(|items| {
+                            items
+                                .iter()
+                                .all(|item| self.get(item.result).publication_release_stable)
+                        }))
+        });
+        let data = ResultData {
+            truth: fields.truth,
+            value: fields.value.map(LiteralKey),
+            kind,
+            scalar_kinds,
+            evaluation_required: fields.evaluation_required,
+            items: fields.items,
+            release_may_call: fields.release_may_call,
+            fresh_container: fields.fresh_container,
+            length: fields.length,
+            element: fields.element,
+            identities: fields.identities,
+            exposes_module_globals,
+            source_origins: fields.source_origins,
+            exposed_source_origins,
+            deferred: fields.deferred,
+            exposed_deferred,
+            deferred_complete: fields.deferred_complete,
+            attribute_hooks: fields.attribute_hooks,
+            instance_attribute_hooks: fields.instance_attribute_hooks,
+            class_call_proofs: fields.class_call_proofs,
+            publication_release_stable,
+            recursively_stable,
+        };
+        self.results.intern(data)
+    }
+
+    /// `StaticExpressionResult.scalar(value, evaluation_required=...)`.
+    pub fn scalar(&mut self, value: Scalar, evaluation_required: bool) -> ResultId {
+        let mut fields = self.fields();
+        fields.truth = Some(value.truth());
+        fields.kind = Kind::of_scalar(&value);
+        fields.evaluation_required = evaluation_required;
+        fields.release_may_call = false;
+        fields.length = value.sequence_len();
+        fields.identities = if matches!(value, Scalar::Bool(false)) {
+            PythonIdentity::STATIC_FALSE.mask()
+        } else {
+            PythonIdentity::INERT_VALUE.mask()
+        };
+        fields.value = Some(value);
+        self.make(fields)
+    }
+
+    /// `dataclasses.replace(result, evaluation_required=...)`.
+    pub fn with_evaluation(&mut self, result: ResultId, evaluation_required: bool) -> ResultId {
+        if self.get(result).evaluation_required == evaluation_required {
+            return result;
+        }
+        let mut fields = self.fields_of(result);
+        fields.evaluation_required = evaluation_required;
+        self.make(fields)
+    }
+}
+
+/// Values that expose the current module's global namespace.
+const GLOBAL_NAMESPACE_IDENTITIES: IdentityMask = PythonIdentity::CURRENT_GLOBALS
+    .mask()
+    .union(PythonIdentity::CURRENT_MODULE.mask());
+
+fn deferred_order(item: &Deferred) -> (SourceKey, DemandPhase, Option<SourceKey>) {
+    (item.source, item.phase, item.argument_call)
+}
+
+impl<T> Id<T> {
+    /// An id that names nothing, replaced before first use.
+    fn placeholder() -> Self {
+        Id::from_index(u32::MAX)
+    }
+}

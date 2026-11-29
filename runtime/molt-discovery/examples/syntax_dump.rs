@@ -21,6 +21,11 @@ fn constant(value: &Constant) -> String {
         Constant::Bytes(bytes) => format!("bytes:{}", hex(bytes)),
         Constant::True => "bool:True".into(),
         Constant::False => "bool:False".into(),
+        Constant::Int(value) => format!("int:{value:?}"),
+        Constant::Float(value) => format!("float:{:016x}", value.to_bits()),
+        Constant::Complex(real, imag) => {
+            format!("complex:{:016x}:{:016x}", real.to_bits(), imag.to_bits())
+        }
         other => other.type_name().into(),
     }
 }
