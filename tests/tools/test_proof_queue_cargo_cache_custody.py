@@ -2649,7 +2649,9 @@ def test_workspace_real_cargo_warm_and_declared_edits(
                 prefix="MOLT_PYTEST",
                 cwd=source,
                 env=lease.environment,
-                timeout=30,
+                # A hang guard, not a latency bound: postsubmit under four
+                # lanes' load passed 30 s on this crate's cold build (2026-11-29).
+                timeout=300,
             )
             assert result.returncode == 0, result.stderr
             assert "WITNESS=" + expected in result.stdout
