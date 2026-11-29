@@ -69,6 +69,7 @@ from tools.perf_scoreboard_build_profiles import (  # noqa: E402
 )
 from tools.perf_scoreboard_measure import _cpython_run_env  # noqa: E402
 from tools.perf_primitives import EMPTY, PRIMITIVES, Primitive  # noqa: E402
+from tools.instruction_signal import store_of, verdict_headline  # noqa: E402
 from tools.resource_pressure import plan_resource_pressure  # noqa: E402
 from tools.shard_partition import lpt_shards  # noqa: E402
 from tools.safe_run import observed_run_outcome  # noqa: E402
@@ -1872,10 +1873,7 @@ def _select(tier: Tier, programs: Sequence[str] | None) -> tuple[Workload, ...]:
 
 
 def _summary(payload: Mapping[str, Any]) -> str:
-    lines = [
-        f"instructions {payload['tier']} {payload['commit'][:12]}: "
-        f"{payload['status'].upper()} against {(payload['base'] or 'no base')[:12]}"
-    ]
+    lines = [verdict_headline(payload)]
     for kind in ("regressed", "lost", "declared", "improved"):
         for row in payload.get(kind, ()):
             change = (
@@ -2093,159 +2091,6 @@ COMPILE_EDIT = ("while i < 800:", "while i < 801:")
 COMPILE_RUNS = MIN_REPEATS + 1
 COMPILE_TIMEOUT_S = 20 * 60
 
-SIGNAL_HOST = "macmini"
-# The hard stop of one signal run (design section 6: target 20 minutes).
-SIGNAL_RUN_TIMEOUT_S = 45 * 60
-SIGNAL_STATE = "instruction-signal"
-
-
-def _instruction_sandbox(repo: Path) -> Path:
-    from molt import custody_layout
-    from molt.dx import storage_path
-
-    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    landing = storage_path(repo, "landing-sandbox", os.environ, common_dir=common)
-    return custody_layout.instruction_sandbox_path(common, landing_sandbox=landing)
-
-
-def request(repo: Path) -> str:
-    """Postsubmit's trigger: start the signal worker detached, never wait.
-
-    The detached supervisor admits one live worker per state directory; a live
-    worker takes main's newest head when its run ends, so a request while one
-    runs is already served (invariant 5). Returns what happened, for the log.
-    """
-    from tools.detached_execution import launch_detached
-    from tools.driver_errors import DriverError
-
-    store = store_of(repo)
-    store.mkdir(parents=True, exist_ok=True)
-    try:
-        pid = launch_detached(
-            store / SIGNAL_STATE,
-            [
-                sys.executable,
-                "-B",
-                str(Path(__file__).resolve()),
-                "signal",
-                "--repo",
-                str(repo),
-            ],
-            cwd=repo,
-            environment=os.environ,
-            replace=True,
-        )
-    except DriverError as exc:
-        return f"instruction signal already running ({exc})"
-    return f"instruction signal started: pid {pid}"
-
-
-def signal(args: argparse.Namespace) -> int:
-    """Measure origin/main's tip on the signal host until the store holds it.
-
-    The sandbox is one registered worktree, checked out detached at each tip;
-    the tip's own tool and compiler measure the tip. Intermediate heads are
-    skipped: a RED verdict lists every commit since its base as a suspect.
-    """
-    repo = args.repo.resolve()
-    sandbox = _instruction_sandbox(repo)
-    store = args.store or store_of(repo)
-    # The sandbox's own source is the complete import authority of its run;
-    # this process's image and source path must not leak into it.
-    from molt.dx import bind_repo_src_pythonpath
-
-    child_env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
-    }
-    bind_repo_src_pythonpath(sandbox, child_env)
-    measured: set[str] = set()
-    while True:
-        _git(repo, "fetch", "--quiet", "origin", "main")
-        tip = _git(repo, "rev-parse", "refs/remotes/origin/main")
-        if tip in measured:
-            return 0
-        if not sandbox.exists():
-            _git(repo, "worktree", "add", "--detach", str(sandbox), tip)
-        else:
-            if _git(sandbox, "status", "--porcelain", "--untracked-files=no"):
-                raise RuntimeError(
-                    f"instruction sandbox {sandbox} has changes; preserved"
-                )
-            _git(sandbox, "checkout", "--quiet", "--detach", tip)
-        out = Path(tempfile.mkdtemp(prefix=f"molt-signal-{tip[:12]}-"))
-        command = [
-            "uv",
-            "run",
-            "--no-project",
-            "python",
-            "tools/venv_exec.py",
-            "python",
-            "-B",
-            "tools/perf_scoreboard.py",
-            "instructions",
-            "run",
-            "--host",
-            args.host,
-            "--tier",
-            Tier.HOURLY.value,
-            "--store",
-            str(store),
-            "--out-dir",
-            str(out / "run"),
-        ]
-        print(f"[signal] measuring {tip[:12]} on {args.host}", flush=True)
-        started = time.monotonic()
-        result = harness_memory_guard.guarded_completed_process(
-            command,
-            prefix="MOLT_BENCH",
-            cwd=sandbox,
-            env=child_env,
-            capture_output=False,
-            timeout=SIGNAL_RUN_TIMEOUT_S,
-        )
-        print(
-            f"[signal] {tip[:12]} exit {result.returncode} after "
-            f"{time.monotonic() - started:.0f} s",
-            flush=True,
-        )
-        measured.add(tip)
-        if result.returncode != 0:
-            # A host or instrument stop writes no record (invariant 7).
-            return result.returncode
-
-
-def store_of(repo: Path) -> Path:
-    """One repository's instruction store: its benchmark-evidence class,
-    keyed by the repository's Git common directory, as the landing queue keys
-    its receipts. The artifact root is shared by every repository on a host;
-    the key keeps a test repository (or another clone) out of main's series.
-    """
-    from molt import custody_layout
-    from molt.dx import storage_path
-
-    directories = custody_layout.git_directories(repo)
-    if directories is None:
-        raise ValueError(f"{repo} is not a Git checkout; it has no instruction store")
-    return (
-        storage_path(repo, "benchmark-evidence", os.environ)
-        / "instructions"
-        / custody_layout.repository_storage_key(directories[1])
-    )
-
-
-def latest_verdict_line(store: Path) -> str | None:
-    """The newest stored verdict as one line, for `molt_dev.py queue status`."""
-    verdicts = sorted(
-        store.joinpath("verdicts").glob("*.json"),
-        key=lambda path: path.stat().st_mtime,
-    )
-    if not verdicts:
-        return None
-    payload = json.loads(verdicts[-1].read_text(encoding="utf-8"))
-    return _summary(payload).splitlines()[0]
-
 
 def cbar(args: argparse.Namespace) -> int:
     """Print the newest C-bar view in the store."""
@@ -2328,10 +2173,6 @@ def main(argv: list[str]) -> int:
     reader.add_argument("--commits", type=int, default=24)
     reader.add_argument("--ref", default="HEAD")
     reader.add_argument("--store", type=Path)
-    worker = sub.add_parser("signal", help="measure main's tip on the signal host")
-    worker.add_argument("--repo", type=Path, default=ROOT)
-    worker.add_argument("--host", default=SIGNAL_HOST)
-    worker.add_argument("--store", type=Path)
     view = sub.add_parser("cbar", help="print the newest C-bar view")
     view.add_argument("--store", type=Path)
     args = parser.parse_args(argv)
@@ -2344,7 +2185,6 @@ def main(argv: list[str]) -> int:
             "run": run,
             "measure": measure,
             "status": status,
-            "signal": signal,
             "cbar": cbar,
         }[args.action](args)
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:

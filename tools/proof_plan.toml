@@ -5809,7 +5809,7 @@ globs = [
   "tests/tools/test_direct_run_process_custody.py", "tests/tools/test_cold_start_decompose.py",
   "tests/tools/test_perf_profile_selection.py", "tests/tools/test_perf_release_integrity.py",
   "tests/tools/test_perf_scoreboard.py", "tests/tools/test_perf_methodology.py",
-  "tools/perf_instructions.py", "tools/perf_primitives.py",
+  "tools/perf_instructions.py", "tools/perf_primitives.py", "tools/instruction_signal.py",
   "tests/tools/test_perf_instructions.py",
 ]
 # The methodology lock check is an `always` gate.

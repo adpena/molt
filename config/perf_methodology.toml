@@ -90,7 +90,7 @@ schema = "molt-perf-methodology-v1"
 # CPU seconds of the waited build tree; HF-222 F2), and every remote count holds
 # the counting host's own lockf. Earlier records keep their identity.
 version = 179
-content_sha256 = "4d8aa576525a2214469cdcac6ffec54748e6f008c8fdff85b1dc005fc561b3a1"
+content_sha256 = "d5b7cd82a7a65fe015ac979e2c6befd7f91608e65d1f83c13d70459c6e787a04"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -137,16 +137,8 @@ path = "tools/cross_run.py"
 reason = "transports staged binaries and the counted launch script to an inventory host; perf_instructions owns the counted command"
 
 [[mechanics]]
-path = "src/molt/custody_layout.py"
-reason = "names the instruction sandbox worktree; outside every counted process"
-
-[[mechanics]]
-path = "tools/detached_execution.py"
-reason = "launches the per-landing signal worker; it runs before any count"
-
-[[mechanics]]
-path = "tools/driver_errors.py"
-reason = "the error type a busy signal launch raises; no count or verdict"
+path = "tools/instruction_signal.py"
+reason = "the per-landing trigger, worker and store path; it launches and places runs, never counts"
 
 [[mechanics]]
 path = "tools/resource_pressure.py"
