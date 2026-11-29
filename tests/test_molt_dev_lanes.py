@@ -1670,6 +1670,28 @@ def test_reconcile_retires_lanes_that_landed_by_another_route(family: Path) -> N
     assert any(line.startswith("lane/unlanded unlanded, idle") for line in needs)
 
 
+def test_postsubmit_reconciles_once_per_new_main_head(
+    family: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast landings publish without the runner's batch path, so the sweep
+    rides postsubmit, which runs after every landing: once for a head it has
+    not qualified, never on an idle wake at a green head."""
+    from tools import molt_dev_queue as queue
+
+    main = family / "molt-src"
+    swept: list[Path] = []
+    monkeypatch.setattr(
+        lanes, "reconcile_lanes", lambda repo, **_kw: swept.append(repo) or []
+    )
+    git = molt_dev.Git(main)
+    paths = queue.queue_paths(main)
+    args = _args(family, pinned_controller=None)
+    assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
+    assert swept == [git.repo]
+    assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
+    assert len(swept) == 1
+
+
 def test_lane_list_reports_each_lane(
     family: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

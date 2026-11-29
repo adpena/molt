@@ -612,10 +612,10 @@ worktree and tip must match. The runner automatically retires the managed lane
 through `lane retire` after publication. Ordinary branches and detached
 checkouts remain intact; a lane-prefixed branch without managed custody is refused.
 
-After every publication the runner then reconciles the whole repository
-(`molt_dev_lanes.reconcile_lanes`), because work also reaches main by other
-routes (a fast landing from a lane's worktree, a combined branch, another
-lane's merge). It retires each managed lane whose commits are all on main
+Postsubmit runs after every fast and queued landing; for each new main head it
+first reconciles the whole repository (`molt_dev_lanes.reconcile_lanes`),
+because work also reaches main by other routes (a fast landing from a lane's
+worktree, a combined branch, another lane's merge). It retires each managed lane whose commits are all on main
 through `lane retire`, finishes each interrupted retirement from its recorded
 intent, and retires each unmanaged superseded worktree through
 `drift_harvest.prune`, which keeps a slot warm (detached at main) and removes
