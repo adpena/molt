@@ -95,7 +95,9 @@ the host's shared stdlib objects when the tip changed them; 345 CPU s against
 compile axis is reported NEW until two records measured it; then its bound is
 2 x the cross-record spread of medians (`compile_bounds`). Measured under host
 load 22: cold 21.7, warm 0.25, edit 3.5 CPU s; the cells cost about 11 minutes
-of wall time.
+of wall time. Beside them, `compile_etl_orders_daemon/cranelift/{warm,edit}`
+build through the backend daemon, the user's edit loop (HF-908); the daemon's
+work is outside the waited tree, so these axes are wall seconds.
 
 **Declared regressions.** A commit names an expected regression with a trailer
 `Perf-Regression: <program>/<subject>/<phase> <reason>`. A regressed axis that

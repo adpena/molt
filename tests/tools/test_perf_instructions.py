@@ -987,7 +987,12 @@ def test_compile_cells_count_runs_after_the_first(
             encoding="utf-8",
         )
         env = kwargs["env"]
-        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
+        assert isinstance(env, dict)
+        daemon = "MOLT_BACKEND_DAEMON" not in env
+        assert daemon or env["MOLT_BACKEND_DAEMON"] == "0"
+        assert receipt.name == (
+            "compile-daemon.json" if daemon else "compile-in_process.json"
+        )
         return Done()
 
     monkeypatch.setattr(
@@ -999,4 +1004,8 @@ def test_compile_cells_count_runs_after_the_first(
     assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]
     assert set(axes) == {
         f"compile_etl_orders/cranelift/{phase}" for phase in ("cold", "warm", "edit")
-    }
+    } | {f"compile_etl_orders_daemon/cranelift/{phase}" for phase in ("warm", "edit")}
+    # The daemon's work is outside the waited tree: its cells are wall time.
+    edit = axes["compile_etl_orders_daemon/cranelift/edit"]
+    assert edit["unit"] == "wall_s"
+    assert edit["samples"] == [20.0, 30.0, 40.0, 50.0, 60.0]
