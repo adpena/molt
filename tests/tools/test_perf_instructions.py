@@ -176,9 +176,9 @@ def test_the_instrument_is_exactly_the_imported_measurement_path() -> None:
         - {"tools/perf_instructions.py", "tools/dx_build_timer.py"}
     ) | {
         "tools/molt_dev_queue.py",
-        # The postsubmit trigger launches the worker before any measurement.
-        "tools/detached_execution.py",
-        "tools/driver_errors.py",
+        # The store path and verdict headline; the signal's trigger and
+        # worker live there and never count.
+        "tools/instruction_signal.py",
     }
     assert "tools/dx_build_timer.py" in pi.INSTRUMENT
 
@@ -916,16 +916,58 @@ def test_the_trigger_never_waits_and_a_running_worker_serves_it(
         assert kwargs["replace"] is True
         return 4242
 
-    monkeypatch.setattr(pi, "store_of", lambda repo: tmp_path / "store")
+    from tools import instruction_signal as sig
+
+    monkeypatch.setattr(sig, "store_of", lambda repo: tmp_path / "store")
     monkeypatch.setattr(detached_execution, "launch_detached", launch)
-    assert pi.request(tmp_path) == "instruction signal started: pid 4242"
-    assert launched == [tmp_path / "store" / pi.SIGNAL_STATE]
+    assert sig.request(tmp_path) == "instruction signal started: pid 4242"
+    assert launched == [tmp_path / "store" / sig.SIGNAL_STATE]
 
     def busy(*args: object, **kwargs: object) -> int:
         raise DriverError("detached-run: the run is still alive")
 
     monkeypatch.setattr(detached_execution, "launch_detached", busy)
-    assert pi.request(tmp_path).startswith("instruction signal already running")
+    assert sig.request(tmp_path).startswith("instruction signal already running")
+
+
+def test_the_postsubmit_trigger_reads_nothing_a_controller_copy_lacks(
+    tmp_path: Path,
+) -> None:
+    """A pinned controller copy holds tools/ and src/, not bench/ (R1's
+    postsubmit crashed on bench/corpus/registry.toml). The trigger imports no
+    measurement module, opens nothing under bench/, and any failure of the
+    request only warns: postsubmit always continues."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    probe = f"""
+import sys
+from pathlib import Path
+bench = str(Path({str(REPO_ROOT)!r}) / "bench")
+opened = []
+def audit(event, args):
+    if event == "open" and isinstance(args[0], str) and args[0].startswith(bench):
+        opened.append(args[0])
+sys.addaudithook(audit)
+from tools import detached_execution, molt_dev_queue
+detached_execution.launch_detached = lambda *a, **k: 4242
+molt_dev_queue._request_instruction_signal(Path({str(repo)!r}))
+from tools import instruction_signal
+def broken(repo):
+    raise KeyError("registry.toml")
+instruction_signal.request = broken
+molt_dev_queue._request_instruction_signal(Path({str(repo)!r}))
+assert not opened, opened
+assert "tools.perf_instructions" not in sys.modules
+assert "tools.bench" not in sys.modules
+print("trigger-ok")
+"""
+    result = run_guarded_test_process(
+        [sys.executable, "-c", probe], cwd=REPO_ROOT, timeout=120, check=True
+    )
+    assert "trigger-ok" in result.stdout
+    assert "instruction signal started: pid 4242" in result.stdout + result.stderr
+    assert "not started: KeyError" in result.stdout + result.stderr
 
 
 def test_the_instruction_sandbox_is_the_landing_sandbox_sibling(tmp_path: Path) -> None:
@@ -1054,3 +1096,20 @@ def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
     store.put(_record(measured, [_axis("x/cranelift/whole", (1000,) * 5)]))
     base = store.nearest_measured_ancestor(repo, head, DIGEST)
     assert base is not None and base["commit"] == measured
+
+
+def test_primitive_programs_live_at_one_checkout_relative_path(tmp_path: Path) -> None:
+    """A program's admitted entry must not name a per-run directory, or no
+    two records ever compare."""
+    from tools.bench_evidence import admit_benchmark_workload
+
+    primitive = next(p for p in pi.PRIMITIVES if p.name == "loop")
+    programs = pi.ROOT / pi.PROGRAMS_DIR
+    programs.mkdir(parents=True, exist_ok=True)
+    script = programs / "loop.py"
+    script.write_text(primitive.program(), encoding="utf-8")
+    with admit_benchmark_workload(
+        script, project_root=pi.ROOT, run_args=["1000000"], molt_args=[]
+    ) as admitted:
+        entry = admitted.record["entry"]
+    assert entry == f"{pi.PROGRAMS_DIR.as_posix()}/loop.py"

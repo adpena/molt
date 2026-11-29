@@ -339,7 +339,7 @@ def _latest_instruction_verdict(repo: Path) -> str | None:
     records (a test repository's, or another clone's) never appear here.
     """
     from molt import custody_layout
-    from tools.perf_instructions import latest_verdict_line, store_of
+    from tools.instruction_signal import latest_verdict_line, store_of
 
     if custody_layout.git_directories(repo) is None:
         return None
@@ -352,12 +352,14 @@ def _request_instruction_signal(repo: Path) -> None:
     The launch is detached and single flight; it never waits for, reads or
     fails on a measurement (tools/PERF_AUTHORITY.md, the instruction signal).
     """
-    from tools.perf_instructions import request
-
     try:
+        # Imported here: a pinned controller copy has no bench/, and this
+        # module imports nothing that measures (tools/instruction_signal.py).
+        from tools.instruction_signal import request
+
         _step(request(repo))
-    except (DriverError, OSError, ValueError, RuntimeError) as exc:
-        _warn(f"instruction signal not started: {exc}")
+    except Exception as exc:  # noqa: BLE001 - the trigger must never fail postsubmit
+        _warn(f"instruction signal not started: {type(exc).__name__}: {exc}")
 
 
 def _reconcile(args: argparse.Namespace, repo: Path) -> None:

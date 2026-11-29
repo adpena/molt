@@ -224,28 +224,43 @@ def remove_sink() -> None:
         _RECORDING_SESSION = None
 
 
+# Platform open(2) flags, read once at import. The audit hook runs inside
+# every open(); a module attribute miss there (O_PATH does not exist on macOS)
+# makes CPython 3.15 try to load a lazy submodule `os.O_PATH`, an import
+# inside an "open" audit event, which aborts the interpreter.
 _O_TMPFILE = getattr(os, "O_TMPFILE", 0)
+_O_PATH = getattr(os, "O_PATH", 0)
+_O_EVTONLY = getattr(os, "O_EVTONLY", 0)
+_O_SEARCH = getattr(os, "O_SEARCH", 0)
+_O_METADATA_ONLY = _O_PATH | _O_EVTONLY
+_O_WRONLY, _O_RDWR, _O_CREAT, _O_EXCL, _O_TRUNC, _O_APPEND = (
+    os.O_WRONLY,
+    os.O_RDWR,
+    os.O_CREAT,
+    os.O_EXCL,
+    os.O_TRUNC,
+    os.O_APPEND,
+)
 
 
 def _reads_existing_content(flags: int) -> bool:
     # These handles grant metadata access only. Identity capture must not turn
     # a proven semantic read into an additional unbound content observation.
-    if flags & (getattr(os, "O_PATH", 0) | getattr(os, "O_EVTONLY", 0)):
+    if flags & _O_METADATA_ONLY:
         return False
-    search = getattr(os, "O_SEARCH", 0)
-    if search and flags & search == search:
+    if _O_SEARCH and flags & _O_SEARCH == _O_SEARCH:
         return False
     # An open that creates a new file (O_CREAT|O_EXCL, or Linux's unnamed
     # O_TMPFILE) or truncates one with write access reads nothing that
     # existed before it: `tempfile` opens both ways (HF-250).
-    access = flags & (os.O_WRONLY | os.O_RDWR)
+    access = flags & (_O_WRONLY | _O_RDWR)
     if (
-        flags & (os.O_CREAT | os.O_EXCL) == os.O_CREAT | os.O_EXCL
+        flags & (_O_CREAT | _O_EXCL) == _O_CREAT | _O_EXCL
         or (_O_TMPFILE and flags & _O_TMPFILE == _O_TMPFILE)
-        or (access and flags & os.O_TRUNC)
+        or (access and flags & _O_TRUNC)
     ):
         return False
-    return access != os.O_WRONLY or bool(flags & os.O_APPEND)
+    return access != _O_WRONLY or bool(flags & _O_APPEND)
 
 
 def _worker_json_value(value: object) -> object:

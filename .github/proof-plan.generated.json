@@ -11870,6 +11870,7 @@
           "tests/tools/test_perf_methodology.py",
           "tools/perf_instructions.py",
           "tools/perf_primitives.py",
+          "tools/instruction_signal.py",
           "tests/tools/test_perf_instructions.py"
         ],
         "name": "performance-measurement",

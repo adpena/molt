@@ -53,7 +53,10 @@ landing waits for, reads or is slowed by it (LNT's land, watch, revert).
 
 **The per-landing signal (HF-222 F1).** Every postsubmit runner start
 (`molt_dev_queue._postsubmit`, which runs after every fast and queued landing)
-calls `perf_instructions.request`. It launches `instructions signal` detached
+calls `instruction_signal.request` (`tools/instruction_signal.py`, which imports
+nothing that measures, because a pinned controller copy has no `bench/`; any
+failure of the request only warns). It launches `instruction_signal.py signal`
+detached
 and never waits: the detached supervisor admits one live worker, so a request
 while one runs is already served. The worker fetches origin/main, checks the
 instruction sandbox (`custody_layout.instruction_sandbox_path`, the landing
