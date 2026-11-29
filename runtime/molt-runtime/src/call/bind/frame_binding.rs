@@ -890,15 +890,47 @@ unsafe fn bind_python_frame<'a, 'py>(
                 let function = function_name_bits(_py, func_ptr);
                 let function = string_obj_to_owned(obj_from_bits(function))
                     .unwrap_or_else(|| "function".to_string());
+                // CPython 3.13+ initialize_locals suggests the closest name
+                // among co_varnames[posonly:total_args] (positional-or-keyword
+                // and keyword-only parameters) with the shared edit distance.
+                let suggestion = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
+                    let candidates: Vec<String> = arg_names
+                        .iter()
+                        .skip(posonly)
+                        .chain(kwonly_names.iter())
+                        .filter_map(|&bits| {
+                            crate::object::ops_format::with_string_bytes(
+                                obj_from_bits(bits),
+                                |bytes| std::str::from_utf8(bytes).ok().map(str::to_owned),
+                            )
+                            .flatten()
+                        })
+                        .collect();
+                    let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
+                    crate::object::ops_format::with_string_bytes(obj_from_bits(name), |bytes| {
+                        std::str::from_utf8(bytes).ok().and_then(|source| {
+                            crate::builtins::diagnostic_suggestions::calculate_suggestion(
+                                source,
+                                &candidates,
+                            )
+                            .map(str::to_owned)
+                        })
+                    })
+                    .flatten()
+                } else {
+                    None
+                };
                 let name = crate::format_obj_str(_py, obj_from_bits(name));
                 if exception_pending(_py) {
                     return Err(MoltObject::none().bits());
                 }
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("{function}() got an unexpected keyword argument '{name}'"),
-                ));
+                let message = match suggestion {
+                    Some(suggestion) => format!(
+                        "{function}() got an unexpected keyword argument '{name}'. Did you mean '{suggestion}'?"
+                    ),
+                    None => format!("{function}() got an unexpected keyword argument '{name}'"),
+                };
+                return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &message));
             }
         }
 
@@ -1259,6 +1291,135 @@ unsafe fn pad_positional_defaults(
             }
             Some(arity)
         })?
+    }
+}
+
+/// The entry vector of a keyword CALL into a plain adopting function, bound
+/// without the general binder (HF-670): the function takes no `*args`,
+/// `**kwargs` or keyword-only parameter and has no keyword defaults (its
+/// binder flag is clear), and has at most [`DIRECT_ARGV_MAX`] parameters.
+/// Each keyword names one positional-or-keyword parameter, matched by
+/// identity, else by exact-`str` bytes (neither runs Python code, so the
+/// match is the one CPython's ordered rich comparison finds); a parameter no
+/// argument fills takes its live `__defaults__` item.
+///
+/// Requires: `receiver` (a bound method's `self`), `positional` and
+/// `keyword_values` are the call's adopted values, `names` its keyword
+/// literals in source order, and no exception is pending.
+///
+/// Ensures: `Some((argv, arity))` holds every adopted value moved into its
+/// parameter slot, a retained `receiver` and retained defaults, ready for
+/// the adopting entry; `None` consumed and retained nothing, and the caller
+/// runs the full binder, which raises CPython's `TypeError` where CPython
+/// does (an unknown, positional-only or repeated keyword, a missing or
+/// surplus argument) and admits every other callable.
+pub(crate) unsafe fn bind_keywords_direct(
+    py: &PyToken<'_>,
+    func_bits: u64,
+    receiver: Option<u64>,
+    positional: &[u64],
+    names: &[u64],
+    keyword_values: &[u64],
+) -> Option<([u64; DIRECT_ARGV_MAX], usize)> {
+    use crate::object::function_metadata::{FunctionMetadataField, metadata_bits};
+    unsafe {
+        let func_ptr = obj_from_bits(func_bits).as_ptr()?;
+        if object_type_id(func_ptr) != TYPE_ID_FUNCTION
+            || !function_bits_adopt_arguments(func_bits)
+            || function_trampoline_ptr(func_ptr) == 0
+            || function_requires_binder_flag(func_ptr)
+            || crate::builtins::functions::native_callable::fixed_builtin_convention(func_ptr)
+                .is_some()
+        {
+            return None;
+        }
+        let arity = function_arity_usize(func_ptr)?;
+        let leading = usize::from(receiver.is_some()) + positional.len();
+        if arity > DIRECT_ARGV_MAX || leading > arity || names.len() != keyword_values.len() {
+            return None;
+        }
+        let posonly = obj_from_bits(metadata_bits(
+            func_ptr,
+            FunctionMetadataField::PositionalOnly,
+        )?)
+        .as_int()
+        .and_then(|count| usize::try_from(count).ok())?;
+        let parameters = obj_from_bits(metadata_bits(
+            func_ptr,
+            FunctionMetadataField::ArgumentNames,
+        )?)
+        .as_ptr()?;
+        // The slot of each keyword, decided before any value moves. Slot
+        // sets are bit masks: at most DIRECT_ARGV_MAX (16) parameters.
+        let mut slots = [0usize; DIRECT_ARGV_MAX];
+        let mut filled: u32 = (1u32 << leading) - 1;
+        crate::object::seq_access::with_immutable_tuple_slice(parameters, |parameters| {
+            if parameters.len() != arity || posonly > arity {
+                return None;
+            }
+            for (index, &name) in names.iter().enumerate() {
+                let slot = match (posonly..arity).find(|&slot| parameters[slot] == name) {
+                    Some(slot) => slot,
+                    None => {
+                        let bytes = crate::object::ops::exact_string_bytes(py, name)?;
+                        let mut found = None;
+                        for (offset, &parameter) in parameters[posonly..arity].iter().enumerate() {
+                            if crate::object::ops::exact_string_bytes(py, parameter)? == bytes {
+                                found = Some(posonly + offset);
+                                break;
+                            }
+                        }
+                        found?
+                    }
+                };
+                if filled & (1u32 << slot) != 0 {
+                    return None;
+                }
+                filled |= 1u32 << slot;
+                slots[index] = slot;
+            }
+            Some(())
+        })??;
+        let missing = ((1u32 << arity) - 1) & !filled;
+        let mut argv = [0u64; DIRECT_ARGV_MAX];
+        if missing != 0 {
+            // Only trailing parameters have defaults. The binder flag is
+            // exact, so the defaults are None (no default) or a tuple.
+            let defaults = obj_from_bits(function_binding_meta(
+                py,
+                func_ptr,
+                FunctionBindingField::Defaults,
+            ))
+            .as_ptr()?;
+            crate::object::seq_access::with_immutable_tuple_slice(defaults, |items| {
+                let first_default = arity.checked_sub(items.len())?;
+                if missing & ((1u32 << first_default) - 1) != 0 {
+                    return None;
+                }
+                for slot in first_default..arity {
+                    if missing & (1u32 << slot) != 0 {
+                        argv[slot] = items[slot - first_default];
+                    }
+                }
+                Some(())
+            })??;
+            for (slot, &bits) in argv.iter().enumerate().take(arity) {
+                if missing & (1u32 << slot) != 0 {
+                    inc_ref_bits(py, bits);
+                }
+            }
+        }
+        let mut next = 0;
+        if let Some(receiver) = receiver {
+            inc_ref_bits(py, receiver);
+            argv[0] = receiver;
+            next = 1;
+        }
+        argv[next..leading].copy_from_slice(positional);
+        for (index, &value) in keyword_values.iter().enumerate() {
+            argv[slots[index]] = value;
+        }
+        Some((argv, arity))
     }
 }
 

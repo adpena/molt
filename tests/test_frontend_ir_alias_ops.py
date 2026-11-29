@@ -578,7 +578,9 @@ def test_module_call_captures_before_argument_effects_and_preserves_binding(
     )
     loads = _raw_attribute_loads(ops, "getcwd")
     assert len(loads) == 1
-    expected = "CALL_INDIRECT" if keyword else "CALL_FUNC"
+    # A keyword stack call is one call_keywords whose keyword value follows
+    # the positional values (HF-670); either form captures the callee first.
+    expected = "CALL_KEYWORDS" if keyword else "CALL_FUNC"
     calls = [
         op
         for op in ops
@@ -592,19 +594,9 @@ def test_module_call_captures_before_argument_effects_and_preserves_binding(
         if op.kind == "CALL_FUNC" and len(op.args) == 1
     ]
     assert len(effects) == 1
+    assert call.args[1].name == effects[0].result.name
     if keyword:
-        pushes = [
-            op
-            for op in ops
-            if op.kind == "CALLARGS_PUSH_KW" and op.args[0].name == call.args[1].name
-        ]
-        assert len(pushes) == 1
-        assert pushes[0].args[2].name == effects[0].result.name
-        key = next(op for op in ops if op.result.name == pushes[0].args[1].name)
-        assert key.kind == "CONST_STR" and key.args == ["path"]
-        assert ops.index(effects[0]) < ops.index(pushes[0]) < ops.index(call)
-    else:
-        assert call.args[1].name == effects[0].result.name
+        assert (call.metadata or {})["keyword_names"] == ["path"]
 
 
 def test_native_callable_export_calls_the_live_callable_object() -> None:
@@ -635,7 +627,14 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
         ops = [op for fn in ir["functions"] for op in fn["ops"]]
         assert not any(op["kind"] == "invoke_ffi" for op in ops)
         assert any(
-            op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+            op["kind"]
+            in {
+                "call_bind",
+                "call_func",
+                "call_indirect",
+                "call_keywords",
+                "call_guarded",
+            }
             for op in ops
         )
 
@@ -745,7 +744,8 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
     ops = [op for fn in gen.to_json()["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -775,7 +775,8 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
     ops = [op for fn in ir["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -854,7 +855,8 @@ def test_native_callable_module_attr_from_import_uses_captured_callable() -> Non
     ops = [op for fn in ir["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -1306,7 +1308,11 @@ def test_method_receiver_prefix_is_consumed_before_source_arguments(
             for op in ops
             if op["kind"] == "get_attr_generic_obj" and op.get("s_value") == "m"
         ]
-        (call,) = [op for op in ops if op["kind"] in {"call_bind", "call_indirect"}]
+        (call,) = [
+            op
+            for op in ops
+            if op["kind"] in {"call_bind", "call_indirect", "call_keywords"}
+        ]
         assert call["argument_custody"] == ["borrowed", "transferred"]
         (builder,) = [op for op in ops if op["kind"] == "callargs_new"]
         assert builder["s_value"] == "expanded"

@@ -626,8 +626,11 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
             custody = self._call_argument_custody(
                 op, "call_keywords", None, len(op.args)
             )
-            if custody is not None:
-                keywords_entry["argument_custody"] = custody
+            if custody is None:
+                # The vector entry adopts the whole value stack (HF-670): a
+                # call the compiler synthesizes keeps the CallArgs builder.
+                raise AssertionError("CALL_KEYWORDS is always a source call")
+            keywords_entry["argument_custody"] = custody
             ctx.json_ops.append(keywords_entry)
         elif op.kind == FrontendKinds.CALL_FUNC:
             entry: SimpleIROp = {

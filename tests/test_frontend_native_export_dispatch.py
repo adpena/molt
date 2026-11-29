@@ -246,7 +246,13 @@ def test_shared_native_dispatch_is_total_before_import_refusal(
     assert not any(op["kind"] == "invoke_ffi" for op in operations)
     actual = [op for op in operations if op.get("out") == result.name]
     assert len(actual) == 1
-    if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
+    if node.keywords and not any(isinstance(arg, ast.Starred) for arg in node.args):
+        # Named keywords and no star: one keyword call on the published
+        # object, bound by the runtime's vector entry (HF-670).
+        assert actual[0]["kind"] == "call_keywords"
+        assert actual[0]["keyword_names"] == ["value"]
+        assert len(actual[0]["args"]) == 2
+    elif node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
         assert actual[0]["kind"] == "call_indirect"
         assert len(actual[0]["args"]) == 2
         callargs_name = actual[0]["args"][1]
@@ -317,7 +323,7 @@ def test_hybrid_or_unlinked_import_never_mints_native_function_hint(
     assert "py.nativepkg.ops.run" not in repr(generator.to_json())
     assert not any(op["kind"] == "invoke_ffi" for op in operations)
     assert any(
-        op["kind"] in {"call_func", "call_bind", "call_indirect"}
+        op["kind"] in {"call_func", "call_bind", "call_indirect", "call_keywords"}
         and op.get("source_line") == len(source.splitlines())
         for op in operations
     )
@@ -397,7 +403,7 @@ def test_published_native_class_collision_uses_object_before_argument_effects(
     calls = [
         op
         for op in operations
-        if op["kind"] in {"call_func", "call_indirect", "call_bind"}
+        if op["kind"] in {"call_func", "call_indirect", "call_bind", "call_keywords"}
         and op.get("source_line") == len(source.splitlines())
     ]
     actual = calls[-1]
@@ -573,7 +579,14 @@ def test_published_callable_does_not_inherit_string_method_arity(
         ast.parse(f"import nativepkg.ops as ops\nops.{method}({arguments})\n")
     )
     assert any(
-        op["kind"] in {"call_func", "call_bind", "call_indirect", "call_loaded_method"}
+        op["kind"]
+        in {
+            "call_func",
+            "call_bind",
+            "call_indirect",
+            "call_keywords",
+            "call_loaded_method",
+        }
         and op.get("source_line") == 2
         for f in generator.to_json()["functions"]
         for op in f["ops"]
@@ -632,7 +645,8 @@ def test_exact_receiver_retains_specialized_method_with_one_callback(
     callbacks = [
         i
         for i, op in enumerate(operations)
-        if op["kind"] in {"call_func", "call_bind", "call_indirect", "call_guarded"}
+        if op["kind"]
+        in {"call_func", "call_bind", "call_indirect", "call_keywords", "call_guarded"}
     ]
     specialized = [i for i, op in enumerate(operations) if op["kind"] == primitive]
     assert len(callbacks) == len(specialized) == 1
@@ -723,7 +737,7 @@ def test_receiver_fast_paths_never_drop_keyword_or_expansion_effects(
         source_callbacks.extend(matches)
     outer = calls[-1]
     # Keywords and expansions bind at run time against the captured callee.
-    assert operations[outer]["kind"] in {"call_bind", "call_indirect"}
+    assert operations[outer]["kind"] in {"call_bind", "call_indirect", "call_keywords"}
     callee = callable_definition(operations, operations[outer]["args"][0])
     assert callee < min(source_callbacks) <= max(source_callbacks) < outer
 
@@ -755,7 +769,10 @@ def test_replace_keyword_specialization_is_minor_and_receiver_owned(
         for op in operations
     )
     if not specialized:
-        assert any(op["kind"] in {"call_bind", "call_indirect"} for op in operations)
+        assert any(
+            op["kind"] in {"call_bind", "call_indirect", "call_keywords"}
+            for op in operations
+        )
 
 
 @pytest.mark.parametrize(

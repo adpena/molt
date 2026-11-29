@@ -60,7 +60,9 @@ def test_shape_specialization_uses_captured_identity(
     source += f"value = {'ctor' if alias else name}({arguments})\n"
     ops = _raw_ops(source)
     assert any(op.kind == opcode for op in ops)
-    assert not any(op.kind in {"CALL_FUNC", "CALL_INDIRECT"} for op in ops)
+    assert not any(
+        op.kind in {"CALL_FUNC", "CALL_INDIRECT", "CALL_KEYWORDS"} for op in ops
+    )
 
 
 @pytest.mark.parametrize(
@@ -351,7 +353,7 @@ def test_generic_binding_preserves_independent_normal_result_kind(
     expression: str, kind: str
 ) -> None:
     ops = _raw_ops(f"value = {expression}\n")
-    call = next(op for op in ops if op.kind == "CALL_INDIRECT")
+    call = next(op for op in ops if op.kind in {"CALL_INDIRECT", "CALL_KEYWORDS"})
     assert call.result.type_hint == kind
 
 
@@ -379,7 +381,9 @@ def test_open_aliases_transport_only_canonical_normal_result(
     prefix: str, callee: str, arguments: str, kind: str
 ) -> None:
     ops = _raw_ops(f"{prefix}stream = {callee}({arguments})\n")
-    calls = [op for op in ops if op.kind in {"CALL_FUNC", "CALL_INDIRECT"}]
+    calls = [
+        op for op in ops if op.kind in {"CALL_FUNC", "CALL_INDIRECT", "CALL_KEYWORDS"}
+    ]
     assert calls
     assert calls[-1].result.type_hint == kind
     # Import transactions may publish __import__; they must not manufacture
@@ -437,7 +441,7 @@ def test_context_constructor_spelling_never_manufactures_a_context(
     if callee.startswith("contextlib."):
         assert _live_method_call(ops, name).kind == "CALL_BIND"
     else:
-        assert any(op.kind == "CALL_INDIRECT" for op in ops)
+        assert any(op.kind == "CALL_KEYWORDS" for op in ops)
 
 
 @pytest.mark.parametrize("prefix", ["", "math = replacement\n"])

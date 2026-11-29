@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from molt.compiler_analysis.python_source_keys import guarded_declaration_origin
 from molt.frontend.class_model import guarded_initializer_candidate
 from molt.frontend.lowering.op_kinds_generated import (
@@ -162,6 +164,31 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
             )
         )
         return res
+
+    def _emit_runtime_bound_call(
+        self,
+        node: ast.Call,
+        callee: MoltValue,
+        *,
+        result_hint: TypeHint,
+        kind: Literal["CALL_BIND", "CALL_INDIRECT"] = "CALL_BIND",
+    ) -> MoltValue:
+        """A source call expression the runtime binds against its actual
+        callable, ``callee`` already evaluated (a call the compiler
+        synthesizes keeps the builder: it borrows, and the keyword form adopts
+        its whole value stack). Named keywords without a star cross as one
+        ``call_keywords``: TIR binds it when a later proof names the callee,
+        else it takes the runtime's vector entry, with no builder (HF-670
+        slice 4). A call with ``*`` or ``**`` builds CPython's value stack for
+        ``kind``."""
+        if self._is_keyword_stack_call(node):
+            return self._emit_keyword_call(
+                node, callee, target=None, result_hint=result_hint
+            )
+        callargs = self._emit_call_args_builder(node)
+        result = MoltValue(self.next_var(), type_hint=result_hint)
+        self.emit(MoltOp(kind=kind, args=[callee, callargs], result=result))
+        return result
 
     def _new_call_args_builder(self, form: CallForm) -> MoltValue:
         created = MoltValue(self.next_var(), type_hint="callargs")
@@ -415,10 +442,9 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         # open alias, and never authorizes eliding the retained real callable.
         res_hint = self._builtin_exact_type_from_expr(node) or "Any"
         if self._call_needs_bind(node):
-            callargs = self._emit_call_args_builder(node)
-            res = MoltValue(self.next_var(), type_hint=res_hint)
-            self.emit(MoltOp(kind="CALL_INDIRECT", args=[callee, callargs], result=res))
-            return res
+            return self._emit_runtime_bound_call(
+                node, callee, result_hint=res_hint, kind="CALL_INDIRECT"
+            )
         args = self._emit_call_args(node.args)
         callee_hint = callee.type_hint
         if isinstance(callee_hint, str) and callee_hint.startswith("Func:"):

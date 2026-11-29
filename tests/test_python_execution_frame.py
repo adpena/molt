@@ -220,7 +220,7 @@ def builtin_calls(ops: list[MoltOp], name: str = "super") -> list[int]:
             and op.args == ["molt_super_from_frame"]
         ):
             calls.append(index)
-        elif op.kind in {"CALL_FUNC", "CALL_BIND", "CALL_INDIRECT"}:
+        elif op.kind in {"CALL_FUNC", "CALL_BIND", "CALL_INDIRECT", "CALL_KEYWORDS"}:
             assert op.args and isinstance(op.args[0], MoltValue)
             if names_callable(producers, op.args[0], name):
                 calls.append(index)
@@ -245,6 +245,13 @@ def assert_explicit_super_arguments(ops: list[MoltOp], expression: str) -> MoltO
         assert_pair(call.args[1:])
         return call
 
+    if expression == "super(type=int, object=1)":
+        # Named keywords and no star: one keyword call (HF-670 slice 4).
+        assert call.kind == "CALL_KEYWORDS"
+        assert (call.metadata or {})["keyword_names"] == ["type", "object"]
+        assert_pair(call.args[1:])
+        return call
+
     assert call.kind in {"CALL_BIND", "CALL_INDIRECT"}
     assert len(call.args) == 2
     builder = call.args[1]
@@ -264,14 +271,6 @@ def assert_explicit_super_arguments(ops: list[MoltOp], expression: str) -> MoltO
         pair = producers[materialized.args[1].name]
         assert pair.kind == "TUPLE_NEW"
         assert_pair(pair.args)
-    elif expression == "super(type=int, object=1)":
-        assert len(steps) == 2
-        assert all(op.kind == "CALLARGS_PUSH_KW" for op in steps)
-        assert [producers[op.args[1].name].args for op in steps] == [
-            ["type"],
-            ["object"],
-        ]
-        assert_pair([op.args[2] for op in steps])
     else:
         assert expression == "super(**{})"
         (expand,) = steps

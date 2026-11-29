@@ -282,7 +282,9 @@ def test_builtin_expansion_uses_shared_call_assembly(name: str, expansion: str) 
         else "callargs_expand_star"
     )
     assert sum(op["kind"] == expansion_kind for op in ops) == 1
-    assert any(op["kind"] in {"call_bind", "call_indirect"} for op in ops)
+    assert any(
+        op["kind"] in {"call_bind", "call_indirect", "call_keywords"} for op in ops
+    )
 
 
 @pytest.mark.parametrize(
@@ -311,12 +313,15 @@ def test_memoryview_argument_contract_reaches_runtime(
     ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "py.__main__.f")
     # Positional CALL_FUNC dispatches type objects through call_type_via_bind;
     # keywords use CALL_BIND. Both preserve the actual class constructor.
-    assert any(op["kind"] in {"call_func", "call_bind", "call_indirect"} for op in ops)
+    assert any(
+        op["kind"] in {"call_func", "call_bind", "call_indirect", "call_keywords"}
+        for op in ops
+    )
     assert not any(op["kind"] in {"memoryview_new", "builtin_type"} for op in ops)
     targets = _module_attr_accesses(ops, "module_get_global", callee)
     assert targets
     assert any(
-        op["kind"] in {"call_func", "call_bind", "call_indirect"}
+        op["kind"] in {"call_func", "call_bind", "call_indirect", "call_keywords"}
         and op["args"][0] in targets
         for op in ops
     )
@@ -324,7 +329,11 @@ def test_memoryview_argument_contract_reaches_runtime(
     # reject the call. The differential fixture verifies their observable order.
     if "effect()" in expression:
         assert (
-            sum(op["kind"] in {"call_func", "call_bind", "call_indirect"} for op in ops)
+            sum(
+                op["kind"]
+                in {"call_func", "call_bind", "call_indirect", "call_keywords"}
+                for op in ops
+            )
             >= 2
         )
 
@@ -347,7 +356,7 @@ def test_numeric_builtin_signature_errors_reach_the_actual_callable(expression, 
     targets = _module_attr_accesses(ops, "module_get_global", name)
     assert targets
     assert any(
-        op["kind"] in {"call_func", "call_bind", "call_indirect"}
+        op["kind"] in {"call_func", "call_bind", "call_indirect", "call_keywords"}
         and op["args"][0] in targets
         for op in ops
     )
@@ -848,7 +857,7 @@ def _first_builtin_call_kind(source: str, runtime_name: str) -> str:
             continue
         func_var = op.get("out")
         for call_op in main_ops[idx + 1 :]:
-            if call_op.get("kind") not in {"call_func", "call_bind"}:
+            if call_op.get("kind") not in {"call_func", "call_bind", "call_keywords"}:
                 continue
             args = call_op.get("args") or []
             if args and args[0] == func_var:
@@ -1086,7 +1095,8 @@ def _bound_positional_args(
     (call,) = (
         op
         for op in ops
-        if op.get("kind") in {"call_bind", "call_indirect"} and op["args"][0] in targets
+        if op.get("kind") in {"call_bind", "call_indirect", "call_keywords"}
+        and op["args"][0] in targets
     )
     assert len(call["args"]) == 2
     builder = call["args"][1]
@@ -1550,7 +1560,9 @@ def test_print_value_uses_shared_builtin_call_authority(expression: str) -> None
     generator = SimpleTIRGenerator()
     generator.visit(ast.parse(f"result = [{expression}]\n"))
     ops = generator.funcs_map["molt_main"]["ops"]
-    calls = [op for op in ops if op.kind == "CALL_BIND"]
+    # Named keywords without a star cross as one keyword call (HF-670).
+    kind = "CALL_KEYWORDS" if "end=" in expression else "CALL_BIND"
+    calls = [op for op in ops if op.kind == kind]
     assert len(calls) == 1
     assert calls[0].result.type_hint == "None"
     assert not {"PRINT", "PRINT_NEWLINE", "STRING_JOIN"}.intersection(
@@ -2845,7 +2857,7 @@ def test_public_builtin_source_calls_keep_custody_while_runtime_references_borro
     ]
     assert reference["builtin_name"] == ("len" if public_lookup else "molt_len")
     (call,) = [op for op in ops if op.get("out") == result.name]
-    assert call["kind"] in {"call_func", "call_bind", "call_indirect"}
+    assert call["kind"] in {"call_func", "call_bind", "call_indirect", "call_keywords"}
     assert call["args"][0] == reference["out"]
     if public_lookup:
         expected = ["transferred"] * len(call["args"])
@@ -4004,6 +4016,17 @@ def test_stateful_dynamic_arguments_use_actual_callable_binder(arguments: str) -
         for func in gen.to_json()["functions"]
         if func["name"] == "py.main.run"
     )
+    assert not any(op.get("kind") == "alloc_task" for op in ops), ops
+    if arguments == "value='changed'":
+        # Named keywords and no star: one keyword call and no builder; the
+        # runtime's vector entry binds it on the actual callable (HF-670).
+        (call,) = [op for op in ops if op.get("kind") == "call_keywords"]
+        assert call["args"][0] in _module_attr_accesses(
+            ops, "module_get_global", "produce"
+        )
+        assert call["keyword_names"] == ["value"] and len(call["args"]) == 2
+        assert not any(op["kind"] == "callargs_new" for op in ops)
+        return
     calls = [op for op in ops if op.get("kind") == "call_indirect"]
     assert len(calls) == 1, ops
     assert calls[0]["args"][0] in _module_attr_accesses(
@@ -4012,12 +4035,10 @@ def test_stateful_dynamic_arguments_use_actual_callable_binder(arguments: str) -
     builder = calls[0]["args"][1]
     assert any(op["kind"] == "callargs_new" and op.get("out") == builder for op in ops)
     push_kind = {
-        "value='changed'": "callargs_push_kw",
         "*values": "callargs_expand_star",
         "**values": "callargs_expand_kwstar",
     }[arguments]
     assert any(op["kind"] == push_kind and op["args"][0] == builder for op in ops)
-    assert not any(op.get("kind") == "alloc_task" for op in ops), ops
 
 
 @pytest.mark.parametrize("caller_prefix", ["def", "async def"])
@@ -5856,17 +5877,9 @@ def test_await_anext_uses_live_callable_and_keyword_binder(binding: str) -> None
         for function in gen.to_json()["functions"]
         if function["name"] == "py.main.probe_poll"
     )
-    definitions = {op["out"]: op for op in ops if "out" in op}
-    keyword_builders = {
-        op["args"][0]
-        for op in ops
-        if op["kind"] == "callargs_push_kw"
-        and definitions[op["args"][1]].get("s_value") == "value"
-    }
-    assert keyword_builders
+    # The live callable binds the keyword: one call_keywords, no builder.
     assert any(
-        op["kind"] == "call_indirect" and op["args"][1] in keyword_builders
-        for op in ops
+        op["kind"] == "call_keywords" and op["keyword_names"] == ["value"] for op in ops
     )
     assert not any(op["kind"] in {"anext", "call_async"} for op in ops)
 
@@ -6242,7 +6255,10 @@ def test_public_builtin_parameter_roles_match_cpython(name: str) -> None:
 def test_public_builtin_role_calls_use_live_binder(
     source: str, runtime_name: str
 ) -> None:
-    assert _first_builtin_call_kind(source, runtime_name) == "call_bind"
+    # A keyword stack call is one call_keywords; the runtime binds both forms
+    # on the live builtin (HF-670).
+    expected = "call_keywords" if "=" in source else "call_bind"
+    assert _first_builtin_call_kind(source, runtime_name) == expected
 
 
 @pytest.mark.parametrize(

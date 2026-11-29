@@ -1504,6 +1504,15 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, value: MoltValue, source_node: ast.AST | None = ...
     ) -> None: ...
 
+    def _emit_runtime_bound_call(
+        self,
+        node: ast.Call,
+        callee: MoltValue,
+        *,
+        result_hint: TypeHint,
+        kind: Literal["CALL_BIND", "CALL_INDIRECT"] = ...,
+    ) -> MoltValue: ...
+
     def _emit_runtime_call(
         self,
         runtime_name: str,

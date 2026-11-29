@@ -764,6 +764,40 @@ pub(crate) fn molt_call_vector_owned_attached_body(
                 dec_ref_bits(_py, callable_bits);
                 return MoltObject::none().bits();
             }
+            // A plain function, or a bound method of one, binds straight into
+            // its adopting entry's argument vector; the method ends before
+            // its function runs, as in `call_owned_arguments`.
+            if let Some((argv, arity)) = frame_binding::bind_keywords_direct(
+                _py,
+                callable_bits,
+                None,
+                positional,
+                names,
+                keyword_values,
+            ) {
+                let result = call_function_obj_moved(_py, callable_bits, &argv[..arity]);
+                dec_ref_bits(_py, callable_bits);
+                return result;
+            }
+            if let Some(method_ptr) = obj_from_bits(callable_bits).as_ptr()
+                && object_type_id(method_ptr) == TYPE_ID_BOUND_METHOD
+            {
+                let func_bits = bound_method_func_bits(method_ptr);
+                if let Some((argv, arity)) = frame_binding::bind_keywords_direct(
+                    _py,
+                    func_bits,
+                    Some(bound_method_self_bits(method_ptr)),
+                    positional,
+                    names,
+                    keyword_values,
+                ) {
+                    inc_ref_bits(_py, func_bits);
+                    dec_ref_bits(_py, callable_bits);
+                    let result = call_function_obj_moved(_py, func_bits, &argv[..arity]);
+                    dec_ref_bits(_py, func_bits);
+                    return result;
+                }
+            }
             let arguments = match CallArguments::adopted_with_keywords(
                 _py,
                 positional,
