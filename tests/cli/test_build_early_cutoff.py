@@ -47,15 +47,16 @@ def _fake_build(
     project_root: Path | None = None,
     entry_module: str | None = None,
 ):
-    def build(request: BuildRequest) -> int:
-        from molt.cli.build_output_layout import (
-            _resolve_build_output_layout,
-            _resolve_out_dir,
-        )
-        from molt.cli.frontend_pipeline import _output_base_for_entry
-        from molt.cli.project_roots import _find_project_root
-        from molt.default_paths import _default_molt_bin
+    # Imported before any build records, as in `_fake_wasm_build`.
+    from molt.cli.build_output_layout import (
+        _resolve_build_output_layout,
+        _resolve_out_dir,
+    )
+    from molt.cli.frontend_pipeline import _output_base_for_entry
+    from molt.cli.project_roots import _find_project_root
+    from molt.default_paths import _default_molt_bin
 
+    def build(request: BuildRequest) -> int:
         file_path = request.file_path
         assert file_path is not None
         calls.append(file_path)
@@ -802,23 +803,38 @@ def _fake_wasm_build(
 ) -> Callable[[BuildRequest], int]:
     """Publish the linked WASM family through the real layout and result owner."""
 
-    def build(request: BuildRequest) -> int:
-        from molt.cli import build_results
-        from molt.cli.build_output_layout import (
-            _resolve_build_output_layout,
-            _resolve_out_dir,
-        )
-        from molt.cli.project_roots import _find_project_root
-        from molt.artifact_publication import publication_receipt_path
-        from molt.cli.wasm_deployment import WasmDeploymentPlan
-        from molt.link_outputs import wasm_link_output_paths
+    # Import everything the build uses before any build records. A first
+    # import reads bytecode that a parallel worker may be writing under the
+    # shared pycache prefix; that lookup changes during the build and refuses
+    # the record ("input changed during the build"), so the test flaked under load.
+    from molt.cli import build_results
+    from molt.cli.build_output_layout import (
+        _resolve_build_output_layout,
+        _resolve_out_dir,
+    )
+    from molt.cli.project_roots import _find_project_root
+    from molt.artifact_publication import publication_receipt_path
+    from molt.cli.wasm_deployment import WasmDeploymentPlan
+    from molt.link_outputs import wasm_link_output_paths
+    from molt.cli.module_source import PythonSourceSnapshot
+    from molt.artifact_publication import publication_locks
+    from molt.temporary_artifacts import OwnedTemporaryDirectory
+    from molt.capability_manifest import CapabilityManifest
+    from molt.link_outputs import wasm_artifact_paths
+    from molt.cli.lockfiles import _check_lockfiles
+    from hashlib import sha256
+    from molt.backend_protocol import (
+        BackendAddressedProgramInput,
+        BackendCodegenOrigin,
+        BackendEmissionOrigin,
+        BackendEmissionProducer,
+    )
 
+    def build(request: BuildRequest) -> int:
         file_path = request.file_path
         assert file_path is not None
         calls.append(file_path)
         source_path = Path(file_path).resolve()
-        from molt.cli.module_source import PythonSourceSnapshot
-
         source = PythonSourceSnapshot.capture(source_path).text
         root = _find_project_root(source_path)
         out_dir = _resolve_out_dir(root, request.out_dir)
@@ -880,9 +896,6 @@ def _fake_wasm_build(
         )
         receipt = publication_receipt_path(plan.outputs["manifest"])
         products = plan.build_products(module, receipt)
-        from molt.artifact_publication import publication_locks
-        from molt.temporary_artifacts import OwnedTemporaryDirectory
-
         # Exercise the actual journal inventory before the output family changes.
         with publication_locks(products.values()):
             if split:
@@ -909,10 +922,6 @@ def _fake_wasm_build(
                 published_products=products,
             )
             return 0
-        from molt.capability_manifest import CapabilityManifest
-        from molt.link_outputs import wasm_artifact_paths
-        from molt.cli.lockfiles import _check_lockfiles
-
         warnings: list[str] = []
         lock_error = _check_lockfiles(root, True, warnings, True, False, "build")
         if lock_error is not None:
@@ -926,14 +935,6 @@ def _fake_wasm_build(
         assert all(token is not None for token in tokens.values())
         origin = merge = None
         if merge_archive:
-            from hashlib import sha256
-            from molt.backend_protocol import (
-                BackendAddressedProgramInput,
-                BackendCodegenOrigin,
-                BackendEmissionOrigin,
-                BackendEmissionProducer,
-            )
-
             archive = source.encode()
             merged = module.read_bytes()
             origin = BackendEmissionOrigin(
