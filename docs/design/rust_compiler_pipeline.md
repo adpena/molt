@@ -40,6 +40,42 @@ below 30 ms. No Python design reaches it; the discovery lane measured the floor 
    content and import closure, so they are reused across builds, programs and (for the stdlib) the
    toolchain release.
 
+## How Astral engineers the Python and Rust interplay
+
+Astral (uv, Ruff, ty) is the closest prior art for a Python toolchain written in Rust:
+
+- **The Rust binary is the product; Python is a delivery channel.** ty and uv publish per-platform
+  wheels tagged `py3-none` that carry the executable, built with maturin's binary mode, so `pip` and
+  `uv` install the tool like any package while no Python runs on its hot path. PyO3 extension
+  bindings of Ruff exist only as third-party projects.
+- **Shared crates, not shared processes.** Ruff and ty share `ruff_python_parser`,
+  `ruff_python_ast` and their semantic crates; Pyrefly reuses the same parser.
+- **Real Python only as a cached subprocess.** uv learns an interpreter's facts by running a small
+  query script once and caching the answer per executable (`uv-python`, `Interpreter::query` and
+  `InterpreterInfo::query_cached`); build backends run as subprocesses. Python's answers are data.
+- **Incremental by construction.** ty builds on Salsa queries; Pyrefly is module-centric. Both
+  answer an unchanged request in milliseconds.
+- **Every change is measured.** Astral runs per-pull-request benchmarks (CodSpeed).
+
+Molt follows the same shape: the `molt` command becomes a Rust binary shipped in a `py3-none` wheel
+once the driver moves (today it is the setuptools entry point `molt.cli.__main__:run`); host Python
+stays only where its answer is a fact (the pinned CPython stdlib read as data, the CPython oracle
+in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
+own before and after measurement.
+
+## Python-to-Rust transpilers
+
+- **Depyler** (paiml): annotated Python to Rust through HIR and type inference. Its README lists
+  broad feature support, but its own validation reports gaps in generators, exceptions and
+  iterators, and 80% of its internal examples passing in 4.1.1. Molt's compiler relies on exactly
+  those features, and translated code would keep the dynamic structure the move is meant to remove.
+- **py2many and older projects** target a typed subset and share the same limits.
+- **mypyc, Cython, Nuitka, Codon, LPython** compile Python to C or native code. mypyc could speed
+  the current CLI by a constant factor, but it keeps CPython on the build path and adds a second
+  build of the same code: debt for a bridge the Rust move replaces.
+
+None of them produces the typed, per-module, incremental design the targets need.
+
 ## Alternatives rejected
 
 - **PyO3 extension modules.** A second boundary beside the daemon protocol; an extension module to
@@ -68,9 +104,45 @@ By measured share of user compile latency; each phase states its before and afte
    Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
 4. The rest of the CLI driver, until no Python runs on the build path.
 
+## Porting method
+
+Work on translating code into Rust with language models, and on Python analyzers, sets the method:
+
+- **Specification by recorded behavior.** Syzygy (arXiv 2412.14234) translates C to safe Rust by
+  translating code and tests together, guided by I/O, types and aliasing mined from running the
+  original. Each phase's move starts by recording the Python implementation's inputs and outputs
+  over the stdlib closure and the benchmark corpus as test vectors.
+- **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
+  equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
+  (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
+  oracle. The Rust phase must reproduce every recorded vector, extended by generated inputs, before
+  the Python phase is deleted.
+- **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
+  94.8% compile errors when repository context is missing. Port leaf types first and the solver
+  last, with each unit's callers and callees in view and the compiler in the loop.
+- **Design, not transliteration.** ty (Salsa queries over a per-module semantic index) and pytype
+  (one file at a time against its dependencies' `.pyi` summaries) show the target structure:
+  per-module results computed from source and dependency summaries. The Rust code is written to
+  that structure; the vectors, not the Python shape, decide equivalence.
+
+## Each migration closes debt
+
+A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
+its design accounts for every open ledger row touching that phase: closed by the new design (how,
+with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
+roadmap items that the new structure makes cheap land with it. A recorded test vector that captures a
+defect is corrected to CPython's behavior, not reproduced.
+
+| Phase | Open rows to account for (2026-11-28) |
+|---|---|
+| Discovery and binding analysis | HF-938, HF-926, HF-285, HF-226, HF-181, HF-693, HF-700, HF-791, HF-841, HF-900, HF-901, HF-971 |
+| Frontend lowering | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
+| No-change check and driver | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
+
 ## Invariants
 
 - One implementation per phase; deletion lands with replacement.
+- Every open row touching a migrated phase is closed or explicitly owned when the phase lands.
 - Equal outputs: every moved phase passes a differential that compares its outputs (module graph,
   scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
   before the Python code is deleted.
