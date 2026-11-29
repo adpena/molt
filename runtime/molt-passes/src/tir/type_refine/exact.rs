@@ -110,6 +110,106 @@ pub fn extract_exact_scalar_map(func: &TirFunction) -> HashMap<ValueId, TirType>
     exact_scalar_map_from_plan(ExactScalarPlan::new(func))
 }
 
+/// Add the joins of exact builtin scalars to an exact scalar map: a block
+/// argument whose every executable input is an exact `int`, `bool`, `float`,
+/// `str` or `None` (directly, through a value-forwarding copy, or through
+/// another such join) holds one of those objects, typed as their `Union`.
+/// No member defines a finalizer, so a release of the argument runs no Python
+/// code, and none is a user class. The solve is optimistic: every join starts
+/// admitted and loses its fact when an input does not hold one.
+pub fn with_builtin_scalar_joins(func: &TirFunction, exact: &mut HashMap<ValueId, TirType>) {
+    let builtin = |ty: &TirType| {
+        matches!(
+            ty.semantic_type(),
+            TirType::I64
+                | TirType::BigInt
+                | TirType::Bool
+                | TirType::F64
+                | TirType::Str
+                | TirType::None
+        )
+    };
+    let handlers = handler_entry_blocks(func);
+    let mut sources: HashMap<ValueId, ValueId> = HashMap::default();
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        if let Some(source) = crate::tir::passes::value_identity::copy_value_source(op) {
+            sources.insert(op.results[0], source);
+        }
+    }
+    let root = |mut value: ValueId| {
+        while let Some(&source) = sources.get(&value) {
+            value = source;
+        }
+        value
+    };
+    let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    for block in func.blocks.values() {
+        block.terminator.for_each_edge(|target, args| {
+            if handlers.contains(&target) {
+                return;
+            }
+            if let Some(params) = func.blocks.get(&target).map(|t| &t.args) {
+                for (param, &arg) in params.iter().zip(args) {
+                    inputs.entry(param.id).or_default().push(root(arg));
+                }
+            }
+        });
+    }
+    let mut joins: HashMap<ValueId, Vec<TirType>> = inputs
+        .keys()
+        .filter(|value| !exact.contains_key(value))
+        .map(|&value| (value, Vec::new()))
+        .collect();
+    loop {
+        let mut changed = false;
+        let candidates: Vec<ValueId> = joins.keys().copied().collect();
+        for join in candidates {
+            let mut members: Vec<TirType> = Vec::new();
+            let mut admitted = true;
+            for &input in &inputs[&join] {
+                if input == join {
+                    continue;
+                }
+                let found = match exact.get(&input) {
+                    Some(ty) if builtin(ty) => Some(vec![ty.semantic_type().clone()]),
+                    Some(_) => None,
+                    None => joins.get(&input).cloned(),
+                };
+                let Some(found) = found else {
+                    admitted = false;
+                    break;
+                };
+                for ty in found {
+                    if !members.contains(&ty) {
+                        members.push(ty);
+                    }
+                }
+            }
+            if !admitted {
+                joins.remove(&join);
+                changed = true;
+            } else if joins[&join] != members {
+                joins.insert(join, members);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (value, members) in joins {
+        match members.as_slice() {
+            [] => {}
+            [only] => {
+                exact.insert(value, only.clone());
+            }
+            _ => {
+                exact.insert(value, TirType::Union(members));
+            }
+        }
+    }
+}
+
 pub(crate) fn exact_scalar_map_from_plan(plan: ExactScalarPlan<'_>) -> HashMap<ValueId, TirType> {
     plan.solve_scalars_and_spills().0
 }
@@ -637,5 +737,68 @@ impl<'a> ExactScalarPlan<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod builtin_join_tests {
+    use super::*;
+    use crate::tir::ops::AttrValue;
+    use crate::tir::values::TirValue;
+
+    /// entry: br h(None); h(slot): v = iter item; br h(v) ... the slot joins
+    /// None with an exact int; a second join also takes an opaque parameter.
+    #[test]
+    fn a_join_of_exact_builtin_scalars_is_a_union_and_an_opaque_input_is_not() {
+        let mut func = TirFunction::new(
+            "joins".into(),
+            vec![TirType::DynBox],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let param = func.blocks[&func.entry_block].args[0].id;
+        let none = func.fresh_value();
+        let one = func.fresh_value();
+        let slot = func.fresh_value();
+        let mixed = func.fresh_value();
+        let next = func.fresh_value();
+        let header = func.fresh_block();
+        let entry = func.entry_block;
+        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
+        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![TirOp::new(OpCode::ConstNone, vec![], vec![none]), one_op];
+        block.terminator = Terminator::Branch {
+            target: header,
+            args: vec![none, param],
+        };
+        func.blocks.insert(
+            header,
+            TirBlock {
+                id: header,
+                args: vec![
+                    TirValue {
+                        id: slot,
+                        ty: TirType::DynBox,
+                    },
+                    TirValue {
+                        id: mixed,
+                        ty: TirType::DynBox,
+                    },
+                ],
+                ops: vec![TirOp::new(OpCode::Copy, vec![one], vec![next])],
+                terminator: Terminator::Branch {
+                    target: header,
+                    args: vec![next, next],
+                },
+            },
+        );
+        let mut exact = extract_exact_scalar_map(&func);
+        with_builtin_scalar_joins(&func, &mut exact);
+        let Some(TirType::Union(members)) = exact.get(&slot) else {
+            panic!("the slot joins None and an int: {:?}", exact.get(&slot));
+        };
+        assert!(members.contains(&TirType::None) && members.contains(&TirType::I64));
+        assert!(!exact.contains_key(&mixed), "a parameter may be any object");
     }
 }

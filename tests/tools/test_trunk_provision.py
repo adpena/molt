@@ -287,6 +287,8 @@ def test_guest_uuid_admission_reports_the_actual_missing_mapping():
         "[boot]\n[network]\nhostname=gate\n",
         "[boot]\nsystemd=false\nsystemd=true\n",
         "[boot]\nsystemd=true\n[boot]\nsystemd=false\n",
+        "[interop]\nappendWindowsPath=true\n[network]\nhostname=gate\n",
+        "[interop]\nappendWindowsPath=false\nappendWindowsPath=true\n",
     ],
 )
 def test_guest_configuration_publication_preserves_settings_and_second_run_bytes(
@@ -297,7 +299,7 @@ def test_guest_configuration_publication_preserves_settings_and_second_run_bytes
     config = tmp_path / "wsl.conf"
     # Run the real awk/publication script against an owned configuration file.
     # The OS prerequisites and PID 1 are external to this filesystem contract.
-    script = trunk_loop.wsl_systemd_script()
+    script = trunk_loop.wsl_guest_configuration_script()
     script = script[script.index("config=/etc/wsl.conf") :]
     script = script.replace("/etc/wsl.conf", str(config)).replace(
         "/etc/.molt-wsl.conf.", str(tmp_path / ".molt-wsl.conf.")
@@ -308,18 +310,24 @@ def test_guest_configuration_publication_preserves_settings_and_second_run_bytes
     first = run_custody_subject_process(
         ["bash", "-s"], input=script, text=True, capture_output=True
     )
-    if original.count("[boot]") > 1 or original.count("systemd=") > 1:
+    if (
+        original.count("[boot]") > 1
+        or original.count("systemd=") > 1
+        or original.count("appendWindowsPath=") > 1
+    ):
         assert first.returncode == 2
-        assert "Ambiguous [boot] systemd declaration" in first.stderr
+        assert "Ambiguous WSL guest declaration" in first.stderr
         assert config.read_text(encoding="utf-8") == original
         return
     assert first.returncode == 0, first.stderr
     published = config.read_bytes()
     assert b"systemd=true" in published
+    # A Linux proof host never resolves a Windows binary through PATH.
+    assert b"[interop]" in published and b"appendWindowsPath=false" in published
     assert all(
         line.encode() in published
         for line in original.splitlines()
-        if not line.startswith("systemd=")
+        if not line.startswith(("systemd=", "appendWindowsPath="))
     )
     before = config.stat()
     second = run_custody_subject_process(

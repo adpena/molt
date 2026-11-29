@@ -27,6 +27,7 @@ pub(crate) use self::checked_results::{
 pub use self::exact::{
     ExactCallResults, ExactScalarWitness, ExactSeeds, exact_scalar_witnesses,
     extract_exact_class_map, extract_exact_scalar_map, solve_exact_scalars,
+    with_builtin_scalar_joins,
 };
 pub(crate) use self::exact::{ExactScalarPlan, exact_scalar_map_from_plan};
 pub(crate) use self::facts::infer_return_type;

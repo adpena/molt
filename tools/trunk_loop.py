@@ -461,8 +461,15 @@ printf '{{"installed":"%s"}}\\n' "$(echo $missing)"
 """
 
 
-def wsl_systemd_script() -> str:
-    """Preserve other guest settings; publish only a changed boot declaration."""
+def wsl_guest_configuration_script() -> str:
+    """Preserve other guest settings; publish only changed declarations.
+
+    The guest owns two declarations: `[boot] systemd=true` (root UUID
+    admission, HF-761) and `[interop] appendWindowsPath=false`, so a Linux
+    proof host never resolves a Windows binary through PATH (Windows npm
+    answered a Linux config probe with a C:\\ path, 2026-11-29). Interop
+    itself stays on: the farm reaches the guest through wsl.exe.
+    """
     return r"""set -eu
 test -x /usr/lib/systemd/systemd && test /sbin/init -ef /usr/lib/systemd/systemd && command -v udevadm >/dev/null || {
  echo 'molt-gate requires the systemd, systemd-sysv and udev system prerequisites' >&2; exit 2;
@@ -476,22 +483,34 @@ temp=$(mktemp /etc/.molt-wsl.conf.XXXXXX)
 trap 'rm -f "$temp"' EXIT
 if test -f "$config"; then cp -p -- "$config" "$temp"; else chmod 644 "$temp"; fi
 awk '
- /^[[:space:]]*\[/ {
-   if (boot && !setting) { print "systemd=true"; setting=1 }
-   boot=(tolower($0) ~ /^[[:space:]]*\[boot\][[:space:]]*([#;].*)?$/)
-   if (boot && ++sections > 1) exit 2
+ BEGIN {
+   n = split("boot:systemd:systemd=true interop:appendwindowspath:appendWindowsPath=false", spec, " ")
+   for (i = 1; i <= n; i++) { split(spec[i], part, ":"); sec[i] = part[1]; key[i] = part[2]; line[i] = part[3] }
  }
- boot && tolower($0) ~ /^[[:space:]]*systemd[[:space:]]*=/ {
-   if (++keys > 1) exit 2
-   print "systemd=true"; setting=1; next
+ function flush(   i) { for (i = 1; i <= n; i++) if (sec[i] == cur && !set[i]) { print line[i]; set[i] = 1 } }
+ /^[[:space:]]*\[/ {
+   flush()
+   cur = ""
+   for (i = 1; i <= n; i++) if (tolower($0) ~ ("^[[:space:]]*\\[" sec[i] "\\][[:space:]]*([#;].*)?$")) cur = sec[i]
+   if (cur != "" && ++seen[cur] > 1) { bad = 1; exit 2 }
+ }
+ cur != "" {
+   for (i = 1; i <= n; i++) if (sec[i] == cur && tolower($0) ~ ("^[[:space:]]*" key[i] "[[:space:]]*=")) {
+     if (++keys[i] > 1) { bad = 1; exit 2 }
+     print line[i]; set[i] = 1; replaced = 1
+   }
+   if (replaced) { replaced = 0; next }
  }
  { print }
  END {
-   if (sections > 1 || keys > 1) exit 2
-   if (!sections) print "[boot]"
-   if (!setting) print "systemd=true"
+   if (bad) exit 2
+   flush()
+   for (i = 1; i <= n; i++) if (!set[i]) {
+     if (!seen[sec[i]] && !header[sec[i]]) { print "[" sec[i] "]"; header[sec[i]] = 1 }
+     print line[i]; set[i] = 1
+   }
  }' "$input" > "$temp" || {
- echo 'Ambiguous [boot] systemd declaration in /etc/wsl.conf; preserved original' >&2; exit 2;
+ echo 'Ambiguous WSL guest declaration in /etc/wsl.conf; preserved original' >&2; exit 2;
 }
 changed=false
 if ! cmp -s "$temp" "$config"; then
@@ -538,7 +557,7 @@ def provision_wsl_guest(host, transport) -> dict:
         if host.install_system_packages
         else []
     )
-    state = json.loads(transport.wsl_root_command(wsl_systemd_script()))
+    state = json.loads(transport.wsl_root_command(wsl_guest_configuration_script()))
     if state["restart"]:
         transport.windows_command(
             f"& wsl.exe --terminate {ps(host.wsl_distribution)}\n"
