@@ -48,6 +48,10 @@ use super::*;
 use crate::tir::dominators::{
     CfgEdgePolicy, build_dom_children, build_pred_map_with, compute_dominator_tree_with,
 };
+use crate::tir::op_kinds_generated::{
+    SimpleIrRuntimeRequirements, opcode_is_exception_handler_region_table,
+    opcode_is_immediate_tag_test_table, simpleir_runtime_requirements_table,
+};
 use crate::tir::passes::fast_path_expansion::rendered_int_operand;
 use crate::tir::passes::value_identity::copy_value_source;
 
@@ -114,6 +118,8 @@ enum OpRole {
 struct EntryFacts {
     /// The clause body's bracket level is open in the source (not pushed).
     bracket_open: bool,
+    /// The label of the bracket's try region, once its first marker is seen.
+    bracket_label: Option<i64>,
     /// The try's handled level holds None in the source too.
     cleared: bool,
     /// The try's handled level is popped.
@@ -372,7 +378,10 @@ fn admit(
             continue;
         }
         if next != transfer {
-            func.blocks.get(&next)?.terminator.for_each_edge(|succ, _| stack.push(succ));
+            func.blocks
+                .get(&next)?
+                .terminator
+                .for_each_edge(|succ, _| stack.push(succ));
         }
     }
     if !region.contains(&transfer) || region.len() > 16 {
@@ -393,7 +402,10 @@ fn admit(
         .iter()
         .flat_map(|id| {
             let b = &func.blocks[id];
-            b.args.iter().map(|a| a.id).chain(b.ops.iter().flat_map(|op| op.results.clone()))
+            b.args
+                .iter()
+                .map(|a| a.id)
+                .chain(b.ops.iter().flat_map(|op| op.results.clone()))
         })
         .chain(constructor.results.iter().copied())
         .collect();
@@ -424,11 +436,7 @@ fn admit(
         }
     }
     // The traceback prepend and the raise location precede the chain.
-    let path_ops = || {
-        region
-            .iter()
-            .flat_map(|id| func.blocks[id].ops.iter())
-    };
+    let path_ops = || region.iter().flat_map(|id| func.blocks[id].ops.iter());
     let trace = path_ops()
         .find(|op| is_runtime_call(op, RuntimeFn::ExceptionTracePrepend))?
         .clone();
@@ -477,10 +485,7 @@ enum Refusal {
     Iterations,
     /// An observer (the second pair) follows an operation the restart would
     /// repeat visibly (the first pair).
-    ObserverAfterEffect(
-        Option<(OpCode, Option<OpKind>)>,
-        (OpCode, Option<OpKind>),
-    ),
+    ObserverAfterEffect(Option<(OpCode, Option<OpKind>)>, (OpCode, Option<OpKind>)),
     VirtualTerminator(BlockId),
     UncleanExit,
     /// A live-in value may die inside the clone with a finalizer that would
@@ -525,13 +530,19 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
         .collect();
     let exception = &site.exception;
     let mut virtuals: HashSet<ValueId> = HashSet::default();
-    virtuals.extend(func.blocks[&site.continuation].args.last().map(|arg| arg.id));
+    virtuals.extend(
+        func.blocks[&site.continuation]
+            .args
+            .last()
+            .map(|arg| arg.id),
+    );
     let mut constants: HashMap<ValueId, bool> = HashMap::default();
     let mut entry: HashMap<BlockId, EntryFacts> = HashMap::default();
     entry.insert(
         site.continuation,
         EntryFacts {
             bracket_open: false,
+            bracket_label: None,
             cleared: false,
             popped: false,
             replayable: true,
@@ -598,10 +609,8 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 {
                     tag_tests.extend(op.results.iter().map(|&r| (r, index)));
                 }
-                if matches!(
-                    op.opcode,
-                    OpCode::IsInlineInt | OpCode::IsFloatWord | OpCode::IsBoolWord
-                ) && let [operand] = op.operands[..]
+                if opcode_is_immediate_tag_test_table(op.opcode)
+                    && let [operand] = op.operands[..]
                     && let Some(&index) = tracked.get(&operand)
                 {
                     tag_tests.extend(op.results.iter().map(|&r| (r, index)));
@@ -750,9 +759,17 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                     work.push(succ);
                 }
                 Some(seen) => {
-                    if (seen.bracket_open, seen.cleared, seen.popped)
-                        != (facts.bracket_open, facts.cleared, facts.popped)
-                    {
+                    if (
+                        seen.bracket_open,
+                        seen.bracket_label,
+                        seen.cleared,
+                        seen.popped,
+                    ) != (
+                        facts.bracket_open,
+                        facts.bracket_label,
+                        facts.cleared,
+                        facts.popped,
+                    ) {
                         return Err(Refusal::InconsistentJoin);
                     }
                     let merged = EntryFacts {
@@ -876,30 +893,36 @@ fn classify(
 ) -> OpRole {
     let code = exception.code;
     let renders = renders_single_arg_as_str(code);
-    match op.opcode {
-        OpCode::CheckException => {
-            return if op.is_async_work_poll() {
-                OpRole::Observer
-            } else {
-                OpRole::Delete
-            };
-        }
-        OpCode::TryStart | OpCode::TryEnd => {
-            // Only the clause bracket's region can open here: a nested try
-            // pushes first, and that push is an observer.
-            return if facts.bracket_open {
-                OpRole::Delete
-            } else {
-                OpRole::Observer
-            };
-        }
-        OpCode::Bool if uses_virtual && op.operands.len() == 1 => return OpRole::FoldBool(true),
-        OpCode::IsInlineInt | OpCode::IsBoolWord | OpCode::IsFloatWord
-            if uses_virtual && op.operands.len() == 1 =>
+    if op.opcode == OpCode::CheckException {
+        return if op.is_async_work_poll() {
+            OpRole::Observer
+        } else {
+            OpRole::Delete
+        };
+    }
+    if opcode_is_exception_handler_region_table(op.opcode) {
+        // Only the clause bracket's region opens here: a nested try pushes
+        // first, and that push is an observer. The bracket's first marker
+        // names its label; any other region marker is an observer.
+        let label = label_of(op);
+        if facts.bracket_open
+            && label.is_some()
+            && (facts.bracket_label.is_none() || facts.bracket_label == label)
         {
+            facts.bracket_label = label;
+            return OpRole::Delete;
+        }
+        return OpRole::Observer;
+    }
+    if uses_virtual && op.operands.len() == 1 {
+        // No builtin exception defines `__bool__` or `__len__`, and an
+        // exception object is never an immediate.
+        if op.opcode == OpCode::Bool {
+            return OpRole::FoldBool(true);
+        }
+        if opcode_is_immediate_tag_test_table(op.opcode) {
             return OpRole::FoldBool(false);
         }
-        _ => {}
     }
     if op.opcode == OpCode::Copy {
         match op.origin {
@@ -921,11 +944,13 @@ fn classify(
                     return OpRole::Observer;
                 }
                 facts.bracket_open = true;
+                facts.bracket_label = None;
                 return OpRole::Delete;
             }
             Some(OpKind::ExceptionPop) => {
                 if facts.bracket_open {
                     facts.bracket_open = false;
+                    facts.bracket_label = None;
                     return OpRole::Delete;
                 }
                 if facts.popped {
@@ -1003,25 +1028,15 @@ fn classify(
     OpRole::Keep
 }
 
-/// An operation the clone keeps cannot raise or run Python.
+/// An operation the clone keeps cannot raise or run Python, and it touches
+/// no exception state (the generated runtime-requirement row says which kinds
+/// carry exception semantics; the clone rewrites the ones it models first).
 fn keeps(op: &TirOp, exact: &HashMap<ValueId, TirType>) -> bool {
-    if matches!(
-        op.opcode,
-        OpCode::Raise | OpCode::StateBlockStart | OpCode::StateBlockEnd
-    ) || matches!(
-        op.origin,
-        Some(
-            OpKind::ExceptionLastPending
-                | OpKind::ExceptionLast
-                | OpKind::ExceptionClear
-                | OpKind::ExceptionSetLast
-                | OpKind::ExceptionStackClear
-                | OpKind::ExceptionStackSetDepth
-                | OpKind::ExceptionFinallyPendingObserver
-                | OpKind::ExceptionActive
-                | OpKind::ExceptionCurrent
-        )
-    ) {
+    let exception_state = op.origin.is_some_and(|kind| {
+        simpleir_runtime_requirements_table(kind)
+            .is_some_and(|needs| needs.contains(SimpleIrRuntimeRequirements::EXCEPTION))
+    });
+    if exception_state || opcode_is_exception_handler_region_table(op.opcode) {
         return false;
     }
     let effects = crate::tir::passes::effects::op_effects_with_types(op, exact);
@@ -1029,7 +1044,11 @@ fn keeps(op: &TirOp, exact: &HashMap<ValueId, TirType>) -> bool {
 }
 
 fn fresh_like(func: &mut TirFunction, like: ValueId) -> ValueId {
-    let ty = func.value_types.get(&like).cloned().unwrap_or(TirType::DynBox);
+    let ty = func
+        .value_types
+        .get(&like)
+        .cloned()
+        .unwrap_or(TirType::DynBox);
     let value = func.fresh_value();
     func.value_types.insert(value, ty);
     value
@@ -1054,7 +1073,9 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
     }
     let mut value_map: HashMap<ValueId, ValueId> = HashMap::default();
     let continuation_args: Vec<TirValue> = func.blocks[&site.continuation].args.clone();
-    let (_, prefix) = continuation_args.split_last().expect("H2 has the exception");
+    let (_, prefix) = continuation_args
+        .split_last()
+        .expect("H2 has the exception");
     // The clone receives the handler arguments and the constructor operand.
     let mut entry_args: Vec<TirValue> = Vec::with_capacity(continuation_args.len());
     for arg in prefix {
@@ -1149,7 +1170,9 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                         op.results.iter().map(|v| map(v, &value_map)).collect(),
                     );
                     constant.inherit_source_from(op);
-                    constant.attrs.insert("value".into(), AttrValue::Bool(*value));
+                    constant
+                        .attrs
+                        .insert("value".into(), AttrValue::Bool(*value));
                     current.ops.push(constant);
                 }
                 OpRole::RenderStr => {
@@ -1214,7 +1237,14 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                         ops: Vec::new(),
                         terminator: Terminator::Unreachable,
                     };
-                    materialize(func, site, &mut cold, operand_param, &restart_args, &mut new_blocks);
+                    materialize(
+                        func,
+                        site,
+                        &mut cold,
+                        operand_param,
+                        &restart_args,
+                        &mut new_blocks,
+                    );
                     new_blocks.push(cold);
                     stats.ops_added += 1;
                 }
@@ -1284,11 +1314,25 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                         ops: Vec::new(),
                         terminator: Terminator::Unreachable,
                     };
-                    materialize(func, site, &mut cold, operand_param, &restart_args, &mut new_blocks);
+                    materialize(
+                        func,
+                        site,
+                        &mut cold,
+                        operand_param,
+                        &restart_args,
+                        &mut new_blocks,
+                    );
                     new_blocks.push(cold);
                 }
                 OpRole::Observer => {
-                    materialize(func, site, &mut current, operand_param, &restart_args, &mut new_blocks);
+                    materialize(
+                        func,
+                        site,
+                        &mut current,
+                        operand_param,
+                        &restart_args,
+                        &mut new_blocks,
+                    );
                     terminated = true;
                     break;
                 }
@@ -1416,21 +1460,13 @@ fn materialize(
     };
     let mut trace = exception.trace.clone();
     trace.operands = vec![made];
-    trace.results = trace
-        .results
-        .iter()
-        .map(|&r| fresh_like(func, r))
-        .collect();
+    trace.results = trace.results.iter().map(|&r| fresh_like(func, r)).collect();
     let mut trace_block = pending_after(func, trace, chained, traced);
     trace_block.ops.insert(0, exception.origin.clone());
     new_blocks.push(trace_block);
     let mut chain = exception.chain.clone();
     chain.operands = vec![made];
-    chain.results = chain
-        .results
-        .iter()
-        .map(|&r| fresh_like(func, r))
-        .collect();
+    chain.results = chain.results.iter().map(|&r| fresh_like(func, r)).collect();
     new_blocks.push(pending_after(func, chain, restart, chained));
     let mut with_exception = restart_args.to_vec();
     with_exception.push(made);
@@ -1444,7 +1480,8 @@ fn materialize(
         },
     });
     let pending = fresh_typed(func, TirType::DynBox);
-    let read = TirOp::new(OpCode::Copy, vec![], vec![pending]).with_origin(OpKind::ExceptionLastPending);
+    let read =
+        TirOp::new(OpCode::Copy, vec![], vec![pending]).with_origin(OpKind::ExceptionLastPending);
     let clear = TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(OpKind::ExceptionClear);
     let mut with_pending = restart_args.to_vec();
     with_pending.push(pending);

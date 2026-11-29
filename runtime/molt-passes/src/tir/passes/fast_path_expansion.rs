@@ -2325,8 +2325,10 @@ fn expand_rendered_int(func: &mut TirFunction, block: BlockId, op: TirOp) -> Blo
     let mut slow_op = op;
     let slow_result = fresh_typed(func, TirType::DynBox);
     slow_op.results = vec![slow_result];
-    func.blocks
-        .insert(slow, new_block(slow, vec![slow_op], branch(join, slow_result)));
+    func.blocks.insert(
+        slow,
+        new_block(slow, vec![slow_op], branch(join, slow_result)),
+    );
     finish(func, join, result, vec![], Terminator::Unwind);
     join
 }

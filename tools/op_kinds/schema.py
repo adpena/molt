@@ -456,6 +456,7 @@ _OPCODE_FACT_SETS = (
     "inliner_numeric_raw_lane_consumer_opcodes",
     "ownership_held_view_opcodes",
     "late_compiled_function_reference_opcodes",
+    "immediate_tag_test_opcodes",
     "exception_handling_opcodes",
     "exception_handler_region_opcodes",
     "structured_scf_marker_opcodes",
