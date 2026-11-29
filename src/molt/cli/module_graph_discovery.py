@@ -1947,19 +1947,13 @@ def _discovery_pass(
             # Early cutoff: a unit whose every premise answer holds under the
             # new view reads the same things and keeps its output, so it is
             # neither scanned nor published again.
-            checked = (
-                loaded is None
-                and previous_load is not None
-                and previous_load.premise_reads is not None
-                and same_authority
+            cutoff = (
+                previous_load.premise_reads
+                if loaded is None and previous_load is not None and same_authority
+                else None
             )
-            unchanged = (
-                checked
-                and previous_load is not None
-                and previous_load.premise_reads is not None
-                and previous_load.premise_reads.unchanged_under(premise)
-            )
-            validation = PREMISE_CUTOFF_VALIDATION.get() if checked else None
+            unchanged = cutoff is not None and cutoff.unchanged_under(premise)
+            validation = PREMISE_CUTOFF_VALIDATION.get() if cutoff is not None else None
             if validation is not None and unchanged:
                 assert previous_load is not None
                 fresh = _load_module_import_scan(
