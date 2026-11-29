@@ -1,0 +1,25 @@
+[package]
+name = "molt-discovery"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Module discovery and binding analysis for the Rust compiler pipeline (HF-938): per-module tables from source, one global premise solve."
+
+[lib]
+name = "molt_discovery"
+
+[dependencies]
+# Ruff's parser crates are not published to crates.io. They are pinned to the
+# Ruff 0.17.6 release commit (2026-11-19, MIT); provenance and license duty in
+# runtime/molt-discovery/PROVENANCE.md.
+ruff_python_ast = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ruff_python_parser = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ruff_text_size = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+# Each target minor's Unicode database (generated from pinned CPython source).
+molt-obj-model = { package = "molt-lang-obj-model", path = "../molt-obj-model" }
+
+[lints]
+workspace = true
