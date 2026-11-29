@@ -56,7 +56,8 @@ mod model;
 mod site_analysis;
 
 pub use model::{
-    CallFacts, CallTargetFact, Confidence, FactValue, GuardId, InlineEligibility, InlineWhyNot,
+    CallFacts, CallTargetFact, Confidence, FactValue, FrameStateRefusal, GuardId,
+    InlineEligibility, InlineWhyNot,
 };
 use site_analysis::{analyze_call_site_local, analyze_call_site_module};
 
