@@ -22,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, assert_never
 
-from tools.proof_plan import CellId, prerequisite_cell
+from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 
 from molt.process_environment import ProcessEnvironment
 from tools.dirty_tree_policy import is_ignored as _is_ignored
@@ -51,6 +51,15 @@ GATES_CONFIG_NAME = "proof_plan.toml"
 class LandingMode(StrEnum):
     PRESUBMIT = "presubmit"
     POSTSUBMIT = "postsubmit"
+
+    @property
+    def gate_binding(self) -> LandingModeName:
+        """The `{landing_mode}` value a gate command binds."""
+        match self:
+            case LandingMode.PRESUBMIT:
+                return "presubmit"
+            case LandingMode.POSTSUBMIT:
+                return "postsubmit"
 
 
 class LandingClass(StrEnum):
@@ -536,6 +545,30 @@ class GateConfig:
             str(cell["id"])
             for cell in self.matrix_cells
             if cell.get("profile") == "portability" and cell.get("os") != host_os
+        )
+
+    def admitted_toolchain_names(
+        self, gates: Sequence[SelectedGate]
+    ) -> tuple[str, ...]:
+        """The toolchains ``prepare`` fingerprints when it admits every gate:
+        the closure of each gate's declared toolchains. A remote landing's
+        request names this set, so its receipt is checked against exactly
+        what the remote host admitted (it adds git, for one)."""
+        from tools.proof_plan import load_toolchain_policies, toolchain_closure
+
+        gates = tuple(gates)
+        names = tuple(dict.fromkeys(name for gate in gates for name in gate.toolchains))
+        policies = load_toolchain_policies(
+            self.prerequisite_policy, root=self.root, names=names
+        )
+        return tuple(
+            sorted(
+                {
+                    name
+                    for tools in dict.fromkeys(gate.toolchains for gate in gates)
+                    for name in toolchain_closure(policies, tools)
+                }
+            )
         )
 
     @staticmethod
@@ -1357,12 +1390,15 @@ def select_landing_gates(
             replace(
                 gate,
                 command=bind_local_gate_command(
-                    gate.command, upstream_commit=diff_base or upstream or commit
+                    gate.command,
+                    upstream_commit=diff_base or upstream or commit,
+                    landing_mode=mode.gate_binding,
                 ),
                 collection_command=(
                     bind_local_gate_command(
                         gate.collection_command,
                         upstream_commit=diff_base or upstream or commit,
+                        landing_mode=mode.gate_binding,
                     )
                     if gate.collection_command is not None
                     else None

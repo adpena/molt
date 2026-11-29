@@ -59,7 +59,7 @@ import threading
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,7 @@ ROOT = bind_repository_imports(__file__)
 from molt.cargo_execution_policy import admit_cargo_build  # noqa: E402
 from molt.cargo_workspace import workspace_member_packages  # noqa: E402
 from tools.cargo_reach import (  # noqa: E402
+    Owner,
     Reach,
     Workspace,
     base_reader,
@@ -84,6 +85,8 @@ from tools.proof_queue_pkg.command_admission import parse_cargo_invocation  # no
 from tools.run_cargo_test_truth import compiler_artifact_record  # noqa: E402
 from tools.runtime_test_gate_plan import SEMANTIC_IMAGES  # noqa: E402
 from tools.proof_plan import (  # noqa: E402
+    LANDING_MODES,
+    LandingModeName,
     ProofPlan,
     excluded_backend_crates,
     excluded_backends,
@@ -731,17 +734,48 @@ def host_triple() -> str:
     raise ValueError("rustc -vV reported no host triple")
 
 
-def selection_for(base: str, *, root: Path = ROOT) -> Selection:
+def presubmit_reach(workspace: Workspace, paths: Sequence[str], whole: Reach) -> Reach:
+    """The part of a whole-workspace reach presubmit tests: the members a
+    path lies in and their reverse dependencies. Members reached only through
+    root Cargo or toolchain inputs are left to postsubmit, which runs every
+    crate's lib; changed-clippy still compiles every crate and its tests."""
+    touched = {
+        owner[1]
+        for path in paths
+        if (owner := workspace.owner_of(path)) is not None and owner[0] is Owner.MEMBER
+    }
+    return Reach(
+        workspace.reverse_closure(touched), False, whole.toolchain, whole.projects
+    )
+
+
+def selection_for(base: str, *, mode: LandingModeName, root: Path = ROOT) -> Selection:
     plan = tomllib.loads((root / PLAN_PATH).read_text(encoding="utf-8"))
     paths = changed_paths(base)
-    reach = dependency_reach(Workspace.load(root), paths, base_reader(base))
-    return select(
+    workspace = Workspace.load(root)
+    reach = dependency_reach(workspace, paths, base_reader(base))
+    deferred: frozenset[str] = frozenset()
+    if mode == "presubmit" and reach.whole_workspace:
+        narrowed = presubmit_reach(workspace, paths, reach)
+        deferred = reach.packages - narrowed.packages
+        reach = narrowed
+    selection = select(
         plan_sources(plan, host=host_triple()),
         reach,
         libraries(root),
         runtime_gate(plan),
         experimental=excluded_backend_crates(excluded_backends(root)),
         runner_in_batch=runtime_rule_selected(plan, paths),
+    )
+    if not deferred:
+        return selection
+    return replace(
+        selection,
+        unverified=(
+            *selection.unverified,
+            f"{len(deferred)} members reached only through root Cargo or "
+            "toolchain inputs: presubmit defers their lib tests to postsubmit",
+        ),
     )
 
 
@@ -939,6 +973,15 @@ def main(argv: list[str] | None = None) -> int:
         help="compare against the merge base with this ref (default: origin/main)",
     )
     parser.add_argument(
+        "--mode",
+        # Postsubmit (every reached crate) until the plan binds {landing_mode};
+        # the next commit makes it required.
+        default="postsubmit",
+        choices=LANDING_MODES,
+        help="presubmit defers members reached only through root Cargo or "
+        "toolchain inputs to postsubmit; postsubmit runs every reached crate",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="print the cells; run nothing"
     )
     parser.add_argument(
@@ -959,7 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         except ToolchainNotProvisioned as exc:
             print(f"changed-crate-tests: {exc}", file=sys.stderr)
             return 2
-    selection = selection_for(args.base)
+    selection = selection_for(args.base, mode=args.mode)
     for line in describe(selection):
         print(line)
     if not selection.cells and selection.runner is None:

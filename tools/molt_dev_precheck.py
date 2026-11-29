@@ -28,6 +28,8 @@ cohorts stay with the batch.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import json
 import os
 import time
@@ -60,6 +62,10 @@ from tools.molt_dev_gates import (
 )
 
 REPAIR_SUBJECT = "Apply the landing repairs the read-only gates ask for"
+
+
+if TYPE_CHECKING:
+    from tools import molt_dev
 
 
 def _driver() -> ModuleType:
@@ -325,13 +331,21 @@ class PrecheckResult:
 
 
 def _write_refused_record(
-    git, repo: Path, head: str, refused: tuple[SelectedGate, ...], output: Path
+    git: molt_dev.Git,
+    repo: Path,
+    head: str,
+    refused: tuple[SelectedGate, ...],
+    output: Path,
+    *,
+    config: GateConfig,
 ) -> Path:
     """Write ``refused`` as a landing executor record beside the try run's logs."""
     from tools.trunk_landing import landing_request
 
     record = output / "refused-gates.json"
-    request = landing_request(head, git.rev_parse(f"{head}^{{tree}}"), refused)
+    request = landing_request(
+        head, git.rev_parse(f"{head}^{{tree}}"), refused, config=config
+    )
     payload = {"landing": request, "checkout": str(repo)}
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -507,7 +521,9 @@ def precheck_landing(
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            remote_seconds, remote_logs = run_remote(repo, head, remote, host=farm_host)
+            remote_seconds, remote_logs = run_remote(
+                repo, head, remote, host=farm_host, config=config
+            )
             gate_seconds.extend(remote_seconds)
             runs.append(GateRun("try-run", remote_logs, tuple(remote)))
             passed = (*passed, *remote)
@@ -573,7 +589,7 @@ def precheck_landing(
             refused,
             str(exc),
             record=_write_refused_record(
-                git, repo, head, refused, tried_runtime.output_dir
+                git, repo, head, refused, tried_runtime.output_dir, config=config
             ),
         )
     except GateCancellation as cancellation:
@@ -591,7 +607,7 @@ def precheck_landing(
                     for item in cancellation.unresolved
                 ),
                 record=_write_refused_record(
-                    git, repo, head, refused, tried_runtime.output_dir
+                    git, repo, head, refused, tried_runtime.output_dir, config=config
                 ),
             )
     _say(gate_time_summary(gate_seconds))

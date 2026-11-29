@@ -8557,7 +8557,14 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     logs.mkdir()
     sent: list[tuple[str, ...]] = []
 
-    def remote(repo, commit, gates, *, host):
+    def remote(
+        repo: Path,
+        commit: str,
+        gates: Sequence[SelectedGate],
+        *,
+        host: str,
+        config: GateConfig,
+    ) -> tuple[list[tuple[float, str]], Path]:
         assert host == "molt-gate"
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
@@ -8600,7 +8607,14 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
     sent: list[object] = []
 
-    def remote(repo, commit, gates, *, host):
+    def remote(
+        repo: Path,
+        commit: str,
+        gates: Sequence[SelectedGate],
+        *,
+        host: str,
+        config: GateConfig,
+    ) -> tuple[list[tuple[float, str]], Path]:
         sent.extend(gates)
         raise AssertionError("no gate here is admissible on the farm")
 
@@ -11046,6 +11060,36 @@ def _integration_python(source: str) -> str:
     return shlex.join([sys.executable, "-c", source])
 
 
+def test_a_remote_landing_request_names_the_toolchains_admission_records() -> None:
+    """The remote host fingerprints each gate's toolchain closure (a cargo gate
+    also admits git). The request must name that same closure, or a passing
+    farm run is refused as "receipt omits admitted toolchains" (2026-11-29,
+    the first farm landing on molt-gate)."""
+    from tools import trunk_landing
+    from tools.molt_dev_policy import GateConfig
+
+    config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
+    gate = SelectedGate("echo crate tests", ("python", "rustc", "cargo"))
+    request = trunk_landing.landing_request("a" * 40, "b" * 40, [gate], config=config)
+    assert "git" in request["toolchains"]
+    assert set(request["toolchains"]) == set(config.admitted_toolchain_names([gate]))
+    base = {
+        "schema": trunk_landing.SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": "clean",
+        "request_sha256": trunk_landing.request_digest(request),
+        "status": "success",
+        "passed": [0],
+        "seconds": [1.0],
+    }
+    admitted = {name: {} for name in request["toolchains"]}
+    trunk_landing.admit_result({**base, "toolchains": admitted}, request)
+    missing = {name: {} for name in request["toolchains"] if name != "git"}
+    with pytest.raises(DriverError, match="omits admitted toolchains"):
+        trunk_landing.admit_result({**base, "toolchains": missing}, request)
+
+
 @pytest.mark.parametrize("exitcode", [0, 7])
 def test_remote_landing_executes_selected_gates_without_publishing(
     drv, origin_and_clone, tmp_path, borrowed_gate_python, exitcode
@@ -11144,7 +11188,13 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
     with pytest.raises(
         DriverError, match="infrastructure failed.*SSH unavailable"
     ) as error:
-        trunk_landing.run_remote(tmp_path, "1" * 40, [], host="molt-gate")
+        trunk_landing.run_remote(
+            tmp_path,
+            "1" * 40,
+            [],
+            host="molt-gate",
+            config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
+        )
     assert not isinstance(error.value, CandidateFailure)
 
 
@@ -11160,7 +11210,14 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
     monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
     seen = []
 
-    def remote(repo, selected, gates, *, host):
+    def remote(
+        repo: Path,
+        selected: str,
+        gates: Sequence[SelectedGate],
+        *,
+        host: str,
+        config: GateConfig,
+    ) -> tuple[list[tuple[float, str]], Path]:
         assert repo == work and selected == commit and host == "molt-gate"
         assert [gate.command for gate in gates] == ["echo selected-on-mac"]
         seen.append(host)

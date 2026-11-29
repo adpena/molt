@@ -835,8 +835,14 @@ dominant gate; there is no waiver flag (section 10).
 A sibling of `check_changed_clippy.py`, run by a new `[[rule]]
 rust-test-changed` (`precheck = true`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
-{integration_upstream_commit}`). It runs in `land --fast`, the canonical
-precheck and the queue batch.
+{integration_upstream_commit} --mode {landing_mode}`). It runs in `land --fast`,
+the canonical precheck and the queue batch (`presubmit`) and in postsubmit
+(`postsubmit`). Presubmit tests the members a changed path lies in and their
+reverse dependencies, and defers members reached only through root Cargo or
+toolchain inputs to postsubmit, which runs every reached crate; changed-clippy
+still compiles every crate and its tests in presubmit. A whole-workspace run
+(30-47 min under load) lost three fast landings in a row to a moving main
+(HF-986, 2026-11-29).
 
 **Reach.** `paths = check_changed_clippy.changed_paths(base)`;
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
@@ -1063,10 +1069,10 @@ and `lane start` provisions it for every later lane.
 > WHOLE-CRATE TESTS: before reporting ready, run the whole library tests of
 > every touched Rust crate and its reverse dependencies, `--lib
 > --no-fail-fast`, in each cell the proof plan declares for it: `python -B
-> tools/check_changed_crate_tests.py --base origin/main` computes and runs
-> them, and the handoff precheck runs it too. A focused test filter is not
-> this proof. When a root Cargo input reaches the whole workspace, say so and
-> leave the full run to the queue.
+> tools/check_changed_crate_tests.py --base origin/main --mode presubmit`
+> computes and runs them, and the handoff precheck runs it too. A focused
+> test filter is not this proof. Members reached only through root Cargo or
+> toolchain inputs are deferred to postsubmit; say so in the report.
 
 `check_subagent_contract.py` requires it with key phrase
 `--lib --no-fail-fast`; `MECHANIZES` anchors it to M05.

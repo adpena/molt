@@ -50,7 +50,7 @@ class SyntaxFactsError(RuntimeError):
 
 
 class _Response(msgspec.Struct, frozen=True, kw_only=True):
-    """The daemon protocol's response envelope (hand-written until HF-990)."""
+    """The daemon protocol's response envelope (hand-written until HF-994)."""
 
     ok: bool
     pong: bool

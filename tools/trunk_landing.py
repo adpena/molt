@@ -7,6 +7,7 @@ The ordinary landing executor owns gate guards, admission and failure classifica
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -58,13 +59,19 @@ def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
     return tuple(gates)
 
 
-def landing_request(commit: str, tree: str, gates) -> dict:
-    """The selected gates of one exact commit, as the landing executor reads them."""
+def landing_request(
+    commit: str, tree: str, gates: Sequence[SelectedGate], *, config: GateConfig
+) -> dict[str, object]:
+    """The selected gates of one exact commit, as the landing executor reads them.
+
+    ``toolchains`` is the set the remote admission fingerprints (each gate's
+    toolchain closure), the one rule both sides share.
+    """
     return {
         "commit": commit,
         "tree": tree,
         "gates": gate_records(gates),
-        "toolchains": sorted({name for gate in gates for name in gate.toolchains}),
+        "toolchains": list(config.admitted_toolchain_names(gates)),
     }
 
 
@@ -130,12 +137,17 @@ def admit_result(receipt: dict, request: dict) -> None:
 
 
 def run_remote(
-    repo: Path, commit: str, gates, *, host: str
+    repo: Path,
+    commit: str,
+    gates: Sequence[SelectedGate],
+    *,
+    host: str,
+    config: GateConfig,
 ) -> tuple[list[tuple[float, str]], Path]:
     """Run ``gates`` on ``host``; return their seconds and the collected output
     directory, which holds each gate's ``gate-NNN`` logs in request order."""
     try:
-        return _run_remote(repo, commit, gates, host=host)
+        return _run_remote(repo, commit, gates, host=host, config=config)
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -145,12 +157,17 @@ def run_remote(
 
 
 def _run_remote(
-    repo: Path, commit: str, gates, *, host: str
+    repo: Path,
+    commit: str,
+    gates: Sequence[SelectedGate],
+    *,
+    host: str,
+    config: GateConfig,
 ) -> tuple[list[tuple[float, str]], Path]:
     from tools import trunk_loop
 
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
-    request = landing_request(commit, tree, gates)
+    request = landing_request(commit, tree, gates, config=config)
     args = SimpleNamespace(
         inventory=repo / "tools/cross_hosts.toml",
         host=host,

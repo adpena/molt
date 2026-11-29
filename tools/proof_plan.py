@@ -38,6 +38,7 @@ from typing import (
     Mapping,
     Sequence,
     NewType,
+    get_args,
 )
 
 if TYPE_CHECKING:
@@ -99,6 +100,11 @@ _ARGV_PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 # Local integration gates bind the fetched upstream once, never a mutable ref
 # name or an ambient environment value. Standalone tools retain their defaults.
 INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER = "{integration_upstream_commit}"
+# Where a landing runs a gate: "presubmit" (the landing's own gates) or
+# "postsubmit" (main's qualification). A gate that narrows presubmit names it.
+LANDING_MODE_PLACEHOLDER = "{landing_mode}"
+LandingModeName = Literal["presubmit", "postsubmit"]
+LANDING_MODES: tuple[LandingModeName, ...] = get_args(LandingModeName)
 REQUIRED_FAMILY_FIELDS = (
     "description",
     "inputs",
@@ -1734,7 +1740,10 @@ def local_command_section_errors(
 def local_gate_template_error(command: str) -> str | None:
     """Admit the one closed integration binding as a commit or commit range."""
     for token in _ARGV_PLACEHOLDER.findall(command):
-        if token != INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER:
+        if token not in (
+            INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER,
+            LANDING_MODE_PLACEHOLDER,
+        ):
             return f"unknown local gate placeholder {token!r}"
     remainder = command.replace(INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER, "")
     if "{integration_" in remainder or "integration_upstream_commit}" in remainder:
@@ -1745,6 +1754,11 @@ def local_gate_template_error(command: str) -> str | None:
         return f"invalid local gate template: {exc}"
     if error := clippy_diagnostic_format_error(arguments):
         return error
+    if any(
+        LANDING_MODE_PLACEHOLDER in argument and argument != LANDING_MODE_PLACEHOLDER
+        for argument in arguments
+    ):
+        return "landing mode placeholder must be a whole argument"
     if INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER not in command:
         return None
     for argument in arguments:
@@ -1757,15 +1771,28 @@ def local_gate_template_error(command: str) -> str | None:
 
 
 def bind_local_gate_command(
-    command: str | tuple[str, ...], *, upstream_commit: str
+    command: str | tuple[str, ...],
+    *,
+    upstream_commit: str,
+    landing_mode: LandingModeName | None = None,
 ) -> str | tuple[str, ...]:
-    """Bind an execution copy; selection and prerequisite IDs keep raw policy."""
+    """Bind an execution copy; selection and prerequisite IDs keep raw policy.
+
+    ``landing_mode`` is one of ``LANDING_MODES``; a command that names
+    ``{landing_mode}`` refuses to bind without one.
+    """
     require_git_object_id(upstream_commit, label="integration gate upstream")
     # Structured pytest selections contain literal argv, not shell templates.
     if not isinstance(command, str):
         return command
     if error := local_gate_template_error(command):
         raise ValueError(error)
+    if LANDING_MODE_PLACEHOLDER in command:
+        if landing_mode not in LANDING_MODES:
+            raise ValueError(
+                f"{command!r} names {LANDING_MODE_PLACEHOLDER} but no landing mode was bound"
+            )
+        command = command.replace(LANDING_MODE_PLACEHOLDER, landing_mode)
     return command.replace(INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER, upstream_commit)
 
 
