@@ -3512,6 +3512,10 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "Sub", "rule": "exact_sub"},
         {"opcode": "InplaceSub", "rule": "exact_sub"},
     ]
+    assert data["checked_demotion_rules"] == [
+        {"opcode": "CheckedAdd", "rule": "add"},
+        {"opcode": "CheckedMul", "rule": "mul"},
+    ]
     assert "overflow_peel_body_pure_opcodes" not in data
 
     for enum_name, fn_name in (

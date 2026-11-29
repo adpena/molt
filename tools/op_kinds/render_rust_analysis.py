@@ -5,6 +5,7 @@ from .render_wire import kind_ref
 
 from .schema import (
     _BOXED_ALLOCATION_LAYOUT_RULES,
+    _CHECKED_DEMOTION_RULES,
     _CHECKED_INT_LOOP_RULES,
     _COUNTED_LOOP_COMPARISON_ROLES,
     _EXACT_COPY_RESULT_TYPES,
@@ -1062,6 +1063,20 @@ def _render_residual_tir_semantic_roles(opcodes: list[dict], data: dict) -> str:
                 "The checked opcode that replaces an exact-int arithmetic op in",
                 "a versioned loop. Opcode membership lives in op_kinds.toml;",
                 "checked_int_loops.rs owns operand proof, versioning and repair.",
+            ],
+        ),
+        "\n",
+        _render_simple_opcode_rule_table(
+            opcodes,
+            data,
+            table_key="checked_demotion_rules",
+            enum_name="CheckedDemotionRule",
+            fn_name="opcode_checked_demotion_rule_table",
+            variants=_CHECKED_DEMOTION_RULES,
+            docs=[
+                "The plain opcode a checked op becomes when the representation",
+                "plan keeps its operand boxed (the overflow flag is then constantly",
+                "false). fast_path_expansion.rs owns the boxed-operand test.",
             ],
         ),
     ]

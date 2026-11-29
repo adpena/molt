@@ -115,8 +115,8 @@ use super::PassStats;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    FastPathExpansionRule, opcode_fast_path_expansion_rule_table,
-    opcode_requires_i64_shift_count_guard_table,
+    CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
+    opcode_fast_path_expansion_rule_table, opcode_requires_i64_shift_count_guard_table,
 };
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -313,7 +313,8 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
 /// iteration (struct_point, 2026-11-29: two `molt_add` calls per iteration).
 /// `MOLT_CHECKED_INT_LOOPS_STATS=1` names each demoted site and its operand.
 fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
-    let checked = |op: &TirOp| matches!(op.opcode, OpCode::CheckedAdd | OpCode::CheckedMul);
+    let checked =
+        |op: &TirOp| opcode_checked_demotion_rule_table(op.opcode) != CheckedDemotionRule::None;
     if !func
         .blocks
         .values()
@@ -351,9 +352,10 @@ fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
             };
             let flag = op.results[1];
             let op = &mut block.ops[index];
-            op.opcode = match op.opcode {
-                OpCode::CheckedAdd => OpCode::Add,
-                _ => OpCode::Mul,
+            op.opcode = match opcode_checked_demotion_rule_table(op.opcode) {
+                CheckedDemotionRule::Add => OpCode::Add,
+                CheckedDemotionRule::Mul => OpCode::Mul,
+                CheckedDemotionRule::None => unreachable!("only checked ops reach demotion"),
             };
             op.results.truncate(1);
             if report {

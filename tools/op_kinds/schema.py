@@ -292,6 +292,10 @@ _CHECKED_INT_LOOP_RULES = {
     "checked_mul": "CheckedMul",
     "exact_sub": "ExactSub",
 }
+_CHECKED_DEMOTION_RULES = {
+    "add": "Add",
+    "mul": "Mul",
+}
 _SSA_S_VALUE_ATTR_KEYS = {"module", "name", "method"}
 _EXCEPTION_REGION_NESTING_ROLES = {
     "none": "None",
@@ -507,6 +511,7 @@ __all__ = (
     "_CANONICALIZE_BINARY_PREDICATES",
     "_CANONICALIZE_BINARY_TYPE_GUARDS",
     "_CANONICALIZE_COMMUTATIVE_DOMAINS",
+    "_CHECKED_DEMOTION_RULES",
     "_CHECKED_INT_LOOP_RULES",
     "_CLASSIFIER_SETS",
     "_COUNTED_LOOP_COMPARISON_ROLES",

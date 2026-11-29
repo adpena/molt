@@ -253,6 +253,9 @@ primitive_operator_effect_cases = [
 #                  checked_int_loops.rs versions, or exact_sub for an op
 #                  carried raw only where its exact result is range-proven. The pass owns operand proof,
 #                  versioning and SSA repair; the registry owns membership.
+#   - checked_demotion_rules - the plain opcode each checked opcode becomes
+#                  when the representation plan keeps an operand boxed; the
+#                  boxed-operand test lives in fast_path_expansion.rs.
 #   - module_concurrency_marker_source_roles - opcode-role facts consumed by
 #                  module_slot_promotion.rs when scanning for threading
 #                  reachability; the pass owns string policy and attr values.
@@ -1386,6 +1389,11 @@ checked_int_loop_rules = [
     # No checked form: raw only where the range proves the exact result.
     { opcode = "Sub", rule = "exact_sub" },
     { opcode = "InplaceSub", rule = "exact_sub" },
+]
+
+checked_demotion_rules = [
+    { opcode = "CheckedAdd", rule = "add" },
+    { opcode = "CheckedMul", rule = "mul" },
 ]
 
 exception_handling_opcodes = [
