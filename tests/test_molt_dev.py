@@ -6251,6 +6251,9 @@ def test_pinned_controller_is_reused_per_tree_and_replaced_when_main_changes(
     assert (third / "src" / "sitecustomize.py").read_text(encoding="utf-8") == startup
 
 
+# 187 s in the 2026-11-28 consumer gate: a real landing through the
+# pinned controller; postsubmit runs it.
+@pytest.mark.slow
 def test_real_driver_lands_and_retires_a_worktree_as_pinned_controller(
     driver_origin_and_clone, tmp_path
 ):
@@ -9897,6 +9900,8 @@ def test_queue_status_bounds_result_bodies_and_live_inventory(
             key=lambda row: (datetime.fromisoformat(row["finished_at"]), row["commit"]),
             reverse=True,
         )[:recent],
+        # No instruction signal has measured this repository.
+        "instructions": None,
     }
     # A positive selection must read every completion timestamp exactly once.
     assert sorted(reads) == (sorted(records) if recent else [])

@@ -692,6 +692,22 @@ def landing_sandbox_name(common_dir: Path) -> str:
     return f"landing-sandbox-{repository_storage_key(common_dir)}"
 
 
+def instruction_sandbox_name(common_dir: str | Path) -> str:
+    """The instruction signal's sandbox worktree name for one repository.
+
+    It sits beside the landing sandbox, in the same queue-owned container:
+    the postsubmit runner starts the signal, and the signal checks this one
+    registered worktree out at each measured head (tools/perf_instructions.py).
+    """
+    common = Path(common_dir).expanduser().resolve()
+    return f"instruction-sandbox-{repository_storage_key(common)}"
+
+
+def instruction_sandbox_path(common_dir: str | Path, *, landing_sandbox: Path) -> Path:
+    """The instruction sandbox: the landing sandbox's sibling (one container)."""
+    return landing_sandbox.parent / instruction_sandbox_name(common_dir)
+
+
 def landing_sandbox_path(
     common_dir: str | Path,
     *,

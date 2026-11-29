@@ -86,7 +86,7 @@
 
 # adpena LAN inventory (verified 2026-04-27)
 # molt   = Raspberry Pi (Debian 13 trixie, aarch64) at 192.168.1.213
-# macmini = Intel Mac mini (macOS 15.7.5, x86_64, 6 cores, 8 GB), Tailscale name alejandros-mac-mini
+# macmini = Intel Mac mini (macOS 15.8.3 on 2026-11-28, x86_64 i5-8500B, 6 cores, 8 GB), Tailscale name alejandros-mac-mini
 # Proof hosts additionally declare os, custody_root, checkout,
 # launcher and proof_cells (proof-plan command ids). An empty proof_cells list
 # admits no trunk workload. Python belongs to uv. OS/launcher facts are validated together.
