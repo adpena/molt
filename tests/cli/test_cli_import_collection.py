@@ -104,6 +104,7 @@ from molt.cli import runtime_features as cli_runtime_features
 from molt.cli import script_commands as cli_commands
 from molt.cli import source_extension_runtime_imports as cli_runtime_imports
 from molt.cli import source_extensions as cli_source_extensions
+from molt.cli import syntax_facts as cli_syntax_facts
 from molt.cli import wrapper_build as cli_wrapper_build
 from molt.cli.app_export_contract import build_app_export_contract
 from molt.cli.backend_artifact_contract import (
@@ -347,6 +348,18 @@ def _set_stale_mtime(path: Path, *, ns_offset: int = 0) -> None:
 def _fake_backend_ensure_success(backend_bin: Path, *args: object, **kwargs: object):
     del args, kwargs
     return cli_backend_binary._BackendBinaryEnsureResult(ok=True, binary=backend_bin)
+
+
+@pytest.fixture
+def real_syntax_facts_producer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build whose backend binary is faked still describes its sources
+    with the real producer, admitted before the test fakes the backend."""
+    producer = cli_syntax_facts._default_producer()
+    monkeypatch.setattr(
+        cli_frontend_pipeline,
+        "build_syntax_facts_table",
+        lambda **_kwargs: cli_syntax_facts.SyntaxFactsTable(lambda: producer),
+    )
 
 
 def _clear_molt_home_caches() -> None:
@@ -16548,6 +16561,11 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "vendor/rust/cranelift-object",
         "vendor/rust/object",
         "vendor/rust/regalloc2",
+        # The syntax facts producer (HF-938 R2), its per-target Unicode name
+        # tables and the maintained Unicode-names repair it links.
+        "runtime/molt-discovery",
+        "runtime/molt-obj-model",
+        "vendor/rust/ruff_unicode_names2",
     }
     codegen_abi = {
         "runtime/molt-codegen-abi",
@@ -19573,6 +19591,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
 
 
 @pytest.mark.long_pole
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -19742,6 +19761,7 @@ def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
 
 @pytest.mark.usefixtures("isolated_frontend_state")
 @pytest.mark.long_pole
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -19904,6 +19924,7 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
 
 
 @pytest.mark.long_pole
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_parallel_build_allows_scoped_type_facts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -20052,6 +20073,7 @@ def test_parallel_build_allows_scoped_type_facts(
     assert compile_diagnostics["frontend_parallel"]["reason"] == "enabled"
 
 
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_build_one_shot_backend_compile_uses_ir_file_lease(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -20114,6 +20136,7 @@ def test_build_one_shot_backend_compile_uses_ir_file_lease(
     assert not backend_ir_files[0].exists()
 
 
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_build_skips_daemon_preflight_when_socket_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -20204,6 +20227,7 @@ def test_build_skips_daemon_preflight_when_socket_exists(
     assert compile_calls == 1
 
 
+@pytest.mark.usefixtures("real_syntax_facts_producer")
 def test_build_emit_obj_does_not_route_stdlib_object_env_from_helper(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
