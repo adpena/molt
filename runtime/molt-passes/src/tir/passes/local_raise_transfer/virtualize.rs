@@ -235,8 +235,18 @@ fn constructed_source(
         if is_origin(op, OpKind::BindingAlias) {
             return op.operands.first().copied();
         }
+        // Only an omitted cause (`raise X`, the `missing` sentinel) keeps the
+        // exception's identity; `raise X from Y` stays eager.
         if is_runtime_call(op, RuntimeFn::ExceptionPrepareRaise) {
-            return op.operands.first().copied();
+            let [exception, cause] = op.operands[..] else {
+                return None;
+            };
+            let omitted = matches!(
+                defs.get(&cause),
+                Some(Def::Op(block, index))
+                    if is_origin(&func.blocks[block].ops[*index], OpKind::Missing)
+            );
+            return omitted.then_some(exception);
         }
         Some(value)
     };
