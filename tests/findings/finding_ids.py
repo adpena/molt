@@ -831,6 +831,7 @@ FixedFindingId = Literal[
     "HF-989",
     "HF-991",
     "HF-995",
+    "HF-996",
     "HF-F1",
     "HF-F2",
     "HF-F3",
