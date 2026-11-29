@@ -333,9 +333,16 @@ def _run_postsubmit_gates(
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:
-    """The instruction signal's newest verdict line (HF-222), or None."""
+    """The instruction signal's newest verdict line (HF-222), or None.
+
+    The store is keyed by this queue's repository, so another repository's
+    records (a test repository's, or another clone's) never appear here.
+    """
+    from molt import custody_layout
     from tools.perf_instructions import latest_verdict_line, store_of
 
+    if custody_layout.git_directories(repo) is None:
+        return None
     return latest_verdict_line(store_of(repo))
 
 
