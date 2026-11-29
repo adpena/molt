@@ -14,7 +14,7 @@ from typing import Mapping, Sequence, TypeVar, cast
 
 from molt.compilation_target import Target, target_name
 from molt.cli import module_graph_cache as codec
-from molt.cli.syntax_facts import SyntaxFactsTable
+from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.cli.cache_fingerprints import (
     _frontend_semantic_tooling_fingerprint,
 )
@@ -862,10 +862,10 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
         import_scan_diagnostics=context.scan_diagnostics,
         module_root_aliases=context.entry.module_root_aliases,
         normal_none_intrinsics=context.normal_none_intrinsics,
-        **(
-            {}
+        syntax_facts=(
+            default_syntax_facts_table()
             if context.syntax_facts is None
-            else {"syntax_facts": context.syntax_facts}
+            else context.syntax_facts
         ),
     )
     query_sources = tuple(

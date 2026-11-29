@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
-from molt.cli.syntax_facts import SyntaxFactsTable
+from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.cli import module_dependencies as _module_dependency_authority
 from molt.cli import module_graph_discovery as _graph_discovery
 from molt.cli import module_import_scanner as _module_import_scanner
@@ -1911,7 +1911,9 @@ def _prepare_entry_module_graph(
         import_scan_diagnostics=scan_diagnostics,
         module_root_aliases=module_root_aliases,
         normal_none_intrinsics=normal_none_intrinsics,
-        **({} if syntax_facts is None else {"syntax_facts": syntax_facts}),
+        syntax_facts=(
+            default_syntax_facts_table() if syntax_facts is None else syntax_facts
+        ),
     )
     try:
         module_resolution_cache.import_topology.validate()
