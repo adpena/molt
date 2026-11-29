@@ -108,6 +108,43 @@ def test_runtime_tool_selection_uses_child_relative_search_path(
     )
 
 
+@pytest.mark.parametrize(
+    ("target", "host", "defaulted"),
+    [
+        # Xcode's tools serve every Apple architecture.
+        ("x86_64-apple-darwin", "aarch64-apple-darwin", True),
+        ("aarch64-apple-darwin", "x86_64-apple-darwin", True),
+        ("aarch64-apple-darwin", "aarch64-apple-darwin", True),
+        # The host's cc cannot build another OS or a Linux architecture.
+        ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", False),
+        ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", False),
+        ("wasm32-wasip1", "aarch64-apple-darwin", False),
+    ],
+)
+def test_host_c_tools_default_only_where_they_serve_the_target(
+    tmp_path: Path, target: str, host: str, defaulted: bool
+) -> None:
+    from molt.cli.runtime_tool_selection import (
+        host_tools_serve_target,
+        runtime_c_tool_selection,
+    )
+
+    (tmp_path / "bin").mkdir()
+    suffix = ".exe" if os.name == "nt" else ""
+    compiler = tmp_path / "bin" / ("cc" + suffix)
+    compiler.write_bytes(b"host compiler")
+    compiler.chmod(0o755)
+    assert host_tools_serve_target(target, host) is defaulted
+    selected = runtime_c_tool_selection(
+        "cc",
+        root=tmp_path,
+        env={"PATH": "bin"},
+        target=target,
+        host_target=host,
+    )
+    assert selected == (compiler if defaulted else None)
+
+
 def test_cc_windows_exact_extension_is_selected_before_word_split(tmp_path):
     executable = tmp_path / "compiler with spaces.exe"
     executable.write_bytes(b"MZ fixture")

@@ -354,16 +354,16 @@ pub(crate) unsafe fn hash_iterator_state(
 }
 
 pub(crate) unsafe fn iter_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_TARGET_OFFSET as usize) as *const u64) }
 }
 
 pub(crate) unsafe fn iter_index(ptr: *mut u8) -> usize {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const usize) }
+    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *const usize) }
 }
 
 pub(crate) unsafe fn iter_set_index(ptr: *mut u8, idx: usize) {
     unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut usize) = idx;
+        *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *mut usize) = idx;
     }
 }
 
@@ -569,15 +569,15 @@ pub(crate) unsafe fn filter_iter_bits(ptr: *mut u8) -> u64 {
 }
 
 pub(crate) unsafe fn range_start_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_START_OFFSET as usize) as *const u64) }
 }
 
 pub(crate) unsafe fn range_stop_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STOP_OFFSET as usize) as *const u64) }
 }
 
 pub(crate) unsafe fn range_step_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STEP_OFFSET as usize) as *const u64) }
 }
 
 pub(crate) unsafe fn slice_start_bits(ptr: *mut u8) -> u64 {

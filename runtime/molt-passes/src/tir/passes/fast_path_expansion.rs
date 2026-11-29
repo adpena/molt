@@ -108,6 +108,7 @@
 
 use std::cell::OnceCell;
 
+use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::PassStats;
@@ -123,6 +124,182 @@ use crate::tir::values::{TirValue, ValueId};
 use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
 use molt_ir::repr::Repr;
 use molt_ir::tir::call_targets::guarded_dispatch;
+
+/// Where an optional fast path pays, by code temperature: every block of a
+/// function whose temperature inlines fast paths, else the natural-loop bodies
+/// of run-once code. The one placement rule for value-level expansions and for
+/// inline site bodies such as the sequence iterator step.
+pub(crate) enum FastPathBlocks {
+    All,
+    Repeated(HashSet<BlockId>),
+}
+
+impl FastPathBlocks {
+    /// The rule for `func`; `loops` is read only for run-once code.
+    pub(crate) fn of<'a>(
+        func: &TirFunction,
+        loops: impl FnOnce() -> &'a crate::tir::analysis::LoopForestResult,
+    ) -> Self {
+        if func.code_temperature.inline_fast_paths() {
+            return Self::All;
+        }
+        Self::Repeated(
+            loops()
+                .bodies
+                .values()
+                .flat_map(|body| body.iter().copied())
+                .collect(),
+        )
+    }
+
+    pub(crate) fn contains(&self, block: BlockId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Repeated(blocks) => blocks.contains(&block),
+        }
+    }
+}
+
+/// The op attribute that places the inline sequence iterator step
+/// (`molt_codegen_abi::iter_step`) on an `IterNextUnboxed`; the walker reads
+/// it, and an op without it keeps the direct runtime call.
+pub const INLINE_ITER_STEP: &str = "inline_iter_step";
+
+/// Why an `IterNextUnboxed`'s iterable has no proven kind, for the build
+/// diagnostic (call_anatomy.md 4.5a: a lost fact says why).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnprovenIterable {
+    /// The iterable is a parameter of the function.
+    Parameter,
+    /// The iterable is an element read from a container or another iterator.
+    ContainerElement,
+    /// The iterable joins values from several predecessors.
+    JoinOfKinds,
+    /// Another operation produced the iterable.
+    OpaqueProducer(OpCode),
+}
+
+impl UnprovenIterable {
+    fn describe(self) -> String {
+        match self {
+            Self::Parameter => "parameter".to_string(),
+            Self::ContainerElement => "container element".to_string(),
+            Self::JoinOfKinds => "join of kinds".to_string(),
+            Self::OpaqueProducer(opcode) => format!("opaque producer ({opcode:?})"),
+        }
+    }
+}
+
+/// Place the inline sequence iterator step on every `IterNextUnboxed` where
+/// a fast path pays ([`FastPathBlocks`]), by setting [`INLINE_ITER_STEP`].
+/// With `TIR_OPT_STATS=1` it reports, per site, why the iterable stays
+/// unproven and whether the step was placed. A proven list or range loop never
+/// reaches here: `iter_devirt` and `range_devirt` already made it an index
+/// loop.
+pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
+    let mut stats = PassStats {
+        name: "iter_step_placement",
+        ..Default::default()
+    };
+    let mut sites: Vec<(BlockId, usize)> = Vec::new();
+    for (&block, body) in &func.blocks {
+        for (index, op) in body.ops.iter().enumerate() {
+            if op.opcode == OpCode::IterNextUnboxed {
+                sites.push((block, index));
+            }
+        }
+    }
+    if sites.is_empty() {
+        return stats;
+    }
+    sites.sort_unstable();
+    let loops = std::cell::OnceCell::new();
+    let placement = FastPathBlocks::of(func, || {
+        loops.get_or_init(|| {
+            <crate::tir::analysis::LoopForest as crate::tir::analysis::Analysis>::compute(func)
+        })
+    });
+    if backend_env::var(BackendEnv::TIR_OPT_STATS).as_deref() == Ok("1") {
+        report_iter_steps(func, &sites, &placement);
+    }
+    for (block, index) in sites {
+        if placement.contains(block) {
+            let op = &mut func.blocks.get_mut(&block).expect("a site's block").ops[index];
+            if op
+                .attrs
+                .insert(INLINE_ITER_STEP.to_string(), AttrValue::Bool(true))
+                .is_none()
+            {
+                stats.attrs_changed += 1;
+            }
+        }
+    }
+    stats
+}
+
+/// The producer class of the iterable behind `iterator`: through a `GetIter`
+/// to its source, then the source's definition.
+fn unproven_iterable(func: &TirFunction, iterator: ValueId) -> UnprovenIterable {
+    let definition = |value: ValueId| -> Option<(BlockId, Option<&TirOp>)> {
+        for (&block, body) in &func.blocks {
+            if body.args.iter().any(|arg| arg.id == value) {
+                return Some((block, None));
+            }
+            if let Some(op) = body.ops.iter().find(|op| op.results.contains(&value)) {
+                return Some((block, Some(op)));
+            }
+        }
+        None
+    };
+    // Through value copies and the `GetIter` to the iterable's own producer.
+    let mut value = iterator;
+    for _ in 0..func.blocks.len().max(1) * 4 {
+        let source = match definition(value) {
+            Some((_, Some(op))) if matches!(op.opcode, OpCode::GetIter | OpCode::Copy) => {
+                op.operands.first().copied()
+            }
+            _ => None,
+        };
+        let Some(source) = source else { break };
+        value = source;
+    }
+    match definition(value) {
+        Some((block, None)) if block == func.entry_block => UnprovenIterable::Parameter,
+        Some((_, None)) | None => UnprovenIterable::JoinOfKinds,
+        Some((_, Some(op))) => match op.opcode {
+            OpCode::Index
+            | OpCode::IterNextUnboxed
+            | OpCode::IterNextUnpack2
+            | OpCode::UnpackSequence => UnprovenIterable::ContainerElement,
+            opcode => UnprovenIterable::OpaqueProducer(opcode),
+        },
+    }
+}
+
+fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: &FastPathBlocks) {
+    let mut text = String::new();
+    for &(block, index) in sites {
+        let op = &func.blocks[&block].ops[index];
+        let line = match op.attrs.get("_source_line") {
+            Some(AttrValue::Int(line)) => line.to_string(),
+            _ => "?".to_string(),
+        };
+        let reason = op.operands.first().map_or_else(
+            || "no operand".to_string(),
+            |&it| unproven_iterable(func, it).describe(),
+        );
+        let placed = if placement.contains(block) {
+            "inline step placed"
+        } else {
+            "runtime call kept: run-once code outside a loop"
+        };
+        text.push_str(&format!(
+            "[iter_step] {} line {line}: unproven iterable ({reason}); {placed}\n",
+            func.name
+        ));
+    }
+    eprint!("{text}");
+}
 
 /// Expand every eligible op of `func`. Requires: the module phase is complete
 /// and drops are not inserted; `func` belongs to a target whose backend
@@ -164,18 +341,13 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     }
 
     let facts = super::value_identity::ScalarFacts::new(func);
-    let repeated: HashSet<_> = if !hot && pending.iter().any(|&(_, _, optional)| optional) {
-        facts
-            .loops()
-            .bodies
-            .values()
-            .flat_map(|body| body.iter().copied())
-            .collect()
+    let placement = if hot || pending.iter().any(|&(_, _, optional)| optional) {
+        FastPathBlocks::of(func, || facts.loops())
     } else {
-        HashSet::default()
+        FastPathBlocks::Repeated(HashSet::default())
     };
     pending.retain_mut(|(id, required, optional)| {
-        *optional &= hot || repeated.contains(id);
+        *optional &= placement.contains(*id);
         *required || *optional
     });
     if pending.is_empty() {

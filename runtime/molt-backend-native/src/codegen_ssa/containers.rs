@@ -11,7 +11,7 @@ use molt_codegen_abi::word::WordComparison;
 use molt_ir::OpKind;
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 
-use super::builder::CodegenBuilder;
+use super::builder::{CodegenBuilder, SiteBody};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
@@ -286,16 +286,29 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let pointer = b.address_to_word(pointer);
         let named = b.word_value(pointer);
         b.set_name(named, &format!("{name}_words_ptr"));
-        let entry = b.runtime_callee(function);
         let call_name = if custody.can_fail() {
             format!("{name}_call")
         } else {
             name.to_string()
         };
         let args = [b.word_value(iterator), b.word_value(pointer)];
-        let done = b
-            .call(entry, &args)
-            .unwrap_or_else(|| panic!("{} returns its done flag", function.symbol()));
+        // Where the late stage placed it, an unproven sequence iterator steps
+        // inline (`molt_codegen_abi::iter_step`); its miss is this entry.
+        let inline_step = function == RuntimeFn::IterNextUnboxed
+            && matches!(
+                op.attrs
+                    .get(crate::tir::passes::fast_path_expansion::INLINE_ITER_STEP),
+                Some(AttrValue::Bool(true))
+            );
+        let done = if inline_step {
+            let admission = b.refcount_admission();
+            let admission = b.word_value(admission);
+            b.site(SiteBody::IterStep, &[args[0], args[1], admission])
+        } else {
+            let entry = b.runtime_callee(function);
+            b.call(entry, &args)
+                .unwrap_or_else(|| panic!("{} returns its done flag", function.symbol()))
+        };
         b.set_name(done, &call_name);
         let done = b.expect_word(done);
         // An iterator that could not be boxed was never advanced: its words
