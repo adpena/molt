@@ -987,7 +987,12 @@ def test_compile_cells_count_runs_after_the_first(
             encoding="utf-8",
         )
         env = kwargs["env"]
-        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
+        assert isinstance(env, dict)
+        daemon = "MOLT_BACKEND_DAEMON" not in env
+        assert daemon or env["MOLT_BACKEND_DAEMON"] == "0"
+        assert receipt.name == (
+            "compile-daemon.json" if daemon else "compile-in_process.json"
+        )
         return Done()
 
     monkeypatch.setattr(
@@ -999,4 +1004,24 @@ def test_compile_cells_count_runs_after_the_first(
     assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]
     assert set(axes) == {
         f"compile_etl_orders/cranelift/{phase}" for phase in ("cold", "warm", "edit")
-    }
+    } | {f"compile_etl_orders_daemon/cranelift/{phase}" for phase in ("warm", "edit")}
+    # The daemon's work is outside the waited tree: its cells are wall time.
+    edit = axes["compile_etl_orders_daemon/cranelift/edit"]
+    assert edit["unit"] == "wall_s"
+    assert edit["samples"] == [20.0, 30.0, 40.0, 50.0, 60.0]
+
+
+def test_each_repository_has_its_own_instruction_store(tmp_path: Path) -> None:
+    """The artifact root is host-wide; the store is keyed by the repository's
+    Git common directory, so a test repository never sees main's records."""
+    stores = []
+    for name in ("one", "two"):
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        stores.append(pi.store_of(repo))
+    assert stores[0] != stores[1]
+    assert stores[0].parent == stores[1].parent
+    assert pi.store_of(pi.ROOT) not in stores
+    with pytest.raises(ValueError, match="not a Git checkout"):
+        pi.store_of(tmp_path)
