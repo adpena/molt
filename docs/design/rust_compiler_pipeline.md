@@ -183,9 +183,17 @@ and is expensive to retrofit:
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
   CPython's `ast` until the R4 switch deletes it.
-- Next: R2 module syntax facts, R3 guarded binding tables, R4 the global solve and the switch
-  (HF-938). Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
-  implementation.
+- R2, the crate's first product consumer (HF-938): discovery routes each module's syntax facts
+  (namespace name universe, namespace summary, lexical scope plan) through `molt-discovery` in the
+  Rust compiler process behind the backend protocol, and the Python implementations of those facts
+  are deleted in that change. Spec vectors decide equality.
+- R3 (HF-938): guarded module-local binding tables in the crate, reproducing every recorded scan
+  vector.
+- R4, the switch (HF-938): the global solve moves to the crate, discovery runs entirely in the Rust
+  process, and the Python scan path (`python_import_scan`, `python_binding_flow`'s discovery use,
+  `module_graph_discovery`) is deleted in that change.
+- Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+  implementation, identical across hash seeds.
 
 ## Invariants
 
