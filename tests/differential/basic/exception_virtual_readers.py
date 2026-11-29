@@ -198,8 +198,10 @@ def traceback_reader(n):
         try:
             raise ValueError(i)
         except ValueError as e:
+            # The raise's own line, as an offset: WASM has no source text.
             frames = traceback.extract_tb(e.__traceback__)
-            out.append(frames[-1].line)
+            first = traceback_reader.__code__.co_firstlineno
+            out.append((frames[-1].lineno - first, frames[-1].name))
     return out
 
 
