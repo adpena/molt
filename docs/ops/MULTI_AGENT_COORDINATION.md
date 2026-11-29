@@ -164,8 +164,7 @@ follow the task and validated bounds.
 
 Every dispatch uses `tools.dispatch_prompt.DispatchBounds` (or the CLI's required
 `--bounds` JSON file). Specify `outcome`, `deliverable`, `integration_owner`,
-`proof_owner`, `owned_paths`, `reserved_paths`, `proof_commands`, `budget_minutes`
-and `stop_when`. Every field is required; a missing `reserved_paths` array is an
+`proof_owner`, `owned_paths`, `reserved_paths`, `proof_commands` and `stop_when`. Every field is required; a missing `reserved_paths` array is an
 error, while an explicit empty array reserves no paths. `owned_paths` is the
 starting aperture for discovery, not the final write set. For implementation work,
 extend to the canonical owners of each changed invariant, including their tests
@@ -177,10 +176,13 @@ keep reservations as narrow as the actual custody. Read current assignments and
 their `owned_paths` from the existing coordination records when preparing bounds;
 do not create a second ownership registry. The parent resolves reserved-path
 conflicts and unsettled semantic decisions and assigns any delegation. Workers
-return when the deliverable or budget is reached, closing owned commands through
-their existing custody owner. Before completion, return only for a reserved path,
-an unsettled semantic decision, the budget, or evidence meeting the explicit stop
-condition. Report a class sweep: each defect's mechanism, siblings found by that
+carry no time budget (owner, 2026-11-29): a worker works until its deliverable is
+landed, closing owned commands through their existing custody owner, and returns
+earlier only for a reserved path, an unsettled semantic decision, or evidence
+meeting the explicit stop condition. Context limits are not a stop. Instead of a
+budget, the worker sends the parent a short progress report at each milestone (a
+commit, a measurement, a gate or proof result, a blocker) and keeps working; the
+parent reads those reports and steers. Report a class sweep: each defect's mechanism, siblings found by that
 mechanism, their paths, and unverified cells.
 
 `proof_commands` lists extras to the standard proof families, not an allowlist;
