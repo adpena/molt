@@ -1464,7 +1464,7 @@ production still requires explicit package/version, Python, source, and fresh
 build-root selection through its typed preparation boundary. Scratch allocation
 does not authorize replacing a prior build tree or weakening source custody.
 
-Tools that ship as prebuilt release binaries (`wasm-tools`, `sccache`, `node`)
+Tools that ship as prebuilt release binaries (`wasm-tools`, `kache`, `node`)
 are pinned in `config/tool_releases.toml` by version-addressed asset URL,
 byte size and SHA-256, each under a declared provenance (a GitHub release
 record or an official `SHASUMS256.txt` checksum manifest).

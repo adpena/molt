@@ -536,7 +536,7 @@ def _real_queue_cli(source: Path, *args: str) -> Iterator[subprocess.Popen[str]]
     # Keep ambient environment values out of the fixture's failure repr.
     env = os.environ.copy()
     # No compilation occurs; compiler-cache discovery is outside this fixture.
-    env["MOLT_USE_SCCACHE"] = "0"
+    env["MOLT_RUST_COMPILER_CACHE"] = "off"
     env["MOLT_SOURCE_ROOT"] = str(root)
     env["MOLT_EXT_ROOT"] = str(root.parent / "artifacts")
     env["PYTHONPATH"] = os.pathsep.join([str(root / "src"), str(root)])

@@ -250,7 +250,7 @@ def _refused_plan(
     monkeypatch.setattr(execution_custody, "sys", SimpleNamespace(platform="linux"))
     # No compiler starts in this fixture. Ambient cache/wrapper choices must
     # not reject its output plan before the native refusal under test.
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
         monkeypatch.setenv(name, "")
     refusal = dict(_REAL_REFUSALS[case])

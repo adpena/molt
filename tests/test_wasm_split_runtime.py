@@ -104,7 +104,7 @@ def test_build_split_uses_wasm_test_memory_guard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
-    monkeypatch.delenv("MOLT_USE_SCCACHE", raising=False)
+    monkeypatch.delenv("MOLT_RUST_COMPILER_CACHE", raising=False)
     source = tmp_path / "main.py"
     source.write_text("print(42)\n", encoding="utf-8")
     output_dir = tmp_path / "out"

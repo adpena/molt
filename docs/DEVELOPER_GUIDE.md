@@ -348,7 +348,7 @@ Each resolver applies the rule itself:
   and `rust-toolchain.toml`, the reference CPython pins, every Action pinned
   under `.github`, and each npm project's `packageManager`. It queries OSV for
   every candidate release of the pins OSV knows (uv, quint, cargo-deny,
-  cargo-audit, wasm-tools, sccache, the Actions and npm) and never
+  cargo-audit, wasm-tools, kache, the Actions and npm) and never
   targets a release that carries an advisory, and it reads the `security` flag
   of Node's release index. A pin younger than 7 days fails as EARLY unless it
   is the oldest clean release above an aged release that carries an advisory
@@ -929,14 +929,18 @@ cargo nextest run -p molt-runtime --all-targets
 ```
 
 ### Build caching (Rust)
-A build never downloads a tool on its own. Provision the pinned `sccache` once;
-Molt then sets `RUSTC_WRAPPER` for its Cargo builds, and warns with this command
-while the release is missing. Set `MOLT_USE_SCCACHE=0` to build without it.
+Every Molt Cargo launch under a development artifact root runs rustc and cc-rs C
+compiles through the pinned kache (`RUSTC_WRAPPER`), one store per artifact
+root beside the reusable checkout targets, so a lane's build of crates another
+checkout built is a cache hit. A build never downloads a tool on its own:
+provision the pin once per toolchain root; until then a Cargo launch refuses
+with this command. `MOLT_RUST_COMPILER_CACHE=off` runs rustc directly (CI and
+release payloads do). `KACHE_CACHE_DIR=<artifact root>/.kache kache stats` reports the store.
 Proof admission is the one explicit provisioning point: it provisions each
 pinned release (`config/tool_releases.toml`) that its selected commands declare,
 digest-verified, before it fingerprints them.
 ```bash
-python -m molt.tool_releases provision sccache
+python -m molt.tool_releases provision kache
 ```
 
 ### Binary size + WASM size analysis

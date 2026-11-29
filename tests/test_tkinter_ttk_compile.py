@@ -30,7 +30,7 @@ def _python_executable() -> str:
 def _build_env() -> ProcessEnvironment:
     env = development_artifact_env(
         REPO_ROOT,
-        {**os.environ, "MOLT_USE_SCCACHE": "0"},
+        {**os.environ, "MOLT_RUST_COMPILER_CACHE": "off"},
         session_prefix="tkinter-compile",
         session_id="tkinter-compile",
     )
@@ -39,7 +39,7 @@ def _build_env() -> ProcessEnvironment:
             "PYTHONPATH": str(REPO_ROOT / "src"),
             "MOLT_BACKEND_DAEMON_SOCKET_DIR": "/tmp/molt_backend_sockets",
             "MOLT_BACKEND_DAEMON": "0",
-            "MOLT_USE_SCCACHE": "0",
+            "MOLT_RUST_COMPILER_CACHE": "off",
             "MOLT_STDLIB_PROFILE": "full",
         }
     )

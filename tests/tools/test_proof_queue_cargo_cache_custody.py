@@ -2566,7 +2566,7 @@ def test_workspace_real_cargo_warm_and_declared_edits(
         WITNESS_ENV="alpha",
         CARGO_INCREMENTAL="0",
         CARGO_LOG="cargo::core::compiler::fingerprint=info",
-        MOLT_USE_SCCACHE="0",
+        MOLT_RUST_COMPILER_CACHE="off",
         MOLT_PROOF_SCRATCH_ROOT=str(tmp_path / "scratch"),
         # The dependency-free fixture owns its headroom, not the runtime floor.
         MOLT_DISK_GUARD_HIGH_WATER_GB="1",
@@ -2762,7 +2762,7 @@ def test_workspace_uses_actual_run_context_scratch_and_session_provenance(tmp_pa
     targets = []
     identities = []
     for session in ("generated-one", "generated-two", "pinned-one", "pinned-two"):
-        base = {"PATH": os.environ.get("PATH", ""), "MOLT_USE_SCCACHE": "0"}
+        base = {"PATH": os.environ.get("PATH", ""), "MOLT_RUST_COMPILER_CACHE": "off"}
         if session.startswith("pinned"):
             base["MOLT_SESSION_ID"] = session
         env = RunContext(source, session_prefix=session).canonical_env(

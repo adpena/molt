@@ -219,7 +219,7 @@ def release_slot(git, repo: Path, upstream_ref: str) -> int:
     """Detach a lane's slot worktree at `upstream_ref` and keep it (HF-491).
 
     The next lane reuses the slot with its checkout state warm: its Cargo
-    target, sccache keys and environment are keyed by its path. Retirement has
+    target and environment are keyed by its path. Retirement has
     proved the lane landed or bundled and the slot clean, and `git switch`
     refuses to overwrite any change it would lose.
     """

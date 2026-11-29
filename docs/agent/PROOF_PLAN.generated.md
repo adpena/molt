@@ -166,6 +166,7 @@ Executable identities bind resolved path, version text, and the repository-relat
 | `llvm-strip` | `executable` | `compiler:native-strip` | `LLVM version 22\.1\.8\b` | `.` | `22.1.8` | 1 |
 | `wasm-opt` | `executable` | `compiler:wasm-opt` | `^wasm-opt version 133(?: \(version_133\))?$` | `.` | `133` | 1 |
 | `wasm-ld` | `executable` | — | `\bLLD 23\.1\.0\b` | `.` | `23.1.0` | 2 |
+| `kache` | `executable` | — | `^kache 2\.3\.0$` | `.` | `2.3.0` | 1 |
 | `wasm-tools` | `executable` | — | `^wasm-tools 1\.263\.0(?: \([0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}\))?$` | `.` | `1.263.0` | 2 |
 
 ## Cargo execution contracts

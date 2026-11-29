@@ -844,6 +844,10 @@ def pytest_configure(config: pytest.Config) -> None:
     # Tests exercise landing code on this host: a test that wants the farm
     # names it, so the inventory's default gate host never receives test work.
     os.environ.setdefault("MOLT_LANDING_GATE_HOST", "local")
+    # A test session runs rustc directly, as CI does, so a test's Cargo
+    # environment never depends on the host's kache pin or store; the
+    # compiler-cache tests select kache explicitly (tests/kache_test_support.py).
+    os.environ.setdefault("MOLT_RUST_COMPILER_CACHE", "off")
     _SESSION_ENVIRONMENT.clear()
     _SESSION_ENVIRONMENT.update(os.environ)
 

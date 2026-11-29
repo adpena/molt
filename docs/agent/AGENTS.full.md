@@ -1486,7 +1486,7 @@ PermissionError: missing 'net.connect' capability. Grant MOLT_CAPABILITIES=net.c
 - `uv run python3 tools/pin_freshness.py --audit`: Python and npm lock advisory audit (OSV over `uv.lock` and the npm locks; see `docs/DEVELOPER_GUIDE.md`, "Release-age rule").
 - `cargo nextest run -p molt-runtime --all-targets`: faster Rust test runner.
 - `export RUSTC_WRAPPER=sccache`: enable Rust compile caching (check stats with `sccache -s`).
-- The CLI auto-enables `sccache` when available (`MOLT_USE_SCCACHE=auto`); set `MOLT_USE_SCCACHE=0` to disable or `MOLT_USE_SCCACHE=1` to require it in your shell setup.
+- Every Molt Cargo launch under a development artifact root uses the pinned kache compiler cache; `MOLT_RUST_COMPILER_CACHE=off` runs rustc directly.
 - `uv run python tools/throughput_matrix.py`: run the build-throughput matrix (single-agent vs concurrent, wrapper on/off, dev/release) and write JSON artifacts under the configured artifact root. Prefer `--shared-target-dir <apfs/ext4 path>` for faster Rust incremental compiles.
 - `eval "$(tools/throughput_env.sh --print)"` (or `tools/throughput_env.sh --apply`): bootstrap throughput env defaults with canonical artifact/cache roots, shared target dir, shared diff target (`MOLT_DIFF_CARGO_TARGET_DIR`), and `sccache` sizing tuned for local or external roots.
 - Fast multi-agent bootstrap (recommended before long diff sweeps): `tools/throughput_env.sh --apply && uv run python -m molt.cli build --profile dev examples/hello.py --cache-report`.
@@ -1572,7 +1572,6 @@ PermissionError: missing 'net.connect' capability. Grant MOLT_CAPABILITIES=net.c
   - Optional: set `MOLT_DIFF_WARM_CACHE=1` or pass `--warm-cache` to prebuild all tests once to seed `MOLT_CACHE` before the diff run (useful for large suites).
   - Each selected backend attempt keeps its first outcome and raw diagnostics. OOM, dyld, daemon/cache and batch failures trigger no implicit rerun, setting mutation, cold target or batch-to-CLI fallback. Operator re-execution is a separate run with its own recorded selection; preserve the earlier failure queue and `MOLT_DIFF_RESULTS_JSONL` evidence.
   - Optional: set `MOLT_DIFF_SUMMARY=<path>` or read `MOLT_DIFF_ROOT/summary.json` for the LLM-friendly summary sidecar (includes RSS aggregates when enabled).
-  - Optional: set `MOLT_DIFF_ALLOW_RUSTC_WRAPPER=1` to allow `RUSTC_WRAPPER`/`sccache` during diff runs; by default the harness disables wrappers for maximum portability/reproducibility.
   - Optional: set `MOLT_DIFF_LOG_PASSES=1` to keep per-test logs for passing tests when `--log-dir` is used (default prunes pass logs to reduce clutter).
   - Optional: set `MOLT_DIFF_CARGO_TARGET_DIR=<abs path>` to force diff-run Cargo artifacts into a shared target dir; default comes from throughput bootstrap (`MOLT_DIFF_CARGO_TARGET_DIR=$CARGO_TARGET_DIR`).
   - Optional (recommended on macOS when many agents are active): explicitly set both `CARGO_TARGET_DIR` and `MOLT_DIFF_CARGO_TARGET_DIR` to the same shared path to avoid accidental fallback to ad-hoc/default targets that can trigger duplicate rebuild storms.

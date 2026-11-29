@@ -45,7 +45,7 @@ def _build_env() -> ProcessEnvironmentBuilder:
     env = ProcessEnvironmentBuilder(
         development_artifact_env(
             ROOT,
-            {**os.environ, "MOLT_USE_SCCACHE": "0"},
+            {**os.environ, "MOLT_RUST_COMPILER_CACHE": "off"},
             session_prefix="tk-live-smoke",
             session_id="tk-live-smoke",
         )

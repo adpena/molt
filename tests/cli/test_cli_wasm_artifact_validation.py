@@ -1325,7 +1325,7 @@ def test_runtime_wasm_incremental_policy_survives_plan_resolution(
     explicit: str | None,
 ) -> None:
     monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     if explicit is None:
         monkeypatch.delenv("CARGO_INCREMENTAL", raising=False)
     else:

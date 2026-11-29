@@ -59,7 +59,6 @@ EvidenceClass = Literal[
     "diagnostics",
     "benchmark-evidence",
     "scratch-evidence",
-    "sccache-server-evidence",
 ]
 ToolchainStateKind = Literal["toolchains"]
 ProviderCacheKind = Literal["pip-cache", "ruff-cache"]
@@ -85,7 +84,7 @@ StorageClass = Literal[
     "uv-cache",
     ProviderCacheKind,
     PackageEnvironmentKind,
-    "sccache",
+    "kache",
     ToolchainStateKind,
     "controllers",
     "pinned-assets",
@@ -359,9 +358,12 @@ def storage_rule(kind: StorageClass) -> StorageRule:
             return StorageRule(
                 "artifact", "ruff", (".ruff-cache",), Regenerable(month, gib)
             )
-        case "sccache":
+        case "kache":
+            # The one Rust compiler cache (cargo_execution_policy.KacheSelection),
+            # placed through default_paths.hot_path beside the reusable checkout
+            # Cargo targets so restores clone. kache evicts to this cap itself.
             return StorageRule(
-                "artifact", "sccache", (".sccache",), Regenerable(month, 10 * gib)
+                "artifact", "kache", (".kache",), Regenerable(month, 40 * gib)
             )
         case "toolchains":
             # Executable placement is a measured decision, independent of build
@@ -400,10 +402,6 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "legacy-temp migration",
                 ("evidence", "scratch"),
                 DurableEvidence(),
-            )
-        case "sccache-server-evidence":
-            return StorageRule(
-                "artifact", "sccache server", ("sct",), DurableEvidence()
             )
         case "lane-evidence":
             return StorageRule(
@@ -482,7 +480,7 @@ def repository_storage_key(common_dir: Path) -> str:
 
 # Lanes reuse the slot worktrees `<root>/worktrees/slot-01` to `slot-12`. A
 # released slot stays registered and detached, so the next lane inherits its
-# path-keyed Cargo target, sccache keys and checkout inputs warm (HF-491). A
+# path-keyed Cargo target and checkout inputs warm (HF-491). A
 # free slot is no live worktree.
 LANE_SLOT_LIMIT = LIVE_WORKTREE_LIMIT
 _LANE_SLOT_NAME = re.compile(r"slot-([0-9]{2})")

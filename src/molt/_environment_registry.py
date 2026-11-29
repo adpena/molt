@@ -204,6 +204,13 @@ _REGISTRY_JSON = r"""{
       "retired": "2026-10-06"
     },
     {
+      "name": "MOLT_DIFF_ALLOW_RUSTC_WRAPPER",
+      "note": "",
+      "rejected_by": [],
+      "replacement": "MOLT_RUST_COMPILER_CACHE",
+      "retired": "2026-11-29"
+    },
+    {
       "name": "MOLT_DIFF_FAIL_RSS_KB",
       "note": "",
       "rejected_by": [],
@@ -353,6 +360,13 @@ _REGISTRY_JSON = r"""{
       "rejected_by": [],
       "replacement": "MOLT_PREFER_EXTERNAL_ARTIFACTS",
       "retired": "2026-10-06"
+    },
+    {
+      "name": "MOLT_USE_SCCACHE",
+      "note": "",
+      "rejected_by": [],
+      "replacement": "MOLT_RUST_COMPILER_CACHE",
+      "retired": "2026-11-29"
     },
     {
       "name": "MOLT_WASM_BUILTINS_ARCHIVE",
@@ -2780,16 +2794,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-runtime-diagnostics/src/lib.rs",
       "summary": "File that receives out-of-band runtime diagnostics (profile JSON, leak reports) by append instead of stderr; resolved once per process, unset, empty, or an unopenable path keeps stderr, and the differential harness sets a per-run file. Runtime initialization forces this process-lifetime selection before Ready.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_DIFF_ALLOW_RUSTC_WRAPPER",
-      "output_neutral": false,
-      "owner": "tests/molt_diff.py",
-      "summary": "Set to 1, true, yes, or on to let differential runs keep RUSTC_WRAPPER and sccache; the harness strips them otherwise, and the dx run-context sets it to 1 by default.",
       "values": []
     },
     {
@@ -5349,8 +5353,21 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_RUNTIME_WASM_INCREMENTAL",
       "output_neutral": false,
       "owner": "src/molt/cli/runtime_wasm_build_policy.py",
-      "summary": "Requests runtime-WASM iteration reuse: 1, true, yes, or on opt into stable family placement; 0, false, no, or off prevent automatic family placement and force incrementality off (case-insensitive). Unset follows a valid MOLT_RUNTIME_BUILD_PROFILE opt-in; otherwise dev and release keep their nonincremental default unless Cargo incrementality is explicitly controlled. Exact Cargo targets take precedence, followed by deliberately pinned sessions; generated labels do not isolate. Proof scratch and SOURCE_DATE_EPOCH force incrementality off and prevent automatic family placement. Actual incrementality binds from the captured Cargo plan after sccache normalization; only bound nonincremental emissions are eligible for shared publication, regardless of placement.",
+      "summary": "Requests runtime-WASM iteration reuse: 1, true, yes, or on opt into stable family placement; 0, false, no, or off prevent automatic family placement and force incrementality off (case-insensitive). Unset follows a valid MOLT_RUNTIME_BUILD_PROFILE opt-in; otherwise dev and release keep their nonincremental default unless Cargo incrementality is explicitly controlled. Exact Cargo targets take precedence, followed by deliberately pinned sessions; generated labels do not isolate. Proof scratch and SOURCE_DATE_EPOCH force incrementality off and prevent automatic family placement. Actual incrementality binds from the captured Cargo plan after normalization; only bound nonincremental emissions are eligible for shared publication, regardless of placement.",
       "values": []
+    },
+    {
+      "audience": "developer",
+      "default": "kache",
+      "kind": "enum",
+      "name": "MOLT_RUST_COMPILER_CACHE",
+      "output_neutral": false,
+      "owner": "src/molt/cargo_execution_policy.py",
+      "summary": "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads set off.",
+      "values": [
+        "kache",
+        "off"
+      ]
     },
     {
       "audience": "user",
@@ -5745,7 +5762,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TARGET_ROOT",
       "output_neutral": false,
       "owner": "src/molt/dx.py",
-      "summary": "Selected toolchain state root under which pinned sccache, Binaryen, LLVM and WASI tools are installed and found; valid explicit selections are preserved, invalid paths are rejected, and an unset value uses MOLT_HOME/target-root for installed compilers or the existing checkout, hosted or scratch custody default for development.",
+      "summary": "Selected toolchain state root under which pinned kache, Binaryen, LLVM and WASI tools are installed and found; valid explicit selections are preserved, invalid paths are rejected, and an unset value uses MOLT_HOME/target-root for installed compilers or the existing checkout, hosted or scratch custody default for development.",
       "values": []
     },
     {
@@ -6942,26 +6959,6 @@ _REGISTRY_JSON = r"""{
       "owner": ".github/workflows/pr_trust_labeler.yml",
       "summary": "GitHub repository variable naming the label the PR trust labeler applies to pull requests from untrusted authors or forks; empty or unset means untrusted-pr.",
       "values": []
-    },
-    {
-      "audience": "user",
-      "default": "auto",
-      "kind": "enum",
-      "name": "MOLT_USE_SCCACHE",
-      "output_neutral": false,
-      "owner": "src/molt/cli/cargo_execution.py",
-      "summary": "Controls whether Molt Cargo builds wire sccache as RUSTC_WRAPPER: 0, false, no or off disables it, 1, true, yes or on forces the pinned sccache, and auto (the default when unset) uses it when provisioned except on Windows where auto means off; DX shells from molt.dx preset 1 (0 on Windows).",
-      "values": [
-        "auto",
-        "0",
-        "1",
-        "false",
-        "true",
-        "no",
-        "yes",
-        "off",
-        "on"
-      ]
     },
     {
       "audience": "developer",

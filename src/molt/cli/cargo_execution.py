@@ -10,14 +10,12 @@ from pathlib import Path
 import re
 import signal
 import subprocess
-import sys
 from threading import Event
 import time
 from typing import Any, Callable, Generator, Mapping, Sequence
 
 from molt.source_root import compiler_source_root
 from molt.cargo_execution_policy import (
-    _wrapper_is_sccache,
     cargo_compiler_wrappers,
     cargo_job_groups_fit,
     cargo_output_paths,
@@ -25,11 +23,7 @@ from molt.cargo_execution_policy import (
     memory_bounded_cargo_jobs,
     normalize_cargo_environment,
     require_cargo_build_capacity,
-    sccache_auto_selection_allowed,
-    sccache_compiler_wrappers,
-    without_sccache_compiler_wrappers,
 )
-from molt.exact_json import loads_exact
 from molt.dx import (
     control_state_dir,
     development_artifact_env,
@@ -268,61 +262,6 @@ def _maybe_enable_lld_link(env: ProcessEnvironmentBuilder) -> None:
         env[key] = str(candidates[0])
 
 
-_SCCACHE_DIAG_EMITTED = False
-
-
-def _sccache_diag(msg: str) -> None:
-    """Emit a one-time-per-process LOUD diagnostic about sccache enablement.
-
-    A configured-but-ineffective compiler cache is a silent-degradation trap
-    (measured 2026-07-07: 0 requests / 0 hits + mid-compile crashes on Windows
-    turning cacheable builds into rc=124 timeouts), so every enable/skip decision
-    is announced rather than hidden.
-    """
-    global _SCCACHE_DIAG_EMITTED
-    if _SCCACHE_DIAG_EMITTED:
-        return
-    _SCCACHE_DIAG_EMITTED = True
-    print(f"[molt sccache] {msg}", file=sys.stderr, flush=True)
-
-
-def _adopt_normalized_cargo_environment(env: ProcessEnvironmentBuilder) -> None:
-    """Make ``env`` exactly its normalized Cargo environment.
-
-    Normalization may remove a variable (an explicit nonzero
-    ``CARGO_INCREMENTAL`` that sccache refuses), so adopting it must delete
-    names as well as update them.
-    """
-    normalized, _applied = normalize_cargo_environment(
-        env, cwd=None, admit_c_tools=False
-    )
-    for name in [name for name in env if name not in normalized]:
-        del env[name]
-    env.update(normalized)
-
-
-def _maybe_enable_sccache(env: ProcessEnvironmentBuilder) -> None:
-    if not sccache_auto_selection_allowed(env):
-        return
-    if cargo_compiler_wrappers(env):
-        _adopt_normalized_cargo_environment(env)
-        return
-    mode = env.get("MOLT_USE_SCCACHE", "auto").strip().lower()
-    if mode in {"0", "false", "no", "off"}:
-        return
-    defaults = development_artifact_env(compiler_source_root(), env, create_dirs=False)
-    sccache = defaults.get("RUSTC_WRAPPER")
-    if sccache is None:
-        return
-    for key in ("SCCACHE_DIR", "SCCACHE_CACHE_SIZE"):
-        env[key] = defaults[key]
-    env["RUSTC_WRAPPER"] = sccache
-    _adopt_normalized_cargo_environment(env)
-    _sccache_diag(
-        f"enabled (RUSTC_WRAPPER={sccache}); post-build stats report cumulative counts."
-    )
-
-
 def _cargo_build_env(
     source: Mapping[str, str] | None = None,
 ) -> ProcessEnvironmentBuilder:
@@ -342,100 +281,16 @@ def _cargo_build_env(
     # Incremental compilation is the primary WARM-REBUILD accelerator: edit one
     # file -> recompile only that crate's changed codegen units, not the whole
     # runtime cold (2026-10-23, molt-runtime one-line edit: 68 s without it,
-    # 35 s with it). Without sccache it defaults ON here. With sccache the
-    # normalization below removes an explicit nonzero value, which sccache
-    # refuses, so the Cargo profile turns it on for workspace crates while
-    # sccache caches registry crates. Every production nested Cargo build
-    # obtains its environment through this authority.
+    # 35 s with it), so it defaults ON here; kache caches the incremental
+    # workspace units too. Every production nested Cargo build obtains its
+    # environment, compiler cache included, through this authority.
     normalized_env, _applied = normalize_cargo_environment(
-        env, cwd=None, default_incremental="1", admit_c_tools=False
+        env, cwd=None, default_incremental="1"
     )
     env = ProcessEnvironmentBuilder(normalized_env)
     _apply_memory_bounded_cargo_jobs(env)
     _maybe_enable_lld_link(env)
-    _maybe_enable_sccache(env)
     return env
-
-
-def _attest_sccache_stats(
-    sccache: str, label: str, *, cwd: Path, env: ProcessEnvironment
-) -> None:
-    """Report the selected cache's cumulative counters, not per-build attribution."""
-    try:
-        result = _run_completed_command(
-            [sccache, "--show-stats", "--stats-format", "json"],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            memory_guard_prefix="MOLT_BUILD",
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return
-    if result.returncode != 0 or len(result.stdout) > _CARGO_ATTEMPT_TEXT_LIMIT:
-        return
-    try:
-        payload = loads_exact(result.stdout)
-    except ValueError:
-        return
-    if not isinstance(payload, dict) or not isinstance(payload.get("stats"), dict):
-        return
-    stats = payload["stats"]
-    requests = stats.get("compile_requests")
-    cache_hits = stats.get("cache_hits")
-    if (
-        type(requests) is not int
-        or not 0 <= requests <= 2**64 - 1
-        or not isinstance(cache_hits, dict)
-        or set(cache_hits) != {"counts", "adv_counts"}
-    ):
-        return
-    # The pinned ServerInfo schema has two views of the same u64 counters.
-    # Only counts contributes to PerLanguageCount::all(); do not add both views.
-    for counts in cache_hits.values():
-        if not isinstance(counts, dict) or any(
-            type(value) is not int or not 0 <= value <= 2**64 - 1
-            for value in counts.values()
-        ):
-            return
-    hits = sum(cache_hits["counts"].values())
-    if hits > 2**64 - 1:
-        return
-    print(
-        f"{label}: sccache cumulative statistics — "
-        f"compile_requests={requests} cache_hits={hits} "
-        f"(not attributable to this build)",
-        file=sys.stderr,
-        flush=True,
-    )
-
-
-_SCCACHE_EXPLICIT_ERROR_RE = re.compile(
-    r"(?im)^\s*(?:error:\s*)?sccache:\s*error:\s*\S"
-)
-_SCCACHE_LAUNCH_FAILURE_RE = re.compile(
-    r"(?im)^\s*error:\s*(?:could not|failed to)\s+(?:execute|spawn)\s+"
-    r"(?:process\s+)?[^\r\n]*\bsccache(?:\.exe)?\b"
-)
-
-
-def _sccache_wrapper_failure_reason(
-    result: subprocess.CompletedProcess[Any],
-) -> str | None:
-    """Classify only failures that explicitly identify the wrapper as broken.
-
-    Cargo includes the entire rustc invocation in its generic
-    ``process didn't exit successfully`` diagnostic.  When ``RUSTC_WRAPPER`` is
-    active that line necessarily contains ``sccache`` even when rustc itself
-    failed, was killed, or exhausted memory.  Command text is therefore never
-    retry authority; an explicit sccache diagnostic or wrapper launch failure is.
-    """
-    combined = f"{_text_output(result.stderr)}\n{_text_output(result.stdout)}"
-    if _SCCACHE_EXPLICIT_ERROR_RE.search(combined):
-        return "explicit-sccache-error"
-    if _SCCACHE_LAUNCH_FAILURE_RE.search(combined):
-        return "sccache-launch-failure"
-    return None
 
 
 def _cargo_attempt(
@@ -609,19 +464,14 @@ def _run_resolved_cargo_plan(
                             )
                     raise
             build, duration = run_timed_attempt() if result is None else result
-    wrappers = sccache_compiler_wrappers(plan.environment)
+    wrappers = cargo_compiler_wrappers(plan.environment)
     wrapper = wrappers[0][1] if wrappers else None
-    failure_kind = (
-        _sccache_wrapper_failure_reason(build)
-        if build.returncode != 0 and wrapper
-        else None
-    )
     attempt = _cargo_attempt(
         build,
         index=1,
         wrapper=wrapper,
         duration_seconds=duration,
-        failure_kind=failure_kind,
+        failure_kind=None,
     )
     result = CargoExecutionResult(build, attempts=(attempt,), retry_reason=None)
     try:
@@ -630,10 +480,6 @@ def _run_resolved_cargo_plan(
         raise CargoPlanExecutionError(
             f"Cargo plan changed during execution: {exc}", result
         ) from exc
-    if not json_output and wrapper:
-        _attest_sccache_stats(
-            wrapper, label, cwd=plan.project_root, env=plan.environment
-        )
     return result
 
 
@@ -691,82 +537,6 @@ def _cargo_plans_can_overlap(
     except (OSError, RuntimeError, ValueError):
         # The two producers still own and diagnose admission in serial order.
         return False
-
-
-def _run_cargo_with_sccache_retry(
-    cmd: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout: float | None,
-    json_output: bool,
-    label: str,
-    tempfile_runner: _TempfileCargoRunner | None = None,
-    progress_label: str | None = None,
-) -> CargoExecutionResult:
-    execution_env, _applied = normalize_cargo_environment(env, cwd=cwd)
-    started = time.perf_counter()
-    build = _run_cargo_attempt(
-        cmd,
-        cwd=cwd,
-        env=execution_env,
-        timeout=timeout,
-        tempfile_runner=tempfile_runner,
-        progress_label=progress_label,
-        resolved_environment=True,
-    )
-    first_duration = time.perf_counter() - started
-    wrappers = sccache_compiler_wrappers(execution_env)
-    wrapper = wrappers[0][1] if wrappers else ""
-    retry_reason = (
-        _sccache_wrapper_failure_reason(build)
-        if build.returncode != 0 and wrapper and _wrapper_is_sccache(wrapper)
-        else None
-    )
-    attempts = [
-        _cargo_attempt(
-            build,
-            index=1,
-            wrapper=wrapper or None,
-            duration_seconds=first_duration,
-            failure_kind=retry_reason,
-        )
-    ]
-    if retry_reason is not None:
-        retry_env = without_sccache_compiler_wrappers(env)
-        if not json_output:
-            print(
-                f"{label}: sccache wrapper failure detected ({retry_reason}); "
-                "retrying once without sccache.",
-                file=sys.stderr,
-            )
-        started = time.perf_counter()
-        build = _run_cargo_attempt(
-            cmd,
-            cwd=cwd,
-            env=retry_env,
-            timeout=timeout,
-            tempfile_runner=tempfile_runner,
-            progress_label=progress_label,
-        )
-        attempts.append(
-            _cargo_attempt(
-                build,
-                index=2,
-                wrapper=None,
-                duration_seconds=time.perf_counter() - started,
-                failure_kind=None,
-            )
-        )
-    active_wrappers = sccache_compiler_wrappers(execution_env)
-    active_wrapper = active_wrappers[0][1] if active_wrappers else ""
-    if not json_output and active_wrapper and _wrapper_is_sccache(active_wrapper):
-        _attest_sccache_stats(active_wrapper, label, cwd=cwd, env=execution_env)
-    return CargoExecutionResult(
-        build,
-        attempts=attempts,
-        retry_reason=retry_reason,
-    )
 
 
 def _build_slot_dir() -> Path:

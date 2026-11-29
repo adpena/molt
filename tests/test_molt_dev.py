@@ -1364,26 +1364,24 @@ def test_run_gate_compound_shell_preserves_durable_cargo_environment(
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        "SCCACHE_SERVER_UDS",
     ):
         env.pop(key, None)
     scratch = tmp_path / "one-command-scratch"
     scratch.mkdir()
     env.update(
-        SCCACHE_DIR=str(short_cargo_cache),
-        SCCACHE_SERVER_PORT="49971",
+        MOLT_RUST_COMPILER_CACHE="off",
         CARGO_INCREMENTAL="1",
         TMPDIR=str(scratch),
         TMP=str(scratch),
         TEMP=str(scratch),
     )
-    env[wrapper] = str(tmp_path / "sccache")
+    env[wrapper] = str(tmp_path / "operator-wrapper")
     script = tmp_path / "observe.py"
     script.write_text(
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "keys = ('TMPDIR', 'TMP', 'TEMP', 'CARGO_INCREMENTAL', "
-        "'SCCACHE_SERVER_PORT', sys.argv[2])\n"
+        "sys.argv[2])\n"
         "observed = {key: os.environ.get(key) for key in keys}\n"
         "observed.update(prefix=sys.prefix, cache=sys.pycache_prefix, "
         "no_write=sys.dont_write_bytecode)\n"
@@ -1413,14 +1411,11 @@ def test_run_gate_compound_shell_preserves_durable_cargo_environment(
     assert first["cache"] == str(shared.parent / ".bytecode")
     assert first["no_write"] is False
     assert first[wrapper] == env[wrapper]
-    assert first["SCCACHE_SERVER_PORT"] == "49971"
-    # sccache refuses an explicit nonzero CARGO_INCREMENTAL; the profile decides.
-    assert first["CARGO_INCREMENTAL"] is None
-    temporary = Path(first["TMPDIR"])
-    assert temporary.is_dir() and temporary != scratch
-    assert first["TMP"] == first["TEMP"] == str(temporary)
-    scratch.rmdir()
-    assert temporary.is_dir()
+    # Mode off admits the operator wrapper and keeps the caller's incrementality.
+    assert first["CARGO_INCREMENTAL"] == "1"
+    # No compiler-cache server keeps a temporary directory: the caller's
+    # scratch reaches the command unchanged.
+    assert first["TMPDIR"] == first["TMP"] == first["TEMP"] == str(scratch)
 
 
 @pytest.mark.parametrize("selector", ["MOLT_VENV", "UV_PROJECT_ENVIRONMENT"])
@@ -6487,15 +6482,14 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
 ):
     """Main's pinned controller starts and retires a lane in a default shell.
 
-    A POSIX shell wires sccache by default, which reads the controller's
-    config/tool_releases.toml; the controller once lacked config/ and every
+    A lane start reads the controller's config/tool_releases.toml; the controller once lacked config/ and every
     lane start crashed after creating its worktree (review v2, B-1, B-2).
     The fixture cannot provision the Acorn tree or the Git hooks (it carries
     neither), so the start may report those inputs; it must record the lane.
     """
     _, work = driver_origin_and_clone
     env = dict(os.environ)
-    env.pop("MOLT_USE_SCCACHE", None)
+    env.pop("MOLT_RUST_COMPILER_CACHE", None)
 
     def lane(*argv: str):
         result = run_guarded_test_process(
@@ -14743,126 +14737,6 @@ class TestStorageAuthority:
         assert Path(selected["RUFF_CACHE_DIR"]).is_dir()
         assert not (image / "bytecode").exists()
 
-    @pytest.mark.skipif(os.name == "nt", reason="Unix startup socket capacity")
-    def test_deep_sccache_clients_publish_one_placement(
-        self, tmp_path, short_cargo_cache
-    ):
-        from concurrent.futures import ThreadPoolExecutor
-        from molt.dx import sccache_server_temp_path, DxConfigError
-
-        cache = tmp_path / ("deep" * 30) / "cache"
-        roots = [short_cargo_cache.parent / str(index) for index in range(2)]
-        for root in roots:
-            root.mkdir()
-
-        def assign(root):
-            return sccache_server_temp_path(
-                REPO_ROOT,
-                cache,
-                {"MOLT_EXT_ROOT": str(root)},
-                maximum_path_bytes=80,
-                create=True,
-                server_is_live=lambda: False,
-            )
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            selected = list(pool.map(assign, roots))
-        assert selected[0] == selected[1]
-        assert sum(len(list(root.glob("sct/*"))) for root in roots) == 1
-        binding = cache.with_name(cache.name + ".molt-server-temp.json")
-        record = json.loads(binding.read_text(encoding="utf-8"))
-        record["temporary"] = str(tmp_path / "unassigned")
-        binding.write_text(json.dumps(record), encoding="utf-8")
-        with pytest.raises(DxConfigError, match="invalid sccache temp placement"):
-            assign(roots[1])
-        assert selected[0].is_dir()
-
-    @pytest.mark.skipif(os.name == "nt", reason="Unix startup socket capacity")
-    def test_deep_sccache_temp_binding_survives_changed_client_context(
-        self, tmp_path, short_cargo_cache
-    ):
-        from molt.dx import sccache_server_temp_path
-
-        cache = tmp_path / ("deep" * 30) / "cache"
-        first, second = short_cargo_cache.parent / "a", short_cargo_cache.parent / "b"
-        first.mkdir()
-        second.mkdir()
-        selected = sccache_server_temp_path(
-            REPO_ROOT,
-            cache,
-            {"MOLT_EXT_ROOT": str(first)},
-            maximum_path_bytes=80,
-            create=True,
-            server_is_live=lambda: False,
-        )
-        assert selected.is_relative_to(first)
-        cache.mkdir()
-        (cache / "provider-object").write_bytes(b"native cache signal")
-        assert (
-            sccache_server_temp_path(
-                REPO_ROOT,
-                cache,
-                {"MOLT_EXT_ROOT": str(second)},
-                maximum_path_bytes=80,
-                create=True,
-                server_is_live=lambda: pytest.fail(
-                    "an assigned cache is not reassigned"
-                ),
-            )
-            == selected
-        )
-        assert (cache / "provider-object").read_bytes() == b"native cache signal"
-
-    @pytest.mark.skipif(os.name == "nt", reason="Unix startup socket capacity")
-    @pytest.mark.parametrize("preimage", ["cache", "temporary", "live-server"])
-    def test_deep_sccache_assignment_preserves_unassigned_state(
-        self, tmp_path, short_cargo_cache, preimage
-    ):
-        from molt.dx import sccache_server_temp_path, DxConfigError
-
-        cache = tmp_path / ("deep" * 30) / "cache"
-        env = {"MOLT_EXT_ROOT": str(short_cargo_cache.parent)}
-        planned = sccache_server_temp_path(REPO_ROOT, cache, env, maximum_path_bytes=80)
-        source = cache if preimage == "cache" else planned
-        if preimage != "live-server":
-            source.mkdir(parents=True)
-            (source / "signal").write_bytes(b"preserve")
-        with pytest.raises(DxConfigError, match="explicit reconciliation"):
-            sccache_server_temp_path(
-                REPO_ROOT,
-                cache,
-                env,
-                maximum_path_bytes=80,
-                create=True,
-                server_is_live=lambda: preimage == "live-server",
-            )
-        assert not cache.with_name(cache.name + ".molt-server-temp.json").exists()
-        if preimage != "live-server":
-            assert (source / "signal").read_bytes() == b"preserve"
-
-    @pytest.mark.skipif(os.name == "nt", reason="Unix startup socket capacity")
-    def test_deep_sccache_assignment_observes_real_live_server(
-        self, tmp_path, short_cargo_cache
-    ):
-        import socket
-        from molt.cargo_execution_policy import sccache_server_temp_dir
-        from molt.dx import DxConfigError
-
-        endpoint = short_cargo_cache.parent / "server.sock"
-        cache = tmp_path / ("deep" * 30) / "cache"
-        env = {
-            "MOLT_EXT_ROOT": str(short_cargo_cache.parent),
-            "SCCACHE_DIR": str(cache),
-            "SCCACHE_SERVER_UDS": str(endpoint),
-        }
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-            server.bind(str(endpoint))
-            server.listen()
-            with pytest.raises(DxConfigError, match="explicit reconciliation"):
-                sccache_server_temp_dir(env, create=True)
-        selected = sccache_server_temp_dir(env, create=True)
-        assert selected.is_relative_to(short_cargo_cache.parent)
-
     def test_retirement_archives_ignored_signal_and_keeps_a_surviving_index(
         self, tmp_path, monkeypatch
     ):
@@ -15268,7 +15142,7 @@ class TestStorageAuthority:
             compact_evidence(index, tmp_path / "archives", kind="diagnostics")
         assert index.read_bytes() == original
 
-    @pytest.mark.parametrize("kind", ["scratch-evidence", "sccache-server-evidence"])
+    @pytest.mark.parametrize("kind", ["scratch-evidence"])
     def test_failure_evidence_cannot_enter_regenerable_retirement(self, tmp_path, kind):
         payload = tmp_path / "provider-failure"
         payload.mkdir()

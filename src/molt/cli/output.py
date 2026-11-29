@@ -68,7 +68,7 @@ def json_command_failure(stdout: str, stderr: str, *, limit: int = 2000) -> str:
 
     The payload's ``errors`` are the CLI's own failure messages. Without a
     payload the failure is at the end of stderr (else stdout); the start holds
-    banners such as the sccache notice.
+    banners such as a progress notice.
     """
     try:
         errors = read_json_payload(stdout).get("errors")

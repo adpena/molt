@@ -347,7 +347,7 @@ def test_environment_drops_ambient_policy_and_isolates_cargo(tmp_path):
         '[toolchain]\nchannel="1.96.1"\n', encoding="utf-8"
     )
     inherited = {
-        "MOLT_USE_SCCACHE": "1",
+        "MOLT_RUST_COMPILER_CACHE": "kache",
         "RUSTC_WRAPPER": "sccache",
         "RUSTC_WORKSPACE_WRAPPER": "workspace-wrapper",
         "CARGO_BUILD_RUSTC_WRAPPER": "sccache",
@@ -379,7 +379,7 @@ def test_environment_drops_ambient_policy_and_isolates_cargo(tmp_path):
     assert env["CARGO_HOME"] == str(tmp_path / "work" / "cargo-home")
     assert env["CARGO_INCREMENTAL"] == "0" and env["SOURCE_DATE_EPOCH"] == "123"
     assert env["LC_ALL"] == "C" and env["TZ"] == "UTC"
-    assert env["MOLT_USE_SCCACHE"] == "0"
+    assert env["MOLT_RUST_COMPILER_CACHE"] == "off"
     assert all(
         env[name] == ""
         for name in (

@@ -170,13 +170,13 @@ def test_run_one_derives_dx_environment_from_requested_overrides_before_launch(
     monkeypatch.setenv("MOLT_EXT_ROOT", str(ambient_root))
     monkeypatch.setenv("MOLT_TARGET_ROOT", str(ambient_root / "toolchains"))
     monkeypatch.setenv("MOLT_SESSION_ID", "ambient-session")
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "1")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "kache")
 
     overrides = {
         "MOLT_EXT_ROOT": str(requested_root),
         "MOLT_TARGET_ROOT": str(requested_tools),
         "MOLT_SESSION_ID": session_id,
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
     }
     observed: dict[str, object] = {}
     original_resolver = runner.development_artifact_env
@@ -207,13 +207,6 @@ def test_run_one_derives_dx_environment_from_requested_overrides_before_launch(
         observe_output_validation,
     )
     monkeypatch.setattr(disk_capacity, "require_build_capacity", observe_capacity)
-    discoveries: list[dict[str, str]] = []
-
-    def observe_sccache_discovery(env):
-        discoveries.append(dict(env))
-        return str(tmp_path / "tools" / "sccache")
-
-    monkeypatch.setattr(dx, "pinned_sccache", observe_sccache_discovery)
     monkeypatch.setenv(disk_capacity.DISK_GUARD_HIGH_WATER_ENV, "0.000000001")
 
     args = argparse.Namespace(
@@ -290,7 +283,6 @@ def test_run_one_derives_dx_environment_from_requested_overrides_before_launch(
         assert isinstance(phase_environment, dict)
         assert {name: phase_environment.get(name) for name in overrides} == overrides
     assert observed["session_id_argument"] == session_id
-    assert discoveries == []
 
     derived = observed["derived"]
     assert isinstance(derived, dict)
@@ -308,7 +300,6 @@ def test_run_one_derives_dx_environment_from_requested_overrides_before_launch(
         "UV_CACHE_DIR",
         "PIP_CACHE_DIR",
         "RUFF_CACHE_DIR",
-        "SCCACHE_DIR",
         "MOLT_DIFF_ROOT",
         "MOLT_DIFF_TMPDIR",
         "PYTHONPYCACHEPREFIX",
@@ -330,7 +321,7 @@ def test_run_one_derives_dx_environment_from_requested_overrides_before_launch(
     assert launch_env["MOLT_EXT_ROOT"] == str(requested_root)
     assert launch_env["MOLT_TARGET_ROOT"] == str(requested_tools)
     assert launch_env["MOLT_SESSION_ID"] == session_id
-    assert launch_env["MOLT_USE_SCCACHE"] == "0"
+    assert launch_env["MOLT_RUST_COMPILER_CACHE"] == "off"
     assert "RUSTC_WRAPPER" not in launch_env
     assert "UV_PROJECT_ENVIRONMENT" not in launch_env
     assert launch_env["PYTHONPYCACHEPREFIX"] == derived["PYTHONPYCACHEPREFIX"]

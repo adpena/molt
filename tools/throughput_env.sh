@@ -40,8 +40,7 @@ _apply() {
     "$(molt_shell_path "$MOLT_DIFF_TMPDIR")" \
     "$(molt_shell_path "$UV_CACHE_DIR")" \
     "$(molt_shell_path "$TMPDIR")" \
-    "$(molt_shell_path "$MOLT_BACKEND_DAEMON_SOCKET_DIR")" \
-    "$(molt_shell_path "$SCCACHE_DIR")"
+    "$(molt_shell_path "$MOLT_BACKEND_DAEMON_SOCKET_DIR")"
 
   if [[ "${MOLT_CACHE_PRUNE:-1}" != "0" ]]; then
     PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" UV_NO_SYNC=1 \
@@ -62,8 +61,6 @@ _apply() {
   echo "  UV_CACHE_DIR=$UV_CACHE_DIR"
   echo "  TMPDIR=$TMPDIR"
   echo "  MOLT_BACKEND_DAEMON_SOCKET_DIR=$MOLT_BACKEND_DAEMON_SOCKET_DIR"
-  echo "  SCCACHE_DIR=$SCCACHE_DIR"
-  echo "  SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
 }
 
 main() {

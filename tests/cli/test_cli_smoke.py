@@ -533,7 +533,7 @@ def test_cli_doctor_json() -> None:
     checks = payload["data"].get("checks")
     assert isinstance(checks, list)
     names = {entry.get("name") for entry in checks if isinstance(entry, dict)}
-    assert "sccache" in names
+    assert "kache" in names
     assert "backend-daemon" in names
     assert "cargo-target-dir" in names
     assert "molt-cache-dir" in names
@@ -1723,9 +1723,9 @@ def test_cli_config_json() -> None:
 def test_cli_dx_env_json_has_cross_platform_defaults(
     monkeypatch, tmp_path: Path, short_cargo_cache: Path
 ) -> None:
-    from tests.sccache_test_support import isolate_sccache_environment
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
     monkeypatch.setenv("MOLT_EXT_ROOT", str(short_cargo_cache.parent))
     res = _run_cli(["dx", "env", "--format", "json"])
     assert res.returncode == 0, res.stderr
@@ -1736,7 +1736,7 @@ def test_cli_dx_env_json_has_cross_platform_defaults(
     assert "os" in payload["host"]
     assert "arch" in payload["host"]
     assert env["MOLT_SESSION_ID"] == os.environ["MOLT_SESSION_ID"]
-    assert env["SCCACHE_DIR"].endswith(".sccache")
+    assert "RUSTC_WRAPPER" not in env
     assert "MOLT_BACKEND_DAEMON_SOCKET_DIR" in env
 
 

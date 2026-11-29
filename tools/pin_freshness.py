@@ -591,7 +591,7 @@ def _toolchain_policies(root: Path) -> dict[str, str]:
 GITHUB_TOOLS = {
     "uv": ("astral-sh/uv", "", ("PyPI", "uv")),
     "wasm-tools": ("bytecodealliance/wasm-tools", "v", ("crates.io", "wasm-tools")),
-    "sccache": ("mozilla/sccache", "v", ("crates.io", "sccache")),
+    "kache": ("kunobi-ninja/kache", "v", ("crates.io", "kache")),
 }
 
 
@@ -2180,8 +2180,8 @@ def update(
                 ),
             }
             # A tool release that a proof command consumes has a toolchain
-            # policy beside it; one that only provisioning uses (sccache) has
-            # none, and its move must not require one.
+            # policy beside it; a release only provisioning uses has none, and
+            # its move must not require one.
             if name in _toolchain_policies(root):
                 edits[plan_path] = rewrite_policy(plan_text, name, pin.current, latest)
             if name == "npm":

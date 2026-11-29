@@ -136,7 +136,7 @@ def reproducible_build_environment(epoch: int) -> dict[str, str]:
         raise ValueError("release source epoch must be a positive integer")
     return {
         **dict.fromkeys(CARGO_WRAPPER_ENV_NAMES, ""),
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
         "CARGO_INCREMENTAL": "0",
         "SOURCE_DATE_EPOCH": str(epoch),
         "LC_ALL": "C",

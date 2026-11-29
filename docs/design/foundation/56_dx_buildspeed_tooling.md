@@ -68,9 +68,9 @@ the decomposition program's wins cannot silently regress.
    owns a disjoint *crate* (21b) or a disjoint *file within a crate's module
    tree* (21a/21d); `MOLT_SESSION_ID` isolates the cargo target dir and daemon
    socket (LANDED); the coordination plane refuses overlapping write-sets
-   FAIL-CLOSED before the first heavy command; the shared sccache content-cache
-   means agent-2's first build hits ~85% on the dependency closure agent-1
-   already compiled.
+   FAIL-CLOSED before the first heavy command; the shared kache compiler cache
+   means agent-2's first build restores the units agent-1 already compiled
+   ("Rust compiler cache (kache)" below).
 3. **Instant, attributable feedback.** One env-var authority dumps frontend or
    backend IR filtered to `fn:pass:stage`; a pass-delta ledger answers "which
    pass boxed this value / added this RC op / lost this Repr" without bisecting;
@@ -106,7 +106,7 @@ state, grep/read-verified this session:
 | **Frontend mixin split** | **IN FLIGHT** (21c). `frontend/__init__.py` now 27,940 lines (was 44,620); `frontend/visitors/calls.py` (8,733), `frontend/visitors/classes.py` (3,977), `frontend/lowering/serialization.py` (4,413) extracted. | `STRUCTURAL_AUDIT_BOARD.md:26,32,89,113,115`; git status shows `frontend/visitors/classes.py` + `lowering/serialization.py` modified |
 | **Cargo profiles** | **MATURE.** `dev`, `dev-fast` (cgu=256, lto=off), `release-fast` (lto=off), target-specific shipping policies in `Cargo.toml` (fat LTO/1 for native opt-3 and WASM opt-s, debug=0, abort), and symbol-bearing `dev-release`. The alternate WASM profile, package-local CGU overrides, combined-build kill switches, and sequential retry lane are deleted. | `Cargo.toml`; `docs/agent/RUNTIME_ARTIFACT_CODEGEN_AUTHORITY_20260727.md` |
 | **Session isolation** | **LANDED, opt-in.** Caller-pinned `MOLT_SESSION_ID` / `--session-id` maps to `target/sessions/<component>` for perf, benchmark, test-shard, and proof-isolation lanes. `session_artifact_component` keeps an ID of up to 32 letters, digits, `-` or `_` as it is and gives any other ID a 15-character prefix plus 16 hex digits of its SHA-256, so two sessions never share a target or a backend-daemon label; ordinary generated RunContext custody ids keep Cargo on the persistent selected-root `target` so warm incremental state survives. | `src/molt/dx.py`; `tests/test_dx_run_context.py` |
-| **sccache + artifact roots** | Wiring LANDED. `molt dx env` / `RunContext.dx_env` now resolve `SCCACHE_DIR=$MOLT_EXT_ROOT/.sccache` and `SCCACHE_CACHE_SIZE=10G` cross-platform; dev/guarded Cargo builds install the same defaults before enabling `RUSTC_WRAPPER=sccache`. The DX resolver selects checkout-family custody or explicit operator roots independently of drive letters and directory names. This is a developer control-plane rule, not the public compile contract: real users may build in place, use Cargo defaults, or pass target/output flags. Ordinary developer Cargo output is the persistent `$MOLT_EXT_ROOT/target`; caller-pinned isolation lanes use `$MOLT_EXT_ROOT/target/sessions/<session component>`; explicit `CARGO_TARGET_DIR` remains the operator-owned escape hatch. `tools/throughput_env.sh` is a POSIX compatibility wrapper over the Python DX resolver, not the cache-policy authority. | code-verified |
+| **Rust compiler cache** | kache replaced sccache 2026-11-29: every Molt Cargo launch under a development artifact root selects the pinned kache in `cargo_execution_policy.select_rust_compiler_cache`; see "Rust compiler cache (kache)" for the measurements. |
 | **DX toolchain check** | `molt dx check` is the cross-platform preflight for developer toolchain facts and reuses the setup-validation authority. It reports the Windows LLVM failure mode where `clang` is installed from `C:\Program Files\LLVM\bin` but `llvm-config.exe` is absent, so `llvm-sys` cannot build even though LLVM itself is on PATH. | code-verified |
 | **Coordination facility** | Cross-platform discovery index, not a source lock. `agent_coordination.py` reports live ownership and proof-lane collisions. Differential serialization uses `diff_run.lock` under the [shared build-state authority](../../OPERATIONS.md#build-throughput-multi-agent); receipt or disposable-output placement does not create another lock lane. | `tools/agent_coordination.py`; `docs/ops/MULTI_AGENT_COORDINATION.md`; `src/molt/build_state_layout.py` |
 | **Structural audit ratchet** | **LANDED + CI-gated.** `tools/structural_audit.py --check` ratchets `god_files`, `max_god_file_lines`, `duplicate_authorities` (currently 0), `debt_markers_total`. | `STRUCTURAL_AUDIT_BOARD.md:8-19` |
@@ -2528,3 +2528,47 @@ the supported warning-enforcement contract. Control runs must preserve that
 output mode and observe compiler invocations independently rather than adding
 `--message-format=json` to obtain freshness records. Failed JSON controls remain
 failed evidence; a successful human-output control does not qualify JSON mode.
+
+## Rust compiler cache (kache)
+
+Every Molt Cargo launch under a development artifact root runs rustc, and cc-rs
+C compiles, through one pinned kache (`config/tool_releases.toml`, 2.3.0 with
+its `kache-engine` companion, both digest-attested). The selection lives at the
+one Cargo boundary, `cargo_execution_policy.select_rust_compiler_cache`, which
+`normalize_cargo_environment` calls for every launcher: Molt CLI builds, proof
+commands, shell gates, `check_changed_clippy`, `check_changed_crate_tests`,
+landing executors and the farm. The store is `<artifact root>/.kache`, placed
+through `default_paths.hot_path` beside the reusable checkout targets so a
+restore clones. kache never cleans or rewrites a target (`checkout_state` and
+`disk_guard` keep retention) and reads no user, host or remote configuration.
+An unprovisioned pin or a foreign compiler wrapper refuses before Cargo starts;
+there is no retry without the wrapper. `MOLT_RUST_COMPILER_CACHE=off` runs rustc
+directly: CI, release payloads and pytest sessions select it. kache replaced
+sccache (deleted with its server, temp custody, epoch refusal and retry).
+
+Measured 2026-11-29 (macOS arm64, 18 cores, host load 8-16;
+`cargo build -p molt-runtime --profile dev-fast` in two clones of `63b7ba88f5`
+on separate target directories; user/sys CPU in seconds):
+
+| Config | first checkout | second checkout | second checkout reuse |
+| --- | --- | --- | --- |
+| no wrapper | 191 / 31 | 186 / 45 | none |
+| sccache 0.19.0, `SCCACHE_BASEDIRS` = both clones | 136 / 21 | 123 / 21 | Rust 0 of 180, C/C++ 335 of 340 |
+| kache 2.3.0 | 182 / 49 | 95.5 / 9.1 | 225 units restored, 15 compiled; 579 MiB restored by clone, 0 B copied |
+
+sccache's base directories still do not reach Rust compiles. kache halves the
+second checkout's user CPU and cuts its system CPU by 80%. A requested
+`SOURCE_DATE_EPOCH` reaches rustc and cc-rs C compiles unchanged and keys the
+entries (three epochs, direct and kache outputs identical, the repeated epoch
+restored with correct output), so the sccache epoch refusal was deleted, not
+ported.
+
+Wall time is not yet a valid comparison. On this host the first launch of every
+new executable (each build script) waited minutes on `syspolicyd`, which sat in
+uninterruptible disk wait; a byte copy of a build script that ran in 0.01 s hung
+past 20 s. The artifact volume adds to it: `/Volumes/MoltBuild` is an APFS
+sparsebundle on an ExFAT USB SSD, where a 100-byte read plus append took 86 ms
+median (p90 300 ms) against 4.2 ms on the raw ExFAT volume and 0.08 ms on the
+internal disk (300 interleaved pairs). The owner exempts the agent host apps
+from launch assessment (Developer Tools) and moves latency-sensitive state to the
+internal disk (hot placement); wall time is measured again after both.

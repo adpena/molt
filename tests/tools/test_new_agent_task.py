@@ -27,9 +27,9 @@ def _export_value(stdout: str, key: str) -> str:
 def test_new_agent_task_scaffolds_canonical_agent_env(
     pinned: bool, tmp_path: Path, monkeypatch
 ) -> None:
-    from tests.sccache_test_support import isolate_sccache_environment
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
     task = f"unit-agent-{uuid4().hex}"
     pinned_session = f"lane-{uuid4().hex}"
     # The scaffold is checkout-relative; a test checkout keeps it out of the
@@ -51,8 +51,6 @@ def test_new_agent_task_scaffolds_canonical_agent_env(
         "MOLT_DIFF_TMPDIR",
         "UV_CACHE_DIR",
         "TMPDIR",
-        "SCCACHE_DIR",
-        "SCCACHE_CACHE_SIZE",
         "MOLT_BACKEND_DAEMON_SOCKET_DIR",
     ):
         env.pop(key, None)
@@ -129,12 +127,10 @@ def test_new_agent_task_scaffolds_canonical_agent_env(
         assert _export_value(env_text, "MOLT_DIFF_CARGO_TARGET_DIR") == str(
             cargo_target
         )
-        assert _export_value(env_text, "SCCACHE_DIR") == str(artifact_root / ".sccache")
         assert _export_value(env_text, "MOLT_BACKEND_DAEMON_SOCKET_DIR").startswith(
             str(socket_root / "molt-backend-")
         )
         assert "$env:MOLT_SESSION_ID = " in ps_text
-        assert "$env:SCCACHE_DIR = " in ps_text
 
         report_text = reports[0].read_text(encoding="utf-8")
         assert f"- Env: {env_sh}" in report_text

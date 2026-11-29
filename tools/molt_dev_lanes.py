@@ -5,7 +5,7 @@ docs/design/landing_queue.md, "Orchestrator-owned lanes". A lane is the branch
 ``lane/<slug>`` checked out in a slot worktree. The slots are
 ``<root>/worktrees/slot-01`` to ``slot-12`` beside the main checkout
 ``<root>/molt-src`` (`molt.custody_layout`; twelve is the live worktree
-limit). A slot outlives its lanes: its Cargo target, sccache keys and checkout
+limit). A slot outlives its lanes: its Cargo target and checkout
 inputs are keyed by its path, so each lane inherits them warm (HF-491). Its
 coordination record is ``logs/agents/lane-<slug>/coordination.json`` in the
 main checkout, written by `tools/agent_coordination.py`.

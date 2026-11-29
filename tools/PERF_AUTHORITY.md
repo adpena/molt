@@ -645,7 +645,7 @@ used isolated targets and suppressed shared publication, so this is a component
 comparison, not ordinary default-loop or cross-platform qualification. Explicit
 iteration controls remain available; only bound nonincremental products may
 publish to the shared cache. [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#incremental)
-own effective settings after canonical sccache normalization.
+own effective settings after canonical Cargo environment normalization.
 
 Local filtered pytest cohorts now carry their own typed prerequisite selection.
 On the retained 39-command assembly-policy aperture, all commands and collection

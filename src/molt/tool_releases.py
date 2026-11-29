@@ -17,6 +17,11 @@ and an ``entrypoint`` that the ``runtime`` tool executes. ``pinned_command``
 returns that exact argv (``node <prefix>/package/bin/npm-cli.js``), so no
 consumer finds the tool, its runtime or a shim on PATH. Its attestation adds
 the digest of every extracted file, which discovery re-verifies.
+
+A native tool may name ``companions``: executables it starts from its own
+directory (kache starts ``kache-engine``). Each is the archive member beside
+``archive_member``, installed beside the executable, and digest-attested and
+re-verified like it.
 """
 
 from __future__ import annotations
@@ -143,6 +148,15 @@ class ToolAsset:
     def filename(self) -> str:
         return self.url.rsplit("/", 1)[-1]
 
+    def companion_member(self, companion: str) -> str:
+        """The archive member of ``companion``, beside the executable's member."""
+        member = self.archive_member
+        if member is None:
+            raise ToolReleaseError(f"{self.filename} names no archive member")
+        directory, _, leaf = member.rpartition("/")
+        name = f"{companion}.exe" if leaf.endswith(".exe") else companion
+        return f"{directory}/{name}" if directory else name
+
 
 @dataclass(frozen=True)
 class ToolProvenance:
@@ -168,6 +182,8 @@ class ToolRelease:
     # inside its package.
     runtime: str | None = None
     entrypoint: str | None = None
+    # Executables a native tool starts from its own directory.
+    companions: tuple[str, ...] = ()
 
     @property
     def prefix_name(self) -> str:
@@ -176,6 +192,9 @@ class ToolRelease:
     @property
     def executable_filename(self) -> str:
         return f"{self.executable}.exe" if os.name == "nt" else self.executable
+
+    def companion_filename(self, companion: str) -> str:
+        return f"{companion}.exe" if os.name == "nt" else companion
 
 
 @dataclass(frozen=True)
@@ -327,6 +346,24 @@ def parse_tool_releases(path: Path, text: str) -> dict[str, ToolRelease]:
                 _require_str(raw, "entrypoint", where=where),
                 where=f"{where}.entrypoint",
             )
+        raw_companions = raw.get("companions", [])
+        if (
+            not isinstance(raw_companions, list)
+            or not all(isinstance(item, str) for item in raw_companions)
+            or len(set(raw_companions)) != len(raw_companions)
+        ):
+            raise ToolReleaseError(f"{where}: companions must be distinct strings")
+        companions = tuple(raw_companions)
+        if companions and runtime is not None:
+            raise ToolReleaseError(f"{where}: a runtime tool has no companions")
+        for companion in companions:
+            if companion == executable or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._-]*", companion
+            ):
+                raise ToolReleaseError(
+                    f"{where}: companion {companion!r} must be a plain executable "
+                    "name other than the tool's"
+                )
         raw_assets = raw.get("assets")
         if not isinstance(raw_assets, Mapping) or not raw_assets:
             raise ToolReleaseError(f"{where}: assets must be a non-empty table")
@@ -373,6 +410,7 @@ def parse_tool_releases(path: Path, text: str) -> dict[str, ToolRelease]:
             assets=assets,
             runtime=runtime,
             entrypoint=entrypoint,
+            companions=companions,
         )
     for release in releases.values():
         if release.runtime is None:
@@ -449,6 +487,14 @@ def tool_executable(prefix: Path, release: ToolRelease) -> Path:
     return Path(prefix) / "bin" / release.executable_filename
 
 
+def tool_companions(prefix: Path, release: ToolRelease) -> tuple[Path, ...]:
+    """Installed companion executables, beside the tool's executable."""
+    return tuple(
+        Path(prefix) / "bin" / release.companion_filename(companion)
+        for companion in release.companions
+    )
+
+
 def _file_sha256(path: Path, *, label: str) -> str:
     """The SHA-256 of one regular file through the host digest cache.
 
@@ -502,6 +548,7 @@ def _attestation_payload(
     asset: ToolAsset,
     executable_sha256: str,
     package_sha256: str | None = None,
+    companion_sha256: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "schema": TOOL_ATTESTATION_SCHEMA,
@@ -516,12 +563,14 @@ def _attestation_payload(
     }
     if package_sha256 is not None:
         payload["tree_sha256"] = package_sha256
+    if release.companions:
+        payload["companions"] = dict(companion_sha256 or {})
     return payload
 
 
 # One verified discovery per tool, version and prefix for the life of the
 # process. A build constructs its Cargo environment more than once, and each
-# construction discovered the pinned sccache again through the host digest
+# construction discovered the pinned compiler wrapper again through the host digest
 # store: 4.7 s of a 17.1 s warm build under disk load (HF-939, 2026-11-20).
 _StatSignature = tuple[tuple[int, int, int, int, int, int], ...]
 _VERIFIED_DISCOVERIES: dict[
@@ -566,7 +615,11 @@ def discover_tool(release: ToolRelease, toolchain_root: Path) -> ToolDiscovery |
 
     prefix = tool_prefix(toolchain_root, release)
     executable = tool_executable(prefix, release)
-    inputs = (executable, prefix / TOOL_ATTESTATION_FILENAME)
+    inputs = (
+        executable,
+        *tool_companions(prefix, release),
+        prefix / TOOL_ATTESTATION_FILENAME,
+    )
     key = (release.name, release.version, prefix)
     remembered = _VERIFIED_DISCOVERIES.get(key)
     if remembered is not None and _stat_signature(*inputs) == remembered[0]:
@@ -626,8 +679,16 @@ def _discover_tool_verified(release: ToolRelease, prefix: Path) -> ToolDiscovery
                 package_sha256 = tree_sha256(prefix / PACKAGE_DIRNAME)
             except (OSError, ValueError, ToolReleaseError):  # or an unencodable name
                 return None
+        companion_sha256: dict[str, str] = {}
+        for companion in tool_companions(prefix, release):
+            try:
+                companion_sha256[companion.name] = _file_sha256(
+                    companion, label=f"{release.name} {release.version} companion"
+                )
+            except (OSError, StableRegularFileError):
+                return None
         if attestation != _attestation_payload(
-            release, asset, executable_sha256, package_sha256
+            release, asset, executable_sha256, package_sha256, companion_sha256
         ):
             return None
         from molt.checkout_state import record_toolchain_use
@@ -896,8 +957,11 @@ def open_pinned_archive(path: Path, *, size: int, sha256: str):
             raise ToolReleaseError("open_pinned_archive refused: " + str(exc)) from exc
 
 
-def _extract_member(archive: Path, asset: ToolAsset, destination: Path) -> str:
-    member = asset.archive_member
+def _extract_member(
+    archive: Path, asset: ToolAsset, destination: Path, *, member: str | None = None
+) -> str:
+    """Publish one archive member (default: the executable's) at ``destination``."""
+    member = asset.archive_member if member is None else member
     if member is None:  # a package tree ships through _extract_tree
         raise ToolReleaseError(f"{asset.filename} names no archive member")
     destination = canonical_file_leaf(destination, create_parent=True)
@@ -1113,7 +1177,17 @@ def _provision_unlocked(
         package_sha256 = tree_sha256(package)
     else:
         executable_sha256 = _extract_member(archive, asset, executable)
-    payload = _attestation_payload(release, asset, executable_sha256, package_sha256)
+    companion_sha256 = {
+        path.name: _extract_member(
+            archive, asset, path, member=asset.companion_member(companion)
+        )
+        for companion, path in zip(
+            release.companions, tool_companions(prefix, release), strict=True
+        )
+    }
+    payload = _attestation_payload(
+        release, asset, executable_sha256, package_sha256, companion_sha256
+    )
     attestation_path = prefix / TOOL_ATTESTATION_FILENAME
     with OwnedTemporaryDirectory(prefix="molt-attestation-", dir=prefix) as raw:
         staged = Path(raw) / TOOL_ATTESTATION_FILENAME

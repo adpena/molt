@@ -10,12 +10,13 @@ __molt_neutral_authority__ = True
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import hashlib
+from typing import Final, Literal
+
 import math
 import os
 from pathlib import Path
 import re
-import sys
+
 import tomllib
 
 from . import host_capacity
@@ -66,18 +67,8 @@ def cargo_profile_directory(cargo_profile: str) -> str:
 
 
 CI_CARGO_POLICY_SCHEMA = "molt.ci-resource-policy.v2"
-SCCACHE_INCREMENTAL_POLICY = "sccache-profile-incremental"
-SCCACHE_SERVER_TEMP_POLICY = "sccache-server-temp-dir"
-SCCACHE_SERVER_ENDPOINT_POLICY = "sccache-server-private-endpoint"
-SCCACHE_SERVER_ENDPOINT_ENV_NAMES = ("SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT")
 # sun_path holds 104 bytes on macOS and 108 on Linux, terminator included.
 _UNIX_SOCKET_PATH_LIMIT = 103
-# The pinned sccache serves Unix sockets on POSIX hosts only.
-_SCCACHE_SERVER_SOCKETS = os.name != "nt"
-# A client that starts the server waits for it on `<temp dir>/sccacheXXXXXX/sock`
-# (a tempfile directory with the prefix "sccache"), 19 bytes past the temp dir.
-_SCCACHE_STARTUP_SOCKET_SUFFIX_BYTES = len("/sccacheXXXXXX/sock")
-TEMPORARY_DIRECTORY_ENV_NAMES = ("TMPDIR", "TMP", "TEMP")
 DIRECT_RUSTC_INCREMENTAL_POLICY = "direct-rustc-enables-incremental"
 CARGO_MEMORY_SLICE_JOBS_POLICY = "cargo-memory-slice-jobs"
 CARGO_WRAPPER_ENV_NAMES = (
@@ -258,26 +249,11 @@ def source_build_disabled_reason(
     )
 
 
-def _wrapper_is_sccache(wrapper: str) -> bool:
-    name = wrapper.strip().strip('"').replace("\\", "/").rsplit("/", 1)[-1]
-    return name.lower() in {"sccache", "sccache.exe"}
-
-
 def cargo_compiler_wrappers(environ: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
     return tuple(
         (name, value)
         for name in CARGO_WRAPPER_ENV_NAMES
         if (value := environ.get(name, "").strip())
-    )
-
-
-def sccache_compiler_wrappers(
-    environ: Mapping[str, str],
-) -> tuple[tuple[str, str], ...]:
-    return tuple(
-        (name, value)
-        for name, value in cargo_compiler_wrappers(environ)
-        if _wrapper_is_sccache(value)
     )
 
 
@@ -312,299 +288,138 @@ def cargo_c_tool_words(
     return FlagStringRule.CARGO_LIST.decode(value)
 
 
-def cargo_c_tool_selections(
-    environ: Mapping[str, str],
-    *,
-    target: str | None = None,
-    host_target: str | None = None,
-) -> tuple[tuple[str, str], ...]:
-    """Effective C/C++ selectors whose host/target precedence is established."""
-    env = ProcessEnvironment(environ)
-    result: dict[str, tuple[str, str]] = {}
-    for role in ("cc", "cxx"):
-        prefix = role.upper() + "_"
-        if target is not None and host_target is not None:
-            coordinates = {(target, host_target), (host_target, host_target)}
-        else:
-            # General normalization does not own target discovery. A specific
-            # selector can shadow these generic values; the resolved Cargo
-            # plan admits that case with captured target and host coordinates.
-            if any(env.rule.key(name).startswith(prefix) for name in env):
-                continue
-            for host in (True, False):
-                names = (("HOST_" if host else "TARGET_") + role.upper(), role.upper())
-                selected = next((name for name in names if env.get(name)), None)
-                if selected is not None:
-                    result[env.rule.key(selected)] = (selected, env[selected])
-            continue
-        for selected_target, selected_host in sorted(coordinates):
-            names = cargo_c_tool_environment_names(
-                role, target=selected_target, host_target=selected_host
-            )
-            selected = next((name for name in names if env.get(name)), None)
-            if selected is not None:
-                result[env.rule.key(selected)] = (selected, env[selected])
-    return tuple(result[key] for key in sorted(result))
+RustCompilerCacheMode = Literal["kache", "off"]
+RUST_COMPILER_CACHE_ENV: Final = "MOLT_RUST_COMPILER_CACHE"
+RUST_COMPILER_CACHE_POLICY: Final = "rust-compiler-cache-kache"
+KACHE_TOOL: Final = "kache"
 
 
-def validate_sccache_epoch_environment(
-    environ: Mapping[str, str],
-    *,
-    cwd: Path | None = None,
-    target: str | None = None,
-    host_target: str | None = None,
-    admit_c_tools: bool = True,
-) -> None:
-    """Refuse the pinned wrapper's loss of a caller's reproducibility input."""
-    env = ProcessEnvironment(environ)
-    if "SOURCE_DATE_EPOCH" not in env:
-        return
-    wrappers = []
-    for direct, configured in zip(
-        CARGO_WRAPPER_ENV_NAMES[:2], CARGO_WRAPPER_ENV_NAMES[2:]
-    ):
-        name = direct if direct in env else configured
-        if (value := env.get(name)) and _wrapper_is_sccache(value):
-            wrappers.append((name, value))
-    # Preparation precedes SDK tool projection. Execution admits the resulting
-    # target and build-dependency host selections, never an unused generic tool.
-    c_tools = (
-        cargo_c_tool_selections(env, target=target, host_target=host_target)
-        if admit_c_tools
-        else ()
+class RustCompilerCacheRefusal(ValueError):
+    """Mode ``kache`` cannot run; the message names the command that fixes it."""
+
+
+@dataclass(frozen=True, slots=True)
+class KacheSelection:
+    """The pinned kache and the one store every Molt Cargo build of a root shares.
+
+    Invariants (design ``kache.design.md`` section 5): I1 only
+    ``select_rust_compiler_cache`` writes these names; I3 the store sits below
+    ``default_paths.hot_path`` beside the reusable checkout Cargo targets, so a
+    restore clones; I4 kache never cleans or rewrites a Cargo target; I5 no
+    user, host or remote kache configuration applies.
+    """
+
+    executable: Path
+    store: Path
+    max_bytes: int
+
+    def environment(self) -> dict[str, str]:
+        return {
+            "RUSTC_WRAPPER": str(self.executable),
+            "KACHE_CACHE_DIR": str(self.store),
+            "KACHE_MAX_SIZE": str(self.max_bytes),
+            "KACHE_CONFIG": os.devnull,
+            "KACHE_HOST_CONFIG": "",
+            "KACHE_LOCAL_ONLY": "1",
+            "KACHE_AUTO_CLEAN_ORPHANED_TARGETS": "0",
+            "KACHE_AUTO_CLEAN_UNUSED_UNITS_DAYS": "0",
+            "KACHE_AUTO_RECOVER_TARGETS": "0",
+            "KACHE_AUTO_SHARE_TARGET_FILES": "0",
+            "KACHE_SEED_NEW_TARGETS": "0",
+        }
+
+
+# Every name the selection writes.
+KACHE_ENV_NAMES: Final = tuple(KacheSelection(Path(), Path(), 1).environment())
+
+
+def rust_compiler_cache_mode(environ: Mapping[str, str]) -> RustCompilerCacheMode:
+    """``MOLT_RUST_COMPILER_CACHE``: unset or ``kache`` selects kache, ``off`` none."""
+    raw = environ.get(RUST_COMPILER_CACHE_ENV, "").strip()
+    if raw in {"", "kache"}:
+        return "kache"
+    if raw == "off":
+        return "off"
+    raise RustCompilerCacheRefusal(
+        f"{RUST_COMPILER_CACHE_ENV}={raw!r} is not a compiler cache mode; "
+        "use kache or off"
     )
-    for name, value in c_tools:
-        words = cargo_c_tool_words(value, cwd=cwd, windows=env.rule is NameRule.WINDOWS)
-        if words and _executable_name(words[0]) == "sccache":
-            wrappers.append((name, value))
-    if wrappers:
-        raise ValueError(
-            "SOURCE_DATE_EPOCH is incompatible with the pinned sccache: it removes "
-            "the variable before invoking the compiler. Explicit selectors: "
-            + ", ".join(name for name, _value in wrappers)
-            + ". Select direct compilers and MOLT_USE_SCCACHE=0; "
-            "the requested epoch must be preserved."
+
+
+def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection | None:
+    """The kache of the artifact root that owns ``cwd``, or None without one.
+
+    A build without a development artifact root (an installed compiler, a
+    plain clone outside any family, a test cache) runs rustc directly: that is
+    its own cell, not a fallback. With a root, an unprovisioned or tampered
+    pin refuses (I6, I7).
+    """
+    from molt import tool_releases
+    from molt.custody_layout import Regenerable, storage_rule
+    from molt.default_paths import hot_path
+    from molt.dx import configured_artifact_root
+
+    artifact = configured_artifact_root(environ, relative_to=cwd)
+    if artifact is None:
+        return None
+    try:
+        discovery = tool_releases.discover_pinned_tool(
+            KACHE_TOOL, environ=environ, cwd=cwd
         )
-
-
-class SccacheSocketPathError(ValueError):
-    """The selected server temporary directory cannot hold its startup socket."""
-
-    def __init__(self, path: Path, maximum_path_bytes: int) -> None:
-        self.path = path
-        self.maximum_path_bytes = maximum_path_bytes
-        super().__init__(
-            f"sccache startup under {path} exceeds its socket path limit; "
-            "select a shorter artifact root or an explicit short SCCACHE_DIR "
-            "before starting the server"
+    except tool_releases.ToolReleaseError as exc:
+        raise RustCompilerCacheRefusal(str(exc)) from exc
+    if discovery is None:
+        raise RustCompilerCacheRefusal(
+            "the pinned kache is not provisioned or fails its attestation; run "
+            "`python -m molt.tool_releases provision kache`, or set "
+            f"{RUST_COMPILER_CACHE_ENV}=off for direct rustc"
         )
-
-
-def validate_sccache_server_temp_path(
-    path: Path, maximum_path_bytes: int | None
-) -> None:
-    """Validate launch capacity; path projection itself never refuses capacity."""
-    if maximum_path_bytes is not None and len(os.fsencode(path)) > maximum_path_bytes:
-        raise SccacheSocketPathError(path, maximum_path_bytes)
-
-
-_sccache_socket_degrade_warned = False
-
-
-def sccache_auto_selection_allowed(
-    environ: Mapping[str, str], *, default_cache_dir: Path | None = None
-) -> bool:
-    """Select caching only when compiler inputs and server startup are preserved.
-
-    ``default_cache_dir`` is a proposed DX default, never an explicit caller
-    request. Declining it must not install it into the caller's environment.
-    """
-    global _sccache_socket_degrade_warned
-    env = ProcessEnvironment(environ)
-    validate_sccache_epoch_environment(env, admit_c_tools=False)
-    wrappers = cargo_compiler_wrappers(env)
-    if wrappers and not sccache_compiler_wrappers(env):
-        return True  # Explicit other wrappers suppress automatic cache selection.
-    mode = env.get("MOLT_USE_SCCACHE", "auto").strip().lower()
-    forced = mode in {"1", "true", "yes", "on"}
-    if not wrappers and "SOURCE_DATE_EPOCH" in env:
-        if forced:
-            raise ValueError(
-                "MOLT_USE_SCCACHE explicitly enables the pinned sccache, which removes "
-                "SOURCE_DATE_EPOCH before invoking the compiler. Select "
-                "MOLT_USE_SCCACHE=0 or auto to preserve the requested epoch."
+    rule = storage_rule("kache")
+    assert isinstance(rule.retention, Regenerable)
+    assert rule.retention.max_bytes is not None
+    store = hot_path(artifact, *rule.relative)
+    if os.name != "nt":
+        socket = store / "daemon.sock.ctl"
+        if len(os.fsencode(socket)) > _UNIX_SOCKET_PATH_LIMIT:
+            raise RustCompilerCacheRefusal(
+                f"kache's daemon socket {socket} exceeds the "
+                f"{_UNIX_SOCKET_PATH_LIMIT}-byte Unix socket limit; select a "
+                "shorter artifact root"
             )
-        return False
-    if not wrappers and mode in {"0", "false", "no", "off"}:
-        return True
-    explicit_cache = bool(env.get("SCCACHE_DIR", "").strip())
-    candidate = ProcessEnvironmentBuilder(env)
-    if not explicit_cache and default_cache_dir is not None:
-        candidate["SCCACHE_DIR"] = str(default_cache_dir)
-    temporary = sccache_server_temp_dir(candidate)
-    maximum = (
-        _UNIX_SOCKET_PATH_LIMIT - _SCCACHE_STARTUP_SOCKET_SUFFIX_BYTES
-        if _SCCACHE_SERVER_SOCKETS
-        else None
-    )
-    if (
-        temporary is not None
-        and maximum is not None
-        and len(os.fsencode(temporary)) > maximum
-    ):
-        if forced or explicit_cache or wrappers:
-            raise SccacheSocketPathError(temporary, maximum)
-        if not _sccache_socket_degrade_warned:
-            _sccache_socket_degrade_warned = True
-            print(
-                f"molt: WARNING sccache cache is OFF: startup under {temporary} "
-                "exceeds its socket path limit; using direct rustc. Select a shorter "
-                "artifact root or an explicit short SCCACHE_DIR.",
-                file=sys.stderr,
-                flush=True,
-            )
-        return False
-    return True
+    return KacheSelection(discovery.executable, store, rule.retention.max_bytes)
 
 
-def sccache_server_temp_dir(
-    environ: Mapping[str, str], *, create: bool = False
-) -> Path | None:
-    """Return the temporary directory of the sccache server for ``SCCACHE_DIR``.
+def select_rust_compiler_cache(
+    child: ProcessEnvironmentBuilder, *, cwd: Path
+) -> tuple[str, ...]:
+    """Select the canonical Rust compiler cache in ``child`` (I1).
 
-    The pinned sccache (0.18.0) has no temporary-directory setting. Its server
-    takes ``std::env::temp_dir()`` (``TMPDIR``; ``TMP``/``TEMP`` on Windows)
-    from whichever client process starts it, and it outlives that client. It
-    writes each rustc dep-info probe below that directory. A client whose
-    ``TMPDIR`` is one run's scratch therefore leaves a shared server whose
-    temporary directory disappears with the scratch, and every later compile
-    on the host fails with "Failed to create temp dir". All clients of one
-    cache use this one durable directory beside the cache instead, so the
-    server gets it whichever client starts it. It is not inside the cache:
-    sccache's disk cache counts and evicts every file under ``SCCACHE_DIR``.
-
-    Molt sets ``SCCACHE_DIR`` wherever it selects sccache; without it the
-    cache, and its server, are not Molt's to configure.
-
-    A client that starts the server waits for it on a Unix socket inside this
-    directory, so the socket path must fit ``sun_path``. When the directory
-    beside a deep cache would not, DX assigns a short stable directory on the
-    selected artifact volume, addressed by the cache path. An artifact path
-    that cannot fit is projected without refusal; automatic selection declines it,
-    while explicit selection and server preparation refuse it before launch.
+    Requires: ``child`` is a Cargo child environment before launch.
+    Ensures: mode ``off`` or no artifact root leaves ``child`` unchanged;
+    otherwise ``child`` gains ``KacheSelection.environment()``. Running it
+    again on its own output changes nothing.
+    Raises: ``RustCompilerCacheRefusal`` when mode ``kache`` meets a foreign
+    compiler wrapper (it must not bypass the cache in silence) or an
+    unusable pin (I7). No retry without the wrapper exists.
     """
-
-    raw = environ.get("SCCACHE_DIR", "").strip()
-    if not raw:
-        return None
-    cache = Path(os.path.abspath(Path(raw).expanduser()))
-    if not cache.name:
-        raise ValueError(f"SCCACHE_DIR must name a directory below a root: {raw!r}")
-    from molt.dx import sccache_server_temp_path
-
-    return sccache_server_temp_path(
-        compiler_source_root(),
-        cache,
-        environ,
-        maximum_path_bytes=(
-            _UNIX_SOCKET_PATH_LIMIT - _SCCACHE_STARTUP_SOCKET_SUFFIX_BYTES
-            if _SCCACHE_SERVER_SOCKETS
-            else None
-        ),
-        create=create,
-        server_is_live=lambda: _sccache_server_is_live(environ),
+    if rust_compiler_cache_mode(child) == "off":
+        return ()
+    selection = kache_selection(child, cwd=cwd)
+    if selection is None:
+        return ()
+    foreign = tuple(
+        name
+        for name, value in cargo_compiler_wrappers(child)
+        if not (name == "RUSTC_WRAPPER" and value == str(selection.executable))
     )
-
-
-def _sccache_server_is_live(environ: Mapping[str, str]) -> bool:
-    """A live or uncertain selected endpoint blocks initial temp assignment."""
-    import errno
-    import socket
-
-    endpoint = next(
-        (
-            (key, environ[key])
-            for key in SCCACHE_SERVER_ENDPOINT_ENV_NAMES
-            if environ.get(key)
-        ),
-        None,
-    ) or sccache_server_endpoint(environ)
-    if endpoint is None:
-        raise ValueError("sccache temp assignment has no selected server endpoint")
-    key, value = endpoint
-    address = ("127.0.0.1", int(value)) if key == "SCCACHE_SERVER_PORT" else value
-    family = socket.AF_INET if key == "SCCACHE_SERVER_PORT" else socket.AF_UNIX
-    with socket.socket(family, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.2)
-        try:
-            probe.connect(address)
-        except OSError as error:
-            if error.errno in {errno.ENOENT, errno.ECONNREFUSED}:
-                return False
-            raise ValueError(
-                f"cannot establish sccache server liveness: {error}"
-            ) from error
-    return True
-
-
-def sccache_server_endpoint(environ: Mapping[str, str]) -> tuple[str, str] | None:
-    """Return the private server endpoint of ``SCCACHE_DIR``'s clients.
-
-    sccache's default endpoint, TCP 127.0.0.1:4226, is shared by every sccache
-    on the host. Any server listening there answers Molt's clients and runs
-    their compiles in its own environment: on 2026-10-16 a Lima Linux guest
-    forwarded its port 4226 to the macOS host, and every macOS rustc probe
-    through sccache failed with "Compiler not supported". Each cache therefore
-    gets its own Unix socket beside it, or, where a socket cannot hold the path
-    or the platform has none, a port derived from the cache path. An endpoint
-    the caller already chose is kept; without ``SCCACHE_DIR`` the server is not
-    Molt's to configure.
-    """
-
-    if any(environ.get(name) for name in SCCACHE_SERVER_ENDPOINT_ENV_NAMES):
-        return None
-    raw = environ.get("SCCACHE_DIR", "").strip()
-    if not raw:
-        return None
-    cache = Path(os.path.abspath(Path(raw).expanduser()))
-    if not cache.name:
-        return None
-    if _SCCACHE_SERVER_SOCKETS:
-        socket = cache.with_name(f"{cache.name}-server.sock")
-        if len(os.fsencode(socket)) <= _UNIX_SOCKET_PATH_LIMIT:
-            return "SCCACHE_SERVER_UDS", str(socket)
-    digest = hashlib.sha256(os.fsencode(cache)).digest()
-    # The IANA dynamic range, away from sccache's default.
-    return "SCCACHE_SERVER_PORT", str(49152 + int.from_bytes(digest[:2]) % 16383)
-
-
-def sccache_client_environment(
-    environ: Mapping[str, str],
-) -> tuple[ProcessEnvironment, tuple[str, ...]]:
-    """Return ``environ`` with the sccache server's temp dir and endpoint pinned.
-
-    Every process that may start or reach the shared server (a Cargo child
-    whose compiler wrapper is sccache, a rustc probe through that wrapper, or
-    an sccache probe) runs with this environment, so the directory exists
-    whenever the environment names it and every client reaches the same
-    private server. The second value names the policies applied.
-    """
-
-    child = ProcessEnvironmentBuilder(environ)
-    temporary = sccache_server_temp_dir(child, create=True)
-    if temporary is None:
-        return ProcessEnvironment(child), ()
-    temporary.mkdir(parents=True, exist_ok=True)
-    for name in TEMPORARY_DIRECTORY_ENV_NAMES:
-        child[name] = str(temporary)
-    endpoint = sccache_server_endpoint(child)
-    if endpoint is None:
-        return ProcessEnvironment(child), (SCCACHE_SERVER_TEMP_POLICY,)
-    child[endpoint[0]] = endpoint[1]
-    return ProcessEnvironment(child), (
-        SCCACHE_SERVER_TEMP_POLICY,
-        SCCACHE_SERVER_ENDPOINT_POLICY,
-    )
+    if foreign:
+        raise RustCompilerCacheRefusal(
+            "a compiler wrapper is selected outside Molt's compiler cache: "
+            + ", ".join(foreign)
+            + f". Unset it, or set {RUST_COMPILER_CACHE_ENV}=off to run it."
+        )
+    child.update(selection.environment())
+    return (RUST_COMPILER_CACHE_POLICY,)
 
 
 def normalize_cargo_environment(
@@ -612,51 +427,25 @@ def normalize_cargo_environment(
     *,
     cwd: str | Path | None,
     default_incremental: str | None = None,
-    admit_c_tools: bool = True,
 ) -> tuple[ProcessEnvironment, tuple[str, ...]]:
     """Return one executable Cargo environment and its applied policy names.
 
     ``cwd`` is the actual child working directory; explicit ``None`` means
-    inherit the caller directory. Relative exact C-tool paths use that boundary.
-
-    Cargo accepts compiler wrappers through both direct Rust variables and
-    ``build.*`` configuration environment variables.  Every subprocess boundary
-    must inspect the complete family: checking only ``RUSTC_WRAPPER`` leaves
-    probes and workspace wrappers able to inherit a ``CARGO_INCREMENTAL`` that
-    sccache refuses, or a caller's scratch ``TMPDIR`` that a server it starts
-    would keep (see ``sccache_server_temp_dir``). When sccache is selected,
-    normalization also prepares its durable temporary directory through
-    ``sccache_client_environment``; it starts no process.
-
-    Under sccache the Cargo profile decides incremental compilation. sccache
-    refuses an explicit nonzero ``CARGO_INCREMENTAL``, so normalization removes
-    it; Cargo then builds only workspace and path crates incrementally, and
-    sccache still caches every registry crate. An explicit ``0`` stays: CI sets
-    it, because incremental state never outlives a CI job.
+    inherit the caller directory. Every Molt Cargo launch passes through here,
+    so the compiler cache is selected once for all of them
+    (``select_rust_compiler_cache``). ``default_incremental`` applies only
+    when the caller set no ``CARGO_INCREMENTAL``; kache caches incremental
+    workspace units itself.
     """
 
     child = ProcessEnvironmentBuilder(os.environ if environ is None else environ)
-    validate_sccache_epoch_environment(
-        child, cwd=None if cwd is None else Path(cwd), admit_c_tools=admit_c_tools
+    policies = select_rust_compiler_cache(
+        child, cwd=Path.cwd() if cwd is None else Path(cwd)
     )
-    if sccache_compiler_wrappers(child):
-        if child.get("CARGO_INCREMENTAL", "0") != "0":
-            del child["CARGO_INCREMENTAL"]
-        selected, pinned = sccache_client_environment(child)
-        return selected, (SCCACHE_INCREMENTAL_POLICY, *pinned)
     if default_incremental is not None and "CARGO_INCREMENTAL" not in child:
         child["CARGO_INCREMENTAL"] = default_incremental
-        return ProcessEnvironment(child), (DIRECT_RUSTC_INCREMENTAL_POLICY,)
-    return ProcessEnvironment(child), ()
-
-
-def without_sccache_compiler_wrappers(
-    environ: Mapping[str, str],
-) -> ProcessEnvironment:
-    child = ProcessEnvironmentBuilder(environ)
-    for name, _value in sccache_compiler_wrappers(child):
-        child.pop(name, None)
-    return ProcessEnvironment(child)
+        policies = (*policies, DIRECT_RUSTC_INCREMENTAL_POLICY)
+    return ProcessEnvironment(child), policies
 
 
 def _executable_name(value: str) -> str:

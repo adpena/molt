@@ -6168,7 +6168,7 @@
         "tests/test_disk_capacity.py",
         "tests/test_django_demo.py",
         "tests/test_driver_layout.py",
-        "tests/test_dx_sccache_wrapper.py",
+        "tests/test_rust_compiler_cache.py",
         "tests/test_enjoice_handoff_contract.py",
         "tests/test_executable_test_support.py",
         "tests/test_file_locks.py",
@@ -6491,7 +6491,7 @@
         "tests/test_disk_capacity.py",
         "tests/test_django_demo.py",
         "tests/test_driver_layout.py",
-        "tests/test_dx_sccache_wrapper.py",
+        "tests/test_rust_compiler_cache.py",
         "tests/test_enjoice_handoff_contract.py",
         "tests/test_executable_test_support.py",
         "tests/test_file_locks.py",
@@ -13184,13 +13184,15 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.backend-daemon-cache.1": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.backend-daemon-custody.pytest": [
         "python"
@@ -13209,27 +13211,31 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.backend-llvm.0": [
         "python",
         "rustc",
         "cargo",
         "git",
+        "kache",
         "llvm-sdk"
       ],
       "local.backend-native.0": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.backend-protocol-schema-authority.pytest": [
         "python",
         "rustfmt",
         "cargo",
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "local.browser-loader-deployment.pytest": [
         "python",
@@ -13248,6 +13254,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node"
       ],
       "local.build-early-cutoff.pytest-select-0": [
@@ -13259,6 +13266,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "ld.lld",
         "llvm-strip"
       ],
@@ -13267,6 +13275,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt"
       ],
       "local.builtin-binding-guard-authority.pytest": [
@@ -13274,6 +13283,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt"
       ],
       "local.cargo-source-closure.pytest": [
@@ -13295,7 +13305,8 @@
         "uv",
         "cargo",
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "local.committed-gate-policy.pytest": [
         "python",
@@ -13305,13 +13316,15 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "python"
       ],
       "local.cpython-abi-authorities.0": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.dev-tooling.pytest": [
         "python",
@@ -13341,13 +13354,15 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.frontend-ir-assembly.pytest": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.frontend-ir-assembly.pytest-select-0": [
         "python"
@@ -13368,7 +13383,8 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.guard-marker-custody.pytest": [
         "python"
@@ -13404,7 +13420,8 @@
       "local.maintained-regalloc-moves.0": [
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.maintained-zlib-counters.0": [
         "python",
@@ -13412,6 +13429,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node"
       ],
       "local.maintained-zlib-counters.1": [
@@ -13420,6 +13438,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node"
       ],
       "local.maintained-zlib-counters.pytest": [
@@ -13428,6 +13447,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node"
       ],
       "local.managed-git-hooks.pytest": [
@@ -13441,6 +13461,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt",
         "node",
         "wasm-ld",
@@ -13451,6 +13472,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt",
         "node",
         "wasm-ld",
@@ -13461,6 +13483,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt",
         "hosted-clang"
       ],
@@ -13469,6 +13492,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt",
         "hosted-clang"
       ],
@@ -13476,7 +13500,8 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.native-toolchain-transfer.pytest": [
         "python"
@@ -13492,7 +13517,8 @@
       "local.pending-call-source-authority.0": [
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.performance-measurement.pytest-select-0": [
         "python",
@@ -13525,7 +13551,8 @@
         "uv",
         "cargo",
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "local.public-contract.0": [
         "python"
@@ -13538,6 +13565,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt"
       ],
       "local.python-effect-capability-authority.pytest": [
@@ -13545,6 +13573,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "rustfmt"
       ],
       "local.python-identity-catalog-authority.pytest": [
@@ -13582,19 +13611,22 @@
         "python",
         "cargo",
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-cargo-input-custody.pytest-select-1": [
         "python",
         "cargo",
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-lib.0": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-name-registry.pytest": [
         "python",
@@ -13610,6 +13642,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node",
         "ld.lld",
         "llvm-strip",
@@ -13624,6 +13657,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node",
         "ld.lld",
         "llvm-strip",
@@ -13638,6 +13672,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "node",
         "ld.lld",
         "llvm-strip",
@@ -13650,19 +13685,22 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-vfs.1": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-vfs.pytest": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.runtime-wasm-signatures.0": [
         "python",
@@ -13670,6 +13708,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "wasm-ld",
         "wasm-tools",
         "wasi-clang"
@@ -13680,6 +13719,7 @@
         "rustc",
         "cargo",
         "git",
+        "kache",
         "wasm-ld",
         "wasm-tools",
         "wasi-clang"
@@ -13688,7 +13728,8 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.rust-source-scan-consumers.pytest": [
         "python"
@@ -13697,7 +13738,8 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.rust-toolchain.0": [
         "python"
@@ -13728,7 +13770,8 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.suite-honesty.0": [
         "python"
@@ -13760,13 +13803,15 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.tir-midend.1": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.typed-facts-gate.pytest": [
         "python"
@@ -13775,25 +13820,29 @@
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.wasm-facts-host-tool.1": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.wasm-host.0": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.wasm-host.1": [
         "python",
         "rustc",
         "cargo",
-        "git"
+        "git",
+        "kache"
       ],
       "local.wasm-optimizer-policy.0": [
         "python",
@@ -14666,7 +14715,8 @@
       ],
       "dependencies": [
         "rustc",
-        "git"
+        "git",
+        "kache"
       ],
       "executable": "cargo",
       "fingerprint_domain": "rustup",
@@ -15013,6 +15063,19 @@
         "--version"
       ],
       "version_pattern": "\\bLLD 23\\.1\\.0\\b"
+    },
+    {
+      "executable": "kache",
+      "name": "kache",
+      "projection": "tool-release",
+      "setup_evidence": [
+        "config/tool_releases.toml::version = \"2.3.0\""
+      ],
+      "setup_value": "2.3.0",
+      "version_args": [
+        "--version"
+      ],
+      "version_pattern": "^kache 2\\.3\\.0$"
     },
     {
       "executable": "wasm-tools",

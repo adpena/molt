@@ -823,7 +823,7 @@ def test_build_wasm_linked_marks_repo_local_output_as_output_not_required_extern
     monkeypatch.delenv("MOLT_PREFER_EXTERNAL_ARTIFACTS", raising=False)
     monkeypatch.delenv("MOLT_REQUIRE_EXTERNAL_ARTIFACTS", raising=False)
     monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
-    monkeypatch.delenv("MOLT_USE_SCCACHE", raising=False)
+    monkeypatch.delenv("MOLT_RUST_COMPILER_CACHE", raising=False)
     monkeypatch.delenv("MOLT_WASM_TEST_LANE", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.setattr(wasm_runner, "_run_wasm_test_process", _fake_run)
@@ -858,7 +858,7 @@ def test_wasm_test_build_env_delegates_cargo_parallelism_and_cache_policy(
         return env
 
     monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
-    monkeypatch.delenv("MOLT_USE_SCCACHE", raising=False)
+    monkeypatch.delenv("MOLT_RUST_COMPILER_CACHE", raising=False)
     # The lane is a fact of the running process; an xdist worker names its
     # own (test_wasm_build_env_replaces_generated_pytest_session_with_stable_lane).
     monkeypatch.delenv("MOLT_WASM_TEST_LANE", raising=False)
@@ -901,11 +901,11 @@ def test_wasm_test_build_env_delegates_cargo_parallelism_and_cache_policy(
         tmp_path,
         base_env={
             "CARGO_BUILD_JOBS": "3",
-            "MOLT_USE_SCCACHE": "0",
+            "MOLT_RUST_COMPILER_CACHE": "off",
         },
     )
     assert explicit["CARGO_BUILD_JOBS"] == "3"
-    assert explicit["MOLT_USE_SCCACHE"] == "0"
+    assert explicit["MOLT_RUST_COMPILER_CACHE"] == "off"
 
 
 def test_wasm_builds_share_one_persistent_target_per_checkout(

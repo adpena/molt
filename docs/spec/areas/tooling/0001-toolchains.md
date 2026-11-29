@@ -317,28 +317,15 @@ replacement directories are not cleanup authority. Linker staging, optimizer
 transactions, facts-scanner snapshots, and WASM profiling/pipeline helpers use
 this owner rather than independent host-default temporary-directory lanes.
 
-The shared sccache daemon uses the durable temporary directory selected by
-`molt.cargo_execution_policy`; it outlives individual build scratch. Selecting
-an installed compiler wrapper configures its environment without an eager
-readiness subprocess. First actual compiler work starts or contacts the daemon
-and establishes whether that operation succeeds. Selection itself does not
-attest server readiness, compiler compatibility or endpoint identity.
-`--show-stats` remains reporting only: pinned sccache 0.18 can synthesize zero
-statistics when disconnected
-([upstream command semantics](https://github.com/mozilla/sccache/blob/v0.18.0/src/commands.rs#L724-L868)).
-`tools/throughput_env.sh --apply` prepares the environment and artifact directories;
-it does not stop or restart a shared daemon. This removes an eager client process
-from CLI wrapper selection and two lifecycle requests from shell activation;
-it adds no emitted-binary work or new retry behavior.
-
-The upstream pathname-socket unlink/bind race remains open as HF-291
-([upstream report](https://github.com/mozilla/sccache/issues/2906)). Runtime
-metadata-query failures remain explicit failures; the existing Cargo
-wrapper-error retry is a separate execution policy. Selection and activation
-have independent no-process controls; the remaining daemon ownership contract
-still requires upstream repair and cold concurrent-client qualification.
-Statistics, a hashed TCP port, or a private operational server do not close
-the general race.
+The kache compiler cache (`molt.cargo_execution_policy.select_rust_compiler_cache`)
+is selected for every Molt Cargo launch under a development artifact root,
+without an eager readiness subprocess: first actual compiler work starts or
+contacts the per-store daemon, whose socket lives in the store. Selection does
+not attest daemon readiness. An unprovisioned or tampered pin and a foreign
+compiler wrapper refuse before Cargo starts; a wrapper failure is a build
+failure with kache's diagnostic, never a retry without the wrapper.
+`tools/throughput_env.sh --apply` prepares the environment and artifact
+directories; it does not stop or restart a daemon.
 
 ## Canonical LLVM SDK readiness
 
@@ -1533,26 +1520,15 @@ candidate's selected source gates. Toolchain and input preparation can proceed
 in parallel; a failed source gate must not cause another full product campaign.
 This ordering is a development cost policy, not work for compiled user programs.
 
-Release production selects direct compiler execution through the shared policy,
-including disabling automatic wrapper selection. General Cargo admission must
-refuse an explicitly selected sccache wrapper when `SOURCE_DATE_EPOCH` is present;
-automatic selection chooses a compatible direct compiler before spawning work.
-Effective Rust wrapper selection is checked before compiler probes. C/C++
-selection is checked after target SDK projection in the resolved runtime plan,
-which owns the actual host and target coordinates. Generic raw Cargo
-normalization checks only unambiguous environment selectors; it does not qualify
-arbitrary target-specific or configured C selection without a resolved plan.
+Release production selects direct compiler execution through the shared policy
+(`MOLT_RUST_COMPILER_CACHE=off`, every wrapper selector empty). Development
+builds keep a requested `SOURCE_DATE_EPOCH` under kache: kache passes it to rustc
+and to cc-rs C compiles unchanged and keys its entries by it (measured
+2026-11-29: three epochs, direct and kache outputs identical, the repeated
+epoch hit with correct output; design 56, "Rust compiler cache").
 Every execution consumer supplies its child working directory explicitly.
 Relative executable paths and PATH entries use that same coordinate; explicit
 `None` means the inherited process working directory.
-The pinned [sccache compile-request implementation](https://github.com/mozilla/sccache/blob/v0.18.0/src/cmdline.rs#L288-L305)
-removes that variable. Its [preprocessor-cache validation](https://github.com/mozilla/sccache/blob/v0.18.0/src/compiler/preprocessor_cache.rs#L291-L296)
-also reads the daemon epoch rather than the request epoch. Recording the desired
-value cannot prove that the compiler received it. This applies to C/C++ wrapping
-through cc-rs as well as Rust compile-time environment observations. Normal
-development caching without that incompatible input remains available. A future
-cache correction needs request-scoped compiler and cache validation evidence;
-macro replacement, cache-buster flags and post-failure retries do not establish it.
 
 Runtime archives preserve their declared debugging profile while removing private
 build locations from compiler-generated paths. Rust production flags use the

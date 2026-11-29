@@ -124,7 +124,7 @@ def add_dx_parser(
         help="Print canonical developer environment facts",
         description=(
             "Print the canonical Molt developer environment: artifact roots, "
-            "session id, daemon socket directory, shared sccache directory, and "
+            "session id, daemon socket directory, and "
             "cache-retention defaults."
         ),
     )

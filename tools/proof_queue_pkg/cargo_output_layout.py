@@ -269,7 +269,7 @@ class CargoOutputLayout:
         protected = [Path(sys.prefix), Path(sys.base_prefix)]
         protected.extend(
             Path(env[name])
-            for name in ("CARGO_HOME", "RUSTUP_HOME", "VIRTUAL_ENV", "SCCACHE_DIR")
+            for name in ("CARGO_HOME", "RUSTUP_HOME", "VIRTUAL_ENV", "KACHE_CACHE_DIR")
             if env.get(name)
         )
         protected.extend((Path.home() / ".cargo", Path.home() / ".rustup"))

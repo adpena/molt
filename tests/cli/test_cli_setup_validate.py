@@ -20,7 +20,7 @@ import pytest
 
 from molt.cli import process_execution, quality_commands, script_commands
 from molt.node_runtime import NodeRuntime
-from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
+from molt.process_environment import ProcessEnvironment
 from molt.llvm_toolchain import LlvmBackendPin
 from tests.cli.process_guard import run_cli_test_process
 from tests.process_guard_common import install_module_view
@@ -28,7 +28,7 @@ from molt.cli import deps as cli_deps
 from molt.cli import debug_helpers as cli_debug_helpers
 from molt.cli import backend_cache as cli_backend_cache
 from molt.cli import wrapper_build as cli_wrapper_build
-from molt import dx, process_environment, toolchain_identity
+from molt import process_environment, toolchain_identity
 from molt.cli.toolchain_validation import _MaintenanceStep, _ValidationStep
 from molt.cli.wrapper_build import _WrapperBuildContract
 
@@ -49,10 +49,12 @@ WASM_TOOLCHAIN = importlib.import_module("molt.cli.wasm_toolchain")
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sccache(monkeypatch, tmp_path, developer_host_context):
-    from tests.sccache_test_support import isolate_sccache_environment
+def _isolated_compiler_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, developer_host_context: None
+) -> None:
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
     monkeypatch.setenv("MOLT_EXT_ROOT", str(tmp_path / "command-artifacts"))
 
 
@@ -455,92 +457,6 @@ def test_cli_guard_preserves_operator_limits_for_sanitized_env(
     }
     assert calls[1]["env"] == calls[0]["env"]
     assert calls[1]["repo_root"] == ROOT
-
-
-def test_cli_cargo_build_helper_uses_default_memory_guard(
-    monkeypatch: pytest.MonkeyPatch,
-    admitted_build_capacity: None,
-    tmp_path: Path,
-) -> None:
-
-    calls: list[dict[str, object]] = []
-
-    def result_factory(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        run_count = sum(1 for call in calls if call["method"] == "run")
-        return subprocess.CompletedProcess(
-            cmd,
-            1 if run_count == 1 else 0,
-            "",
-            "sccache: error: cache unavailable",
-        )
-
-    def fail_raw_subprocess_run(*_args: object, **_kwargs: object) -> object:
-        raise AssertionError("cargo helper used raw subprocess.run")
-
-    monkeypatch.setenv("MOLT_BUILD_MAX_PROCESS_RSS_GB", "0.25")
-    install_module_view(
-        monkeypatch,
-        "subprocess",
-        subprocess,
-        COMMAND_RUNTIME,
-        run=fail_raw_subprocess_run,
-    )
-    _patch_memory_guard_loader(
-        monkeypatch,
-        lambda cwd, *, guard_source_root=None: _fake_cli_harness(
-            calls, result_factory=result_factory
-        ),
-    )
-
-    result = CARGO_EXECUTION._run_cargo_with_sccache_retry(
-        ["cargo", "build"],
-        cwd=ROOT,
-        env={
-            "PATH": "/usr/bin",
-            "RUSTC_WRAPPER": "/usr/bin/sccache",
-            "CARGO_TARGET_DIR": str(tmp_path / "test-cargo-target"),
-        },
-        timeout=1.0,
-        json_output=True,
-        label="Runtime build",
-    )
-
-    assert result.returncode == 0
-    run_calls = [call for call in calls if call["method"] == "run"]
-    assert [call["prefix"] for call in run_calls] == ["MOLT_BUILD", "MOLT_BUILD"]
-    assert run_calls[0]["env"] == {
-        "PATH": "/usr/bin",
-        "RUSTC_WRAPPER": "/usr/bin/sccache",
-        "CARGO_TARGET_DIR": str(tmp_path / "test-cargo-target"),
-        "MOLT_BUILD_MAX_PROCESS_RSS_GB": "0.25",
-    }
-    assert run_calls[1]["env"] == {
-        "PATH": "/usr/bin",
-        "CARGO_TARGET_DIR": str(tmp_path / "test-cargo-target"),
-        "MOLT_BUILD_MAX_PROCESS_RSS_GB": "0.25",
-    }
-
-
-def test_maybe_enable_sccache_installs_shared_dx_cache_defaults(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    short_cargo_cache: Path,
-) -> None:
-    artifact_root = short_cargo_cache.parent / "artifacts"
-    env = ProcessEnvironmentBuilder(
-        {
-            "PATH": "/usr/bin",
-            "MOLT_EXT_ROOT": str(artifact_root),
-            "MOLT_USE_SCCACHE": "1",
-        }
-    )
-    monkeypatch.setattr(dx, "pinned_sccache", lambda _env: "/usr/bin/sccache")
-
-    CARGO_EXECUTION._maybe_enable_sccache(env)
-
-    assert env["RUSTC_WRAPPER"] == "/usr/bin/sccache"
-    assert env["SCCACHE_DIR"] == str((artifact_root / ".sccache").resolve())
-    assert env["SCCACHE_CACHE_SIZE"] == "10G"
 
 
 def test_cli_wrapper_build_uses_default_memory_guard(

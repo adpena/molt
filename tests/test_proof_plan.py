@@ -26,7 +26,7 @@ from molt import process_model, tool_releases
 from molt.cargo_execution_policy import (
     CARGO_WRAPPER_ENV_NAMES,
     PROOF_COMMAND_TIMEOUT_ENV,
-    SCCACHE_SERVER_ENDPOINT_ENV_NAMES,
+    RUST_COMPILER_CACHE_ENV,
 )
 from molt.python_environment_identity import python_capture_authority_paths
 from tools import (
@@ -2775,13 +2775,13 @@ def test_linker_build_tool_policy_requires_typed_unique_basenames() -> None:
 def test_cargo_toolchain_declares_complete_process_dependency_closure() -> None:
     cargo = next(policy for policy in PLAN.toolchain_policies if policy.name == "cargo")
 
-    assert cargo.data["dependencies"] == ["rustc", "git"]
-    assert PLAN.toolchain_closure(["cargo"]) == ("cargo", "rustc", "git")
+    assert cargo.data["dependencies"] == ["rustc", "git", "kache"]
+    assert PLAN.toolchain_closure(["cargo"]) == ("cargo", "rustc", "git", "kache")
     cargo_command = next(
         command for command in PLAN.commands if command.argv[:2] == ("cargo", "build")
     )
     required = PLAN.required_toolchains(cargo_command)
-    assert set(required) == {*cargo_command.toolchains, "git"}
+    assert set(required) == {*cargo_command.toolchains, "git", "kache"}
     assert len(required) == len(set(required))
     assert required.index("git") > required.index("cargo")
     rustc = next(policy for policy in PLAN.toolchain_policies if policy.name == "rustc")
@@ -2841,7 +2841,8 @@ def test_wasm_backend_prewarm_admits_the_consumer_compiler(
     }
     for name, value in inherited.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setenv("RUSTC_WRAPPER", "/opt/cache/sccache")
+    monkeypatch.setenv(RUST_COMPILER_CACHE_ENV, "off")
+    monkeypatch.setenv("RUSTC_WRAPPER", "/opt/cache/operator-wrapper")
     monkeypatch.setenv("MOLT_BACKEND_DAEMON", "1")
     for command in (prewarm, consumer):
         environment, _policies = proof_plan._command_environment(
@@ -2852,9 +2853,7 @@ def test_wasm_backend_prewarm_admits_the_consumer_compiler(
             memory_share=None,
         )
         assert {name: environment[name] for name in inherited} == inherited
-        assert environment["RUSTC_WRAPPER"] == "/opt/cache/sccache"
-        # sccache never sees a nonzero CARGO_INCREMENTAL; an ambient CI zero stays.
-        assert environment.get("CARGO_INCREMENTAL", "0") == "0"
+        assert environment["RUSTC_WRAPPER"] == "/opt/cache/operator-wrapper"
         assert environment["MOLT_BACKEND_DAEMON"] == "0"
 
 
@@ -2904,9 +2903,9 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
             "molt.cli",
         )
     # The proof chooses a wrapper once; prebuild and consumer rows must not
-    # silently erase that choice. The shared policy removes the nonzero
-    # CARGO_INCREMENTAL that sccache refuses, so the Cargo profile decides.
-    monkeypatch.setenv("RUSTC_WRAPPER", "/selected/sccache")
+    # silently erase that choice (mode off admits an operator wrapper).
+    monkeypatch.setenv(RUST_COMPILER_CACHE_ENV, "off")
+    monkeypatch.setenv("RUSTC_WRAPPER", "/selected/operator-wrapper")
     monkeypatch.setenv("CARGO_INCREMENTAL", "1")
     monkeypatch.setenv("MOLT_BUILD_PYTHON", "/selected/build-python")
     for row in rows.values():
@@ -2917,10 +2916,8 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
             environment=dict(os.environ),
             memory_share=None,
         )
-        assert environment["RUSTC_WRAPPER"] == "/selected/sccache"
-        assert environment.get("CARGO_INCREMENTAL") == (
-            None if "cargo" in row.toolchains else "1"
-        )
+        assert environment["RUSTC_WRAPPER"] == "/selected/operator-wrapper"
+        assert environment.get("CARGO_INCREMENTAL") == "1"
         assert environment["MOLT_BUILD_PYTHON"] == "/selected/build-python"
 
 
@@ -3607,76 +3604,6 @@ def test_static_command_rejects_target_derived_toolchain() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "wrapper_env",
-    [
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_BUILD_RUSTC_WRAPPER",
-        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-    ],
-)
-def test_sccache_environment_policy_covers_every_rust_proof_family(
-    monkeypatch,
-    tmp_path: Path,
-    wrapper_env: str,
-    short_cargo_cache: Path,
-) -> None:
-    from tests.sccache_test_support import isolate_sccache_environment
-
-    isolate_sccache_environment(monkeypatch, tmp_path)
-    for name in (*CARGO_WRAPPER_ENV_NAMES, *SCCACHE_SERVER_ENDPOINT_ENV_NAMES):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(wrapper_env, "/opt/cache/sccache")
-    monkeypatch.setenv("CARGO_INCREMENTAL", "1")
-    # A run's scratch TMPDIR must not reach the shared sccache server (HF-105).
-    monkeypatch.setenv("SCCACHE_DIR", str(short_cargo_cache))
-    for name in ("TMPDIR", "TMP", "TEMP"):
-        monkeypatch.setenv(name, str(tmp_path / "run-scratch"))
-    from molt.cargo_execution_policy import sccache_server_temp_dir
-
-    server_temp = str(sccache_server_temp_dir(dict(os.environ)))
-    assert server_temp != str(tmp_path / "run-scratch")
-    rust_commands = [
-        command
-        for command in PLAN.commands
-        if {"rustc", "cargo"}.issubset(command.toolchains)
-        and command.data.get("env", {}).get(wrapper_env) != ""
-    ]
-
-    assert {command.family for command in rust_commands} == {
-        "browser_simd",
-        "llvm",
-        "native_integration",
-        "nightly_determinism",
-        "nightly_shard_prepare",
-        "nightly_verification_t3",
-        "platform_portability",
-        "instruction_signal",
-        "python_unit",
-        "python_unit_collection",
-        "repository_tests",
-        "rust",
-        "rust_security",
-        "runtime_candidate_costs",
-        "wasm",
-    }
-    for command in rust_commands:
-        environment, applied = proof_plan._command_environment(
-            PLAN, command, 30, environment=dict(os.environ), memory_share=None
-        )
-        # sccache never sees a nonzero CARGO_INCREMENTAL; an ambient CI zero stays.
-        assert environment.get("CARGO_INCREMENTAL", "0") == "0", command.id
-        assert applied == (
-            "sccache-profile-incremental",
-            "sccache-server-temp-dir",
-            "sccache-server-private-endpoint",
-        ), command.id
-        assert {environment[name] for name in ("TMPDIR", "TMP", "TEMP")} == {
-            server_temp
-        }, command.id
-
-
 def test_compiler_build_commands_use_shared_timeout_budgets() -> None:
     compiler_commands = [
         command
@@ -3757,32 +3684,6 @@ def test_command_cannot_override_owning_proof_timeout_environment() -> None:
     errors = replace(PLAN, commands=commands).validate()
 
     assert f"wasm.build.host: env cannot override {PROOF_COMMAND_TIMEOUT_ENV}" in errors
-
-
-@pytest.mark.parametrize("wrapper_env", CARGO_WRAPPER_ENV_NAMES)
-def test_command_direct_rustc_override_does_not_apply_sccache_policy(
-    monkeypatch,
-    wrapper_env: str,
-) -> None:
-    for name in CARGO_WRAPPER_ENV_NAMES:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(wrapper_env, "/opt/cache/sccache")
-    monkeypatch.setenv("CARGO_INCREMENTAL", "1")
-    template = next(
-        command for command in PLAN.commands if command.id == "wasm.build.host"
-    )
-    command = replace(
-        template,
-        data={**template.data, "env": {wrapper_env: ""}},
-    )
-
-    environment, applied = proof_plan._command_environment(
-        PLAN, command, 30, environment=dict(os.environ), memory_share=None
-    )
-
-    assert environment[wrapper_env] == ""
-    assert environment["CARGO_INCREMENTAL"] == "1"
-    assert applied == ()
 
 
 @pytest.mark.parametrize(
@@ -4911,6 +4812,7 @@ def test_matrix_toolchains_include_cross_tier_command_and_tool_dependencies() ->
         "cargo",
         "rustc",
         "git",
+        "kache",
         "node",
         "uv",
         "python",
@@ -4960,6 +4862,7 @@ def _receipt_for(
         "quint": "{}",
         "cargo-deny": "cargo-deny {}",
         "cargo-audit": "cargo-audit {}",
+        "kache": "kache {}",
     }
     versions = {
         name: spelling.format(policies[name].data["setup_value"])
@@ -5672,10 +5575,10 @@ def test_toolchain_fingerprint_domains_serialize_shared_provisioners(
         environment=os.environ,
         python_executable=Path(sys.executable),
     )
-    assert set(fingerprints) == {"rustc", "cargo", "git", "rustfmt"}
-    assert set(calls[:3]) == {"rustc", "git", "rustfmt"}
+    assert set(fingerprints) == {"rustc", "cargo", "git", "kache", "rustfmt"}
+    assert set(calls[:4]) == {"rustc", "git", "kache", "rustfmt"}
     assert calls.index("rustc") < calls.index("rustfmt")
-    assert calls[3:] == ["cargo"]
+    assert calls[4:] == ["cargo"]
     assert overlap_detected is False
 
 
@@ -9590,7 +9493,7 @@ def test_runtime_boundary_consumers_keep_executable_toolchain_authority():
         assert envelope["proof_plan_command_ids"] == [row.id]
         expected_tools = set(row.toolchains)
         if "cargo" in expected_tools:
-            expected_tools.add("git")
+            expected_tools |= {"git", "kache"}
         assert set(envelope["toolchains"]) == expected_tools
     assert (
         "tests/cli/test_cli_native_main_stub_authority.py::"
@@ -12674,3 +12577,67 @@ def test_a_gate_binds_its_landing_mode_only_when_one_is_given() -> None:
     assert proof_plan.local_gate_template_error("tool --mode={landing_mode}") == (
         "landing mode placeholder must be a whole argument"
     )
+
+
+def test_compiler_cache_covers_every_rust_proof_family(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every proof command that runs Cargo selects the one pinned kache."""
+    import shutil
+    import tempfile
+
+    from tests.kache_test_support import (
+        isolate_compiler_cache_environment,
+        provision_fixture_kache,
+    )
+
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
+    tools, executable = provision_fixture_kache(monkeypatch, tmp_path)
+    monkeypatch.setenv(RUST_COMPILER_CACHE_ENV, "kache")
+    root = Path(tempfile.mkdtemp(prefix="mk-", dir="/tmp" if os.name != "nt" else None))
+    try:
+        monkeypatch.setenv("MOLT_EXT_ROOT", str(root))
+        monkeypatch.setenv("MOLT_TARGET_ROOT", str(tools))
+        rust_commands = [
+            command
+            for command in PLAN.commands
+            if {"rustc", "cargo"}.issubset(command.toolchains)
+        ]
+        assert {command.family for command in rust_commands} >= {
+            "llvm",
+            "rust",
+            "python_unit",
+            "repository_tests",
+            "wasm",
+        }
+        for command in rust_commands:
+            environment, applied = proof_plan._command_environment(
+                PLAN, command, 30, environment=dict(os.environ), memory_share=None
+            )
+            assert environment["RUSTC_WRAPPER"] == str(executable), command.id
+            assert "rust-compiler-cache-kache" in applied, command.id
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_command_cache_mode_off_runs_rustc_directly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in CARGO_WRAPPER_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CARGO_INCREMENTAL", "1")
+    template = next(
+        command for command in PLAN.commands if command.id == "wasm.build.host"
+    )
+    command = replace(
+        template,
+        data={**template.data, "env": {RUST_COMPILER_CACHE_ENV: "off"}},
+    )
+
+    environment, applied = proof_plan._command_environment(
+        PLAN, command, 30, environment=dict(os.environ), memory_share=None
+    )
+
+    assert "RUSTC_WRAPPER" not in environment
+    assert environment["CARGO_INCREMENTAL"] == "1"
+    assert applied == ()

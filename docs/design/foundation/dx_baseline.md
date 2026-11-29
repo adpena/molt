@@ -223,7 +223,7 @@ regression is structurally impossible. Confirmed empirically below (molt remains
   brew install sccache            # one-time, operator action
   export SCCACHE_DIR="$PROJECT_ROOT/.sccache"   # shared across all agent worktrees
   export SCCACHE_CACHE_SIZE="20G"
-  # MOLT_USE_SCCACHE defaults to "auto" -> cli auto-enables RUSTC_WRAPPER=sccache when found.
+  # The retired sccache mode knob defaulted to "auto" -> cli auto-enables RUSTC_WRAPPER=sccache when found.
   ```
   Caveat: sccache does NOT cache LTO link products, only per-crate codegen; under thin LTO the
   dependency rlibs (cranelift, serde, etc.) are the cacheable wins (~0 % they change across edits ->

@@ -1225,11 +1225,6 @@ def _diff_force_rebuild() -> bool:
     return False
 
 
-def _diff_allow_rustc_wrapper() -> bool:
-    raw = os.environ.get("MOLT_DIFF_ALLOW_RUSTC_WRAPPER", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
-
-
 def _diff_build_profile() -> str:
     raw = os.environ.get("MOLT_DIFF_BUILD_PROFILE", "").strip().lower()
     if not raw:
@@ -2924,15 +2919,6 @@ def _run_molt_owned(
     env.setdefault(
         "MOLT_DIAGNOSTICS_FILE", str(output_root / "runtime_diagnostics.log")
     )
-    # Keep wrappers disabled by default for reproducibility; opt in explicitly
-    # when the host wrapper cache is known-good for this environment.
-    if not _diff_allow_rustc_wrapper():
-        env.pop("RUSTC_WRAPPER", None)
-        env.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
-        # Force-disable wrapper/caching helpers in this mode, even when parent
-        # shells exported throughput-oriented defaults.
-        env["SCCACHE_DISABLE"] = "1"
-        env["MOLT_USE_SCCACHE"] = "0"
     # Always route through the diff target root (which itself honors
     # MOLT_DIFF_CARGO_TARGET_DIR) instead of inheriting unrelated shell state.
     env["CARGO_TARGET_DIR"] = str(layout.cargo_target_root)

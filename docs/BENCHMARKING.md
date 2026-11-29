@@ -1062,7 +1062,7 @@ like the build host.
   `MOLT_DIFF_TMPDIR`, `UV_CACHE_DIR`, `TMPDIR`, `CARGO_INCREMENTAL`, and
   `MOLT_SESSION_ID` are preserved independently when set; only unset keys are
   derived from the selected artifact root.
-- Local runs leave `CARGO_INCREMENTAL` unset. The Cargo profile then builds workspace crates incrementally, and sccache still caches every registry crate (Cargo never builds those incrementally). sccache refuses an explicit nonzero value, so the Cargo execution policy removes one. A one-line `molt-runtime` edit rebuilt in 68 s with incremental forced off and 35 s with the profile deciding (macOS arm64, 2026-10-23). CI sets `CARGO_INCREMENTAL=0`, because incremental state never outlives a CI job.
+- Local runs leave `CARGO_INCREMENTAL` unset. The Cargo profile then builds workspace crates incrementally, and kache caches every crate, incremental units included.
 - Prefer `molt build --build-profile dev` for build-only iteration loops, and `--profile dev` for `molt run/compare/diff/test`; reserve release profiles for release gates and perf publication.
 - `--build-profile dev` routes build mode to Cargo `dev` by default; override with `MOLT_DEV_CARGO_PROFILE` when profiling alternative dev profiles.
 - Compiler IR and backend cache payload identities do not depend on the host
@@ -1072,9 +1072,8 @@ like the build host.
 - For whole-CLI `cProfile` captures, use process-specific output paths when
   you profile more than one interpreter. Report cache state and
   instrumentation overhead separately from normal build time.
-- Enable Rust compile caching:
-  - `MOLT_USE_SCCACHE=1` (or leave default `auto` when `sccache` is installed)
-  - `sccache -s` to inspect hit rates
+- Rust compile caching is on by default (kache under a development artifact
+  root; `MOLT_RUST_COMPILER_CACHE=off` disables it); `kache stats` reports hit rates.
 - Keep backend daemon enabled for native compile loops (`MOLT_BACKEND_DAEMON=1`; default) so Cranelift initialization is amortized across builds.
 - `tools/bench.py` and `tools/bench_wasm.py` pass cache-enabled Molt builds by
   default so benchmark sweeps reuse validated frontend/backend/runtime cache
@@ -1104,15 +1103,13 @@ like the build host.
 - One-file import/stdlib regression loops should use the first-class diff
   stdlib-profile flag and the persistent diff cache root:
   - `uv run --no-project python tools/venv_exec.py python -B -u tests/molt_diff.py --jobs 1 --stdlib-profile full --json tests/differential/stdlib/importlib_import_module_basic.py`
-- For differential throughput, wrappers are disabled by default for portability; opt in only on stable hosts:
-  - `MOLT_DIFF_ALLOW_RUSTC_WRAPPER=1`
+- Differential runs build through the same Cargo boundary as every Molt build, so they select the kache compiler cache.
 
 ### Suggested Throughput Baseline Command
 
 ```bash
 export MOLT_SESSION_ID="bench-baseline"
 eval "$(uv run --no-project python tools/venv_exec.py python -B tools/run_context_env.py --prefer-external-artifacts --dx --format posix)"
-MOLT_USE_SCCACHE=1 \
 uv run --no-project python tools/venv_exec.py python -B -m molt.cli build examples/hello.py --build-profile dev --cache-report
 ```
 
@@ -1212,7 +1209,7 @@ nonzero result; an existing build failure keeps its primary error and code.
 - Contention controls (recommended on busy hosts):
   - `--max-retries 2 --retry-backoff-sec 2 --build-lock-timeout-sec 60`
   - timed-out attempts perform marker-scoped compiler cleanup before retrying
-    (`cargo`/`rustc`/`sccache` children only); backend daemons remain under
+    (`cargo`/`rustc`/`kache` children only); backend daemons remain under
     identity custody so retry policy does not destroy warm concurrent state
   - `SIGTERM` exits (`rc=143`/`rc=-15`) are classified as retryable
   - add `--resume` for persistent-shell reruns so interrupted sweeps continue

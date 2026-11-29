@@ -52,7 +52,7 @@ def test_build_env_creates_only_writable_artifact_paths(
     # An address alone does not make an environment. No consumer may mkdir
     # it; uv creates it. Its shared bytecode cache is ordinary writable state.
     image = artifacts / "python-environments" / f"3.12.16-dev-{'a' * 16}"
-    base = {"MOLT_EXT_ROOT": str(artifacts), "MOLT_USE_SCCACHE": "0"}
+    base = {"MOLT_EXT_ROOT": str(artifacts), "MOLT_RUST_COMPILER_CACHE": "off"}
     if managed_python:
         base["UV_PROJECT_ENVIRONMENT"] = str(image)
     env = module.build_molt_conformance_env(

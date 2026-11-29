@@ -16,7 +16,7 @@
 
 2. `function_compiler.rs` is 38,510 lines in a single file compiled as one compilation unit. Every edit to any NaN-box helper, every new opcode handler, every new intrinsic call site requires recompiling the entire file. With `codegen-units = 256` this still means one of those 256 units is 38K lines.
 
-3. `sccache` is opt-in via `_maybe_enable_sccache` (cli.py:9361) with `MOLT_USE_SCCACHE=auto` defaulting to "auto" but silently skipping if `sccache` is not found (cli.py:9367-9370). Multi-agent worktrees today each compile from the same source crates but share no compiled-rlib cache between sessions. The agent worktrees under `.claude/worktrees/` each start from a session-start commit, meaning every agent 1-builds from scratch.
+3. `sccache` is opt-in via `_maybe_enable_sccache` (cli.py:9361) with the sccache mode knob (retired 2026-11-29 for `MOLT_RUST_COMPILER_CACHE`) defaulting to "auto" but silently skipping if `sccache` is not found (cli.py:9367-9370). Multi-agent worktrees today each compile from the same source crates but share no compiled-rlib cache between sessions. The agent worktrees under `.claude/worktrees/` each start from a session-start commit, meaning every agent 1-builds from scratch.
 
 **Secondary DX bottlenecks:**
 - `TIR_DUMP=1` is a blunt per-process toggle with no per-function filter or per-pass gate (printer.rs:18-20). Pass-by-pass TIR snapshots require MOLT_DUMP_IR (lib.rs:97) + TIR_DUMP separately, with no unified "dump TIR after pass X for function F" ergonomic.
@@ -63,7 +63,7 @@ The backend daemon compiles Python to native/WASM/LLVM bitcode. Its hot paths ar
 - Clarify that `config-fast-link.toml` (currently Linux-only) is the opt-in mechanism; document the macOS equivalent.
 
 **C. `/Users/adpena/Projects/molt/src/molt/cli.py`**
-- `_maybe_enable_sccache` (line 9361): change the default from implicit `auto` to explicit `on` when `sccache` is found. The current logic already does this when `MOLT_USE_SCCACHE` is unset and sccache is in PATH. The change is: set `SCCACHE_DIR` to a project-root-relative shared cache directory (`$project_root/.sccache/`) rather than the sccache default (`~/.cache/sccache`). This makes the cache shared across all agent worktrees (they all have the same `project_root`) while keeping it repo-local for easy cleanup.
+- `_maybe_enable_sccache` (line 9361): change the default from implicit `auto` to explicit `on` when `sccache` is found. The current logic already does this when the sccache mode knob (retired 2026-11-29) is unset and sccache is in PATH. The change is: set `SCCACHE_DIR` to a project-root-relative shared cache directory (`$project_root/.sccache/`) rather than the sccache default (`~/.cache/sccache`). This makes the cache shared across all agent worktrees (they all have the same `project_root`) while keeping it repo-local for easy cleanup.
 - Add `SCCACHE_CACHE_SIZE` default (e.g. `"20G"`) to prevent unbounded cache growth.
 - `_session_target_dir` (line 12562): already correct. No change needed.
 

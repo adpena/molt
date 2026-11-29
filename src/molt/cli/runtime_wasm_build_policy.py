@@ -144,9 +144,8 @@ def resolve_runtime_wasm_build_policy(
 ) -> RuntimeWasmBuildPolicy:
     """Preserve explicit opt-outs and proof custody without guessing profile names.
 
-    Cargo owns effective profile incrementality after sccache normalization:
-    https://doc.rust-lang.org/cargo/reference/profiles.html#incremental
-    https://github.com/mozilla/sccache/blob/main/docs/Rust.md
+    Cargo owns effective profile incrementality after Cargo environment
+    normalization: https://doc.rust-lang.org/cargo/reference/profiles.html#incremental
     """
     raw = environ.get("MOLT_RUNTIME_WASM_INCREMENTAL", "").strip().lower()
     explicit_on = raw in {"1", "true", "yes", "on"}

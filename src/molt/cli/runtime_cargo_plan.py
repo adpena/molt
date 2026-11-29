@@ -9,7 +9,6 @@ from __future__ import annotations
 from molt.cargo_execution_policy import (
     cargo_command_options,
     cargo_c_tool_environment_names,
-    validate_sccache_epoch_environment,
 )
 
 import os
@@ -1663,14 +1662,6 @@ def resolve_runtime_cargo_plan(
         if not isinstance(value, str):
             raise ValueError(f"runtime {name} must be an executable path or empty")
         wrapper_selectors[name] = value
-    if "SOURCE_DATE_EPOCH" in environment:
-        admission_environment = ProcessEnvironmentBuilder(environment)
-        admission_environment.update(wrapper_selectors)
-        validate_sccache_epoch_environment(
-            admission_environment,
-            cwd=root,
-            admit_c_tools=False,
-        )
     rustc_selector = cargo_selected_value(
         configuration,
         cli,
@@ -1750,9 +1741,6 @@ def resolve_runtime_cargo_plan(
             wasi_plan = wasi_c_abi_plan(wasi_sdk)
         except LlvmToolchainConfigError as exc:
             raise ValueError(str(exc)) from exc
-    validate_sccache_epoch_environment(
-        environment, cwd=root, target=target, host_target=host_target
-    )
     cargo_target = target.upper().replace("-", "_")
     if wasi_plan is not None:
         environment.setdefault(

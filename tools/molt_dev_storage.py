@@ -264,11 +264,6 @@ def inventory(repo: Path, environment: Mapping[str, str]) -> list[dict[str, obje
                 for member in providers
                 if isinstance(size := member.get("bytes"), int)
             )
-        if kind == "sccache":
-            from molt.cargo_execution_policy import sccache_server_temp_dir
-
-            temporary = sccache_server_temp_dir(environment)
-            row["server_temp"] = None if temporary is None else str(temporary)
         rows.append(row)
     return rows
 

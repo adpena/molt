@@ -147,7 +147,7 @@ def _supervisor_build_environment(
     target: Path,
     external_placement: bool = False,
 ) -> ProcessEnvironment:
-    """Keep bootstrap outputs external and Unix startup sockets bounded."""
+    """Keep bootstrap outputs, scratch and temporaries beside the build store."""
     build_env = ProcessEnvironmentBuilder(execution_env)
     build_env["CARGO_TARGET_DIR"] = str(target.resolve(strict=True))
     build_env["MOLT_CARGO_BUILD_DIR_BASE"] = build_env["CARGO_TARGET_DIR"]
@@ -160,34 +160,6 @@ def _supervisor_build_environment(
         custody_cas._canonical_root(temporary, create=True)
         for name in ("TMPDIR", "TMP", "TEMP"):
             build_env[name] = str(temporary)
-    if os.name != "nt" and external_placement:
-        wrappers = (
-            build_env.get(name, "")
-            for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
-        )
-        if any(
-            Path(wrapper).name in {"sccache", "sccache.exe"} for wrapper in wrappers
-        ):
-            temporary = build_env.get("TMPDIR", "")
-            # Refuse an already-impossible directory prefix. The wrapper owns
-            # its filename suffix; do not invent a second socket allocator.
-            path_limit = 108 if sys.platform.startswith("linux") else 104
-            if temporary and len(os.fsencode(temporary)) + 1 >= path_limit:
-                raise ValueError(
-                    "declared Cargo output TMPDIR cannot fit the enabled sccache "
-                    "POSIX startup socket; select a shorter --cargo-output-root "
-                    "or explicitly configure a non-sccache compiler wrapper; "
-                    "no temporary-directory fallback is permitted"
-                )
-    if os.name != "nt" and not external_placement:
-        # sccache creates its server-startup notification socket below TMPDIR.
-        # A proof run's result-root TMPDIR can exceed sockaddr_un.sun_path even
-        # though its Cargo target is valid. /tmp is the established POSIX socket
-        # authority; this override is private to supervisor provisioning and
-        # deliberately preserves the selected wrappers and SCCACHE_DIR.
-        socket_temp_root = Path("/tmp").resolve(strict=True)
-        for name in ("TMPDIR", "TMP", "TEMP"):
-            build_env[name] = str(socket_temp_root)
     return ProcessEnvironment(build_env)
 
 

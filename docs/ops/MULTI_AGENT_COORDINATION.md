@@ -326,7 +326,7 @@ benchmarks, or long validation must do this before the first heavy command:
 
    The command syntax is identical on Windows, macOS, and Linux. The tool
    resolves host OS/architecture facts, canonical artifact roots, session id,
-   backend-daemon socket directory, shared `SCCACHE_DIR`, and cache-retention
+   backend-daemon socket directory, and cache-retention
    defaults. Use `molt dx env --format powershell|posix|cmd|json` only when a
    parent shell must import the values.
 

@@ -1361,57 +1361,6 @@ def test_environment_key_semantics_are_platform_gated(rule: NameRule) -> None:
     assert forced == ("cC",)
 
 
-@pytest.mark.parametrize("rule", list(NameRule))
-def test_cargo_wrapper_policy_and_removal_keep_the_name_rule(rule):
-    env = ProcessEnvironment(
-        {"rustc_wrapper": "sccache", "Cargo_Incremental": "1"}, rule=rule
-    )
-    selected, policies = cargo_execution_policy.normalize_cargo_environment(
-        env, cwd=None, default_incremental="1"
-    )
-    removed = cargo_execution_policy.without_sccache_compiler_wrappers(env)
-    assert selected.rule is removed.rule is rule
-    if rule is NameRule.WINDOWS:
-        assert selected.child_block() == {"rustc_wrapper": "sccache"}
-        assert policies == ("sccache-profile-incremental",)
-        assert removed.child_block() == {"Cargo_Incremental": "1"}
-    else:
-        assert selected.child_block() == {
-            "rustc_wrapper": "sccache",
-            "Cargo_Incremental": "1",
-            "CARGO_INCREMENTAL": "1",
-        }
-        assert policies == ("direct-rustc-enables-incremental",)
-        assert removed == env
-    assert dict(env) == {"rustc_wrapper": "sccache", "Cargo_Incremental": "1"}
-
-
-@pytest.mark.parametrize("rule", list(NameRule))
-def test_sccache_client_pins_case_preserving_temporary_names(
-    tmp_path, monkeypatch, rule
-):
-    monkeypatch.setattr(cargo_execution_policy, "_SCCACHE_SERVER_SOCKETS", False)
-    cache = tmp_path / "cache"
-    temporary = tmp_path / "cache-tmp"
-    env = ProcessEnvironment({"Sccache_Dir": str(cache), "Temp": "old"}, rule=rule)
-    selected, policies = cargo_execution_policy.sccache_client_environment(env)
-    assert isinstance(selected, ProcessEnvironment) and selected.rule is rule
-    if rule is NameRule.WINDOWS:
-        assert selected["Temp"] == str(temporary)
-        assert selected["TMP"] == selected["TMPDIR"] == str(temporary)
-        assert "TEMP" not in selected.child_block()
-        assert policies == (
-            "sccache-server-temp-dir",
-            "sccache-server-private-endpoint",
-        )
-        assert temporary.is_dir()
-    else:
-        assert selected == env
-        assert policies == ()
-        assert not temporary.exists()
-    assert dict(env) == {"Sccache_Dir": str(cache), "Temp": "old"}
-
-
 def test_windows_cargo_environment_case_alias_cannot_bypass_ambient_precedence() -> (
     None
 ):
@@ -4011,3 +3960,21 @@ def test_explicit_rustc_strip_overrides_profile(plan_root, flags, final, expecte
         )
         is expected
     )
+
+
+@pytest.mark.parametrize("rule", list(NameRule))
+def test_cargo_environment_policy_keeps_the_name_rule(rule: NameRule) -> None:
+    env = ProcessEnvironment(
+        {"Cargo_Incremental": "1", "MOLT_RUST_COMPILER_CACHE": "off"}, rule=rule
+    )
+    selected, policies = cargo_execution_policy.normalize_cargo_environment(
+        env, cwd=None, default_incremental="1"
+    )
+    assert selected.rule is rule
+    if rule is NameRule.WINDOWS:
+        assert selected.child_block() == dict(env)
+        assert policies == ()
+    else:
+        assert selected.child_block() == {**env, "CARGO_INCREMENTAL": "1"}
+        assert policies == ("direct-rustc-enables-incremental",)
+    assert dict(env) == {"Cargo_Incremental": "1", "MOLT_RUST_COMPILER_CACHE": "off"}

@@ -200,7 +200,7 @@ reported a `release-fast` daemon prime of 10.31 s, `dev-fast` `test-lib` of
 
 ### 3. Default-on `sccache` + a fast linker (lld/mac, mold/Linux)
 - **`sccache`**: caches compiled rlibs across sessions AND worktrees. The repo
-  already has `MOLT_USE_SCCACHE` + `_run_cargo_with_sccache_retry`; make it
+  already has the sccache mode knob (retired 2026-11-29) + `_run_cargo_with_sccache_retry`; make it
   default-on for dev. This is enormous for the **multi-agent worktree model** —
   today any agent that misses the canonical throughput env can fall back to a
   private `target/` and recompile the whole world; `tools/new-agent-task.sh`

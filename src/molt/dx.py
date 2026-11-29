@@ -14,7 +14,7 @@ import tomllib
 import uuid
 import contextlib
 import functools
-from collections.abc import Callable, Collection, MutableMapping
+from collections.abc import Collection, MutableMapping
 from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 from pathlib import Path
@@ -23,12 +23,7 @@ from typing import Literal, Mapping, Sequence, cast, get_args
 
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
 
-from molt.cargo_execution_policy import (
-    cargo_compiler_wrappers,
-    memory_bounded_cargo_jobs,
-    sccache_auto_selection_allowed,
-    sccache_server_endpoint,
-)
+from molt.cargo_execution_policy import memory_bounded_cargo_jobs
 from molt.durable_file_identity import (
     DurableFileIdentity,
     IdentityUnverifiable,
@@ -90,7 +85,6 @@ GITHUB_ACTIONS_CUSTODY_ENV_KEYS = (
 ARTIFACT_ROOT_ENV = "MOLT_EXT_ROOT"
 # Left in an external artifact root that accepted a child directory.
 _ARTIFACT_ROOT_MARKER = ".molt-artifact-root"
-_SCCACHE_TEMP_BINDING_SCHEMA = "molt.sccache-temp.v1"
 # Run scratch storage: `disk` (the default, `<artifact root>/tmp`), `memory`
 # (Linux `/dev/shm`), or the absolute path of a memory-backed directory the
 # operator mounted (a macOS RAM disk). Molt never creates or mounts one.
@@ -142,12 +136,6 @@ DX_ENV_KEYS = (
     GITHUB_ACTIONS_EPHEMERAL_ROOT_ENV,
     "PYTHONPATH",
     "MOLT_BACKEND_DAEMON_SOCKET_DIR",
-    "MOLT_USE_SCCACHE",
-    "MOLT_DIFF_ALLOW_RUSTC_WRAPPER",
-    "SCCACHE_DIR",
-    "SCCACHE_CACHE_SIZE",
-    "SCCACHE_SERVER_UDS",
-    "SCCACHE_SERVER_PORT",
     "MOLT_CACHE_MAX_GB",
     "MOLT_CACHE_MAX_AGE_DAYS",
     "UV_LINK_MODE",
@@ -164,10 +152,6 @@ TOOLCHAINS_DIRNAME = "toolchains"
 # that produce artifacts default their output roots to it, so a proof never
 # writes into the watched source checkout.
 PROOF_SCRATCH_ROOT_ENV = "MOLT_PROOF_SCRATCH_ROOT"
-_SCCACHE_RETENTION = custody_layout.storage_rule("sccache").retention
-assert isinstance(_SCCACHE_RETENTION, custody_layout.Regenerable)
-assert _SCCACHE_RETENTION.max_bytes is not None
-DEFAULT_SCCACHE_CACHE_SIZE = f"{int(_SCCACHE_RETENTION.max_bytes / 1024**3)}G"
 REQUIRE_EXTERNAL_ARTIFACTS_ENV = "MOLT_REQUIRE_EXTERNAL_ARTIFACTS"
 PREFER_EXTERNAL_ARTIFACTS_ENV = "MOLT_PREFER_EXTERNAL_ARTIFACTS"
 EXTERNAL_ARTIFACT_ROOTS_ENV = "MOLT_EXTERNAL_ARTIFACT_ROOTS"
@@ -1835,19 +1819,12 @@ def _storage_path_selection(
         return common.joinpath(*rule.relative[1:])
     if kind == "toolchains":
         return canonical_toolchain_root(repo_root, view, require_exists=False)
-    if kind == "sccache-server-evidence" and view.get("SCCACHE_DIR", "").strip():
-        from molt.cargo_execution_policy import sccache_server_temp_dir
-
-        selected_temp = sccache_server_temp_dir(view)
-        if selected_temp is not None:
-            return selected_temp
     if kind == "backend-sockets":
         return backend_daemon_socket_dir(repo_root, view)
     cache_key = {
         "uv-cache": "UV_CACHE_DIR",
         "pip-cache": "PIP_CACHE_DIR",
         "ruff-cache": "RUFF_CACHE_DIR",
-        "sccache": "SCCACHE_DIR",
     }.get(kind)
     if cache_key and (raw := view.get(cache_key, "").strip()):
         cache = expand_user_path(raw, environment=view)
@@ -1892,6 +1869,10 @@ def _storage_path_selection(
         return project_cargo_target_dir(repo_root, view)
     if kind == "products":
         return product_store_dir(repo_root, view)
+    if kind == "kache":
+        from molt.default_paths import hot_path
+
+        return hot_path(selected, *rule.relative)
     return selected.joinpath(*rule.relative)
 
 
@@ -1912,123 +1893,6 @@ class StorageWriteClaim:
         # A Windows key is always in the verbatim namespace (\\?\ or \\.\).
         separator = "\\" if self.key.startswith("\\\\") else "/"
         return self.key if self.key.endswith(separator) else self.key + separator
-
-
-def sccache_server_temp_path(
-    repo: Path,
-    cache: Path,
-    environment: Mapping[str, str],
-    *,
-    maximum_path_bytes: int | None,
-    create: bool = False,
-    server_is_live: Callable[[], bool] | None = None,
-) -> Path:
-    """Stable server temp, with short-path capacity selected before launch.
-
-    A server outlives its client's run scratch. Its provider owns temporary
-    payload cleanup; Molt never sweeps a directory the server may still use.
-    A deep explicit cache binds its artifact placement once, independently of
-    later clients' run contexts. Existing unassigned cache/server state must
-    be reconciled explicitly; it is never adopted at a client boundary.
-    """
-    if not cache.is_absolute() or not cache.name:
-        raise ValueError(f"sccache cache must name an absolute directory: {cache}")
-    beside = cache.with_name(f"{cache.name}-tmp")
-    if maximum_path_bytes is None or len(os.fsencode(beside)) <= maximum_path_bytes:
-        return _storage_projection("sccache-server-evidence", beside)
-    from molt.exact_json import read_exact, write_exact
-    from molt.file_publication import resolve_owned_path
-
-    digest = hashlib.sha256(os.fsencode(cache)).hexdigest()[:16]
-    binding = cache.with_name(cache.name + ".molt-server-temp.json")
-    _storage_projection("coordination", binding)
-
-    def selection() -> tuple[Path, Path, bool]:
-        if not os.path.lexists(binding):
-            root = artifact_root(repo, environment)
-            temporary, bound = (
-                root.joinpath(
-                    *custody_layout.storage_rule("sccache-server-evidence").relative,
-                    digest,
-                ),
-                False,
-            )
-        else:
-            record = read_exact(
-                binding, max_bytes=65536, label="sccache temp placement"
-            )
-            if (
-                not isinstance(record, dict)
-                or set(record) != {"schema", "cache", "artifact_root", "temporary"}
-                or record.get("schema") != _SCCACHE_TEMP_BINDING_SCHEMA
-                or record.get("cache") != str(cache)
-                or not isinstance(record.get("artifact_root"), str)
-                or not isinstance(record.get("temporary"), str)
-            ):
-                raise DxConfigError(f"invalid sccache temp placement: {binding}")
-            recorded_root = Path(record["artifact_root"])
-            if not recorded_root.is_absolute():
-                raise DxConfigError(f"invalid sccache temp placement: {binding}")
-            root = resolve_owned_path(recorded_root)
-            temporary, bound = (
-                root.joinpath(
-                    *custody_layout.storage_rule("sccache-server-evidence").relative,
-                    digest,
-                ),
-                True,
-            )
-            if not root.is_absolute() or record["temporary"] != str(temporary):
-                raise DxConfigError(f"invalid sccache temp placement: {binding}")
-        return root, _storage_projection("sccache-server-evidence", temporary), bound
-
-    if not create:
-        return selection()[1]
-    from molt.cargo_execution_policy import validate_sccache_server_temp_path
-
-    validate_sccache_server_temp_path(selection()[1], maximum_path_bytes)
-    from molt.file_locks import (
-        _acquire_file_lock,
-        _file_lock_owned_operation,
-        _release_file_lock,
-    )
-
-    lock = _storage_projection("coordination", binding.with_suffix(".lock"))
-    binding.parent.mkdir(parents=True, exist_ok=True)
-    handle = _acquire_file_lock(
-        lock, timeout_s=30, timeout_message=f"sccache temp placement is busy: {binding}"
-    )
-    try:
-        with _file_lock_owned_operation(handle, expected_lock_path=lock):
-            root, temporary, bound = selection()
-            validate_sccache_server_temp_path(temporary, maximum_path_bytes)
-            if not root.is_dir():
-                raise DxConfigError(
-                    f"sccache's assigned artifact root is unavailable: {root}"
-                )
-            if not bound:
-                if (
-                    cache.exists()
-                    or temporary.exists()
-                    or server_is_live is None
-                    or server_is_live()
-                ):
-                    raise DxConfigError(
-                        f"unassigned legacy sccache cache/server needs explicit reconciliation: {cache}; "
-                        "preserve its data and close its provider before assigning server temp"
-                    )
-                temporary.mkdir(parents=True, exist_ok=False)
-                write_exact(
-                    binding,
-                    {
-                        "schema": _SCCACHE_TEMP_BINDING_SCHEMA,
-                        "cache": str(cache),
-                        "artifact_root": str(root),
-                        "temporary": str(temporary),
-                    },
-                )
-            return temporary
-    finally:
-        _release_file_lock(handle)
 
 
 class StorageWriteError(RuntimeError):
@@ -2283,7 +2147,6 @@ def storage_write_check(
     )
     claims.append(StorageWriteClaim("cargo-target", artifact / "target"))
     claims.append(StorageWriteClaim("coordination", artifact / _ARTIFACT_ROOT_MARKER))
-    claims.append(StorageWriteClaim("coordination", artifact / ".sccache-server.sock"))
     if directories := custody_layout.git_directories(repo):
         common = directories[1]
         claims.extend(
@@ -2333,10 +2196,6 @@ def storage_write_check(
             for claim in tuple(claims)
             if claim.path == artifact or artifact in claim.path.parents
         )
-    from molt.cargo_execution_policy import sccache_server_temp_dir
-
-    if server_temp := sccache_server_temp_dir(environment):
-        claims.append(StorageWriteClaim("sccache-server-evidence", server_temp))
     check = _StorageWriteCheck(
         [
             StorageWriteClaim(claim.kind, claim.path.resolve(strict=False), claim.exact)
@@ -2666,87 +2525,12 @@ def backend_daemon_socket_dir(repo_root: Path, env: Mapping[str, str]) -> Path:
     )
 
 
-# The sccache release is pinned in config/tool_releases.toml. Molt never
-# downloads a tool on its own: the pinned release is used only after
-# `python -m molt.tool_releases provision sccache` installed it.
-_sccache_degrade_warned = False
-
-
-def pinned_sccache(env: Mapping[str, str]) -> str | None:
-    """The pinned sccache already provisioned under the selected toolchain root."""
-    from molt import tool_releases
-
-    discovery = tool_releases.discover_pinned_tool("sccache", environ=env)
-    return None if discovery is None else str(discovery.executable)
-
-
-def _ensure_sccache_wrapper(env: MutableMapping[str, str]) -> None:
-    """Wire ``RUSTC_WRAPPER=sccache`` for content-addressed, cross-worktree-shared
-    rustc caching across EVERY DX/proof build path. When the pinned release is
-    not provisioned, DEGRADE LOUDLY (cold builds saturate memory under parallel
-    lanes) and name the command that provisions it; never download it here.
-    Respects every explicit Cargo compiler-wrapper selector."""
-    global _sccache_degrade_warned
-    if not sccache_auto_selection_allowed(env):
-        return
-    if cargo_compiler_wrappers(env):
-        return
-    mode = env.get("MOLT_USE_SCCACHE", "auto").strip().lower()
-    if mode in {"0", "false", "no", "off"}:
-        return
-    # Windows: sccache delivers 0 cache hits here and crashes builds mid-compile
-    # (os error 10054), so "auto" must NOT provision/wire it (that would be a
-    # NEGATIVE-leverage cache). Only an explicit MOLT_USE_SCCACHE=1 forces it.
-    if os.name == "nt" and mode not in {"1", "true", "yes", "on"}:
-        if not _sccache_degrade_warned:
-            _sccache_degrade_warned = True
-            print(
-                "molt: sccache disabled by default on Windows (0 cache hits + "
-                "mid-compile crashes here); using direct rustc. Set "
-                "MOLT_USE_SCCACHE=1 to force.",
-                file=sys.stderr,
-                flush=True,
-            )
-        return
-    sccache = pinned_sccache(env)
-    if sccache is None:
-        if not _sccache_degrade_warned:
-            _sccache_degrade_warned = True
-            print(
-                "molt: WARNING the pinned sccache is not provisioned under "
-                "MOLT_TARGET_ROOT, so the Rust compilation cache is OFF; builds "
-                "will be COLD and memory-heavy (every worktree recompiles the full "
-                "crate graph, which saturates memory under parallel lanes). "
-                "Provision it with `python -m molt.tool_releases provision sccache` "
-                "or set MOLT_USE_SCCACHE=0 to silence.",
-                file=sys.stderr,
-                flush=True,
-            )
-        return
-    env["RUSTC_WRAPPER"] = sccache
-
-
 def _install_dx_defaults(repo_root: Path, env: MutableMapping[str, str]) -> None:
     ext_root = Path(env[ARTIFACT_ROOT_ENV]).expanduser()
     if "MOLT_BACKEND_DAEMON_SOCKET_DIR" not in env:
         env["MOLT_BACKEND_DAEMON_SOCKET_DIR"] = str(
             backend_daemon_socket_dir(repo_root, env)
         )
-    # sccache off-by-default on Windows: measured 0 cache hits + mid-compile
-    # crashes (os error 10054) that time builds out. Power users force it with
-    # MOLT_USE_SCCACHE=1; cargo_execution also treats "auto" as off-on-Windows.
-    env.setdefault("MOLT_USE_SCCACHE", "0" if os.name == "nt" else "auto")
-    env.setdefault("MOLT_DIFF_ALLOW_RUSTC_WRAPPER", "1")
-    default_cache = (ext_root / ".sccache").resolve()
-    if sccache_auto_selection_allowed(env, default_cache_dir=default_cache):
-        env.setdefault("SCCACHE_DIR", str(default_cache))
-        env.setdefault("SCCACHE_CACHE_SIZE", DEFAULT_SCCACHE_CACHE_SIZE)
-        _ensure_sccache_wrapper(env)
-        # Shell clients and statistics requests use the same selected endpoint
-        # as the CLI's compiler clients. A declined default selects neither.
-        endpoint = sccache_server_endpoint(env)
-        if endpoint is not None:
-            env.setdefault(*endpoint)
     env.setdefault("MOLT_CACHE_MAX_GB", DEFAULT_MOLT_CACHE_MAX_GB)
     env.setdefault("MOLT_CACHE_MAX_AGE_DAYS", DEFAULT_MOLT_CACHE_MAX_AGE_DAYS)
     if _artifact_root_is_windows_exfat(ext_root):
@@ -2961,7 +2745,7 @@ class RunContext:
         install_default("MOLT_DIFF_CARGO_TARGET_DIR", env["CARGO_TARGET_DIR"])
         # CARGO_INCREMENTAL stays unset: the Cargo profile decides (dev and
         # dev-fast build workspace crates incrementally against the persistent
-        # per-checkout target above), and sccache caches registry crates.
+        # per-checkout target above), and kache caches every crate.
         install_default(
             "MOLT_CACHE",
             ext_root.joinpath(*custody_layout.storage_rule("compile-cache").relative),
@@ -3107,7 +2891,6 @@ class RunContext:
         create_dirs: bool = True,
         force_default_keys: Collection[str] = (),
     ) -> ProcessEnvironment:
-        sccache_auto_selection_allowed(os.environ if base is None else base)
         env = ProcessEnvironmentBuilder(
             self.canonical_env(
                 base,
@@ -3117,7 +2900,7 @@ class RunContext:
         )
         _install_dx_defaults(self.root, env)
         if create_dirs:
-            for key in ("MOLT_BACKEND_DAEMON_SOCKET_DIR", "SCCACHE_DIR"):
+            for key in ("MOLT_BACKEND_DAEMON_SOCKET_DIR",):
                 value = env.get(key)
                 if value:
                     Path(value).expanduser().mkdir(parents=True, exist_ok=True)
@@ -3284,7 +3067,6 @@ class DxProject:
                 if key in CANONICAL_ROOT_ENV_KEYS or key == "PYTHONPATH":
                     value = str(Path(value).expanduser().resolve())
                 env[key] = value
-        sccache_auto_selection_allowed(env)
         env = ProcessEnvironmentBuilder(
             RunContext(
                 self.root,
@@ -3322,7 +3104,7 @@ class DxProject:
         )
         _install_dx_defaults(self.root, env)
         if create_dirs:
-            for key in ("MOLT_BACKEND_DAEMON_SOCKET_DIR", "SCCACHE_DIR"):
+            for key in ("MOLT_BACKEND_DAEMON_SOCKET_DIR",):
                 value = env.get(key)
                 if value:
                     Path(value).expanduser().mkdir(parents=True, exist_ok=True)

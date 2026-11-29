@@ -323,7 +323,7 @@ def _global_storage_coordinate(root: Path) -> _ManagedStateRoot | None:
     if package := package_environment_coordinate(root):
         kind, _checkout, common = package
         return _ManagedStateRoot(resolve_owned_path(root), common / "molt", kind)
-    for kind in ("compile-cache", "uv-cache", "pip-cache", "ruff-cache", "sccache"):
+    for kind in ("compile-cache", "uv-cache", "pip-cache", "ruff-cache", "kache"):
         if root.name == storage_rule(kind).relative[0]:
             physical = resolve_owned_path(root)
             return _ManagedStateRoot(physical, physical.parent, kind)
@@ -759,7 +759,7 @@ def checkout_state_environment_roots(
         "UV_CACHE_DIR",
         "PIP_CACHE_DIR",
         "RUFF_CACHE_DIR",
-        "SCCACHE_DIR",
+        "KACHE_CACHE_DIR",
     ):
         raw = environment.get(key, "").strip()
         if raw:

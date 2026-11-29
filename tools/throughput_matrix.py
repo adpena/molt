@@ -138,15 +138,10 @@ def _base_env(
     env["MOLT_DIFF_TMPDIR"] = str(diff_tmp)
     env["TMPDIR"] = str(diff_tmp)
     env.setdefault("UV_CACHE_DIR", str(external_root / "uv-cache"))
-    if wrapper_enabled:
-        env["MOLT_USE_SCCACHE"] = "1"
-        env.pop("SCCACHE_DISABLE", None)
-    else:
-        env["MOLT_USE_SCCACHE"] = "0"
-        env["SCCACHE_DISABLE"] = "1"
+    env["MOLT_RUST_COMPILER_CACHE"] = "kache" if wrapper_enabled else "off"
+    if not wrapper_enabled:
         env.pop("RUSTC_WRAPPER", None)
         env.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
-    env["MOLT_DIFF_ALLOW_RUSTC_WRAPPER"] = "1" if wrapper_enabled else "0"
     return env
 
 

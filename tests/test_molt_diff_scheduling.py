@@ -39,7 +39,7 @@ def test_evidence_directory_uses_configured_run_scratch(tmp_path, queued):
     env = {
         "MOLT_EXT_ROOT": str(artifact_root),
         "MOLT_TARGET_ROOT": str(tmp_path / "tools"),
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
     }
     if queued:
         env["MOLT_PROOF_SCRATCH_ROOT"] = str(tmp_path / "proof-scratch")
@@ -146,7 +146,7 @@ def test_cli_evidence_directory_reports_every_conflict_before_execution(tmp_path
         **molt_diff.os.environ,
         "MOLT_EXT_ROOT": str(tmp_path / "artifacts"),
         "MOLT_TARGET_ROOT": str(tmp_path / "tools"),
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
         "MOLT_DIFF_SUMMARY": str(tmp_path / "old-summary.json"),
         "MOLT_DIFF_RESULTS_JSONL": str(tmp_path / "old-results.jsonl"),
     }
@@ -219,7 +219,7 @@ def test_cli_compiler_profile_is_explicit_and_independent_of_build_profile(
         # molt_diff's own outputs live here, beside the guard's state.
         "MOLT_DIFF_ROOT": str(artifact_root / "diff"),
         "MOLT_TARGET_ROOT": str(tmp_path / "tools"),
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
         "MOLT_DIFF_SUMMARY": str(tmp_path / "old-summary.json"),
         "MOLT_DIFF_BUILD_PROFILE": "release",
     }

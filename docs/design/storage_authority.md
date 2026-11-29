@@ -17,7 +17,7 @@ when a capacity-selected output volume changes.
 | Native proof-supervisor store | Artifact root `proof-supervisor/<implementation-source-key>` | Thirty days since last use; existing checkout-state lifetime locks protect provisioning and readers |
 | Compile cache | Artifact root `.molt_cache`; unbound SDK user-cache selection has checkout custody | Existing entry locks and last-use byte/age budget |
 | Hot state (HF-942) | `~/.molt/hot-state/<artifact-root key>`, named by the artifact root's `hot-state.v1.json` and bound only when home is another volume; mirrors the artifact root's relative paths | Build and scratch admission within the configured mirror require 50 GiB of raw free space. The record's byte budget governs hot compile-cache entries. Checkout Cargo and guard scratch use their existing retention rules. |
-| uv, pip, Ruff, sccache caches | Artifact root provider directories | Provider protocols; never unlink uv internals |
+| uv, pip, Ruff, kache caches | Artifact root provider directories | Provider protocols; never unlink uv internals |
 | Development environments | Artifact root existing checkout-addressed layout | Existing shared-use locks and last-use policy |
 | Browser/Edgebox package environments | Existing checkout-provisioning paths | Lock-file producer admission, shared use through child closure, last-use budget |
 | Controller source and environment | Artifact root `molt-state/controllers/<repository>/<tree-key>` | Current plus three recent versions; older versions idle a day, exclusive source-use lock required |
@@ -120,23 +120,12 @@ socket selectors; moving outputs never silently reassigns those owners.
 Existing build-output age/pressure policies keep their own execution mechanism;
 an absent byte limit is explicit, rather than an unenforced invented budget.
 Controllers and the single queue sandbox use version/lifetime limits rather
-than an invented byte cap. Native sccache owns its cache and per-probe temp
-cleanup. Its shared server outlives run scratch, so startup temp stays beside
-its cache when the socket fits. A new deep cache records its short artifact-root
-placement once in a durable cache-adjacent index, under an OS lock. Later
-clients read that same assignment even when their run context changes.
-Unassigned existing cache/temp payload and live or uncertain native endpoints
-block assignment; the operator reconciles those preimages explicitly. This
-record assigns placement and never authorizes deleting native provider data.
-Path projection and inventory do not refuse a path for startup socket capacity.
-`cargo_execution_policy.sccache_auto_selection_allowed` owns that decision: an
-unfittable generated cache under `auto` declines with one diagnostic and exports
-neither `SCCACHE_DIR`, a wrapper nor an endpoint. Omitting that default preserves
-caller intent when the environment is normalized again or enters a daemon digest.
-An explicit `MOLT_USE_SCCACHE=1`, explicit cache or sccache wrapper instead raises
-`SccacheSocketPathError` before launch; server preparation (`create=True`) checks
-the same capacity before writing placement state. A shorter artifact root or an
-explicit short `SCCACHE_DIR` restores caching without moving provider data to root.
+than an invented byte cap. kache owns its store (`<artifact root>/.kache`,
+placed through `default_paths.hot_path` beside the reusable checkout targets so
+restores clone) and evicts it to the `kache` storage rule's cap; it never
+cleans or rewrites a Cargo target (`checkout_state` and `disk_guard` stay the
+retention owners). Its daemon socket lives in the store, so a store path whose
+socket exceeds the Unix limit refuses before Cargo starts.
 
 ## Native proof-supervisor decision (HF-651)
 
@@ -340,8 +329,7 @@ index for coordinates without reading or copying archive content. Unknown
 coordinates stay protected and are reported. Every other unindexed block is
 held and listed with its bytes, never deleted. The
 `scratch-evidence` storage class remains for the distinct legacy-temp
-migration producer; it is not guard scratch. Sccache server leftovers retain
-their separate evidence contract.
+migration producer; it is not guard scratch.
 
 Recovery-index names are reserved durable control coordinates. Collectors skip
 them, and the compactor refuses to treat an index itself as raw payload.

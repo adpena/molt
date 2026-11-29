@@ -50,9 +50,9 @@ def test_memory_bounded_cargo_jobs_capped_by_cpu(
 def test_cargo_build_env_defaults_jobs_but_respects_override(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, developer_host_context: None
 ) -> None:
-    from tests.sccache_test_support import isolate_sccache_environment
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
     monkeypatch.setattr(CARGO_EXEC, "memory_bounded_cargo_jobs", lambda _env: 3)
     monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
     env = CARGO_EXEC._cargo_build_env()
@@ -72,7 +72,11 @@ def test_direct_cargo_compiles_fit_the_enclosing_tree_allocation(
     )
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
     clippy = ["cargo", "clippy", "--workspace", "--all-targets"]
-    delegated = {host_capacity.MEMORY_SLICE_ENV: str(int(5.78 * gib))}
+    # Mode off: this test pins the job policy, not the compiler cache.
+    delegated = {
+        host_capacity.MEMORY_SLICE_ENV: str(int(5.78 * gib)),
+        "MOLT_RUST_COMPILER_CACHE": "off",
+    }
 
     for settings in ({}, {"CARGO_BUILD_JOBS": "12"}, {"CARGO_BUILD_JOBS": "default"}):
         env, policies = cargo_subprocess_environment(
@@ -87,12 +91,13 @@ def test_direct_cargo_compiles_fit_the_enclosing_tree_allocation(
         assert policies == (CARGO_MEMORY_SLICE_JOBS_POLICY,)
 
     wider = {
+        "MOLT_RUST_COMPILER_CACHE": "off",
         host_capacity.MEMORY_SLICE_ENV: str(10 * gib),
         "CARGO_BUILD_JOBS": "2",
     }
     for command, settings in (
-        (clippy, {}),
-        (clippy, {"CARGO_BUILD_JOBS": "12"}),
+        (clippy, {"MOLT_RUST_COMPILER_CACHE": "off"}),
+        (clippy, {"CARGO_BUILD_JOBS": "12", "MOLT_RUST_COMPILER_CACHE": "off"}),
         (clippy, wider),
         (["cargo", "metadata"], delegated),
     ):

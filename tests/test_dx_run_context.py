@@ -60,10 +60,10 @@ pytestmark = pytest.mark.usefixtures("developer_host_context")
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sccache(monkeypatch, tmp_path):
-    from tests.sccache_test_support import isolate_sccache_environment
+def _isolated_compiler_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
 
 
 def _clear_run_context_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,7 +117,7 @@ def test_run_context_installs_repo_local_defaults(tmp_path: Path) -> None:
     assert env["CARGO_TARGET_DIR"] == str(tmp_path.resolve() / "target")
     assert env["MOLT_DIFF_CARGO_TARGET_DIR"] == env["CARGO_TARGET_DIR"]
     # The run context leaves incremental to the Cargo profile (dev and dev-fast
-    # build workspace crates incrementally); sccache caches registry crates.
+    # build workspace crates incrementally); kache caches every crate.
     assert "CARGO_INCREMENTAL" not in env
     assert env["MOLT_CACHE"] == str(tmp_path.resolve() / ".molt_cache")
     # Scratch never lands in the source tree, even for a repo-local root.
@@ -891,12 +891,8 @@ def test_run_context_dx_env_installs_cross_platform_tool_defaults(
     assert env["MOLT_BACKEND_DAEMON_SOCKET_DIR"].startswith(
         str((tmp_path / "sockets").resolve())
     )
-    assert env["SCCACHE_DIR"] == str(short_cargo_cache.parent / ".sccache")
-    assert env["SCCACHE_CACHE_SIZE"] == "10G"
-    # sccache is off-by-default on Windows (0 hits + mid-compile crashes there);
-    # auto-on elsewhere. The default is platform-derived, so assert accordingly.
-    assert env["MOLT_USE_SCCACHE"] == ("0" if os.name == "nt" else "auto")
-    assert env["MOLT_DIFF_ALLOW_RUSTC_WRAPPER"] == "1"
+    # The compiler cache is selected at the Cargo boundary, never exported.
+    assert "RUSTC_WRAPPER" not in env and "KACHE_CACHE_DIR" not in env
     assert env["MOLT_CACHE_MAX_GB"] == "30"
     assert env["MOLT_CACHE_MAX_AGE_DAYS"] == "30"
 
@@ -950,7 +946,7 @@ def test_dx_keeps_explicit_socket_directory_without_deriving_a_default(
     env = RunContext(tmp_path).dx_env(
         {
             "MOLT_BACKEND_DAEMON_SOCKET_DIR": "operator-selected",
-            "MOLT_USE_SCCACHE": "0",
+            "MOLT_RUST_COMPILER_CACHE": "off",
         },
         create_dirs=False,
     )
@@ -1092,7 +1088,7 @@ def test_dx_project_scratch_stays_out_of_an_in_checkout_artifact_root() -> None:
 def test_dx_project_dx_env_uses_same_key_authority(
     short_cargo_cache: Path, tmp_path: Path
 ) -> None:
-    # POSIX needs a short root for the sccache socket. Windows has no such
+    # POSIX keeps the fixture short for Unix sockets. Windows has no such
     # socket and keeps that fixture inside the checkout, where a nested
     # project's custody root is promoted past the checkout (custody_layout);
     # its pytest root lies outside every checkout.
@@ -1108,11 +1104,6 @@ def test_dx_project_dx_env_uses_same_key_authority(
 
     assert tuple(key for key in DX_ENV_KEYS if key in env)
     assert env["MOLT_EXT_ROOT"] == str(project_root.resolve())
-    if os.name == "nt":
-        # sccache is off by default on Windows (dx._install_dx_defaults).
-        assert "SCCACHE_DIR" not in env
-    else:
-        assert env["SCCACHE_DIR"] == str(project_root.resolve() / ".sccache")
     assert env["PYTHONPATH"] == str(project_root.resolve() / "src")
 
 
@@ -2150,7 +2141,7 @@ def test_explicit_toolchain_root_is_preserved_independent_of_artifact_root(
             "MOLT_TARGET_ROOT": str(tools),
             "molt_target_root": str(alias_tools),
             "MOLT_EXT_ROOT": str(outputs),
-            "MOLT_USE_SCCACHE": "0",
+            "MOLT_RUST_COMPILER_CACHE": "off",
             "pythonhome": "caller alias",
             "Uv_Project_Environment": str(tmp_path / "python environment"),
         },
@@ -2554,9 +2545,8 @@ def test_sibling_checkouts_reuse_only_their_own_cargo_intermediates(
     assert a["CARGO_TARGET_DIR"] == again["CARGO_TARGET_DIR"]
     assert a["MOLT_DIFF_CARGO_TARGET_DIR"] == a["CARGO_TARGET_DIR"]
     assert a["MOLT_CACHE"] == b["MOLT_CACHE"]
-    assert (
-        DxProject(first).dx_env(caller, create_dirs=False)["SCCACHE_DIR"]
-        == (DxProject(second).dx_env(caller, create_dirs=False)["SCCACHE_DIR"])
+    assert dx.storage_path(first, "kache", caller) == dx.storage_path(
+        second, "kache", caller
     )
     assert dx.project_cargo_target_dir(first, caller) == Path(a["CARGO_TARGET_DIR"])
     assert dx.project_cargo_target_dir(second, caller) == Path(b["CARGO_TARGET_DIR"])
@@ -2594,7 +2584,7 @@ def test_workspace_targets_execute_own_cargo_sources(tmp_path):
             MOLT_EXT_ROOT=str(artifact),
             CARGO_INCREMENTAL="0",
             CARGO_LOG="cargo::core::compiler::fingerprint=info",
-            MOLT_USE_SCCACHE="0",
+            MOLT_RUST_COMPILER_CACHE="off",
             # Two registry-free workspace fixtures own this measured budget.
             MOLT_DISK_GUARD_HIGH_WATER_GB="1",
         )
@@ -2745,7 +2735,7 @@ def test_capsule_selected_session_records_only_its_canonical_checkout_state(
     base = {
         "MOLT_EXT_ROOT": str(ext),
         "MOLT_SESSION_ID": "perf/shared",
-        "MOLT_USE_SCCACHE": "0",
+        "MOLT_RUST_COMPILER_CACHE": "off",
     }
     selected = dx.cargo_target_dir_for_environment(ext, base, source_root=source)
     if explicit:

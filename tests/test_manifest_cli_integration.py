@@ -136,9 +136,9 @@ def test_shared_locks_create_cross_platform_lock_files(tmp_path: Path):
 def test_cargo_build_env_does_not_select_a_python_generator(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, developer_host_context: None
 ) -> None:
-    from tests.sccache_test_support import isolate_sccache_environment
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
     monkeypatch.delenv("MOLT_BUILD_PYTHON", raising=False)
     assert "MOLT_BUILD_PYTHON" not in cli_cargo_execution._cargo_build_env()
     monkeypatch.setenv("MOLT_BUILD_PYTHON", "missing-poison")

@@ -207,7 +207,7 @@ def _base_env(
     external_root: Path,
     diff_root: Path,
     diff_tmp: Path,
-    sccache_mode: str,
+    rust_compiler_cache: str,
     cargo_incremental: str,
 ) -> dict[str, str]:
     env = os.environ.copy()
@@ -222,7 +222,7 @@ def _base_env(
     env["MOLT_DIFF_TMPDIR"] = str(diff_tmp)
     env["TMPDIR"] = str(diff_tmp)
     env.setdefault("UV_CACHE_DIR", str(external_root / "uv-cache"))
-    env["MOLT_USE_SCCACHE"] = sccache_mode
+    env["MOLT_RUST_COMPILER_CACHE"] = rust_compiler_cache
     env["CARGO_INCREMENTAL"] = cargo_incremental
     return env
 
@@ -502,9 +502,10 @@ def _parse_args() -> argparse.Namespace:
         help="Remove target/cache roots under output-root before running.",
     )
     parser.add_argument(
-        "--sccache-mode",
-        default="1",
-        help="Set MOLT_USE_SCCACHE (default: 1).",
+        "--rust-compiler-cache",
+        choices=("kache", "off"),
+        default="kache",
+        help="Set MOLT_RUST_COMPILER_CACHE (default: kache).",
     )
     parser.add_argument(
         "--cargo-incremental",
@@ -637,7 +638,7 @@ def _write_snapshot(
             "cache_root": str(cache_root),
             "target_root": str(target_root),
             "clean_state": bool(args.clean_state),
-            "sccache_mode": args.sccache_mode,
+            "rust_compiler_cache": args.rust_compiler_cache,
             "cargo_incremental": args.cargo_incremental,
             "diagnostics": bool(args.diagnostics),
             "max_retries": int(args.max_retries),
@@ -701,7 +702,7 @@ def main() -> int:
         external_root=external_root,
         diff_root=diff_root,
         diff_tmp=diff_tmp,
-        sccache_mode=args.sccache_mode,
+        rust_compiler_cache=args.rust_compiler_cache,
         cargo_incremental=args.cargo_incremental,
     )
     results: list[CaseResult] = []

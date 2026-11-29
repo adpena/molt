@@ -15,10 +15,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
-def _isolated_sccache(monkeypatch, tmp_path):
-    from tests.sccache_test_support import isolate_sccache_environment
+def _isolated_compiler_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tests.kache_test_support import isolate_compiler_cache_environment
 
-    isolate_sccache_environment(monkeypatch, tmp_path)
+    isolate_compiler_cache_environment(monkeypatch, tmp_path)
 
 
 def _export_value(stdout: str, key: str) -> str:
@@ -150,7 +150,6 @@ def test_run_context_env_prints_powershell_dx_facts() -> None:
         "MOLT_EXT_ROOT",
         "CARGO_TARGET_DIR",
         "MOLT_BACKEND_DAEMON_SOCKET_DIR",
-        "SCCACHE_DIR",
     ):
         env.pop(key, None)
 
@@ -177,10 +176,11 @@ def test_run_context_env_prints_powershell_dx_facts() -> None:
     assert "$env:MOLT_SESSION_ID = " in result.stdout
     assert "$env:PYTHONPATH = " in result.stdout
     assert "$env:MOLT_BACKEND_DAEMON_SOCKET_DIR = " in result.stdout
-    assert "$env:SCCACHE_DIR = " in result.stdout
 
 
-def test_throughput_apply_does_not_control_shared_sccache(tmp_path: Path) -> None:
+def test_throughput_apply_does_not_control_the_compiler_cache_daemon(
+    tmp_path: Path,
+) -> None:
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("throughput shell activation requires Bash")
@@ -197,20 +197,19 @@ def test_throughput_apply_does_not_control_shared_sccache(tmp_path: Path) -> Non
         "UV_CACHE_DIR": "uv-cache",
         "TMPDIR": "tmp",
         "MOLT_BACKEND_DAEMON_SOCKET_DIR": "sockets",
-        "SCCACHE_DIR": "sccache",
     }
     env.update({key: str(tmp_path / value) for key, value in roots.items()})
     env.update(
         MOLT_CACHE_PRUNE="0",
-        MOLT_USE_SCCACHE="0",
+        MOLT_RUST_COMPILER_CACHE="off",
         MOLT_EXTERNAL_MIN_FREE_GB="0",
         MOLT_SESSION_ID="throughput-no-server-control",
     )
     # The function is discoverable by command -v. FD3 records attempted control
     # even when the script suppresses stdout/stderr and ignores a failed command.
     script = """exec 3>&1
-sccache() { printf 'UNOWNED_SCCACHE_CONTROL:%s\n' "$*" >&3; return 73; }
-export -f sccache
+kache() { printf 'UNOWNED_CACHE_CONTROL:%s\n' "$*" >&3; return 73; }
+export -f kache
 exec "$1" "$2" --apply
 """
     result = run_native_test_process(
@@ -223,5 +222,4 @@ exec "$1" "$2" --apply
     )
     assert result.returncode == 0, result.stderr
     assert "Configured throughput env:" in result.stdout
-    assert "UNOWNED_SCCACHE_CONTROL:" not in result.stdout
-    assert (tmp_path / "sccache").is_dir()
+    assert "UNOWNED_CACHE_CONTROL:" not in result.stdout

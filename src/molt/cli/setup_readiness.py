@@ -641,55 +641,25 @@ def _build_toolchain_report(root: Path) -> _ToolchainReport:
     )
 
     if source_checkout:
-        rustc_wrapper = os.environ.get("RUSTC_WRAPPER", "").strip()
-        sccache_mode = (
-            os.environ.get("MOLT_USE_SCCACHE", "auto").strip().lower() or "auto"
+        from molt.cargo_execution_policy import (
+            RustCompilerCacheRefusal,
+            normalize_cargo_environment,
         )
-        sccache_path = shutil.which("sccache")
-        _forced_sccache = sccache_mode in {"1", "true", "yes", "on"}
-        _wrapper_is_sccache = (
-            bool(rustc_wrapper) and Path(rustc_wrapper).name == "sccache"
-        )
-        if os.name == "nt" and not _wrapper_is_sccache and not _forced_sccache:
-            # sccache is off-by-default on Windows: measured 0 cache hits + mid-compile
-            # crashes (os error 10054) here make it NEGATIVE leverage, so OFF is the
-            # healthy state â€” do NOT advise enabling it (that would re-introduce the harm).
-            sccache_ok = True
-            sccache_detail = "off by default on Windows (0 hits + mid-compile crashes here); using direct rustc"
-            sccache_advice = None
-        elif rustc_wrapper:
-            wrapper_name = Path(rustc_wrapper).name
-            sccache_ok = wrapper_name == "sccache"
-            sccache_detail = f"RUSTC_WRAPPER={rustc_wrapper}"
-            sccache_advice = (
-                [
-                    "Use RUSTC_WRAPPER=sccache for compile throughput",
-                    "or unset RUSTC_WRAPPER and set MOLT_USE_SCCACHE=auto",
-                ]
-                if not sccache_ok
-                else None
-            )
-        elif sccache_mode in {"0", "false", "no", "off"}:
-            sccache_ok = False
-            sccache_detail = "disabled via MOLT_USE_SCCACHE"
-            sccache_advice = ["Set MOLT_USE_SCCACHE=auto or 1 for faster rebuilds"]
-        elif sccache_path is None:
-            sccache_ok = False
-            sccache_detail = "not found on PATH"
-            sccache_advice = [
-                "Install sccache and keep MOLT_USE_SCCACHE=auto (or set to 1)"
-            ]
+
+        # The same selection every Molt Cargo launch makes, so the report
+        # states what a build will do.
+        try:
+            selected, _policies = normalize_cargo_environment(None, cwd=root)
+        except RustCompilerCacheRefusal as exc:
+            record("kache", False, str(exc), level="warning")
         else:
-            sccache_ok = True
-            sccache_detail = f"{sccache_path} (mode={sccache_mode})"
-            sccache_advice = None
-        record(
-            "sccache",
-            sccache_ok,
-            sccache_detail,
-            level="warning",
-            advice=sccache_advice,
-        )
+            wrapper = selected.get("RUSTC_WRAPPER", "")
+            record(
+                "kache",
+                bool(wrapper),
+                wrapper or "off (no artifact root or MOLT_RUST_COMPILER_CACHE=off)",
+                level="warning",
+            )
 
     if os.name == "posix":
         daemon_enabled = _backend_daemon_enabled()

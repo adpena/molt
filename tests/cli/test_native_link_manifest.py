@@ -1657,8 +1657,6 @@ def test_link_dependency_authority_cannot_return_to_build_directory_scanning() -
     assert "runtime_build_identity=runtime_build_identity" in manifest_source
     cargo_source = inspect.getsource(cargo_execution._run_resolved_cargo_plan)
     attempt_source = inspect.getsource(cargo_execution._run_cargo_attempt)
-    assert "_sccache_wrapper_failure_reason" in cargo_source
-    assert "without_sccache" not in cargo_source
     assert cargo_source.count("_run_cargo_attempt(") == 1
     assert cargo_source.count("plan.verify()") == 2
     assert attempt_source.count('encoding="utf-8"') == 1

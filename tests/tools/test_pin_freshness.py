@@ -2280,21 +2280,28 @@ def test_package_manager_drift_is_a_check_failure(tmp_path) -> None:
     )
 
 
-def test_tool_update_without_a_toolchain_policy_moves_only_its_release(tmp_path):
-    """sccache is a provisioning-only release: no proof command names it, so
-    tools/proof_plan.toml has no policy for it. `--update sccache` failed with
-    "tools/proof_plan.toml has 0 'sccache' policies" while `--check` reported
-    it stale; the move must not require a policy that does not exist."""
+def test_tool_update_without_a_toolchain_policy_moves_only_its_release(
+    tmp_path: Path,
+) -> None:
+    """A provisioning-only release has no proof-plan policy. `--update` once
+    failed with "tools/proof_plan.toml has 0 policies" for such a tool (then
+    sccache) while `--check` reported it stale; the move must not require a
+    policy that does not exist. The fixture drops kache's policy to make one."""
     root = _pin_root(tmp_path)
-    assert "sccache" not in pin_freshness._toolchain_policies(root)
-    release = tool_releases.load_tool_releases(root)["sccache"]
+    plan_path = root / "tools/proof_plan.toml"
+    plan_text = plan_path.read_text(encoding="utf-8")
+    start = plan_text.index('[[toolchain_policy]]\nname = "kache"\n')
+    end = plan_text.index("[[toolchain_policy]]", start + 1)
+    plan_path.write_text(plan_text[:start] + plan_text[end:], encoding="utf-8")
+    assert "kache" not in pin_freshness._toolchain_policies(root)
+    release = tool_releases.load_tool_releases(root)["kache"]
     upstream = _tool_upstream(release, "9.9.9")
     plan_before = (root / "tools/proof_plan.toml").read_bytes()
 
-    message = pin_freshness.update(root, "sccache", upstream.fetchers(), now=NOW)
+    message = pin_freshness.update(root, "kache", upstream.fetchers(), now=NOW)
 
-    assert message.startswith(f"sccache: {release.version} -> 9.9.9")
-    moved = tool_releases.load_tool_releases(root)["sccache"]
+    assert message.startswith(f"kache: {release.version} -> 9.9.9")
+    moved = tool_releases.load_tool_releases(root)["kache"]
     assert moved.version == "9.9.9"
     for key, asset in moved.assets.items():
         assert asset.sha256 == hashlib.sha256(upstream.blobs[asset.url]).hexdigest(), (

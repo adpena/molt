@@ -133,14 +133,16 @@ def test_wasm_build_helpers_do_not_force_private_cargo_policy() -> None:
                             f"{relative_path}:{node.lineno}: forced serial Cargo jobs"
                         )
         for value in _string_literals(tree):
-            if value.startswith("MOLT_WASM") and "SCCACHE" in value:
+            if value.startswith("MOLT_WASM") and (
+                "KACHE" in value or "COMPILER_CACHE" in value
+            ):
                 violations.append(
-                    f"{relative_path}: WASM-specific sccache policy {value!r}"
+                    f"{relative_path}: WASM-specific compiler cache policy {value!r}"
                 )
     assert not violations, "\n".join(violations)
 
 
-def test_cargo_build_env_is_the_single_sccache_admission_authority() -> None:
+def test_cargo_build_env_selects_the_compiler_cache_at_the_one_boundary() -> None:
     cargo_tree = _tree("src/molt/cli/cargo_execution.py")
     build_env = next(
         node
@@ -152,7 +154,7 @@ def test_cargo_build_env_is_the_single_sccache_admission_authority() -> None:
         for node in ast.walk(build_env)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "_maybe_enable_sccache"
+        and node.func.id == "normalize_cargo_environment"
     ]
     assert len(calls) == 1
 
@@ -162,7 +164,7 @@ def test_cargo_build_env_is_the_single_sccache_admission_authority() -> None:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         if any(
-            isinstance(node, ast.Name) and node.id == "_maybe_enable_sccache"
+            isinstance(node, ast.Name) and node.id == "select_rust_compiler_cache"
             for node in ast.walk(tree)
         ):
             consumers.append(str(path.relative_to(ROOT)))

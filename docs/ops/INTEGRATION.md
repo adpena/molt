@@ -338,10 +338,9 @@ keeps what Git refused and names the commands that finish by hand. The lock
 covers only `lane start` and `lane retire`: a hand `git worktree add -b
 lane/<slug>` at the lane's path in the same instant can still meet a start's
 undo. The record names the controller that started
-the lane. The record's environment wires the sccache the running driver pins
+the lane. The record's Cargo launches select the kache the running driver pins
 (main's), while provisioning reads the lane's own pins; the two differ only
-for a `--base` lane whose sccache pin differs, and either sccache serves its
-builds.
+for a `--base` lane whose kache pin differs.
 
 Each family has one typed stratum (`engine`, `semantics`, `delivery`, or
 `apparatus`) in the ledger family table. Dispatch admits at most one apparatus
@@ -391,7 +390,7 @@ out in a slot worktree. A slug is 1 to 64 lower-case letters, digits, `.`,
   lane/<slug>` in it, or adds the next slot with `git worktree add`
   (`molt.custody_layout`: twelve slots, the live worktree limit; another
   layout must pass `--root`). A slot outlives its lanes, so its path-keyed
-  Cargo target, sccache keys and checkout inputs stay warm for the next lane
+  Cargo target and checkout inputs stay warm for the next lane
   (HF-491). A detached slot with changes, or a slot path that is no
   registered worktree, is skipped untouched. Locked and prunable registrations
   keep their slot numbers reserved. An active caller is not switched; ordinary
@@ -932,9 +931,8 @@ program behavior and runtime cost are unchanged. No latency improvement is
 claimed without a matched measurement.
 
 Shell gates project the shared Cargo environment policy before launch, including
-compound commands. Selected sccache wrappers disable incremental compilation and
-use a durable server temporary directory and private cache endpoint; an explicit
-endpoint is preserved. Direct-Cargo detection cannot see through opaque shell
+compound commands, so a shell gate's Cargo selects the same kache compiler cache
+(`cargo_execution_policy.select_rust_compiler_cache`). Direct-Cargo detection cannot see through opaque shell
 arguments, so this projection belongs at the shell boundary. It adds no work to
 emitted programs.
 

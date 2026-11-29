@@ -358,7 +358,7 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     monkeypatch.setenv("PYTHONHASHSEED", "0")
     # Cache activation has separate stderr diagnostics; this fixture stops at
     # the structured frontend error before backend compilation.
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     errors: list[list[str]] = []
     for target in ("native", "wasm"):
         monkeypatch.setattr(

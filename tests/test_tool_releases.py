@@ -147,7 +147,11 @@ def test_checksum_manifest_assets_must_live_in_the_manifest_directory(
 
 
 def _write_manifest(
-    root: Path, asset: dict[str, object], *, tool: str = "demo"
+    root: Path,
+    asset: dict[str, object],
+    *,
+    tool: str = "demo",
+    companions: tuple[str, ...] = (),
 ) -> None:
     (root / "config").mkdir(parents=True, exist_ok=True)
     lines = [
@@ -155,6 +159,7 @@ def _write_manifest(
         f"[tools.{tool}]",
         'version = "1.2.3"',
         f'executable = "{tool}"',
+        *([f"companions = {json.dumps(list(companions))}"] if companions else []),
         f"[tools.{tool}.provenance]",
         'kind = "github-release"',
         'url = "https://api.github.com/repos/o/r/releases/tags/v1.2.3"',
@@ -167,9 +172,13 @@ def _write_manifest(
     )
 
 
-def _zip_archive(path: Path, member: str, payload: bytes) -> None:
+def _zip_archive(
+    path: Path, member: str, payload: bytes, *, extra: dict[str, bytes] | None = None
+) -> None:
     with zipfile.ZipFile(path, "w") as bundle:
         bundle.writestr(member, payload)
+        for name, content in (extra or {}).items():
+            bundle.writestr(name, content)
 
 
 def test_manifest_refuses_unpinned_or_escaping_assets(tmp_path: Path) -> None:
@@ -973,9 +982,9 @@ def test_archive_lock_timeout_is_typed_but_programming_errors_propagate(
     assert observed.value is failure
 
 
-def test_dx_discovery_leaves_indirect_download_cache_untouched(tmp_path, monkeypatch):
-    from molt import dx
-
+def test_pinned_discovery_leaves_indirect_download_cache_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     release, archive = _pinned_release(tmp_path, b"demo binary")
     original_archive = archive.read_bytes()
     root = tmp_path / "tools"
@@ -993,9 +1002,8 @@ def test_dx_discovery_leaves_indirect_download_cache_untouched(tmp_path, monkeyp
         "provision_archive",
         lambda *_args, **_kwargs: pytest.fail("discovery must not read download cache"),
     )
-    env = {"MOLT_TARGET_ROOT": str(root)}
-    assert dx.pinned_sccache(env) is None
-    assert dx.pinned_sccache(env) is None
+    assert tool_releases.discover_tool(release, root) is None
+    assert tool_releases.discover_tool(release, root) is None
     assert (cache / archive.name).is_symlink()
     assert archive.read_bytes() == original_archive
     assert not tool_releases.tool_prefix(root, release).exists()
@@ -1444,3 +1452,87 @@ def test_an_os_error_while_provisioning_is_a_tool_release_error(tmp_path) -> Non
     release = tool_releases.tool_release("uv", ROOT)
     with pytest.raises(tool_releases.ToolReleaseError, match="cannot provision uv"):
         tool_releases.provision_tool(release, toolchain_root)
+
+
+def test_repository_manifest_pins_kache_with_its_engine_for_every_host() -> None:
+    release = tool_releases.tool_release("kache", ROOT)
+    assert release.companions == ("kache-engine",)
+    assert set(release.assets) == {
+        "x86_64-windows",
+        "aarch64-windows",
+        "x86_64-linux",
+        "aarch64-linux",
+        "x86_64-macos",
+        "aarch64-macos",
+    }
+    for key, asset in release.assets.items():
+        assert asset.url.startswith(
+            "https://github.com/kunobi-ninja/kache/releases/download/"
+            f"v{release.version}/"
+        )
+        windows = key.endswith("windows")
+        assert asset.archive_member == ("kache.exe" if windows else "kache")
+        assert asset.companion_member("kache-engine") == (
+            "kache-engine.exe" if windows else "kache-engine"
+        )
+
+
+def test_manifest_refuses_companions_that_are_not_plain_sibling_names(
+    tmp_path: Path,
+) -> None:
+    asset = {
+        "url": "https://github.com/o/r/releases/download/v1.2.3/demo-1.2.3.zip",
+        "size": 10,
+        "sha256": "a" * 64,
+        "archive_member": "demo-1.2.3/demo",
+    }
+    _write_manifest(tmp_path, asset, companions=("demo-engine",))
+    release = tool_releases.load_tool_releases(tmp_path)["demo"]
+    assert release.companions == ("demo-engine",)
+    assert (
+        release.assets[tool_releases.host_asset_key()].companion_member("demo-engine")
+        == "demo-1.2.3/demo-engine"
+    )
+    for companions in (("demo",), ("../engine",), ("a", "a")):
+        _write_manifest(tmp_path, asset, companions=companions)
+        with pytest.raises(tool_releases.ToolReleaseError, match="companion"):
+            tool_releases.load_tool_releases(tmp_path)
+
+
+def test_companion_is_attested_and_its_tampering_voids_discovery(
+    tmp_path: Path,
+) -> None:
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    archive = downloads / "demo-1.2.3.zip"
+    suffix = ".exe" if os.name == "nt" else ""
+    _zip_archive(
+        archive,
+        f"demo-1.2.3/demo{suffix}",
+        b"main image",
+        extra={f"demo-1.2.3/demo-engine{suffix}": b"engine image"},
+    )
+    data = archive.read_bytes()
+    _write_manifest(
+        tmp_path,
+        {
+            "url": f"https://github.com/o/r/releases/download/v1.2.3/{archive.name}",
+            "size": len(data),
+            "sha256": _sha256(data),
+            "archive_member": f"demo-1.2.3/demo{suffix}",
+        },
+        companions=("demo-engine",),
+    )
+    release = tool_releases.load_tool_releases(tmp_path)["demo"]
+    root = tmp_path / "tools"
+    discovery = tool_releases.provision_tool(release, root, downloads=downloads)
+    engine = discovery.executable.with_name(f"demo-engine{suffix}")
+    assert engine.read_bytes() == b"engine image"
+    attestation = json.loads(
+        (discovery.prefix / tool_releases.TOOL_ATTESTATION_FILENAME).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert attestation["companions"] == {engine.name: _sha256(b"engine image")}
+    engine.write_bytes(b"substituted engine")
+    assert tool_releases.discover_tool(release, root) is None

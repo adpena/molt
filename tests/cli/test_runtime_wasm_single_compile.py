@@ -2765,7 +2765,7 @@ def test_wasm_bound_policy_tracks_actual_cargo_environment(
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     if explicit_incremental is not None:
         monkeypatch.setenv("CARGO_INCREMENTAL", explicit_incremental)
     monkeypatch.setitem(_COMMON, "cargo_profile", physical)
@@ -2777,62 +2777,6 @@ def test_wasm_bound_policy_tracks_actual_cargo_environment(
         "1" if expected_incremental == "enabled" else "0"
     )
     assert shared.build_policy.layout is not RuntimeWasmTargetLayout.FAMILY
-
-
-@pytest.mark.parametrize(
-    "physical,explicit,profile_override,expected",
-    [
-        ("dev-fast", "1", None, "enabled"),
-        ("dev-fast", "0", None, "disabled"),
-        ("dev-fast", "1", "false", "disabled"),
-        ("release", "1", None, "disabled"),
-    ],
-)
-def test_wasm_policy_binds_sccache_normalized_profile_fact(
-    monkeypatch,
-    tmp_path,
-    physical,
-    explicit,
-    profile_override,
-    expected,
-    short_cargo_cache,
-):
-    from molt.cargo_execution_policy import normalize_cargo_environment
-    from molt.cli.runtime_wasm_build_policy import resolve_runtime_wasm_build_policy
-
-    for name in (
-        "MOLT_RUNTIME_WASM_INCREMENTAL",
-        "MOLT_RUNTIME_BUILD_PROFILE",
-        "MOLT_WASM_CARGO_PROFILE",
-        "SOURCE_DATE_EPOCH",
-        "MOLT_PROOF_SCRATCH_ROOT",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
-    monkeypatch.setenv("CARGO_INCREMENTAL", "0")
-    monkeypatch.setitem(_COMMON, "cargo_profile", physical)
-    shared, _ = _specs(_compiler_root(), build_profile="dev")
-    plan = shared.cargo_plan
-    assert plan is not None
-    controls = {
-        "CARGO_INCREMENTAL": explicit,
-        "RUSTC_WRAPPER": "sccache",
-        "SCCACHE_DIR": str(short_cargo_cache),
-    }
-    if profile_override is not None:
-        controls["CARGO_PROFILE_DEV_FAST_INCREMENTAL"] = profile_override
-    normalized, _ = normalize_cargo_environment(
-        plan.environment.updated(controls), cwd=plan.project_root, admit_c_tools=False
-    )
-    if explicit == "0":
-        assert normalized["CARGO_INCREMENTAL"] == "0"
-    else:
-        assert "CARGO_INCREMENTAL" not in normalized
-    policy = resolve_runtime_wasm_build_policy(
-        "dev", {"CARGO_INCREMENTAL": explicit}
-    ).bind(replace(plan, environment=normalized))
-    assert policy.incrementality.value == expected
-    assert f"incremental={expected}" in policy.diagnostic_detail
 
 
 def test_explicit_wasm_incremental_on_reaches_direct_cargo(monkeypatch):
@@ -2848,7 +2792,7 @@ def test_explicit_wasm_incremental_on_reaches_direct_cargo(monkeypatch):
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MOLT_USE_SCCACHE", "0")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     monkeypatch.setenv("MOLT_RUNTIME_WASM_INCREMENTAL", "1")
     monkeypatch.setitem(_COMMON, "cargo_profile", "release")
     shared, reloc = _specs(_compiler_root(), build_profile="release")
