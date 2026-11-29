@@ -121,18 +121,27 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     """Each run takes a free worker slot; a second run takes the second slot
     while the first is held, and a run that finds every slot busy waits, then
     reports the host busy instead of refusing at once."""
-    from molt.file_locks import FileLockTimeout, _FileLockHandle, _release_file_lock
+    from molt.file_locks import FileLockTimeout, _release_file_lock
     from tools import trunk_loop
 
     first = trunk_loop._acquire_worker_slot(tmp_path, 2)
     second = trunk_loop._acquire_worker_slot(tmp_path, 2)
 
-    def name(handle: _FileLockHandle) -> str:
-        return Path(handle.registry_key).name
+    def name(slot: trunk_loop.WorkerSlot) -> str:
+        return Path(slot.lock.registry_key).name
 
     assert {name(first), name(second)} == {
         "trunk-worker.lock",
         "trunk-worker.1.lock",
+    }
+    # Concurrent slots never share a Cargo target: one worktree's crates
+    # would overwrite the other's between a build and its link.
+    targets = {
+        trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
+    }
+    assert targets == {
+        tmp_path / "cache" / "cargo-workspace",
+        tmp_path / "cache" / "cargo-workspace.1",
     }
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
@@ -141,8 +150,9 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         assert "2 trunk worker slot(s)" in str(exc)
     else:
         raise AssertionError("a third run took a slot two runs hold")
-    _release_file_lock(first)
+    _release_file_lock(first.lock)
     third = trunk_loop._acquire_worker_slot(tmp_path, 2)
     assert name(third) == name(first)
-    _release_file_lock(second)
-    _release_file_lock(third)
+    assert third.index == first.index
+    _release_file_lock(second.lock)
+    _release_file_lock(third.lock)

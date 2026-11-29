@@ -27,7 +27,7 @@ import traceback
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 import zipfile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1747,7 +1747,21 @@ def retire_terminal_runs(
     return outcomes
 
 
-def worker_environment(record: dict) -> dict[str, str]:
+def slot_cargo_target(custody_root: Path, slot: int) -> Path:
+    """The Cargo target of one worker slot on a farm host.
+
+    Cargo names a path package's artifacts by its path relative to the
+    workspace root, so two run worktrees at different commits produce the same
+    artifact names. Two concurrent workers sharing one target therefore
+    overwrite each other's crates between a build and the link that uses it
+    (2026-11-29: a run linked another commit's molt-codegen-abi and failed
+    with E0432). Each slot keeps its own reusable target.
+    """
+    base = custody_root / "cache" / "cargo-workspace"
+    return base if slot == 0 else base.with_name(f"cargo-workspace.{slot}")
+
+
+def worker_environment(record: dict, slot: int) -> dict[str, str]:
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
 
@@ -1773,8 +1787,9 @@ def worker_environment(record: dict) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8"
     )
     root = Path(record["host"]["custody_root"])
-    # One reusable Cargo workspace domain per host, independent of run worktree.
-    baseline["CARGO_TARGET_DIR"] = str(root / "cache" / "cargo-workspace")
+    # One reusable Cargo workspace domain per worker slot, independent of run
+    # worktree; concurrent slots never share a target.
+    baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
@@ -1836,7 +1851,7 @@ def fixture_roots(record: dict, env: dict[str, str]) -> dict:
     return declarations
 
 
-def provision(record: dict, stage: Path) -> dict[str, str]:
+def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt import checkout_provisioning
     from molt.dx import canonical_toolchain_root
     from molt.tool_releases import (
@@ -1848,7 +1863,7 @@ def provision(record: dict, stage: Path) -> dict[str, str]:
     from tools.venv_exec import venv_env, venv_python
 
     checkout = Path(record["checkout"])
-    env = worker_environment(record)
+    env = worker_environment(record, slot)
     roots = fixture_roots(record, env)
     tool_root = canonical_toolchain_root(checkout, env, require_exists=False)
     from molt.disk_capacity import require_build_capacity
@@ -1988,7 +2003,15 @@ def bind_standard_streams(
 WORKER_SLOT_WAIT_S = 3 * 3600
 
 
-def _acquire_worker_slot(stage_root: Path, slots: int) -> _FileLockHandle:
+class WorkerSlot(NamedTuple):
+    """A held worker lock and its slot index, which selects the slot's own
+    Cargo target (`slot_cargo_target`)."""
+
+    lock: _FileLockHandle
+    index: int
+
+
+def _acquire_worker_slot(stage_root: Path, slots: int) -> WorkerSlot:
     """One of the host's ``slots`` worker locks; waits for a free one.
 
     Each run has its own staged worktree, so runs are independent; the slot
@@ -2004,10 +2027,10 @@ def _acquire_worker_slot(stage_root: Path, slots: int) -> _FileLockHandle:
         for slot in range(max(1, slots))
     ]
     while True:
-        for name in names:
+        for index, name in enumerate(names):
             handle = _try_acquire_file_lock(stage_root / name)
             if handle is not None:
-                return handle
+                return WorkerSlot(handle, index)
         if time.monotonic() >= deadline:
             raise FileLockTimeout(
                 f"all {len(names)} trunk worker slot(s) on this host stayed busy "
@@ -2034,7 +2057,8 @@ def worker(record_path: Path) -> int:
             "nonce"
         ]:
             raise ValueError("remote staging ownership changed")
-        lock = _acquire_worker_slot(stage.parent, record_host(record).max_workers)
+        slot = _acquire_worker_slot(stage.parent, record_host(record).max_workers)
+        lock = slot.lock
         from molt.file_locks import _release_file_lock
 
         def release_host_lock():
@@ -2060,7 +2084,7 @@ def worker(record_path: Path) -> int:
                 ]
             ):
                 raise ValueError("remote source has tracked edits")
-        env = provision(record, stage)
+        env = provision(record, stage, slot.index)
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
         status = TerminalStatus.SUCCESS
