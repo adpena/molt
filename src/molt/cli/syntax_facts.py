@@ -30,6 +30,7 @@ import msgspec
 
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
+    ModuleNamesFacts,
     ModuleSyntaxFacts,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
@@ -49,7 +50,7 @@ class SyntaxFactsError(RuntimeError):
 
 
 class _Response(msgspec.Struct, frozen=True, kw_only=True):
-    """The daemon protocol's response envelope (hand-written until HF-987)."""
+    """The daemon protocol's response envelope (hand-written until HF-988)."""
 
     ok: bool
     pong: bool
@@ -142,6 +143,27 @@ class SyntaxFactsStats:
         }
 
 
+def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
+    return SourceModuleNames(
+        frozenset(names.universe),
+        frozenset(names.initializer_bindings),
+        names.isolate_spawn_line,
+        tuple(
+            (
+                (
+                    candidate.key.line,
+                    candidate.key.col,
+                    candidate.key.end_line,
+                    candidate.key.end_col,
+                    candidate.key.kind,
+                ),
+                candidate.name,
+            )
+            for candidate in names.callable_candidates
+        ),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class SyntaxFactsProducer:
     """The backend compiler that answers and the record root it keeps."""
@@ -174,6 +196,10 @@ class SyntaxFactsTable:
         self._store: Path | None = None
         self._host: _StdioHost | None = None
         self._facts: dict[_Slot, ModuleSyntaxFacts] = {}
+        # One decoded value per source: premises built from a universe keep
+        # this one frozenset (identity makes their equality checks cheap and
+        # their memory shared), never a fresh copy per caller.
+        self._names: dict[_Slot, SourceModuleNames | None] = {}
         self._keys: dict[str, str] = {}
         self._pending: dict[int, dict[str, _Pending]] = {}
         self.stats = SyntaxFactsStats()
@@ -210,32 +236,16 @@ class SyntaxFactsTable:
     ) -> SourceModuleNames | None:
         """The source's declarations, or None when its target minor refuses it."""
         slot = (target_python.feature_version[1], self._key(text))
+        if slot in self._names:
+            return self._names[slot]
         facts = self._facts.get(slot)
         if facts is None:
             self.expect(text, target_python, path, utf8_file=utf8_file)
             self.flush()
             facts = self._facts[slot]
-        names = facts.names
-        if names is None:
-            return None
-        return SourceModuleNames(
-            frozenset(names.universe),
-            frozenset(names.initializer_bindings),
-            names.isolate_spawn_line,
-            tuple(
-                (
-                    (
-                        candidate.key.line,
-                        candidate.key.col,
-                        candidate.key.end_line,
-                        candidate.key.end_col,
-                        candidate.key.kind,
-                    ),
-                    candidate.name,
-                )
-                for candidate in names.callable_candidates
-            ),
-        )
+        decoded = None if facts.names is None else _decode_names(facts.names)
+        self._names[slot] = decoded
+        return decoded
 
     def universe(
         self,
@@ -282,13 +292,23 @@ class SyntaxFactsTable:
                     ],
                 )
 
-    def _request(
-        self, minor: int, sources: list[SyntaxFactsSource]
-    ) -> list[ModuleSyntaxFacts | None]:
+    def start(self) -> None:
+        """Resolve the producer and start its child now.
+
+        A build calls this before discovery: admitting the backend compiler
+        allocates transiently, and done first that memory is reused by
+        discovery instead of adding to its peak.
+        """
         if self._host is None:
             producer = self._producer()
             self._store = producer.store
             self._host = _StdioHost(producer.binary)
+
+    def _request(
+        self, minor: int, sources: list[SyntaxFactsSource]
+    ) -> list[ModuleSyntaxFacts | None]:
+        self.start()
+        assert self._host is not None
         started = time.perf_counter()
         response = self._host.request(
             SyntaxFactsRequest(

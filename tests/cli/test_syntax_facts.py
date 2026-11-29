@@ -53,7 +53,10 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     assert b is not None and "self" not in b.universe and "super" in b.universe
     c = table.names(sources["c"], PY315)
     assert c is not None and {"alpha", "beta", "doc"} <= c.universe
-    # Answers come from the table: no further wave.
+    # Answers come from the table: no further wave, and one decoded value per
+    # source, so every premise built from a universe shares one frozenset.
+    assert table.names(sources["a"], PY315) is a
+    assert table.universe(sources["a"], PY315) is a.universe
     assert table.stats.waves == 1
     table.close()
 

@@ -43,10 +43,15 @@ pub(crate) fn handle_daemon_request_bytes(raw_bytes: &[u8], state: &DaemonState)
     }
 
     if let Some(request) = &req.syntax_facts {
-        return crate::backend_process::serve_protocol_syntax_facts(
+        let (response, records) = crate::backend_process::serve_protocol_syntax_facts(
             request,
             include_health.then(|| state.health()),
         );
+        if let Some(records) = records {
+            // Publish off the connection: the caller already has its answer.
+            std::thread::spawn(move || records.persist());
+        }
+        return response;
     }
 
     let config_digest = request_config_digest(&req);

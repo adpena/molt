@@ -22,10 +22,24 @@ use super::protocol::schema_generated::{
     SyntaxFactsStoreRead,
 };
 
+/// The records one wave computed. The carrier sends the response first and
+/// persists these after, off the caller's path.
+pub(crate) struct PendingRecords(Vec<(PathBuf, ModuleSyntaxFacts)>);
+
+impl PendingRecords {
+    /// Publish the computed records. A record that cannot be written is
+    /// recomputed by a later wave; no answer depends on the store.
+    pub(crate) fn persist(self) {
+        for (path, facts) in &self.0 {
+            let _ = write_record(path, facts);
+        }
+    }
+}
+
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
-) -> Result<SyntaxFactsResponse, String> {
+) -> Result<(SyntaxFactsResponse, PendingRecords), String> {
     let started = Instant::now();
     let target = TargetMinor::from_minor(request.target_minor).ok_or_else(|| {
         format!(
@@ -46,40 +60,66 @@ pub(crate) fn serve_syntax_facts(
             .join(molt_discovery::PRODUCER)
             .join(format!("py3{}", target.minor()))
     });
-    let slots: Vec<Mutex<Option<SyntaxFactsResult>>> =
-        request.sources.iter().map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(request.sources.len())
-        .max(1);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(source) = request.sources.get(index) else {
-                        break;
-                    };
-                    let result = describe(source, target, store.as_deref());
-                    *slots[index].lock().expect("result slot") = Some(result);
-                }
-            });
-        }
-    });
-    let results = slots
+    let described: Vec<Described> = if request.sources.len() == 1 {
+        // A one-source wave is most waves: no thread to wake.
+        vec![describe(&request.sources[0], target, store.as_deref())]
+    } else {
+        let slots: Vec<Mutex<Option<Described>>> =
+            request.sources.iter().map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let workers = parallelism().min(request.sources.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(source) = request.sources.get(index) else {
+                            break;
+                        };
+                        let result = describe(source, target, store.as_deref());
+                        *slots[index].lock().expect("result slot") = Some(result);
+                    }
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .expect("result slot")
+                    .expect("every source is described")
+            })
+            .collect()
+    };
+    let mut records = Vec::new();
+    let results = described
         .into_iter()
-        .map(|slot| {
-            slot.into_inner()
-                .expect("result slot")
-                .expect("every source is described")
+        .map(|item| {
+            if let Some(record) = item.record {
+                records.push(record);
+            }
+            item.result
         })
         .collect();
-    Ok(SyntaxFactsResponse {
-        producer: molt_discovery::PRODUCER.to_string(),
-        results,
-        elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-    })
+    Ok((
+        SyntaxFactsResponse {
+            producer: molt_discovery::PRODUCER.to_string(),
+            results,
+            elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        },
+        PendingRecords(records),
+    ))
+}
+
+fn parallelism() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
+}
+
+/// One source's answer and, when it was computed, the record to persist.
+struct Described {
+    result: SyntaxFactsResult,
+    record: Option<(PathBuf, ModuleSyntaxFacts)>,
 }
 
 fn is_sha256(text: &str) -> bool {
@@ -100,11 +140,7 @@ fn text_key(text: &str) -> String {
         .collect()
 }
 
-fn describe(
-    source: &SyntaxFactsSource,
-    target: TargetMinor,
-    store: Option<&Path>,
-) -> SyntaxFactsResult {
+fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path>) -> Described {
     let read = match store {
         None => SyntaxFactsStoreRead::Disabled,
         Some(store) => match fs::read(record_path(store, &source.key)) {
@@ -112,9 +148,12 @@ fn describe(
             Err(_) => SyntaxFactsStoreRead::InvalidRecord,
             Ok(bytes) => match serde_json::from_slice::<ModuleSyntaxFacts>(&bytes) {
                 Ok(facts) if facts.key == source.key => {
-                    return SyntaxFactsResult {
-                        facts: Some(facts),
-                        store: SyntaxFactsStoreRead::Hit,
+                    return Described {
+                        result: SyntaxFactsResult {
+                            facts: Some(facts),
+                            store: SyntaxFactsStoreRead::Hit,
+                        },
+                        record: None,
                     };
                 }
                 _ => SyntaxFactsStoreRead::InvalidRecord,
@@ -122,20 +161,21 @@ fn describe(
         },
     };
     let Some(text) = source_text(source) else {
-        return SyntaxFactsResult {
-            facts: None,
-            store: read,
+        return Described {
+            result: SyntaxFactsResult {
+                facts: None,
+                store: read,
+            },
+            record: None,
         };
     };
     let facts = compute(&source.key, &text, target);
-    if let Some(store) = store {
-        // A record that cannot be written is recomputed next time; the
-        // answer itself does not depend on the store.
-        let _ = write_record(&record_path(store, &source.key), &facts);
-    }
-    SyntaxFactsResult {
-        facts: Some(facts),
-        store: read,
+    Described {
+        record: store.map(|store| (record_path(store, &source.key), facts.clone())),
+        result: SyntaxFactsResult {
+            facts: Some(facts),
+            store: read,
+        },
     }
 }
 

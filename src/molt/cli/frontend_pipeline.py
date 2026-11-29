@@ -801,6 +801,9 @@ def _prepare_frontend_stage_state(
             cache_root=_default_molt_cache(),
         )
     )
+    # Admit the backend compiler before discovery holds any graph state: its
+    # transient allocations are then reused, not added to discovery's peak.
+    syntax_facts.start()
     scan_diagnostics = _ImportScanDiagnostics() if diagnostics_enabled else None
     if diagnostics_enabled:
         phase_starts["module_graph"] = time.perf_counter()

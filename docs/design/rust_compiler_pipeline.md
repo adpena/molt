@@ -183,10 +183,24 @@ and is expensive to retrofit:
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
   CPython's `ast` until the R4 switch deletes it.
-- R2, the crate's first product consumer (HF-938): discovery routes each module's syntax facts
-  (namespace name universe, namespace summary, lexical scope plan) through `molt-discovery` in the
-  Rust compiler process behind the backend protocol, and the Python implementations of those facts
-  are deleted in that change. Spec vectors decide equality.
+- R2a, the crate's first product consumer (HF-938, 2026-11-29): `molt-discovery` lowers Ruff's AST
+  into a CPython-shaped arena tree (`src/tree.rs`, `src/lower.rs`) and ports `Python/symtable.c`
+  per target minor (`src/symtable.rs`). Discovery, frontend analysis, import-graph replay and
+  release stdlib staging read each module's namespace declarations (universe, initializer
+  bindings, isolate spawn line, flat callables) from the build's own `molt-backend` over the
+  backend protocol (protocol 8, `syntax_facts`; `backend_compile_daemon.md`), one request per
+  discovery wave, with a content-addressed record per producer, target minor and text. The Python
+  producers (`python_source_module_names`, `python_namespace_name_universe`) are deleted. The
+  differential `tests/test_molt_discovery_syntax.py` compares the tree and the names with each
+  minor's own `ast` and `symtable` over its standard library and Ruff's corpus: zero mismatches
+  for 3.12-3.15. Scan vectors before and after are equal (five-import 783, SQLGlot 10,673). The
+  Rust producer computes SQLGlot's 181 modules in 40 ms (47 ms round trip) cold and 2 ms (9 ms)
+  from the store, against 1.8 s and 0.61 s in Python. CPython's `Lib/symtable.py` treats any table
+  named `top` as module scope; the Rust port reads real scopes, so a `def top`'s locals no longer
+  enter the universe.
+- Next (HF-938): scan records keyed by unit in the Rust content-addressed store, each carrying its
+  M1 premise read set, so the Python solver reuses them warm; then the binding solve itself over
+  the per-module tables. The namespace summary moves where the solver needs it.
 - R3 (HF-938): guarded module-local binding tables in the crate, reproducing every recorded scan
   vector.
 - R4, the switch (HF-938): the global solve moves to the crate, discovery runs entirely in the Rust

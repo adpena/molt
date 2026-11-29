@@ -485,7 +485,8 @@ minor and the record store root. The backend answers every source in request
 order, in parallel across sources. A source is parsed once per producer
 (the digest of `runtime/molt-discovery`'s sources), target minor and key: the
 record it writes under `<MOLT_CACHE>/syntax-facts/<producer>/py3<minor>/`
-answers every later wave without parsing. Each result reports its store read
+answers every later wave without parsing; a carrier sends the response before
+it writes the wave's new records. Each result reports its store read
 (`hit`, `disabled`, `absent`, `invalid_record`); the build diagnostics carry the
 counts, waves, producer time and round-trip time (`frontend_parallel_details`
 `syntax_facts`). A file whose text no longer has the requested key is

@@ -13,6 +13,7 @@ use super::protocol::{
     DaemonHealthResponse, DaemonRequest, DaemonResponse, daemon_response_payload,
     read_daemon_request_bytes,
 };
+use super::syntax_facts::PendingRecords;
 use super::{stdin_request_limit_bytes, syntax_facts};
 
 fn response(error: Option<String>, pong: bool) -> DaemonResponse {
@@ -26,49 +27,71 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
     }
 }
 
-/// Answer one syntax-facts request on either carrier.
+/// Answer one syntax-facts request on either carrier, with the records to
+/// persist once the response is on its way.
 pub(crate) fn serve_protocol_syntax_facts(
     request: &SyntaxFactsRequest,
     health: Option<DaemonHealthResponse>,
-) -> DaemonResponse {
+) -> (DaemonResponse, Option<PendingRecords>) {
     match syntax_facts::serve_syntax_facts(request) {
-        Ok(facts) => DaemonResponse {
-            syntax_facts: Some(facts),
-            health,
-            ..response(None, false)
-        },
-        Err(error) => DaemonResponse {
-            health,
-            ..response(Some(error), false)
-        },
+        Ok((facts, records)) => (
+            DaemonResponse {
+                syntax_facts: Some(facts),
+                health,
+                ..response(None, false)
+            },
+            Some(records),
+        ),
+        Err(error) => (
+            DaemonResponse {
+                health,
+                ..response(Some(error), false)
+            },
+            None,
+        ),
     }
 }
 
 fn handle(raw: &[u8]) -> DaemonResponse {
+    handle_answer(raw).0
+}
+
+fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
     let request = match DaemonRequest::from_json_bytes(raw) {
         Ok(request) => request,
-        Err(error) => return response(Some(format!("invalid request JSON: {error}")), false),
+        Err(error) => {
+            return (
+                response(Some(format!("invalid request JSON: {error}")), false),
+                None,
+            );
+        }
     };
     let version = request.version.unwrap_or(0);
     if version != BACKEND_DAEMON_PROTOCOL_VERSION {
-        return response(
-            Some(format!(
-                "unsupported protocol version {version}; expected {BACKEND_DAEMON_PROTOCOL_VERSION}"
-            )),
-            false,
+        return (
+            response(
+                Some(format!(
+                    "unsupported protocol version {version}; expected {BACKEND_DAEMON_PROTOCOL_VERSION}"
+                )),
+                false,
+            ),
+            None,
         );
     }
     if request.ping.unwrap_or(false) {
-        return response(None, true);
+        return (response(None, true), None);
     }
     if let Some(facts) = &request.syntax_facts {
         return serve_protocol_syntax_facts(facts, None);
     }
-    response(
-        Some(String::from(
-            "the stdio carrier serves ping and syntax_facts; compile jobs need the daemon",
-        )),
-        false,
+    (
+        response(
+            Some(String::from(
+                "the stdio carrier serves ping and syntax_facts; compile jobs need the daemon",
+            )),
+            false,
+        ),
+        None,
     )
 }
 
@@ -83,10 +106,15 @@ pub(crate) fn run_stdio() -> io::Result<()> {
         if raw.is_empty() {
             return Ok(());
         }
-        let mut payload = daemon_response_payload(&handle(&raw))?;
+        let (answer, records) = handle_answer(&raw);
+        let mut payload = daemon_response_payload(&answer)?;
         payload.push(b'\n');
         out.write_all(&payload)?;
         out.flush()?;
+        // The CLI continues while the computed records are published.
+        if let Some(records) = records {
+            records.persist();
+        }
     }
 }
 

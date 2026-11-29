@@ -12,7 +12,7 @@
 # spellings. Every struct refuses unknown fields on both sides.
 #
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
-# hand-written on both sides; HF-987 migrates them here.
+# hand-written on both sides; HF-988 migrates them here.
 
 version = 8
 
