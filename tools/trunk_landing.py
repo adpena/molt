@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -31,7 +32,7 @@ from tools.molt_dev_policy import GateConfig, SelectedGate  # noqa: E402
 from tools.proof_plan import CargoTargetAccess  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
-SCHEMA = "molt.remote-landing.v1"
+SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
 
 
@@ -61,18 +62,26 @@ def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
 
 
 def landing_request(
-    commit: str, tree: str, gates: Sequence[SelectedGate], *, config: GateConfig
+    commit: str,
+    tree: str,
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig,
+    keep_going: bool,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
     ``toolchains`` is the set the remote admission fingerprints (each gate's
-    toolchain closure), the one rule both sides share.
+    toolchain closure), the one rule both sides share. ``keep_going``
+    (postsubmit) runs every gate after a failure, so one run reports all of
+    main's failures; a landing stops at the first.
     """
     return {
         "commit": commit,
         "tree": tree,
         "gates": gate_records(gates),
         "toolchains": list(config.admitted_toolchain_names(gates)),
+        "keep_going": keep_going,
     }
 
 
@@ -119,20 +128,28 @@ def admit_result(receipt: dict, request: dict) -> None:
         raise DriverError(
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
-    if status is TerminalStatus.FAILURE:
+    if status is TerminalStatus.FAILURE and not request["keep_going"]:
         raise CandidateFailure(f"remote landing gate failed: {receipt.get('error')}")
-    if status is not TerminalStatus.SUCCESS:
+    if status not in (TerminalStatus.SUCCESS, TerminalStatus.FAILURE):
         raise DriverError(
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
-    if receipt.get("passed") != list(range(len(request["gates"]))):
+    passed = receipt.get("passed")
+    if status is TerminalStatus.SUCCESS and passed != list(
+        range(len(request["gates"]))
+    ):
         raise DriverError("remote landing receipt omits selected gates")
+    if not isinstance(passed, list) or not set(passed) <= set(
+        range(len(request["gates"]))
+    ):
+        raise DriverError("remote landing receipt names gates it was not sent")
     if not isinstance(receipt.get("toolchains"), dict) or set(
         receipt["toolchains"]
     ) != set(request["toolchains"]):
         raise DriverError("remote landing receipt omits admitted toolchains")
-    if not isinstance(receipt.get("seconds"), list) or len(receipt["seconds"]) != len(
-        request["gates"]
+    if not isinstance(receipt.get("seconds"), list) or (
+        status is TerminalStatus.SUCCESS
+        and len(receipt["seconds"]) != len(request["gates"])
     ):
         raise DriverError("remote landing receipt omits gate outcomes")
 
@@ -147,8 +164,46 @@ def run_remote(
 ) -> tuple[list[tuple[float, str]], Path]:
     """Run ``gates`` on ``host``; return their seconds and the collected output
     directory, which holds each gate's ``gate-NNN`` logs in request order."""
+    run = _remote_run(repo, commit, gates, host=host, config=config, keep_going=False)
+    return run.seconds, run.logs
+
+
+class RemoteRun(NamedTuple):
+    """One collected farm run: per-gate seconds, the directory holding each
+    gate's ``gate-NNN`` logs and JUnit in request order, and the candidate
+    failure a keep-going run reports instead of raising (``None`` when green)."""
+
+    seconds: list[tuple[float, str]]
+    logs: Path
+    failure: str | None
+
+
+def run_remote_keep_going(
+    repo: Path,
+    commit: str,
+    gates: Sequence[SelectedGate],
+    *,
+    host: str,
+    config: GateConfig,
+) -> RemoteRun:
+    """Run every gate on ``host`` even after a failure (postsubmit): a red run
+    returns its logs and failure so the caller attributes every failing test."""
+    return _remote_run(repo, commit, gates, host=host, config=config, keep_going=True)
+
+
+def _remote_run(
+    repo: Path,
+    commit: str,
+    gates: Sequence[SelectedGate],
+    *,
+    host: str,
+    config: GateConfig,
+    keep_going: bool,
+) -> RemoteRun:
     try:
-        return _run_remote(repo, commit, gates, host=host, config=config)
+        return _run_remote(
+            repo, commit, gates, host=host, config=config, keep_going=keep_going
+        )
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -164,11 +219,12 @@ def _run_remote(
     *,
     host: str,
     config: GateConfig,
-) -> tuple[list[tuple[float, str]], Path]:
+    keep_going: bool,
+) -> RemoteRun:
     from tools import trunk_loop
 
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
-    request = landing_request(commit, tree, gates, config=config)
+    request = landing_request(commit, tree, gates, config=config, keep_going=keep_going)
     args = SimpleNamespace(
         inventory=repo / "tools/cross_hosts.toml",
         host=host,
@@ -185,15 +241,21 @@ def _run_remote(
         raise DriverError(f"remote landing omitted its receipt: {record_path}")
     receipt = json.loads(result.read_text(encoding="utf-8"))
     admit_result(receipt, request)
-    if rc:
+    failure = (
+        str(receipt.get("error"))
+        if receipt["status"] == trunk_loop.TerminalStatus.FAILURE.value
+        else None
+    )
+    if bool(rc) != (failure is not None):
         raise DriverError(f"remote terminal and gate receipt disagree: {record_path}")
     # Mac custody still protects the merge/push boundary after collection.
     from tools import molt_dev
 
     molt_dev._assert_integration_source(molt_dev.Git(repo), commit)
-    return (
+    return RemoteRun(
         [(float(seconds), str(command)) for seconds, command in receipt["seconds"]],
         result.parent,
+        failure,
     )
 
 
@@ -261,7 +323,7 @@ def execute(record: dict, output: Path) -> int:
             runtime, receipt_path=output / "proof.json", output_dir=output
         )
         result["toolchains"] = prepared.fingerprints
-        run_selected_gates(gates, runtime, seconds)
+        run_selected_gates(gates, runtime, seconds, keep_going=request["keep_going"])
         if len(runtime.passed) != len(gates):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])
@@ -275,6 +337,11 @@ def execute(record: dict, output: Path) -> int:
             status=TerminalStatus.FAILURE,
             source_tree_state=SourceTreeState.CLEAN,
             error=str(exc),
+            passed=[
+                ordinal
+                for ordinal, gate in enumerate(gates)
+                if runtime is not None and gate in runtime.passed
+            ],
         )
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"

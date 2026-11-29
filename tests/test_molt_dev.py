@@ -694,6 +694,79 @@ def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
     assert queue._postsubmit_failures(tmp_path) == (real,)
 
 
+def test_postsubmit_attributes_failures_in_its_farm_share(tmp_path: Path) -> None:
+    """A postsubmit gate the farm ran fails under output/farm: main is red for
+    that test, and a test the farm's retry passed alone is not."""
+    from tools import molt_dev_queue as queue
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+
+    farm = tmp_path / FARM_EVIDENCE_DIRECTORY
+    farm.mkdir()
+    real = "tests/test_farm.py::test_real"
+    flaky = "tests/test_farm.py::test_flaky"
+    _junit_report(farm / "gate-002.junit.xml", {real: "failed", flaky: "failed"})
+    (farm / "flakes.json").write_text(
+        json.dumps([{"gate": "g", "tests": [flaky], "evidence": "e"}]),
+        encoding="utf-8",
+    )
+    _junit_report(tmp_path / "gate-001.junit.xml", {"tests/test_mac.py::t": "passed"})
+    assert queue._postsubmit_failures(tmp_path) == (real,)
+
+
+def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With MOLT_LANDING_GATE_HOST set, every gate the farm OS admits runs there
+    with keep-going; a gate bound only to this host's cells stays; the farm's
+    logs are copied to output/farm and its failure is returned, not raised."""
+    from tools import molt_dev_queue as queue
+    from tools import trunk_landing
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+
+    neutral = SelectedGate("echo neutral", ("python",))
+    mac_only = SelectedGate("echo mac", ("python",), cells=("portability.macos",))
+    config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
+    monkeypatch.setattr(
+        type(config),
+        "foreign_cells",
+        lambda self, host_os=None: frozenset({"portability.macos"}),
+    )
+    monkeypatch.setattr(trunk_landing, "host_os", lambda _repo, _host: "linux")
+    logs = tmp_path / "collected"
+    logs.mkdir()
+    (logs / "gate-001.stdout.log").write_text("neutral\n", encoding="utf-8")
+    sent = []
+
+    def remote(
+        repo: Path,
+        commit: str,
+        gates: Sequence[SelectedGate],
+        *,
+        host: str,
+        config: GateConfig,
+    ) -> trunk_landing.RemoteRun:
+        sent.append((commit, [gate.command for gate in gates], host))
+        return trunk_landing.RemoteRun([(1.0, "echo neutral")], logs, "gate 1 failed")
+
+    monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
+    output = tmp_path / "out"
+    output.mkdir()
+
+    monkeypatch.delenv(trunk_landing.HOST_SETTING, raising=False)
+    assert queue._run_postsubmit_farm_share(
+        tmp_path, "c" * 40, [neutral, mac_only], config, output
+    ) == queue._FarmShare((), None)
+    assert sent == []
+
+    monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
+    share = queue._run_postsubmit_farm_share(
+        tmp_path, "c" * 40, [neutral, mac_only], config, output
+    )
+    assert sent == [("c" * 40, ["echo neutral"], "molt-gate")]
+    assert share == queue._FarmShare((neutral,), "gate 1 failed")
+    assert (output / FARM_EVIDENCE_DIRECTORY / "gate-001.stdout.log").is_file()
+
+
 def test_postsubmit_refuses_a_failure_that_names_no_collected_test(
     tmp_path: Path,
 ) -> None:
@@ -11123,7 +11196,9 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
 
     config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
     gate = SelectedGate("echo crate tests", ("python", "rustc", "cargo"))
-    request = trunk_landing.landing_request("a" * 40, "b" * 40, [gate], config=config)
+    request = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, [gate], config=config, keep_going=False
+    )
     assert "git" in request["toolchains"]
     assert set(request["toolchains"]) == set(config.admitted_toolchain_names([gate]))
     base = {
@@ -11143,10 +11218,16 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
         trunk_landing.admit_result({**base, "toolchains": missing}, request)
 
 
+@pytest.mark.parametrize("keep_going", [False, True])
 @pytest.mark.parametrize("exitcode", [0, 7])
 def test_remote_landing_executes_selected_gates_without_publishing(
-    drv, origin_and_clone, tmp_path, borrowed_gate_python, exitcode
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    borrowed_gate_python: object,
+    exitcode: int,
+    keep_going: bool,
+) -> None:
     from tools import trunk_landing
 
     _, work = origin_and_clone
@@ -11161,6 +11242,7 @@ def test_remote_landing_executes_selected_gates_without_publishing(
         "tree": _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
         "gates": trunk_landing.gate_records([gate]),
         "toolchains": [],
+        "keep_going": keep_going,
     }
     output = tmp_path / "remote-output"
     output.mkdir()
@@ -11171,11 +11253,13 @@ def test_remote_landing_executes_selected_gates_without_publishing(
     assert "remote gate ran" in (output / "gate-001.stdout.log").read_text(
         encoding="utf-8"
     )
-    if exitcode:
+    if exitcode and not keep_going:
         with pytest.raises(CandidateFailure, match="remote landing gate failed"):
             trunk_landing.admit_result(receipt, request)
     else:
+        # A keep-going failure is admitted; its receipt names no passed gate.
         trunk_landing.admit_result(receipt, request)
+        assert receipt["passed"] == ([] if exitcode else [0])
     assert (
         _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
         == upstream
@@ -11227,6 +11311,44 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
     receipt[field] = value
     with pytest.raises(DriverError):
         trunk_landing.admit_result(receipt, request)
+
+
+def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> None:
+    """Postsubmit asks the farm to keep going: a failing receipt is admitted
+    (its logs carry the failures), while a landing's failing receipt stays a
+    candidate failure and a receipt naming unsent gates is refused."""
+    from tools import trunk_landing
+    from tools.molt_dev_policy import GateConfig
+
+    config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
+    gates = [SelectedGate("echo a", ("python",)), SelectedGate("echo b", ("python",))]
+
+    def receipt_for(request: dict, **changes: object) -> dict:
+        return {
+            "schema": trunk_landing.SCHEMA,
+            "source_commit": request["commit"],
+            "source_tree": request["tree"],
+            "source_tree_state": "clean",
+            "request_sha256": trunk_landing.request_digest(request),
+            "status": "failure",
+            "error": "gate 2 failed",
+            "passed": [0],
+            "seconds": [1.0, 2.0],
+            "toolchains": {name: {} for name in request["toolchains"]},
+            **changes,
+        }
+
+    postsubmit = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, gates, config=config, keep_going=True
+    )
+    trunk_landing.admit_result(receipt_for(postsubmit), postsubmit)
+    with pytest.raises(DriverError, match="not sent"):
+        trunk_landing.admit_result(receipt_for(postsubmit, passed=[0, 5]), postsubmit)
+    landing = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, gates, config=config, keep_going=False
+    )
+    with pytest.raises(CandidateFailure):
+        trunk_landing.admit_result(receipt_for(landing), landing)
 
 
 def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monkeypatch):

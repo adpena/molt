@@ -1446,6 +1446,11 @@ def flakes_path(output_dir: Path) -> Path:
     return output_dir / "flakes.json"
 
 
+# A postsubmit run's farm share (tools/molt_dev_queue.py): the farm host's
+# collected gate logs and JUnit, one more evidence root of the same run.
+FARM_EVIDENCE_DIRECTORY = "farm"
+
+
 def gate_evidence_directories(output_dir: Path) -> tuple[Path, ...]:
     """The known attempt namespaces of one run, never arbitrary descendants.
 
@@ -1453,10 +1458,14 @@ def gate_evidence_directories(output_dir: Path) -> tuple[Path, ...]:
     isolation. Every reader uses this inventory so a later failed test and a
     passed retry's flake record retain the same evidence scope.
     """
-    roots = (
-        output_dir,
-        *_numbered_attempt_directories(output_dir, "postsubmit-rest-"),
-        *_numbered_attempt_directories(output_dir, "try-run-rest-"),
+    roots = tuple(
+        root
+        for base in (output_dir, output_dir / FARM_EVIDENCE_DIRECTORY)
+        for root in (
+            base,
+            *_numbered_attempt_directories(base, "postsubmit-rest-"),
+            *_numbered_attempt_directories(base, "try-run-rest-"),
+        )
     )
     directories: list[Path] = []
     for root in roots:

@@ -20,12 +20,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, assert_never
+from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -46,7 +47,13 @@ from tools.molt_dev_controller import (
 from tools.detached_execution import launch_detached, python_command
 from tools.venv_exec import venv_python
 from tools import finding_status, git_identity
-from tools.molt_dev_policy import LandingClass, LandingMode, landing_class
+from tools.molt_dev_policy import (
+    GateConfig,
+    LandingClass,
+    LandingMode,
+    SelectedGate,
+    landing_class,
+)
 from molt.path_custody import host_path_is_within
 from molt.dx import storage_path
 from molt import process_model
@@ -284,6 +291,8 @@ def _run_postsubmit_gates(
         diff_base=prior_main(git, queue_paths(repo), head, green),
     )
     drv._assert_integration_source(git, head)
+    farm_failure = _run_postsubmit_farm_share(repo, head, gates, config, output)
+    gates = [gate for gate in gates if gate not in farm_failure.routed]
     prepared = config.prepare(
         gates,
         baseline=drv.gate_environment(
@@ -318,7 +327,15 @@ def _run_postsubmit_gates(
         deferred=prepared.deferred,
     )
     runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
-    run_selected_gates(gates, runtime, [], keep_going=True)
+    try:
+        run_selected_gates(gates, runtime, [], keep_going=True)
+    finally:
+        if farm_failure.failure is not None:
+            # The Mac share ran to completion either way; the farm's failure
+            # is main's failure, and its JUnit sits under output/farm.
+            raise CandidateFailure(
+                f"farm postsubmit gates failed: {farm_failure.failure}"
+            )
     from tools.molt_dev_gates import display, junit_path
 
     for ordinal, gate in enumerate(gates, start=1):
@@ -330,6 +347,40 @@ def _run_postsubmit_gates(
                 f"passing pytest omitted its JUnit receipt: gate {ordinal}"
             )
     return tuple(item.record() for item in prepared.deferred)
+
+
+class _FarmShare(NamedTuple):
+    routed: tuple[SelectedGate, ...]
+    failure: str | None
+
+
+def _run_postsubmit_farm_share(
+    repo: Path, head: str, gates: list[SelectedGate], config: GateConfig, output: Path
+) -> _FarmShare:
+    """Run every postsubmit gate the farm host's OS admits on that host.
+
+    The same routing as the try run (docs/design/trunk_loop.md): a gate bound
+    only to this host's portability cells stays here; every other gate runs on
+    ``MOLT_LANDING_GATE_HOST`` with keep-going, so one run still reports all of
+    main's failures. The farm's gate logs and JUnit are copied to
+    ``output/farm``, an evidence root every postsubmit reader inventories.
+    Unset, every gate runs here.
+    """
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, gate_time_summary
+    from tools.trunk_landing import HOST_SETTING, host_os, run_remote_keep_going
+
+    host = os.environ.get(HOST_SETTING, "").strip()
+    if not host:
+        return _FarmShare((), None)
+    foreign = config.foreign_cells(host_os(repo, host))
+    routed = tuple(gate for gate in gates if config.runs_on(gate, foreign))
+    if not routed:
+        return _FarmShare((), None)
+    _step(f"postsubmit: {len(routed)} of {len(gates)} gate(s) run on {host}")
+    run = run_remote_keep_going(repo, head, list(routed), host=host, config=config)
+    shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
+    _step(gate_time_summary(run.seconds))
+    return _FarmShare(routed, run.failure)
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:

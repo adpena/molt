@@ -206,6 +206,17 @@ stay infrastructure failures. Transport logs, per-gate streams and executor
 receipts remain in the trunk run's evidence custody. This opt-in changes the
 execution platform to Linux; it does not prove platform-specific Mac obligations.
 
+Postsubmit routes the same way when its runner starts with `MOLT_LANDING_GATE_HOST`:
+every gate the farm OS admits runs on the farm with keep-going (the request's
+`keep_going`), so one red run still reports all of main's failures, and the Mac
+runs only the gates bound to its own cells. The farm's gate logs and JUnit are
+copied to the run's `farm/` directory, an evidence root every postsubmit reader
+inventories (`gate_evidence_directories`), so failing tests, retried flakes and
+revert suspects come from both shares. A farm failure makes the run red after the
+Mac share finishes. Measured motivation (2026-11-29): one postsubmit of 3952c10d1
+spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
+molt-gate's 24 cores were idle.
+
 Proof workers select one host-owned `cache/cargo-workspace` Cargo target across
 run worktrees. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo

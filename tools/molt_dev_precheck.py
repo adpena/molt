@@ -344,7 +344,11 @@ def _write_refused_record(
 
     record = output / "refused-gates.json"
     request = landing_request(
-        head, git.rev_parse(f"{head}^{{tree}}"), refused, config=config
+        head,
+        git.rev_parse(f"{head}^{{tree}}"),
+        refused,
+        config=config,
+        keep_going=False,
     )
     payload = {"landing": request, "checkout": str(repo)}
     record.parent.mkdir(parents=True, exist_ok=True)
