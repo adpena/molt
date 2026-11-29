@@ -104,6 +104,27 @@ By measured share of user compile latency; each phase states its before and afte
    Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
 4. The rest of the CLI driver, until no Python runs on the build path.
 
+## Porting method
+
+Work on translating code into Rust with language models, and on Python analyzers, sets the method:
+
+- **Specification by recorded behavior.** Syzygy (arXiv 2412.14234) translates C to safe Rust by
+  translating code and tests together, guided by I/O, types and aliasing mined from running the
+  original. Each phase's move starts by recording the Python implementation's inputs and outputs
+  over the stdlib closure and the benchmark corpus as test vectors.
+- **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
+  equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
+  (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
+  oracle. The Rust phase must reproduce every recorded vector, extended by generated inputs, before
+  the Python phase is deleted.
+- **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
+  94.8% compile errors when repository context is missing. Port leaf types first and the solver
+  last, with each unit's callers and callees in view and the compiler in the loop.
+- **Design, not transliteration.** ty (Salsa queries over a per-module semantic index) and pytype
+  (one file at a time against its dependencies' `.pyi` summaries) show the target structure:
+  per-module results computed from source and dependency summaries. The Rust code is written to
+  that structure; the vectors, not the Python shape, decide equivalence.
+
 ## Invariants
 
 - One implementation per phase; deletion lands with replacement.
