@@ -239,54 +239,52 @@ def test_body_reachability_rechecks_only_the_consumed_import_state() -> None:
             tree, "pkg.consumer", source_owner=owner, namespace_premise=premise
         )
 
-    reads = _source_import_scan.ScanPremiseReads()
-    token = _source_import_scan.SCAN_PREMISE_READS.set(reads)
-    try:
+    with _source_import_scan.collect_scan_premise_reads(closed) as freeze:
         original = scan(closed)
-    finally:
-        _source_import_scan.SCAN_PREMISE_READS.reset(token)
+    reads = freeze()
 
-    # Possible package names differ, but the body's execution-state test has
-    # the same answer and the guarded import remains unreachable.
+    # Writes of module metadata names meet names the fixpoint read, so the
+    # read set refuses (a rescan, never a stale output) even though the
+    # guarded import stays unreachable.
     metadata = replace(closed, foreign_writes=("__name__", "__package__", "__spec__"))
     assert original.imports == ()
-    assert reads.unchanged_under(metadata)
+    assert not reads.holds_under(metadata)
     assert scan(metadata) == original
 
     rebound = replace(closed, foreign_writes=("enabled",))
-    assert not reads.unchanged_under(rebound)
+    assert not reads.holds_under(rebound)
     assert scan(rebound).imports == ("widened",)
 
 
-def test_scan_proof_checks_replacement_after_publication_is_collected() -> None:
-    from typing import cast
-    from weakref import ref
+def test_scan_reads_premise_only_through_recorded_questions() -> None:
+    """Structural guard for the premise-read cutoff (HF-938 M1, I1): the
+    import scan consults a namespace premise only through binding policies
+    (recorded per fixpoint) and the recorded ``__all__`` export question, so
+    no direct premise read can escape the read set."""
+    import inspect
 
-    from molt.compiler_analysis.python_imports import (
-        ModuleImportFlow,
-        ModuleImportState,
-    )
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+    source = inspect.getsource(_source_import_scan)
+    tree = ast.parse(source)
+    allowed = {"_all_export_answer", "holds_under"}
+    leaks: list[tuple[str, int]] = []
 
-    publication = ModuleImportFlow({}, (), ())
+    def visit(node: ast.AST, owner: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            name = owner
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = child.name
+            if (
+                isinstance(child, ast.Attribute)
+                and isinstance(child.value, ast.Name)
+                and child.value.id in {"premise", "namespace_premise"}
+                and child.attr != "scan_view"
+                and name not in allowed
+            ):
+                leaks.append((name, child.lineno))
+            visit(child, name)
 
-    def build(_premise: PythonNamespacePremise | None) -> ModuleImportFlow:
-        return publication
-
-    reads = _source_import_scan.ScanPremiseReads()
-    previous = ref(publication)
-    tracked = cast(ModuleImportFlow, reads.track(build, publication))
-    assert tracked.final_states == ()
-    assert reads.unchanged_under(None)
-    del tracked
-
-    publication = ModuleImportFlow({}, (), ())
-    assert previous() is None
-    assert reads.unchanged_under(None)
-
-    changed = (ModuleImportState(None, None, "pkg.changed", False),)
-    publication = ModuleImportFlow({}, changed, changed)
-    assert not reads.unchanged_under(None)
+    visit(tree, "<module>")
+    assert leaks == []
 
 
 def test_only_a_lexical_source_read_requests_the_discovery_projection() -> None:

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import contextvars
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from molt.compiler_analysis.python_string_facts import (
     SourceStringArguments,
 )
@@ -17,7 +18,6 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from molt.typed_cache import typed_cache
 from typing import Literal, NamedTuple, cast, get_args
-from weakref import ReferenceType, ref
 
 from molt.compiler_analysis.python_lexical_scope import (
     function_parameter_nodes,
@@ -86,12 +86,13 @@ from molt.compiler_analysis.python_value_identity import (
 )
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
+    PythonBindingPremiseRead,
     analyze_python_binding_facts,
     analyze_python_bindings,
+    record_binding_premise_reads,
+    replay_binding_premise_reads,
 )
 from molt.compiler_analysis.python_binding_facts import (
-    PythonBindingFacts,
-    PythonOpaqueActivationReads,
     PythonBindingIndex,
     PythonClassPreparation,
 )
@@ -200,226 +201,80 @@ def source_body_argument_classes(
     )
 
 
-type _PremiseBuilder = Callable[[PythonNamespacePremise | None], object]
-type _ProjectionRoot = PythonBindingFacts | ModuleImportFlow
-type _ProjectionRead = tuple[
-    tuple[str, ...] | None,
-    tuple[object, ...] | None,
-    dict[str, object],
-    object,
-]
-
-
 @dataclass(frozen=True, slots=True)
-class _ActivationCutoff:
-    context: PythonNamespacePremise
-    reads: PythonOpaqueActivationReads
+class ScanPremiseReads:
+    """Every premise answer one source scan consumed (HF-938 M1, HF-926 cutoff).
 
-    @classmethod
-    def from_reads(
-        cls,
-        premise: PythonNamespacePremise | None,
-        reads: PythonOpaqueActivationReads | None,
-    ) -> _ActivationCutoff | None:
-        if (
-            premise is None
-            or premise.opaque_activation_sources is None
-            or reads is None
-        ):
-            return None
-        return cls(replace(premise, opaque_activation_sources=None), reads)
+    A scan reads its namespace premise through binding fixpoints, each
+    recorded as a ``PythonBindingPremiseRead``, and through the ``__all__``
+    export check. The scan is deterministic in its source, its fixed scan
+    inputs and these answers, so it returns the same output under any premise
+    that answers each of them the same way. Checking that costs lookups and
+    never runs an analysis.
+    """
+
+    premise_given: bool
+    bindings: tuple[PythonBindingPremiseRead, ...]
+    export_answers: frozenset[bool]
+
+    def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
+        """Whether a scan view answers every recorded question the same way."""
+        if (premise is not None) != self.premise_given:
+            return False
+        if any(_all_export_answer(premise) != answer for answer in self.export_answers):
+            return False
+        return all(
+            read.holds_under(python_namespace_binding_policy(read.policy, premise))
+            for read in self.bindings
+        )
+
+
+def _all_export_answer(premise: PythonNamespacePremise | None) -> bool:
+    """The export check's question: may foreign code rebind ``__all__``?"""
+    return premise is not None and (
+        premise.foreign_writes is None or "__all__" in premise.foreign_writes
+    )
 
 
 @dataclass(slots=True)
-class _ProjectionReads:
-    build: _PremiseBuilder
-    origin: ReferenceType[_ProjectionRoot] | None = None
-    activation: _ActivationCutoff | None = None
-    reads: dict[tuple[object, ...], _ProjectionRead] = field(default_factory=dict)
-
-    def record(
-        self,
-        path: tuple[str, ...] | None,
-        args: tuple[object, ...] | None,
-        kwargs: dict[str, object],
-        result: object,
-    ) -> None:
-        key = (
-            path,
-            None if args is None else tuple(id(arg) for arg in args),
-            tuple((name, id(arg)) for name, arg in sorted(kwargs.items()))
-            if kwargs
-            else (),
-        )
-        self.reads.setdefault(key, (path, args, kwargs, result))
-
-    def unchanged_under(
-        self,
-        premise: PythonNamespacePremise | None,
-        context: PythonNamespacePremise | None,
-        opaque: frozenset[PythonSourceKey] | None,
-    ) -> bool:
-        if not self.reads:
-            return True
-        activation = self.activation
-        if (
-            activation is not None
-            and context == activation.context
-            and opaque is not None
-            and activation.reads.unchanged_under(opaque)
-        ):
-            return True
-        root = self.build(premise)
-        if root is not None and self.origin is not None and self.origin() is root:
-            # The producer returned the identical immutable publication.
-            # Scan logs do not extend the binding cache's lifetime.
-            return True
-        for path, args, kwargs, expected in self.reads.values():
-            answer = root
-            if path is not None:
-                for name in path:
-                    answer = getattr(answer, name)
-                if args is not None:
-                    answer = cast(Callable[..., object], answer)(*args, **kwargs)
-            if answer != expected:
-                return False
-        return True
+class _ScanPremiseLog:
+    export_answers: set[bool] = field(default_factory=set)
 
 
-class ScanPremiseReads:
-    """Every premise-dependent answer one scan consumed (HF-926 early cutoff).
-
-    For each binding projection, retain the exact reads and a weak reference to
-    the immutable publication. When the producer returns that publication
-    again, its answers still hold. A different publication must answer every
-    observed read. An unusable or changed proof causes a fresh scan.
-    """
-
-    __slots__ = ("_projections", "usable")
-
-    def __init__(self) -> None:
-        self._projections: dict[int, _ProjectionReads] = {}
-        self.usable = True
-
-    def track(
-        self,
-        build: _PremiseBuilder,
-        target: _ProjectionRoot,
-        premise: PythonNamespacePremise | None = None,
-    ) -> object:
-        activation = _ActivationCutoff.from_reads(
-            premise,
-            target.opaque_activation_reads
-            if isinstance(target, PythonBindingFacts)
-            else None,
-        )
-        reads = self._projections.get(id(build))
-        if reads is None:
-            reads = self._projections[id(build)] = _ProjectionReads(
-                build, ref(target), activation
-            )
-        elif reads.origin is None or reads.origin() is not target:
-            reads.origin = None
-            reads.activation = None
-        return _TrackedPremiseRead(self, reads, (), target)
-
-    def value(
-        self,
-        build: _PremiseBuilder,
-        result: object,
-        *,
-        activation: _ActivationCutoff | None = None,
-    ) -> None:
-        reads = self._projections.get(id(build))
-        if reads is None:
-            reads = self._projections[id(build)] = _ProjectionReads(
-                build, activation=activation
-            )
-        elif reads.activation != activation:
-            reads.activation = None
-        reads.origin = None
-        reads.record(None, None, {}, result)
-
-    def unchanged_under(self, premise: PythonNamespacePremise | None) -> bool:
-        """Whether every logged answer is the same under ``premise``."""
-        if not self.usable:
-            return False
-        context, opaque = None, None
-        if premise is not None and premise.opaque_activation_sources is not None:
-            context = replace(premise, opaque_activation_sources=None)
-            opaque = frozenset(premise.opaque_activation_sources)
-        try:
-            return all(
-                reads.unchanged_under(premise, context, opaque)
-                for reads in self._projections.values()
-            )
-        except Exception:
-            return False
-
-
-# The log of the scan running in this context, if its consumer asked for one.
-SCAN_PREMISE_READS: contextvars.ContextVar[ScanPremiseReads | None] = (
-    contextvars.ContextVar("SCAN_PREMISE_READS", default=None)
+# The export answers of the scan running in this context, if its consumer
+# asked for a read set (``collect_scan_premise_reads``).
+_SCAN_PREMISE_LOG: contextvars.ContextVar[_ScanPremiseLog | None] = (
+    contextvars.ContextVar("_SCAN_PREMISE_LOG", default=None)
 )
 
 
-class _TrackedPremiseRead:
-    """A premise-dependent analysis object whose every read is logged."""
-
-    __slots__ = ("_log", "_reads", "_path", "_target", "__dict__")
-
-    def __init__(
-        self,
-        log: ScanPremiseReads,
-        reads: _ProjectionReads,
-        path: tuple[str, ...],
-        target: _ProjectionRoot,
-    ) -> None:
-        self._log = log
-        self._reads = reads
-        self._path = path
-        self._target = target
-
-    def __getattr__(self, name: str) -> object:
-        value = getattr(self._target, name)
-        path = (*self._path, name)
-        log, reads = self._log, self._reads
-        if isinstance(value, (PythonBindingFacts, ModuleImportFlow)):
-            member = _TrackedPremiseRead(log, reads, path, value)
-        elif not callable(value) or isinstance(value, type):
-            reads.record(path, None, {}, value)
-            member = value
-        else:
-
-            def call(*args: object, **kwargs: object) -> object:
-                try:
-                    result = value(*args, **kwargs)
-                except BaseException:
-                    log.usable = False
-                    raise
-                reads.record(path, args, kwargs, result)
-                if isinstance(result, (PythonBindingFacts, ModuleImportFlow)):
-                    # Reads of a returned analysis object have no replay path.
-                    log.usable = False
-                return result
-
-            member = call
-        # The tracked publication is immutable. Bind each accessor once for
-        # this scan, while still tracking every distinct method invocation.
-        self.__dict__[name] = member
-        return member
+def replay_scan_premise_reads(reads: ScanPremiseReads) -> None:
+    """Attribute a served scan's answers to the recording scan, if any."""
+    log = _SCAN_PREMISE_LOG.get()
+    if log is not None:
+        log.export_answers.update(reads.export_answers)
+        replay_binding_premise_reads(reads.bindings)
 
 
-def _premise_analysis[T: _ProjectionRoot](
-    build: Callable[[PythonNamespacePremise | None], T],
-    namespace_premise: PythonNamespacePremise | None,
-) -> T:
-    """Run one premise-dependent analysis, logged when a scan records reads."""
-    result = build(namespace_premise)
-    log = SCAN_PREMISE_READS.get()
-    if log is None:
-        return result
-    return cast(T, log.track(build, result, namespace_premise))
+@contextlib.contextmanager
+def collect_scan_premise_reads(
+    premise: PythonNamespacePremise | None,
+) -> Generator[Callable[[], ScanPremiseReads]]:
+    """Record every premise answer the enclosed scan consumes.
+
+    Yields a function that freezes the answers once the scan completes.
+    """
+    log = _ScanPremiseLog()
+    token = _SCAN_PREMISE_LOG.set(log)
+    try:
+        with record_binding_premise_reads() as bindings:
+            yield lambda: ScanPremiseReads(
+                premise is not None,
+                tuple(dict.fromkeys(bindings)),
+                frozenset(log.export_answers),
+            )
+    finally:
+        _SCAN_PREMISE_LOG.reset(token)
 
 
 def _module_import_scan_mode(module_name: str, *, full_scan: bool) -> ImportScanMode:
@@ -642,23 +497,20 @@ def _collect_static_source_execution_requests(
         tree, ast_digest_admission
     )
     admission = ast_digest_admission
-    import_flow = _premise_analysis(
-        lambda premise: analyze_python_bindings(
-            cast(ast.Module, tree),
-            source_digest=admission.digest,
-            ast_digest_admission=admission,
-            policy=_source_binding_policy(
-                target_sys_platform=target_sys_platform,
-                target_python=target_python,
-                module_name=module_name,
-                is_package=is_package,
-                namespace_premise=premise,
-                activation_argument_values=_source_argument_values(
-                    admission, source_owner, source_arguments
-                ),
+    import_flow = analyze_python_bindings(
+        cast(ast.Module, tree),
+        source_digest=admission.digest,
+        ast_digest_admission=admission,
+        policy=_source_binding_policy(
+            target_sys_platform=target_sys_platform,
+            target_python=target_python,
+            module_name=module_name,
+            is_package=is_package,
+            namespace_premise=namespace_premise,
+            activation_argument_values=_source_argument_values(
+                admission, source_owner, source_arguments
             ),
         ),
-        namespace_premise,
     ).module_import_flow
     aliases: dict[str, str] = {
         "importlib": "importlib",
@@ -892,21 +744,18 @@ def _static_scan_nodes(
     )
     admission = ast_digest_admission
     module = tree
-    binding_index = _premise_analysis(
-        lambda premise: analyze_python_binding_facts(
-            module,
-            source_digest=admission.digest,
-            ast_digest_admission=admission,
-            policy=_source_binding_policy(
-                target_sys_platform=target_sys_platform,
-                target_python=target_python,
-                namespace_premise=premise,
-                activation_argument_values=_source_argument_values(
-                    admission, source_owner, source_arguments
-                ),
-            ).flow_policy(),
-        ),
-        namespace_premise,
+    binding_index = analyze_python_binding_facts(
+        module,
+        source_digest=admission.digest,
+        ast_digest_admission=admission,
+        policy=_source_binding_policy(
+            target_sys_platform=target_sys_platform,
+            target_python=target_python,
+            namespace_premise=namespace_premise,
+            activation_argument_values=_source_argument_values(
+                admission, source_owner, source_arguments
+            ),
+        ).flow_policy(),
     )
     return tuple(
         region.node
@@ -1065,16 +914,7 @@ def _collect_imports(
             ),
         )
 
-    binding_publication = binding_index_for(namespace_premise)
-    scan_reads = SCAN_PREMISE_READS.get()
-    binding_index = (
-        binding_publication
-        if scan_reads is None
-        else cast(
-            PythonBindingIndex,
-            scan_reads.track(binding_index_for, binding_publication, namespace_premise),
-        )
-    )
+    binding_index = binding_publication = binding_index_for(namespace_premise)
     source_import_flows: dict[PythonSourceKey | None, ModuleImportFlow] = {}
     import_flow = binding_index.module_import_flow
     uses_runtime_import_protocol = False
@@ -1130,16 +970,7 @@ def _collect_imports(
                 activation_partitions=partitions,
             )
 
-        values = project_source_values(binding_publication)
-        _source_values.append(values)
-        if scan_reads is not None:
-            scan_reads.value(
-                lambda premise: project_source_values(binding_index_for(premise)),
-                values,
-                activation=_ActivationCutoff.from_reads(
-                    namespace_premise, binding_publication.opaque_activation_reads
-                ),
-            )
+        _source_values.append(project_source_values(binding_publication))
 
     conditional_import_sites: list[SourceImportCall] = []
     attribute_writes: list[SourceAttributeWrite] = []
@@ -1324,17 +1155,14 @@ def _collect_imports(
             # A lexical source-state read needs the second whole-module transfer.
             # Register that projection with the scan's premise log on its first use.
             if helper_owner not in source_import_flows:
-                source_import_flows[helper_owner] = _premise_analysis(
-                    lambda premise: binding_index_for(
-                        premise,
-                        source_discovery=True,
-                        additional_bodies=(
-                            frozenset()
-                            if helper_owner is None
-                            else admission.deferred_binding_path(helper_owner)
-                        ),
-                    ),
+                source_import_flows[helper_owner] = binding_index_for(
                     namespace_premise,
+                    source_discovery=True,
+                    additional_bodies=(
+                        frozenset()
+                        if helper_owner is None
+                        else admission.deferred_binding_path(helper_owner)
+                    ),
                 ).module_import_flow
             flow = source_import_flows[helper_owner]
         states = (
@@ -2155,11 +1983,9 @@ def _collect_imports(
             return None
         index = binding_index
         if deferred_binding_path is not None and owner not in deferred_binding_path:
-            index = _premise_analysis(
-                lambda premise: binding_index_for(
-                    premise, additional_bodies=admission.deferred_binding_path(owner)
-                ),
+            index = binding_index_for(
                 namespace_premise,
+                additional_bodies=admission.deferred_binding_path(owner),
             )
         flow = index.module_import_flow
         payloads: list[_StaticImportCallPayload] = []
@@ -2883,11 +2709,8 @@ def _collect_imports(
                 *(admission.deferred_binding_path(owner) for owner in owners)
             )
             if not writer_bodies.issubset(deferred_binding_path):
-                namespace_index = _premise_analysis(
-                    lambda premise: binding_index_for(
-                        premise, additional_bodies=writer_bodies
-                    ),
-                    namespace_premise,
+                namespace_index = binding_index_for(
+                    namespace_premise, additional_bodies=writer_bodies
                 )
         _namespace_summary[0] = refine_namespace_writes(
             summary, cache_writes, namespace_index, initializer_only=initializer_only
@@ -3016,36 +2839,25 @@ def _static_module_all_exports(
     """
     admission = _PythonAstDigestAdmission.for_tree(tree, ast_digest_admission)
 
-    def publication(
-        premise: PythonNamespacePremise | None,
-    ) -> tuple[SourceAllExports, PythonOpaqueActivationReads | None]:
-        context = (target_python, target_sys_platform, premise)
-        cached = admission.module_all_exports.get(context)
-        if cached is None:
-            # A recording scan logs this fact as one value, not its reads.
-            token = SCAN_PREMISE_READS.set(None)
-            try:
-                cached = _compute_static_module_all_exports(
-                    tree,
-                    target_sys_platform=target_sys_platform,
-                    target_python=target_python,
-                    namespace_premise=premise,
-                    ast_digest_admission=admission,
-                )
-            finally:
-                SCAN_PREMISE_READS.reset(token)
-            admission.module_all_exports[context] = cached
-        return cached
-
-    result, reads = publication(namespace_premise)
-    log = SCAN_PREMISE_READS.get()
+    context = (target_python, target_sys_platform, namespace_premise)
+    cached = admission.module_all_exports.get(context)
+    if cached is None:
+        with record_binding_premise_reads() as bindings:
+            exports = _compute_static_module_all_exports(
+                tree,
+                target_sys_platform=target_sys_platform,
+                target_python=target_python,
+                namespace_premise=namespace_premise,
+                ast_digest_admission=admission,
+            )
+        cached = admission.module_all_exports[context] = (exports, tuple(bindings))
+    exports, bindings = cached
+    log = _SCAN_PREMISE_LOG.get()
     if log is not None:
-        log.value(
-            lambda premise: publication(premise)[0],
-            result,
-            activation=_ActivationCutoff.from_reads(namespace_premise, reads),
-        )
-    return result
+        # A cached proof still read these answers; the enclosing scan owns them.
+        log.export_answers.add(_all_export_answer(namespace_premise))
+        replay_binding_premise_reads(bindings)
+    return exports
 
 
 def _compute_static_module_all_exports(
@@ -3055,7 +2867,7 @@ def _compute_static_module_all_exports(
     target_sys_platform: str | None = None,
     target_python: TargetPythonVersion,
     ast_digest_admission: _PythonAstDigestAdmission,
-) -> tuple[SourceAllExports, PythonOpaqueActivationReads | None]:
+) -> SourceAllExports:
     """Prove a literal export set only while its source owner stays sealed.
 
     The existing binding authority decides whether executed code can observe
@@ -3063,18 +2875,10 @@ def _compute_static_module_all_exports(
     An unknown result remains an import obligation, never an empty export set.
     """
     if not isinstance(tree, ast.Module):
+        return SourceAllExports("incomplete", reason="export source is not a module")
+    if _all_export_answer(namespace_premise):
         return SourceAllExports(
-            "incomplete", reason="export source is not a module"
-        ), None
-    if namespace_premise is not None and (
-        namespace_premise.foreign_writes is None
-        or "__all__" in namespace_premise.foreign_writes
-    ):
-        return (
-            SourceAllExports(
-                "unknown", reason="graph code may rebind the export namespace"
-            ),
-            None,
+            "unknown", reason="graph code may rebind the export namespace"
         )
     admission = _PythonAstDigestAdmission.for_tree(tree, ast_digest_admission)
     facts = analyze_python_binding_facts(
@@ -3145,14 +2949,11 @@ def _compute_static_module_all_exports(
         if facts.module_getattr_may_be_bound:
             unknown = "module __getattr__ may supply __all__"
     if unknown is not None:
-        return SourceAllExports(
-            "unknown", reason=unknown
-        ), facts.opaque_activation_reads
+        return SourceAllExports("unknown", reason=unknown)
     return (
         SourceAllExports("absent")
         if exports is None
-        else SourceAllExports("known", exports),
-        facts.opaque_activation_reads,
+        else SourceAllExports("known", exports)
     )
 
 
