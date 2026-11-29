@@ -11060,6 +11060,59 @@ def _integration_python(source: str) -> str:
     return shlex.join([sys.executable, "-c", source])
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_farm_exec_runs_one_command_at_the_exact_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    fails: bool,
+) -> None:
+    """A lane offloads one heavy command to a farm host through the remote
+    landing executor: the gate is the command, at the checkout's HEAD."""
+    from tools import trunk_landing, trunk_loop
+
+    sent: list[tuple[str, tuple[str, ...], str, str]] = []
+    monkeypatch.setattr(trunk_loop, "checked", lambda _argv: "c" * 40)
+
+    def remote(
+        repo: Path,
+        commit: str,
+        gates: Sequence[SelectedGate],
+        *,
+        host: str,
+        config: GateConfig,
+    ) -> tuple[list[tuple[float, str]], Path]:
+        (gate,) = gates
+        sent.append((gate.command, gate.toolchains, commit, host))
+        if fails:
+            raise CandidateFailure("remote landing gate failed: exit 1")
+        return [(12.5, gate.command)], tmp_path
+
+    monkeypatch.setattr(trunk_landing, "run_remote", remote)
+    rc = trunk_landing.exec_remote(
+        [
+            "--repo",
+            str(REPO_ROOT),
+            "--host",
+            "molt-gate",
+            "--toolchain",
+            "python",
+            "--",
+            "python",
+            "tests/molt_diff.py",
+            "a b.py",
+        ]
+    )
+    assert sent == [
+        ("python tests/molt_diff.py 'a b.py'", ("python",), "c" * 40, "molt-gate")
+    ]
+    output = capsys.readouterr()
+    if fails:
+        assert rc == 1 and "command failed on molt-gate" in output.err
+    else:
+        assert rc == 0 and f"logs: {tmp_path}" in output.out
+
+
 def test_a_remote_landing_request_names_the_toolchains_admission_records() -> None:
     """The remote host fingerprints each gate's toolchain closure (a cargo gate
     also admits git). The request must name that same closure, or a passing

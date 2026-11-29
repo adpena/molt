@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -284,7 +285,55 @@ def execute(record: dict, output: Path) -> int:
     return 0 if result["status"] is TerminalStatus.SUCCESS else 1
 
 
+def exec_remote(argv: Sequence[str]) -> int:
+    """Run one command at the checkout's HEAD on a farm host; report its logs.
+
+    A lane offloads a heavy sweep (a differential family, a crate test cell)
+    from a saturated development host: the command runs through the same
+    staged-source landing executor a remote landing uses, so the farm runs
+    exactly the checkout's HEAD, the receipt is checked the same way, and the
+    checkout must not move while it runs. Nothing is published.
+    """
+    from tools import trunk_loop
+
+    parser = argparse.ArgumentParser(
+        prog="trunk_landing.py exec",
+        description="run one command at the checkout's HEAD on a farm host",
+    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--host", required=True)
+    parser.add_argument(
+        "--toolchain",
+        action="append",
+        default=[],
+        help="a toolchain the command needs (python, uv, cargo, rustc, node, ...)",
+    )
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("give the command after --")
+    repo = args.repo.resolve()
+    commit = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"])
+    gate = SelectedGate(shlex.join(command), tuple(args.toolchain))
+    config = GateConfig.load(repo / "tools/proof_plan.toml")
+    try:
+        seconds, logs = run_remote(repo, commit, [gate], host=args.host, config=config)
+    except CandidateFailure as exc:
+        print(
+            f"farm: command failed on {args.host} at {commit}: {exc}", file=sys.stderr
+        )
+        return 1
+    print(
+        f"farm: command passed on {args.host} at {commit} in "
+        f"{seconds[0][0]:.1f} s; logs: {logs}"
+    )
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["exec"]:
+        return exec_remote(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

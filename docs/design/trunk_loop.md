@@ -182,6 +182,12 @@ execution until the owner has qualified ten green farm landings; no automatic
 promotion or second landing counter is introduced. Queue records, locking,
 candidate construction, merge, push and lane retirement stay with the Mac.
 
+A lane offloads one heavy command (a differential family, a crate test cell) with
+`tools/trunk_landing.py exec --repo <checkout> --host molt-gate [--toolchain NAME] -- CMD`.
+It runs CMD through the same staged-source executor at the checkout's HEAD, which must not
+move while it runs, checks the receipt the same way, prints the log directory and publishes
+nothing.
+
 The Mac routes each selected try-run gate by its proof cells, as an execution
 platform routes an action (Bazel execution platforms): a gate bound only to
 portability cells of another OS than the farm host's (`GateConfig.foreign_cells`
