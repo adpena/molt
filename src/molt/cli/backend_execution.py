@@ -1348,6 +1348,21 @@ def _backend_daemon_retryable_error(error: str | None) -> bool:
     )
 
 
+def _backend_daemon_allocator_environment(platform: str) -> dict[str, str]:
+    """The allocator settings of a long-lived daemon on ``platform``.
+
+    On macOS, libmalloc keeps the freed transient of each compile (the
+    decoded program and the compile working set) as dirty footprint until
+    memory pressure: 300-850 MB idle for the seven-import program after its
+    resident store shrank to 44 MB (HF-887 S1). ``MallocSpaceEfficient``
+    returns freed pages eagerly: idle footprint 38-41 MB, lifetime maximum
+    523-528 MB against 640-642 MB, and +2.3% daemon instructions per edit in
+    an interleaved on/off A/B (3 pairs, 2026-11-29). One-shot backends exit
+    after their compile and keep the default. glibc returns large freed
+    blocks by ``munmap`` already, so Linux sets nothing."""
+    return {"MallocSpaceEfficient": "1"} if platform == "darwin" else {}
+
+
 def _start_backend_daemon(
     backend_bin: Path,
     socket_path: Path,
@@ -1555,6 +1570,7 @@ def _start_backend_daemon(
         daemon_env = persistent_daemon_env(daemon_env)
     if config_digest:
         daemon_env["MOLT_BACKEND_DAEMON_CONFIG_DIGEST"] = config_digest
+    daemon_env.update(_backend_daemon_allocator_environment(sys.platform))
     daemon_popen_kwargs: dict[str, Any] = {"start_new_session": True}
     daemon_popen_kwargs.update(daemon_context.process_group_kwargs())
     daemon_sentinel = daemon_context.start_repo_sentinel(

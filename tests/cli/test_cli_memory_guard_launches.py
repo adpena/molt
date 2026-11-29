@@ -4,7 +4,7 @@ import importlib
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import pytest
 
@@ -479,6 +479,9 @@ def test_backend_daemon_spawn_uses_guard_context_and_sentinel(
     ]
     assert captured["popen_kwargs"]["start_new_session"] is True
     assert callable(captured["popen_kwargs"]["preexec_fn"])
+    # A long-lived daemon returns each compile's freed transient on macOS.
+    spawn_env = cast(dict[str, str], captured["popen_kwargs"]["env"])
+    assert ("MallocSpaceEfficient" in spawn_env) == (sys.platform == "darwin")
     assert sentinel_events == ["start", "exit"]
     COMPILER_METADATA._rustc_version.cache_clear()
 

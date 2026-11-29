@@ -377,6 +377,17 @@ per-function part, run once when a body enters the store, and a cross-function
 part (inherited execution contexts, extern call ABIs, direct-call custody,
 source call forms, code slots and module slots), run on every assembly.
 
+After S1, the daemon's idle footprint was the freed transient of the last
+compile (the decoded program and the compile working set), which macOS
+libmalloc keeps dirty until memory pressure: 90-850 MB for the seven-import
+program. The CLI starts a daemon on macOS with `MallocSpaceEfficient=1`
+(`_backend_daemon_allocator_environment`), which returns freed pages eagerly.
+An interleaved on/off A/B (3 pairs, 3 edits each, 2026-11-29) measured idle
+footprint 38-41 MB against 90-309 MB, lifetime maximum 523-528 MB against
+640-642 MB, and +2.3% daemon instructions per edit (11.66 G against 11.3-11.5
+G); edit walls stayed within the host's spread. One-shot backends keep the
+default allocator settings; Linux sets nothing.
+
 One-shot backends, the fact graph and `molt-jit` read the same format with every
 body shipped; they keep no store.
 
