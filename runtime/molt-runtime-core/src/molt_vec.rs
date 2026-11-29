@@ -27,6 +27,8 @@ pub struct MoltVec<T> {
     #[cfg(target_pointer_width = "32")]
     _len_high: u32,
     cap: usize,
+    #[cfg(target_pointer_width = "32")]
+    _cap_high: u32,
 }
 
 /// The upper halves of the 64-bit field words on a 32-bit target: always zero,
@@ -46,6 +48,10 @@ const _: () = {
     assert!(
         std::mem::offset_of!(MoltVec<u64>, len) as i32 == molt_codegen_abi::LIST_STORAGE_LEN_OFFSET
     );
+    assert!(
+        std::mem::offset_of!(MoltVec<u64>, cap) as i32 == molt_codegen_abi::LIST_STORAGE_CAP_OFFSET
+    );
+    assert!(std::mem::size_of::<MoltVec<u64>>() == 24);
 };
 
 impl<T> MoltVec<T> {
@@ -59,6 +65,8 @@ impl<T> MoltVec<T> {
             #[cfg(target_pointer_width = "32")]
             _len_high: HIGH,
             cap: 0,
+            #[cfg(target_pointer_width = "32")]
+            _cap_high: HIGH,
         }
     }
 
@@ -75,6 +83,8 @@ impl<T> MoltVec<T> {
             #[cfg(target_pointer_width = "32")]
             _len_high: HIGH,
             cap: vec.capacity(),
+            #[cfg(target_pointer_width = "32")]
+            _cap_high: HIGH,
         }
     }
 

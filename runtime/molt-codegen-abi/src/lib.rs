@@ -140,10 +140,19 @@ pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
 pub const NAMESPACE_SLOT_UNBOUND: u64 = QNAN | TAG_PENDING | 1;
 
 // List storage field offsets, from the object's storage pointer: the data
-// pointer and the length of `MoltVec` (runtime/molt-runtime-core/src/molt_vec.rs,
-// which asserts them at compile time), the one storage of every list kind.
+// pointer, the length and the capacity of `MoltVec`
+// (runtime/molt-runtime-core/src/molt_vec.rs, which asserts them at compile
+// time), the one storage of every list kind. Each is a 64-bit word on every
+// target.
 pub const LIST_STORAGE_DATA_OFFSET: i32 = 0;
 pub const LIST_STORAGE_LEN_OFFSET: i32 = 8;
+pub const LIST_STORAGE_CAP_OFFSET: i32 = 16;
+// The tracked owner's mutation generation and heap-edge count sit immediately
+// before its `MoltVec`, as 64-bit words on every target (molt-runtime
+// `object/backing.rs` `TrackedVecBox`, which asserts both): a list append
+// advances both from the storage pointer.
+pub const LIST_STORAGE_MUTATION_EPOCH_OFFSET: i32 = -16;
+pub const LIST_STORAGE_HEAP_EDGES_OFFSET: i32 = -8;
 
 /// The function object's executable call target, from its payload pointer.
 /// Slot 0 is the callable's identity, which is a key, not an address, for a

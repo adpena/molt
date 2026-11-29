@@ -61,7 +61,9 @@ mod owner_words {
         }
     }
 
-    pub(super) struct EdgeCount(Cell<usize>);
+    /// A 64-bit word on every target: compiled list appends advance it
+    /// (`molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET`).
+    pub(super) struct EdgeCount(Cell<u64>);
 
     impl EdgeCount {
         pub(super) const fn new() -> Self {
@@ -70,19 +72,19 @@ mod owner_words {
 
         #[inline(always)]
         pub(super) fn get(&self) -> usize {
-            self.0.get()
+            self.0.get() as usize
         }
 
         #[inline(always)]
         pub(super) fn set(&self, count: usize) {
-            self.0.set(count);
+            self.0.set(count as u64);
         }
     }
 }
 
 #[cfg(feature = "free-threaded")]
 mod owner_words {
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     pub(super) struct MutationLock(AtomicBool);
 
@@ -131,21 +133,21 @@ mod owner_words {
         }
     }
 
-    pub(super) struct EdgeCount(AtomicUsize);
+    pub(super) struct EdgeCount(AtomicU64);
 
     impl EdgeCount {
         pub(super) const fn new() -> Self {
-            Self(AtomicUsize::new(0))
+            Self(AtomicU64::new(0))
         }
 
         #[inline]
         pub(super) fn get(&self) -> usize {
-            self.0.load(Ordering::Acquire)
+            self.0.load(Ordering::Acquire) as usize
         }
 
         #[inline]
         pub(super) fn set(&self, count: usize) {
-            self.0.store(count, Ordering::Release);
+            self.0.store(count as u64, Ordering::Release);
         }
     }
 }
@@ -170,18 +172,34 @@ enum OwnerPlacement {
 struct TrackedVecBox<T> {
     charge: BackingCharge,
     placement: OwnerPlacement,
+    mutation_lock: MutationLock,
+    buffer_exports: super::buffer_exports::BufferExports,
     /// Monotonic publication generation for object-owned mutable sequence
     /// storage: the observation seam for callback reentrancy.
     mutation_epoch: Generation,
-    mutation_lock: MutationLock,
     /// Exact heap-reference edge count for generic list/tuple storage. Other
     /// tracked Vec owners leave this at zero. Keeping it beside the stable
     /// mutation generation removes full-sequence rescans from scalar mutation
     /// hot paths.
     heap_edge_count: EdgeCount,
-    buffer_exports: super::buffer_exports::BufferExports,
     vec: MoltVec<T>,
 }
+
+// Compiled list appends reach the generation and the edge count from the
+// storage pointer (molt-codegen-abi `list_append`): both are 64-bit words
+// immediately before the `MoltVec` on every target.
+const _: () = {
+    let vec = std::mem::offset_of!(TrackedVecBox<u64>, vec) as i32;
+    assert!(
+        std::mem::offset_of!(TrackedVecBox<u64>, mutation_epoch) as i32 - vec
+            == molt_codegen_abi::LIST_STORAGE_MUTATION_EPOCH_OFFSET
+    );
+    assert!(
+        std::mem::offset_of!(TrackedVecBox<u64>, heap_edge_count) as i32 - vec
+            == molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET
+    );
+    assert!(std::mem::size_of::<Generation>() == 8 && std::mem::size_of::<EdgeCount>() == 8);
+};
 
 pub(crate) struct TrackedVecMutationGuard<T> {
     owner: NonNull<TrackedVecBox<T>>,

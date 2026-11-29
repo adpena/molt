@@ -5,7 +5,8 @@
 use super::*;
 use molt_codegen_abi::iter_step::generate_iter_step;
 use molt_codegen_abi::list_item::{
-    ItemContainers, ListLocking, generate_list_item_get, generate_list_item_set,
+    ItemContainers, ListLocking, generate_list_append, generate_list_item_get,
+    generate_list_item_set,
 };
 
 fn list_item_builder<'a, 'b>(
@@ -77,6 +78,22 @@ pub(crate) fn emit_list_item_set(
         success,
         |b| cold(&mut *b.words.builder),
     )
+}
+
+/// `list.append(value)`: the shared inline append (`generate_list_append`),
+/// answering `success` or what `cold` (the runtime append) returns.
+pub(crate) fn emit_list_append(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    list: Value,
+    value: Value,
+    success: Value,
+    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    let mut b = list_item_builder(builder, sites);
+    generate_list_append(&mut b, list, value, ListLocking::BUILD, success, |b| {
+        cold(&mut *b.words.builder)
+    })
 }
 
 /// The owned word in `owner`'s closure payload at `offset`: the shared

@@ -187,6 +187,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ));
             return;
         }
+        if abi.function == RuntimeFn::ListAppend && self.list_append(b, op, abi.result) {
+            return;
+        }
         if abi.function == RuntimeFn::ClosureCell {
             self.item_get(
                 b,

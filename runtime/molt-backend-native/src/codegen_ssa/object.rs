@@ -586,6 +586,40 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         );
     }
 
+    /// `list.append(value)` on a container that may be a list: the shared
+    /// inline append (`generate_list_append`), whose miss is
+    /// `molt_list_append`. False, with nothing emitted, for another
+    /// container or a malformed op, which keeps the runtime call.
+    pub(crate) fn list_append(
+        &mut self,
+        b: &mut B,
+        op: &TirOp,
+        result: molt_ir::runtime_fn_generated::RuntimeBoxedReturn,
+    ) -> bool {
+        let &[list, value] = op.operands.as_slice() else {
+            return false;
+        };
+        if !self.container_may_be_list(list) {
+            return false;
+        }
+        let admission = b.refcount_admission();
+        let args = [
+            RuntimeArg::Operand(list),
+            RuntimeArg::Operand(value),
+            RuntimeArg::Word(b.word_value(admission)),
+        ];
+        self.runtime_call(
+            b,
+            op,
+            CallTarget::Site(SiteBody::ListAppend),
+            &args,
+            ResultCustody::Boxed(result),
+            "list_append",
+            "list_append",
+        );
+        true
+    }
+
     fn del_index(&mut self, b: &mut B, op: &TirOp) {
         let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::DelitemMethod));
         let args = [
