@@ -60,6 +60,11 @@
 //! machine op on its full-range raw carrier. A subtraction has no checked
 //! form, so it is selected only with that proof (`i * 3 - (i >> 1)`).
 //!
+//! An exact-int accumulator that enters as a boxed word (a sum an enclosing
+//! loop carries when no pass versions that loop) is tested at the same entry
+//! and enters the fast loop as its payload; the slow loop enters with the
+//! word. A big int runs the slow loop from the start.
+//!
 //! Refusals (loops with handler regions, suspension points or exception
 //! edges into the loop, loops over the size budget, failed SSA repair) leave
 //! the loop unchanged. `MOLT_CHECKED_INT_LOOPS_STATS=1` reports each
@@ -289,6 +294,7 @@ fn plan_version(
         let mut candidate = Box::new(func.clone());
         guard.install_payloads(&mut candidate);
         guard.rewrite(&mut candidate, body);
+        guard.enter_with_payloads(&mut candidate);
         let preheader = &mut candidate
             .blocks
             .get_mut(&guard.preheader)
@@ -402,6 +408,10 @@ struct InvariantGuard {
     /// Each operand the fast loop reads as a payload: an invariant, or a
     /// header parameter that carries one unchanged (`header_invariants`).
     reads: HashMap<ValueId, ValueId>,
+    /// Each exact-int accumulator whose entry value is a boxed word: the
+    /// header parameter's index and the payload the fast loop enters with.
+    /// The slow loop enters with the boxed word itself.
+    entries: Vec<(usize, ValueId)>,
 }
 
 impl InvariantGuard {
@@ -410,6 +420,22 @@ impl InvariantGuard {
             assert_eq!(func.fresh_value(), raw, "invariant payload reservation");
             func.value_types.insert(raw, TirType::I64);
         }
+    }
+
+    /// Enter the fast loop with each accumulator's payload.
+    fn enter_with_payloads(&self, func: &mut TirFunction) {
+        let entries = &self.entries;
+        func.blocks
+            .get_mut(&self.preheader)
+            .expect("preheader exists")
+            .terminator
+            .for_each_edge_mut(|target, args| {
+                if *target == self.header {
+                    for &(index, raw) in entries {
+                        args[index] = raw;
+                    }
+                }
+            });
     }
 
     /// Read each invariant's payload in the numeric ops of `body`.
@@ -445,6 +471,17 @@ impl InvariantGuard {
             unreachable!("the invariant guard's preheader ends in a plain branch");
         };
         debug_assert_eq!(target, self.header);
+        // The fast loop enters with each accumulator's payload; the slow loop
+        // with the boxed word the payload was unboxed from.
+        let mut slow_args = args.clone();
+        for &(index, raw) in &self.entries {
+            let (boxed, _) = *self
+                .payloads
+                .iter()
+                .find(|(_, payload)| *payload == raw)
+                .expect("an accumulator entry is a tested payload");
+            slow_args[index] = boxed;
+        }
         let mut test_block = self.preheader;
         for &(boxed, _) in &self.payloads {
             let inline = func.fresh_value();
@@ -464,7 +501,7 @@ impl InvariantGuard {
                 then_block: next,
                 then_args: vec![],
                 else_block: slow_header,
-                else_args: args.clone(),
+                else_args: slow_args.clone(),
             };
             test_block = next;
         }
@@ -582,6 +619,38 @@ fn invariant_guard(
             }
         }
     }
+    // An exact-int accumulator that enters as a boxed word (a sum carried
+    // across an enclosing loop no pass versions) enters the fast loop as its
+    // inline payload, as an invariant does: the entry tests it once.
+    let mut entries = Vec::new();
+    if let Some(entry_args) = entry_arguments(func, header, preheader) {
+        let params = &func.blocks[&header].args;
+        for (index, (param, &first)) in params.iter().zip(&entry_args).enumerate() {
+            if carried.contains_key(&param.id)
+                || defined.contains(&first)
+                || !matches!(exact.get(&param.id), Some(TirType::I64))
+                || !matches!(exact.get(&first), Some(TirType::I64 | TirType::BigInt))
+                || !matches!(
+                    facts.representations(vr).get(&first),
+                    Some(Repr::DynBox | Repr::MaybeBigInt)
+                )
+            {
+                continue;
+            }
+            let raw = if let Some(&raw) = payload_by_invariant.get(&first) {
+                raw
+            } else {
+                let raw = ValueId(
+                    func.next_value
+                        .checked_add(u32::try_from(payloads.len()).ok()?)?,
+                );
+                payloads.push((first, raw));
+                payload_by_invariant.insert(first, raw);
+                raw
+            };
+            entries.push((index, raw));
+        }
+    }
     if payloads.is_empty() {
         return None;
     }
@@ -590,7 +659,20 @@ fn invariant_guard(
         preheader,
         payloads,
         reads: read_payloads,
+        entries,
     })
+}
+
+/// The arguments the preheader's plain branch passes to `header`.
+fn entry_arguments(
+    func: &TirFunction,
+    header: BlockId,
+    preheader: BlockId,
+) -> Option<Vec<ValueId>> {
+    match &func.blocks[&preheader].terminator {
+        Terminator::Branch { target, args } if *target == header => Some(args.clone()),
+        _ => None,
+    }
 }
 
 /// A plain branch that dominates all executable entries into the loop.
