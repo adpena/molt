@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _gen():
+def _gen() -> ModuleType:
     return importlib.import_module("tools.gen_backend_protocol")
 
 
