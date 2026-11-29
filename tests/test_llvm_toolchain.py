@@ -2222,6 +2222,43 @@ def test_canonical_prefix_accepts_supported_target_superset(
     assert verification.targets == ("AArch64", "WebAssembly", "X86")
 
 
+def test_a_superset_toolchain_serves_every_contract_it_satisfies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One shared toolchain serves an older and a newer contract (HF-989):
+    an attested prefix with an extra target verifies against a contract that
+    does not require it, and a contract requiring a target it lacks refuses.
+    A digest-equality check broke every main-based build on 2026-11-29."""
+    from dataclasses import replace as replace_contract
+
+    prefix = tmp_path / "llvm"
+    _write_complete_llvm_prefix(prefix)
+    _mock_tool_process_versions(monkeypatch)
+    _mock_llvm_config(prefix, monkeypatch, targets="AArch64 WebAssembly X86")
+    verification = verify_llvm_toolchain_prefix(
+        ROOT, prefix, expected_targets=("AArch64", "X86", "WebAssembly")
+    )
+    write_llvm_toolchain_attestation(
+        ROOT, verification, projects=("clang", "lld", "mlir", "polly")
+    )
+    current = llvm_toolchain.load_llvm_architecture_contract(ROOT)
+
+    def contract_with(*targets: str) -> None:
+        other = replace_contract(current, required_targets=targets, digest="0" * 64)
+        monkeypatch.setattr(
+            llvm_toolchain, "load_llvm_architecture_contract", lambda _root: other
+        )
+
+    contract_with("WebAssembly")  # an older contract: X86 and AArch64 are extra
+    verified = verify_llvm_toolchain_prefix(
+        ROOT, prefix, expected_targets=("WebAssembly",), require_attestation=True
+    )
+    assert verified.targets == ("AArch64", "WebAssembly", "X86")
+    contract_with("RISCV", "WebAssembly")  # a contract this toolchain lacks
+    with pytest.raises(LlvmToolchainConfigError, match="missing required targets"):
+        verify_llvm_toolchain_prefix(ROOT, prefix, require_attestation=True)
+
+
 def test_managed_attestation_rejects_live_asset_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
