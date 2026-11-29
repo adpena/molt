@@ -516,7 +516,11 @@ def _run_postsubmit_farm_share(
     run = run_remote_keep_going(repo, head, list(routed), host=host, config=config)
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     _step(gate_time_summary(run.seconds))
-    return _FarmShare(routed, run.failure)
+    if run.deferred:
+        _step(f"postsubmit: {len(run.deferred)} gate(s) {host} cannot admit run here")
+    # Deferred gates stay in the Mac share: only gates the farm ran are routed.
+    ran = tuple(g for o, g in enumerate(routed) if o not in run.deferred)
+    return _FarmShare(ran, run.failure)
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:

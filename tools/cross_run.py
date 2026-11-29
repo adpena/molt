@@ -343,6 +343,9 @@ class Host:
     # The host every gate runs on unless MOLT_LANDING_GATE_HOST names another
     # (tools/trunk_landing.gate_host); at most one host sets it.
     default_gate: bool = False
+    # Concurrent trunk workers this host runs (each in its own staged
+    # worktree); bounded by its memory.
+    max_workers: int = 1
     launcher: DetachedLauncher | None = None
     proof_cells: tuple[str, ...] = ()
     proof_cargo_output_root: str | None = None
@@ -416,6 +419,7 @@ def parse_inventory(path: Path) -> list[Host]:
             install_system_packages=entry.get("install_system_packages", False),
             proof_build_gb=entry.get("proof_build_gb", 20),
             default_gate=bool(entry.get("default_gate", False)),
+            max_workers=int(entry.get("max_workers", 1)),
             launcher=DetachedLauncher(entry["launcher"])
             if "launcher" in entry
             else None,

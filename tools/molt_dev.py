@@ -1588,6 +1588,23 @@ def _integrate_exclusive(
     from tools.trunk_landing import gate_host
 
     farm_host = gate_host(repo) or ""
+    remote_ran: list[SelectedGate] = []
+    remote_seconds: list[tuple[float, str]] = []
+    if farm_host and not dry:
+        # The farm runs every gate it can admit; gates whose toolchains it
+        # refused come back and run here through the local path below.
+        from tools.trunk_landing import run_remote
+
+        _assert_integration_source(git, selected_commit)
+        farm_run = run_remote(
+            repo, selected_commit, gate_cmds, host=farm_host, config=config
+        )
+        remote_seconds = list(farm_run.seconds)
+        remote_ran = [g for o, g in enumerate(gate_cmds) if o not in farm_run.deferred]
+        gate_cmds = [gate_cmds[o] for o in farm_run.deferred]
+        if gate_cmds:
+            _say(f"    {len(gate_cmds)} gate(s) {farm_host} cannot admit run here")
+            farm_host = ""  # The deferred gates run through the local path.
     env = gate_environment(
         repo,
         session_id=args.session_id,
@@ -1626,20 +1643,13 @@ def _integrate_exclusive(
                 context.environment, protected_python_root=context.python_root
             )
         _assert_integration_source(git, selected_commit)
-    gate_seconds: list[tuple[float, str]] = []
+    gate_seconds: list[tuple[float, str]] = list(remote_seconds)
     gate_logs: Mapping[str, Path] = {}
     if dry:
         for gate in gate_cmds:
             _assert_integration_source(git, selected_commit)
             _say(f"    would-run gate: {_gate_display(gate.command)}")
-    elif farm_host:
-        from tools.trunk_landing import run_remote
-
-        remote_seconds, _remote_logs = run_remote(
-            repo, selected_commit, gate_cmds, host=farm_host, config=config
-        )
-        gate_seconds.extend(remote_seconds)
-    else:
+    elif not farm_host:
         from molt.disk_capacity import DiskCapacityError
 
         watch = (
@@ -1707,7 +1717,7 @@ def _integrate_exclusive(
             git,
             base=upstream_before,
             commit=selected_commit,
-            gates=gate_cmds,
+            gates=[*remote_ran, *gate_cmds],
             seconds=gate_seconds,
             logs=gate_logs,
             controller=progress.controller,

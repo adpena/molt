@@ -41,6 +41,7 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.file_locks import _FileLockHandle
     from tools import cross_run
 
 SCHEMA = "molt.trunk-run.v3"
@@ -1884,14 +1885,24 @@ def provision(record: dict, stage: Path) -> dict[str, str]:
     require_pinned_uv(
         env.get("PATH", ""), host_uv(record_host(record)), record["host"]["name"]
     )
-    # Canonical subject admission checks the UNION before the first test. The
-    # proof executor then retains its own per-command fingerprints/receipts.
+    # A proof cell admits the UNION before its first test. A landing request
+    # admits each toolchain on its own: the executor runs the gates whose
+    # closures this host admits and returns the rest to the caller, which runs
+    # them on its own host (an execution platform's capabilities, as Bazel
+    # routes actions). The executor keeps its own per-command fingerprints.
     code = (
         "import json,os,pathlib,sys; from tools.proof_plan import ProofPlan,admit_toolchains; "
         "from tools.toolchain_env import selected_toolchains; p=ProofPlan.load(); "
-        "n=json.loads(sys.argv[1]) if sys.argv[2]=='landing' else selected_toolchains(p,commands=sys.argv[3:],family=None,matrix_cell=None,toolchains=[]); "
-        "a=admit_toolchains(p.toolchain_policies,n,python_executable=pathlib.Path(sys.executable),environ=os.environ,root=pathlib.Path.cwd()); "
-        "print(json.dumps({'toolchains':n,'fingerprints':a.fingerprints}))"
+        "land=sys.argv[2]=='landing'; "
+        "n=json.loads(sys.argv[1]) if land else selected_toolchains(p,commands=sys.argv[3:],family=None,matrix_cell=None,toolchains=[]); "
+        "adm=lambda names: admit_toolchains(p.toolchain_policies,tuple(names),python_executable=pathlib.Path(sys.executable),environ=os.environ,root=pathlib.Path.cwd()); "
+        "fp={}; refused={}\n"
+        "for t in (n if land else [None]):\n"
+        "    try: fp.update(adm([t] if land else n).fingerprints)\n"
+        "    except Exception as e:\n"
+        "        if not land: raise\n"
+        "        refused[t]=f'{type(e).__name__}: {e}'[:2000]\n"
+        "print(json.dumps({'toolchains':[t for t in n if t not in refused],'refused':refused,'fingerprints':fp}))"
     )
     result = authorities()._guarded_run(
         uv_python(
@@ -1973,6 +1984,38 @@ def bind_standard_streams(
     )
 
 
+# A run waits this long for a free worker slot before it reports the host busy.
+WORKER_SLOT_WAIT_S = 3 * 3600
+
+
+def _acquire_worker_slot(stage_root: Path, slots: int) -> _FileLockHandle:
+    """One of the host's ``slots`` worker locks; waits for a free one.
+
+    Each run has its own staged worktree, so runs are independent; the slot
+    count bounds the host's concurrent memory (``max_workers`` in
+    tools/cross_hosts.toml). A busy host queues the run, as a remote
+    execution scheduler queues actions, instead of refusing it.
+    """
+    from molt.file_locks import FileLockTimeout, _try_acquire_file_lock
+
+    deadline = time.monotonic() + WORKER_SLOT_WAIT_S
+    names = [
+        "trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock"
+        for slot in range(max(1, slots))
+    ]
+    while True:
+        for name in names:
+            handle = _try_acquire_file_lock(stage_root / name)
+            if handle is not None:
+                return handle
+        if time.monotonic() >= deadline:
+            raise FileLockTimeout(
+                f"all {len(names)} trunk worker slot(s) on this host stayed busy "
+                f"for {WORKER_SLOT_WAIT_S} s"
+            )
+        time.sleep(5)
+
+
 def worker(record_path: Path) -> int:
     stage = record_path.parent
     # Bind standard streams before loading repository authorities. No
@@ -1991,13 +2034,7 @@ def worker(record_path: Path) -> int:
             "nonce"
         ]:
             raise ValueError("remote staging ownership changed")
-        from molt.file_locks import _acquire_file_lock
-
-        lock = _acquire_file_lock(
-            stage.parent / "trunk-worker.lock",
-            timeout_s=0,
-            timeout_message="another trunk worker owns this host",
-        )
+        lock = _acquire_worker_slot(stage.parent, record_host(record).max_workers)
         from molt.file_locks import _release_file_lock
 
         def release_host_lock():

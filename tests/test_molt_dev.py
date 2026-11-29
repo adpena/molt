@@ -8731,12 +8731,14 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         *,
         host: str,
         config: GateConfig,
-    ) -> tuple[list[tuple[float, str]], Path]:
+    ) -> trunk_landing.RemoteRun:
         assert host == "molt-gate"
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
-        return [(2.5, display(gate.command)) for gate in gates], logs
+        return trunk_landing.RemoteRun(
+            [(2.5, display(gate.command)) for gate in gates], logs, None
+        )
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     monkeypatch.setattr(trunk_landing, "host_os", lambda repo, host: "linux")
@@ -8781,7 +8783,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
         *,
         host: str,
         config: GateConfig,
-    ) -> tuple[list[tuple[float, str]], Path]:
+    ) -> trunk_landing.RemoteRun:
         sent.extend(gates)
         raise AssertionError("no gate here is admissible on the farm")
 
@@ -11248,12 +11250,12 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         *,
         host: str,
         config: GateConfig,
-    ) -> tuple[list[tuple[float, str]], Path]:
+    ) -> trunk_landing.RemoteRun:
         (gate,) = gates
         sent.append((gate.command, gate.toolchains, commit, host))
         if fails:
             raise CandidateFailure("remote landing gate failed: exit 1")
-        return [(12.5, gate.command)], tmp_path
+        return trunk_landing.RemoteRun([(12.5, gate.command)], tmp_path, None)
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     rc = trunk_landing.exec_remote(
@@ -11513,6 +11515,62 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
         trunk_landing.admit_result(receipt_for(landing), landing)
 
 
+def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
+    """Capability routing: the farm admits each toolchain on its own and
+    defers the gates whose closures it cannot admit; the receipt names them,
+    and a passed gate can never also be deferred."""
+    from tools import trunk_landing
+    from tools.molt_dev_policy import GateConfig
+
+    config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
+    gates = [
+        SelectedGate("echo python", ("python",)),
+        SelectedGate("echo sdk", ("python", "llvm-sdk")),
+    ]
+    request = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, gates, config=config, keep_going=False
+    )
+    refused = set(config.admitted_toolchain_names([gates[1]])) - set(
+        config.admitted_toolchain_names([gates[0]])
+    )
+    assert "llvm-sdk" in refused
+    receipt = {
+        "schema": trunk_landing.SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": "clean",
+        "request_sha256": trunk_landing.request_digest(request),
+        "status": "success",
+        "passed": [0],
+        "deferred": [1],
+        "seconds": [1.0],
+        "toolchains": {
+            name: {} for name in request["toolchains"] if name not in refused
+        },
+        "refused_toolchains": {name: "missing AArch64" for name in refused},
+    }
+    trunk_landing.admit_result(receipt, request)
+    with pytest.raises(DriverError, match="names gates it was not sent"):
+        trunk_landing.admit_result({**receipt, "passed": [0, 1]}, request)
+    with pytest.raises(DriverError, match="omits selected gates"):
+        trunk_landing.admit_result({**receipt, "deferred": []}, request)
+
+
+def test_the_executor_defers_gates_the_host_refused(tmp_path: Path) -> None:
+    from tools import trunk_landing
+
+    output = tmp_path / "landing"
+    output.mkdir()
+    (tmp_path / "provision.json").write_text(
+        json.dumps({"admission": {"refused": {"llvm-sdk": "missing AArch64"}}}),
+        encoding="utf-8",
+    )
+    assert trunk_landing._refused_toolchains(output) == frozenset({"llvm-sdk"})
+    assert trunk_landing.refused_reasons(output) == {"llvm-sdk": "missing AArch64"}
+    (tmp_path / "provision.json").unlink()
+    assert trunk_landing._refused_toolchains(output) == frozenset()
+
+
 def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monkeypatch):
     from tools import trunk_landing, trunk_loop
 
@@ -11554,13 +11612,13 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
         *,
         host: str,
         config: GateConfig,
-    ) -> tuple[list[tuple[float, str]], Path]:
+    ) -> trunk_landing.RemoteRun:
         assert repo == work and selected == commit and host == "molt-gate"
         assert [gate.command for gate in gates] == ["echo selected-on-mac"]
         seen.append(host)
         if farm_failure:
             raise DriverError("farm unavailable")
-        return [(1.0, "echo selected-on-mac")], work
+        return trunk_landing.RemoteRun([(1.0, "echo selected-on-mac")], work, None)
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     monkeypatch.setattr(

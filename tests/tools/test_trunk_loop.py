@@ -113,3 +113,36 @@ def test_if_idle_stages_nothing_while_the_host_is_busy(
     argv += ["--cell", "performance.instructions", "--if-idle"]
     assert trunk_loop.main(argv) == 0
     assert "busy; nothing staged, not measured" in capsys.readouterr().out
+
+
+def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run takes a free worker slot; a second run takes the second slot
+    while the first is held, and a run that finds every slot busy waits, then
+    reports the host busy instead of refusing at once."""
+    from molt.file_locks import FileLockTimeout, _FileLockHandle, _release_file_lock
+    from tools import trunk_loop
+
+    first = trunk_loop._acquire_worker_slot(tmp_path, 2)
+    second = trunk_loop._acquire_worker_slot(tmp_path, 2)
+
+    def name(handle: _FileLockHandle) -> str:
+        return Path(handle.registry_key).name
+
+    assert {name(first), name(second)} == {
+        "trunk-worker.lock",
+        "trunk-worker.1.lock",
+    }
+    monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
+    try:
+        trunk_loop._acquire_worker_slot(tmp_path, 2)
+    except FileLockTimeout as exc:
+        assert "2 trunk worker slot(s)" in str(exc)
+    else:
+        raise AssertionError("a third run took a slot two runs hold")
+    _release_file_lock(first)
+    third = trunk_loop._acquire_worker_slot(tmp_path, 2)
+    assert name(third) == name(first)
+    _release_file_lock(second)
+    _release_file_lock(third)

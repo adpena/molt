@@ -208,21 +208,26 @@ def admit_result(receipt: dict, request: dict) -> None:
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
     passed = receipt.get("passed")
-    if status is TerminalStatus.SUCCESS and passed != list(
-        range(len(request["gates"]))
+    deferred = receipt.get("deferred", [])
+    selected = set(range(len(request["gates"])))
+    if not isinstance(deferred, list) or not set(deferred) <= selected:
+        raise DriverError("remote landing receipt defers gates it was not sent")
+    if not isinstance(passed, list) or not set(passed) <= selected - set(deferred):
+        raise DriverError("remote landing receipt names gates it was not sent")
+    if status is TerminalStatus.SUCCESS and sorted([*passed, *deferred]) != sorted(
+        selected
     ):
         raise DriverError("remote landing receipt omits selected gates")
-    if not isinstance(passed, list) or not set(passed) <= set(
-        range(len(request["gates"]))
-    ):
-        raise DriverError("remote landing receipt names gates it was not sent")
-    if not isinstance(receipt.get("toolchains"), dict) or set(
-        receipt["toolchains"]
+    # A refused toolchain's gates were deferred to the caller; every other
+    # requested toolchain carries the host's admission fingerprint.
+    refused = set(receipt.get("refused_toolchains", {}))
+    if not isinstance(receipt.get("toolchains"), dict) or (
+        set(receipt["toolchains"]) | refused
     ) != set(request["toolchains"]):
         raise DriverError("remote landing receipt omits admitted toolchains")
     if not isinstance(receipt.get("seconds"), list) or (
         status is TerminalStatus.SUCCESS
-        and len(receipt["seconds"]) != len(request["gates"])
+        and len(receipt["seconds"]) != len(request["gates"]) - len(deferred)
     ):
         raise DriverError("remote landing receipt omits gate outcomes")
 
@@ -234,11 +239,11 @@ def run_remote(
     *,
     host: str,
     config: GateConfig,
-) -> tuple[list[tuple[float, str]], Path]:
-    """Run ``gates`` on ``host``; return their seconds and the collected output
-    directory, which holds each gate's ``gate-NNN`` logs in request order."""
-    run = _remote_run(repo, commit, gates, host=host, config=config, keep_going=False)
-    return run.seconds, run.logs
+) -> "RemoteRun":
+    """Run ``gates`` on ``host``, stopping at the first failure; the result
+    holds each gate's seconds, the collected ``gate-NNN`` logs in request
+    order, and the gates the host deferred to the caller."""
+    return _remote_run(repo, commit, gates, host=host, config=config, keep_going=False)
 
 
 class RemoteRun(NamedTuple):
@@ -249,6 +254,9 @@ class RemoteRun(NamedTuple):
     seconds: list[tuple[float, str]]
     logs: Path
     failure: str | None
+    # Request indices of gates this host could not admit (a refused
+    # toolchain); the caller runs them on its own host.
+    deferred: tuple[int, ...] = ()
 
 
 def run_remote_keep_going(
@@ -329,7 +337,24 @@ def _run_remote(
         [(float(seconds), str(command)) for seconds, command in receipt["seconds"]],
         result.parent,
         failure,
+        tuple(int(ordinal) for ordinal in receipt.get("deferred", [])),
     )
+
+
+def _provision_admission(output: Path) -> dict:
+    path = output.parent / "provision.json"
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("admission", {})
+
+
+def _refused_toolchains(output: Path) -> frozenset[str]:
+    """Toolchains this host's provisioning refused for the landing request."""
+    return frozenset(_provision_admission(output).get("refused", {}))
+
+
+def refused_reasons(output: Path) -> dict[str, str]:
+    return dict(_provision_admission(output).get("refused", {}))
 
 
 def execute(record: dict, output: Path) -> int:
@@ -360,11 +385,20 @@ def execute(record: dict, output: Path) -> int:
         if git.rev_parse("HEAD^{tree}") != request["tree"]:
             raise DriverError("remote landing source tree differs")
         config = GateConfig.load(repo / "tools/proof_plan.toml")
+        refused = _refused_toolchains(output)
+        deferred = [
+            ordinal
+            for ordinal, gate in enumerate(gates)
+            if refused.intersection(config.admitted_toolchain_names([gate]))
+        ]
+        result["deferred"] = deferred
+        result["refused_toolchains"] = refused_reasons(output)
+        runnable = [g for ordinal, g in enumerate(gates) if ordinal not in deferred]
         env = dict(os.environ)
         # The farm host runs its gates itself; it never routes them onward.
         env[HOST_SETTING] = LOCAL_GATES
         prepared = config.prepare(
-            gates,
+            runnable,
             baseline=env,
             prepare_python=lambda baseline, needed: drv.prepare_gate_environment(
                 repo, baseline, requires_python=needed
@@ -375,7 +409,7 @@ def execute(record: dict, output: Path) -> int:
                 "remote host cannot admit all selected gates: "
                 + "; ".join(item.diagnostic() for item in prepared.deferred)
             )
-        outputs = config.cargo_outputs(prepared.environments, gates)
+        outputs = config.cargo_outputs(prepared.environments, runnable)
         capacity = admit_selected_output_capacity(outputs, prepared.environments)
         for environment in prepared.environments.values():
             RunContext(repo).materialize_environment(
@@ -397,14 +431,17 @@ def execute(record: dict, output: Path) -> int:
             runtime, receipt_path=output / "proof.json", output_dir=output
         )
         result["toolchains"] = prepared.fingerprints
-        run_selected_gates(gates, runtime, seconds, keep_going=request["keep_going"])
-        if len(runtime.passed) != len(gates):
+        if runnable:
+            run_selected_gates(
+                runnable, runtime, seconds, keep_going=request["keep_going"]
+            )
+        if len(runtime.passed) != len(runnable):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])
         result.update(
             status=TerminalStatus.SUCCESS,
             source_tree_state=SourceTreeState.CLEAN,
-            passed=list(range(len(gates))),
+            passed=[o for o in range(len(gates)) if o not in deferred],
         )
     except CandidateFailure as exc:
         result.update(
@@ -459,7 +496,16 @@ def exec_remote(argv: Sequence[str]) -> int:
     gate = SelectedGate(shlex.join(command), tuple(args.toolchain))
     config = GateConfig.load(repo / "tools/proof_plan.toml")
     try:
-        seconds, logs = run_remote(repo, commit, [gate], host=args.host, config=config)
+        run = run_remote(repo, commit, [gate], host=args.host, config=config)
+        seconds, logs = run.seconds, run.logs
+        if run.deferred:
+            refused = ", ".join(sorted(gate.toolchains))
+            print(
+                f"farm: {args.host} cannot admit this command's toolchains ({refused}); "
+                f"see {logs}",
+                file=sys.stderr,
+            )
+            return 1
     except CandidateFailure as exc:
         print(
             f"farm: command failed on {args.host} at {commit}: {exc}", file=sys.stderr
