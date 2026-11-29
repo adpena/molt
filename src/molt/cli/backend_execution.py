@@ -1219,7 +1219,13 @@ def _backend_daemon_wait_until_ready(
     )
     while deadline is None or time.monotonic() < deadline:
         ready, health = _backend_daemon_ping_health(socket_path, timeout=probe_timeout)
-        if ready:
+        # A daemon answers ping at every protocol version, so any client can
+        # see and retire it; it serves jobs only at its own version.
+        if ready and (
+            health is None
+            or health.get("protocol_version", BACKEND_DAEMON_PROTOCOL_VERSION)
+            == BACKEND_DAEMON_PROTOCOL_VERSION
+        ):
             return True, health
         time.sleep(0.05)
     return False, None

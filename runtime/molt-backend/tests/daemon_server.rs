@@ -125,8 +125,18 @@ fn an_open_connection_does_not_block_other_clients() {
     let daemon = Daemon::start("concurrent");
     // One build holds a connection open without finishing its request.
     let _waiting_build = daemon.connect();
-    let rejected = daemon.connect().request(serde_json::json!({
+    // A client of another compiler generation can still see the daemon,
+    // learning its protocol version from health, but cannot compile on it.
+    let other = daemon.connect().request(serde_json::json!({
         "version": PROTOCOL_VERSION - 1, "ping": true,
+    }));
+    assert_eq!(other["pong"], true, "{other}");
+    assert_eq!(
+        other["health"]["protocol_version"], PROTOCOL_VERSION,
+        "{other}"
+    );
+    let rejected = daemon.connect().request(serde_json::json!({
+        "version": PROTOCOL_VERSION - 1, "jobs": [],
     }));
     assert_eq!(rejected["ok"], false, "{rejected}");
     assert!(

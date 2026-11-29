@@ -5,42 +5,78 @@ use molt_backend::backend_environment;
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
 use super::super::compile::compile_contained_job;
 use super::super::{DaemonRequest, DaemonResponse};
-use super::context::DaemonState;
+use super::context::{DaemonState, RequestActivity, RetireCause};
 use super::responses::{
     daemon_error_response, daemon_jobs_response, daemon_ping_response, daemon_retire_response,
 };
 
-pub(crate) fn handle_daemon_request_bytes(raw_bytes: &[u8], state: &DaemonState) -> DaemonResponse {
+/// Answers one request and says whether it was work, which alone keeps the
+/// daemon from retiring idle.
+pub(crate) fn handle_daemon_request_bytes(
+    raw_bytes: &[u8],
+    state: &DaemonState,
+) -> (DaemonResponse, RequestActivity) {
     if raw_bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return daemon_error_response("empty request", None);
+        return (
+            daemon_error_response("empty request", None),
+            RequestActivity::Probe,
+        );
     }
 
     let req = match DaemonRequest::from_json_bytes(raw_bytes) {
         Ok(req) => req,
         Err(err) => {
-            return daemon_error_response(format!("invalid request JSON: {err}"), None);
+            return (
+                daemon_error_response(format!("invalid request JSON: {err}"), None),
+                RequestActivity::Probe,
+            );
         }
     };
 
-    let include_health = req.include_health.unwrap_or(req.ping.unwrap_or(false));
-    let version = req.version.unwrap_or(0);
-    if version != BACKEND_DAEMON_PROTOCOL_VERSION {
-        return daemon_error_response(
-            format!(
-                "unsupported protocol version {version}; expected {BACKEND_DAEMON_PROTOCOL_VERSION}"
-            ),
-            include_health.then(|| state.health()),
-        );
-    }
-
+    // Health and retirement answer every protocol version (I6): a client of
+    // another compiler generation must be able to see and retire this daemon.
+    // The health it reads carries this daemon's protocol version.
     if req.ping.unwrap_or(false) {
-        return daemon_ping_response(state.health());
+        return (daemon_ping_response(state.health()), RequestActivity::Probe);
     }
 
     if req.retire.unwrap_or(false) {
-        state.retire();
-        return daemon_retire_response(state.health());
+        state.retire(RetireCause::Requested);
+        return (
+            daemon_retire_response(state.health()),
+            RequestActivity::Probe,
+        );
     }
+
+    let include_health = req.include_health.unwrap_or(false);
+    let version = req.version.unwrap_or(0);
+    if version != BACKEND_DAEMON_PROTOCOL_VERSION {
+        return (
+            daemon_error_response(
+                format!(
+                    "unsupported protocol version {version}; expected {BACKEND_DAEMON_PROTOCOL_VERSION}"
+                ),
+                include_health.then(|| state.health()),
+            ),
+            RequestActivity::Probe,
+        );
+    }
+    handle_versioned_request(req, state)
+}
+
+/// Serves syntax facts or compile jobs. Only a request the daemon admits is
+/// work; a malformed one keeps nobody's daemon alive.
+fn handle_versioned_request(
+    req: DaemonRequest,
+    state: &DaemonState,
+) -> (DaemonResponse, RequestActivity) {
+    let include_health = req.include_health.unwrap_or(false);
+    let refuse = |message: String| {
+        (
+            daemon_error_response(message, include_health.then(|| state.health())),
+            RequestActivity::Probe,
+        )
+    };
 
     if let Some(request) = &req.syntax_facts {
         let (response, records) = crate::backend_process::serve_protocol_syntax_facts(
@@ -51,32 +87,23 @@ pub(crate) fn handle_daemon_request_bytes(raw_bytes: &[u8], state: &DaemonState)
             // Publish off the connection: the caller already has its answer.
             std::thread::spawn(move || records.persist());
         }
-        return response;
+        return (response, RequestActivity::Work);
     }
 
     let config_digest = request_config_digest(&req);
     state.record_config_digest(config_digest.as_deref());
     let Some(jobs) = req.jobs else {
-        return daemon_error_response(
-            "missing jobs in request",
-            include_health.then(|| state.health()),
-        );
+        return refuse("missing jobs in request".to_string());
     };
     if jobs.is_empty() {
-        return daemon_error_response(
-            "empty jobs in request",
-            include_health.then(|| state.health()),
-        );
+        return refuse("empty jobs in request".to_string());
     }
     if jobs.len() > state.max_jobs {
-        return daemon_error_response(
-            format!(
-                "too many jobs in request: {} exceeds daemon max_jobs {}",
-                jobs.len(),
-                state.max_jobs
-            ),
-            include_health.then(|| state.health()),
-        );
+        return refuse(format!(
+            "too many jobs in request: {} exceeds daemon max_jobs {}",
+            jobs.len(),
+            state.max_jobs
+        ));
     }
 
     state.stats().jobs_total += jobs.len() as u64;
@@ -99,7 +126,10 @@ pub(crate) fn handle_daemon_request_bytes(raw_bytes: &[u8], state: &DaemonState)
         results.push(result);
     }
 
-    daemon_jobs_response(results, include_health.then(|| state.health()))
+    (
+        daemon_jobs_response(results, include_health.then(|| state.health())),
+        RequestActivity::Work,
+    )
 }
 
 fn request_config_digest(req: &DaemonRequest) -> Option<String> {

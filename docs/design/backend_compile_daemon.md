@@ -505,14 +505,36 @@ run one generation and the build pays one admission.
 
 ### Retirement
 
-- A `{"retire": true}` request, or `MOLT_BACKEND_DAEMON_IDLE_TIMEOUT` seconds
-  without a live connection, starts retirement. The default timeout is 1800
+- Three events start retirement (`RetireCause` in the daemon log): a
+  `{"retire": true}` request; `MOLT_BACKEND_DAEMON_IDLE_TIMEOUT` seconds with
+  no connection doing work; or a lost socket. The default timeout is 1800
   seconds; zero disables it. The idle clock starts at daemon creation and resets
-  when the last connection finishes. A long compile cannot consume the next idle
-  interval. The existing listener/wake poll owns the timer; no timer thread or
-  repeated process scan is added. Interrupted polls retain their original
-  monotonic budget, and positive fractional milliseconds round up rather than
-  busy-polling. Disabled idle timeouts read no timer clock.
+  when a connection that did work (admitted compile jobs or syntax facts)
+  finishes. A ping, a retire request or a refused request is a probe: it never
+  resets the clock, so a census of the host's daemons cannot keep them all
+  alive. A live connection of any kind defers the idle check. A long compile
+  cannot consume the next idle interval. The existing listener/wake poll owns
+  the timer; no timer thread or repeated process scan is added. Each wait lasts
+  at most `SOCKET_WATCH_INTERVAL` (5 s), and every wake, timed or not, judges
+  the idle clock before it accepts the new connection, so a stream of probes
+  cannot hide the deadline. Interrupted polls retain their original monotonic
+  budget, and positive fractional milliseconds round up rather than
+  busy-polling.
+- A lost socket retires the daemon. On every wake the daemon compares its
+  socket path's device/inode with the socket it bound (one `lstat`). A missing
+  or replaced path means no client can reach it: lane retirement deleted its
+  socket directory, a launcher unlinked it, or a successor bound the path. It
+  retires, drains accepted work and exits within one watch interval, instead of
+  holding its memory for the idle timeout. Bazel's server exits the same way
+  when its pid file changes (`PidFileWatcher`, a 3 s check). A remount that
+  changes the device id (HF-604) costs one cold start, never a wrong answer.
+- `ping` and `retire` answer at every protocol version, before the version
+  check: a client of another compiler generation must see and retire this
+  daemon. Health carries the daemon's `protocol_version`. Compile jobs and
+  syntax facts still require the daemon's own version, so the CLI's readiness
+  wait (`_backend_daemon_wait_until_ready`) accepts a pong only at its own
+  version. Daemons built before this rule refuse a mismatched ping and have
+  no socket watch; they leave through their idle timeout.
 - Retirement unlinks the socket before writing the wake byte. The accept loop
   stops only on that byte, drains the accepted backlog, waits for every
   connection thread, and exits. Accepted work finishes. Before unlinking, the

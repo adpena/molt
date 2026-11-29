@@ -20,7 +20,12 @@ use connection::handle_daemon_connection;
 use molt_backend::tir::pipeline_cache::COMPILE_THREAD_STACK_BYTES;
 
 const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
-use context::{DaemonState, Retirement};
+use context::{DaemonState, RetireCause, Retirement};
+
+/// The longest one wait lasts; every wake checks that the daemon still owns
+/// its socket path (I5). Bazel's server checks its pid file every 3 s
+/// (`PidFileWatcher`). One `lstat` per interval while idle.
+const SOCKET_WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
 #[expect(
     clippy::disallowed_methods,
@@ -60,41 +65,39 @@ pub(crate) fn run_daemon(socket_path: &str) -> io::Result<()> {
         compile_slots,
         Retirement::new(socket.to_path_buf(), wake)?,
     ));
-    serve(&listener, &woken, &state, daemon_idle_timeout())
+    serve(
+        &listener,
+        &woken,
+        &state,
+        daemon_idle_timeout(),
+        SOCKET_WATCH_INTERVAL,
+    )
 }
 
-/// Accepts connections until the daemon retires: on request, or once no
-/// connection has been live for ``idle_timeout``.
+/// Accepts connections until the daemon retires: on request, once no
+/// connection has done work for ``idle_timeout``, or once its socket path no
+/// longer names the socket it bound (checked at least every ``watch``).
 fn serve(
     listener: &UnixListener,
     woken: &UnixStream,
     state: &Arc<DaemonState>,
     idle_timeout: Option<Duration>,
+    watch: Duration,
 ) -> io::Result<()> {
     // Concurrent builds share one warm daemon: each connection is served on
     // its own thread, and compiles beyond the core count wait for a slot.
-    let mut wait = idle_timeout;
     loop {
-        match wait_for_connection_or_retirement(listener, woken, wait)? {
-            Wake::Idle => {
-                // A daemon nobody uses must not outlive its builds. The idle
-                // clock starts when the last connection ends, so a long
-                // compile never shortens the next idle period.
-                let timeout = idle_timeout.expect("only a timed wait reports idle");
-                match state.idle_for() {
-                    // Retiring unlinks the socket and wakes this loop, which
-                    // drains any client that connected meanwhile.
-                    Some(idle) if idle >= timeout => {
-                        eprintln!("backend daemon retiring after {idle:.1?} without a connection");
-                        state.retire();
-                    }
-                    Some(idle) => wait = Some(timeout - idle),
-                    None => wait = idle_timeout,
-                }
-            }
+        let wait = next_wait(state.idle_for(), idle_timeout, watch);
+        match wait_for_connection_or_retirement(listener, woken, Some(wait))? {
+            Wake::Idle => retire_if_unreachable_or_idle(state, idle_timeout),
             Wake::Connection => {
+                // Judge the idle clock before accepting: the connection just
+                // accepted is live, so a stream of health probes, each shorter
+                // than one wait, would otherwise hide the deadline forever.
+                // A retirement started here still serves this client, which
+                // waits in the drained backlog.
+                retire_if_unreachable_or_idle(state, idle_timeout);
                 accept_queued(listener, state);
-                wait = idle_timeout;
             }
             Wake::Retired => {
                 // Retirement unlinks the socket before it writes the wake byte,
@@ -107,6 +110,36 @@ fn serve(
     }
     state.wait_for_connections();
     Ok(())
+}
+
+/// Starts retirement when no client can reach the daemon any more (I5) or
+/// when no connection has done work for ``idle_timeout``. Retiring unlinks the
+/// socket (when it is still ours) and wakes the accept loop, which drains any
+/// client that connected meanwhile and waits for accepted work.
+fn retire_if_unreachable_or_idle(state: &DaemonState, idle_timeout: Option<Duration>) {
+    if state.retiring() {
+        return;
+    }
+    if state.socket_lost() {
+        state.retire(RetireCause::SocketLost);
+    } else if let (Some(timeout), Some(idle)) = (idle_timeout, state.idle_for())
+        && idle >= timeout
+    {
+        // A daemon nobody uses must not outlive its builds. The idle clock
+        // starts when the last working connection ends, so a long compile
+        // never shortens the next idle period.
+        state.retire(RetireCause::Idle);
+    }
+}
+
+/// The next wait: until the idle deadline, but never longer than ``watch``.
+fn next_wait(idle: Option<Duration>, idle_timeout: Option<Duration>, watch: Duration) -> Duration {
+    let until_idle = match (idle_timeout, idle) {
+        (Some(timeout), Some(idle)) => timeout.saturating_sub(idle),
+        (Some(timeout), None) => timeout,
+        (None, _) => watch,
+    };
+    until_idle.min(watch)
 }
 
 enum Wake {
@@ -197,7 +230,7 @@ fn accept_queued(listener: &UnixListener, state: &Arc<DaemonState>) {
                     eprintln!("backend daemon accept error: {err}");
                     continue;
                 }
-                let connection = state.connection();
+                let mut connection = state.connection();
                 let state = Arc::clone(state);
                 // Compiles run on connection threads, so they get the stack
                 // compiler workers get. A refused thread drops the connection
@@ -206,8 +239,9 @@ fn accept_queued(listener: &UnixListener, state: &Arc<DaemonState>) {
                     .name("molt-daemon-connection".to_string())
                     .stack_size(COMPILE_THREAD_STACK_BYTES)
                     .spawn(move || {
-                        let _connection = connection;
-                        if let Err(err) = handle_daemon_connection(&mut conn, &state) {
+                        if let Err(err) =
+                            handle_daemon_connection(&mut conn, &state, &mut connection)
+                        {
                             eprintln!("backend daemon connection error: {err}");
                         }
                     });

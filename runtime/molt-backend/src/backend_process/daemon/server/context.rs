@@ -50,20 +50,43 @@ struct Counter {
 
 struct Live {
     count: usize,
-    /// When the count last fell to zero, or the daemon started.
+    /// When the last connection that did work ended, or the daemon started.
     idle_since: Instant,
 }
 
+/// What one request asked of the daemon. Only work keeps a daemon alive: a
+/// health probe or a retirement request from any client must not reset the
+/// idle clock, or every census of the host's daemons would hold them all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RequestActivity {
+    /// A ping, a retirement request, or a request this daemon refuses:
+    /// unparsable, of another protocol version, or without admissible jobs.
+    Probe,
+    /// Compile jobs or syntax facts.
+    Work,
+}
+
 /// Holds one live connection until dropped.
-pub(crate) struct Connection(std::sync::Arc<DaemonState>);
+pub(crate) struct Connection {
+    state: std::sync::Arc<DaemonState>,
+    worked: bool,
+}
+
+impl Connection {
+    pub(crate) fn record(&mut self, activity: RequestActivity) {
+        self.worked |= activity == RequestActivity::Work;
+    }
+}
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let mut live = lock(&self.0.connections.live);
+        let mut live = lock(&self.state.connections.live);
         live.count -= 1;
-        if live.count == 0 {
+        if self.worked {
             live.idle_since = Instant::now();
-            self.0.connections.drained.notify_all();
+        }
+        if live.count == 0 {
+            self.state.connections.drained.notify_all();
         }
     }
 }
@@ -82,13 +105,40 @@ impl Drop for ActiveJobs<'_> {
     }
 }
 
+/// The (device, inode) of the socket a daemon bound. A successor may bind the
+/// same path once this daemon stops owning it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BoundSocket {
+    dev: u64,
+    ino: u64,
+}
+
+impl BoundSocket {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+}
+
+/// Why a daemon retires.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RetireCause {
+    /// A client asked.
+    Requested,
+    /// No connection did work for the idle timeout.
+    Idle,
+    /// Its socket path no longer names the socket it bound, so no client can
+    /// reach it (as Bazel's server exits when its pid file changes).
+    SocketLost,
+}
+
 /// Retires the daemon on request: the socket disappears first, so a new
 /// build starts a fresh daemon, and work already accepted finishes.
 pub(crate) struct Retirement {
     socket_path: PathBuf,
-    /// The (device, inode) of the socket this daemon bound. A successor may
-    /// bind the same path once this daemon stops owning it.
-    bound: (u64, u64),
+    bound: BoundSocket,
     wake: Mutex<UnixStream>,
     started: AtomicBool,
 }
@@ -99,17 +149,26 @@ impl Retirement {
         let bound = std::fs::symlink_metadata(&socket_path)?;
         Ok(Self {
             socket_path,
-            bound: (bound.dev(), bound.ino()),
+            bound: BoundSocket::of(&bound),
             wake: Mutex::new(wake),
             started: AtomicBool::new(false),
         })
+    }
+
+    /// Whether the socket path no longer names the socket this daemon bound.
+    /// An error other than absence proves nothing, so it keeps the daemon.
+    fn socket_lost(&self) -> bool {
+        match std::fs::symlink_metadata(&self.socket_path) {
+            Ok(meta) => BoundSocket::of(&meta) != self.bound,
+            Err(err) => err.kind() == io::ErrorKind::NotFound,
+        }
     }
 
     /// Unlinks the socket only while it is still the one this daemon bound.
     fn unlink_own_socket(&self) {
         let path = &self.socket_path;
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if (meta.dev(), meta.ino()) == self.bound => {
+            Ok(meta) if BoundSocket::of(&meta) == self.bound => {
                 if let Err(err) = std::fs::remove_file(path)
                     && err.kind() != io::ErrorKind::NotFound
                 {
@@ -177,10 +236,19 @@ impl DaemonState {
     /// Registers a connection thread the daemon must outlive.
     pub(crate) fn connection(self: &std::sync::Arc<Self>) -> Connection {
         lock(&self.connections.live).count += 1;
-        Connection(std::sync::Arc::clone(self))
+        Connection {
+            state: std::sync::Arc::clone(self),
+            worked: false,
+        }
     }
 
-    /// How long the daemon has served no connection; `None` while one is live.
+    /// Whether no client can reach this daemon any more (I5).
+    pub(crate) fn socket_lost(&self) -> bool {
+        self.retirement.socket_lost()
+    }
+
+    /// How long since the last connection that did work ended; `None` while
+    /// any connection is live.
     pub(crate) fn idle_for(&self) -> Option<Duration> {
         let live = lock(&self.connections.live);
         (live.count == 0).then(|| live.idle_since.elapsed())
@@ -207,10 +275,11 @@ impl DaemonState {
     }
 
     /// Stops new connections and wakes the accept loop to drain and exit.
-    pub(crate) fn retire(&self) {
+    pub(crate) fn retire(&self, cause: RetireCause) {
         if self.retirement.started.swap(true, Ordering::AcqRel) {
             return;
         }
+        eprintln!("backend daemon retiring: {cause:?}");
         // Unlink before waking: a client that connects later finds no socket
         // and starts a fresh daemon instead of queueing on this one.
         self.retirement.unlink_own_socket();

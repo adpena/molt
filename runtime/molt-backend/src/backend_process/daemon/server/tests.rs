@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
+
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
@@ -130,7 +132,17 @@ impl TestDaemon {
     }
 
     fn serve(&self, idle_timeout: Duration) -> io::Result<()> {
-        serve(&self.listener, &self.woken, &self.state, Some(idle_timeout))
+        self.serve_watching(Some(idle_timeout), SOCKET_WATCH_INTERVAL)
+    }
+
+    fn serve_watching(&self, idle_timeout: Option<Duration>, watch: Duration) -> io::Result<()> {
+        serve(
+            &self.listener,
+            &self.woken,
+            &self.state,
+            idle_timeout,
+            watch,
+        )
     }
 }
 
@@ -156,14 +168,17 @@ fn an_idle_daemon_retires_and_unlinks_its_socket() {
 }
 
 #[test]
-fn retirement_leaves_a_successor_socket_in_place() {
+fn a_replaced_socket_retires_the_daemon_and_keeps_the_successor() {
     let daemon = TestDaemon::bind();
     // Another daemon owns the path now, as after an external unlink.
     std::fs::remove_file(&daemon.socket).expect("unlink the first socket");
     let _successor = UnixListener::bind(&daemon.socket).expect("bind the successor");
+    let started = Instant::now();
+    // The idle timeout is far away: only the socket watch can retire it.
     daemon
-        .serve(Duration::from_millis(100))
-        .expect("the orphaned daemon retires when idle");
+        .serve_watching(Some(Duration::from_secs(600)), Duration::from_millis(20))
+        .expect("the unreachable daemon retires");
+    assert!(started.elapsed() < Duration::from_secs(60));
     assert!(daemon.state.retiring());
     assert!(
         daemon.socket.exists(),
@@ -172,13 +187,159 @@ fn retirement_leaves_a_successor_socket_in_place() {
 }
 
 #[test]
+fn an_unlinked_socket_retires_the_daemon_after_its_accepted_work() {
+    let daemon = TestDaemon::bind();
+    // An accepted client that has not finished must still be served.
+    let client = UnixStream::connect(&daemon.socket).expect("connect");
+    std::thread::scope(|scope| {
+        // No idle timeout at all: only the socket watch can retire it.
+        let serving = scope.spawn(|| daemon.serve_watching(None, Duration::from_millis(20)));
+        std::fs::remove_file(&daemon.socket).expect("unlink the socket");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !daemon.state.retiring() {
+            assert!(Instant::now() < deadline, "the watch never saw the unlink");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!serving.is_finished(), "a live connection must drain first");
+        drop(client);
+        serving
+            .join()
+            .expect("the serve thread")
+            .expect("the daemon exits once its client leaves");
+    });
+}
+
+/// Sends one request line on a fresh connection and reads one response line.
+fn request(socket: &std::path::Path, line: &str) -> serde_json::Value {
+    let mut stream = UnixStream::connect(socket).expect("connect");
+    exchange(&mut stream, line)
+}
+
+/// Sends one request line and reads one response line, keeping the
+/// connection open.
+fn exchange(stream: &mut UnixStream, line: &str) -> serde_json::Value {
+    use std::io::{BufRead, Write};
+    stream.write_all(line.as_bytes()).expect("send");
+    stream.write_all(b"\n").expect("send");
+    let mut response = String::new();
+    io::BufReader::new(stream.try_clone().expect("clone the stream"))
+        .read_line(&mut response)
+        .expect("read");
+    serde_json::from_str(&response).expect("a JSON response")
+}
+
+/// A syntax-facts request for inline source with no store: real work that
+/// needs no compile.
+fn syntax_facts_request(source: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},\"syntax_facts\":{{\"target_minor\":15,\
+         \"store\":null,\"sources\":[{{\"key\":\"{key}\",\"path\":null,\"text\":{}}}]}}}}",
+        serde_json::to_string(source).expect("json string")
+    )
+}
+
+#[test]
+fn ping_and_retire_answer_every_protocol_version() {
+    let daemon = TestDaemon::bind();
+    let other = BACKEND_DAEMON_PROTOCOL_VERSION + 1;
+    std::thread::scope(|scope| {
+        let serving = scope.spawn(|| daemon.serve(Duration::from_secs(600)));
+        let pong = request(
+            &daemon.socket,
+            &format!("{{\"version\":{other},\"ping\":true}}"),
+        );
+        assert_eq!(pong["ok"], true, "{pong}");
+        assert_eq!(pong["pong"], true, "{pong}");
+        assert_eq!(
+            pong["health"]["protocol_version"], BACKEND_DAEMON_PROTOCOL_VERSION,
+            "the client learns this daemon's version from health"
+        );
+        // A job request at another version is still refused.
+        let refused = request(
+            &daemon.socket,
+            &format!("{{\"version\":{other},\"jobs\":[]}}"),
+        );
+        assert_eq!(refused["ok"], false, "{refused}");
+        let retired = request(&daemon.socket, "{\"retire\":true}");
+        assert_eq!(retired["ok"], true, "{retired}");
+        assert_eq!(retired["health"]["retiring"], true, "{retired}");
+        serving
+            .join()
+            .expect("the serve thread")
+            .expect("the retired daemon exits");
+    });
+    assert!(!daemon.socket.exists());
+}
+
+#[test]
+fn health_probes_do_not_keep_an_idle_daemon_alive() {
+    let timeout = Duration::from_millis(300);
+    let daemon = TestDaemon::bind();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let serving = scope.spawn(|| daemon.serve(timeout));
+        // Probe far more often than the idle timeout, for far longer than it.
+        let ping = format!("{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},\"ping\":true}}");
+        while started.elapsed() < Duration::from_secs(20) && !daemon.state.retiring() {
+            // A retiring daemon unlinks its socket; a refused connect is fine.
+            if let Ok(mut stream) = UnixStream::connect(&daemon.socket) {
+                use std::io::{BufRead, Write};
+                stream.write_all(ping.as_bytes()).expect("send");
+                stream.write_all(b"\n").expect("send");
+                let mut response = String::new();
+                io::BufReader::new(stream)
+                    .read_line(&mut response)
+                    .expect("read");
+                assert!(response.contains("\"pong\":true"), "{response}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        serving
+            .join()
+            .expect("the serve thread")
+            .expect("the probed daemon retires when idle");
+    });
+    assert!(daemon.state.retiring());
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "probes reset the idle clock: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_next_wait_never_exceeds_the_watch_interval() {
+    let watch = Duration::from_secs(5);
+    let hour = Duration::from_secs(3600);
+    assert_eq!(next_wait(None, None, watch), watch);
+    assert_eq!(next_wait(None, Some(hour), watch), watch);
+    assert_eq!(next_wait(Some(hour), Some(hour), watch), Duration::ZERO);
+    assert_eq!(
+        next_wait(
+            Some(Duration::from_secs(1)),
+            Some(Duration::from_secs(3)),
+            watch
+        ),
+        Duration::from_secs(2)
+    );
+    assert_eq!(next_wait(Some(Duration::ZERO), None, watch), watch);
+}
+
+#[test]
 fn a_live_connection_keeps_an_idle_daemon_serving() {
     let timeout = Duration::from_millis(200);
     let daemon = TestDaemon::bind();
-    // A client that connected and has not finished holds the daemon.
-    let client = UnixStream::connect(&daemon.socket).expect("connect");
+    // A client that connected, did work and has not finished holds the daemon.
+    let mut client = UnixStream::connect(&daemon.socket).expect("connect");
     let released = std::thread::scope(|scope| {
         let serving = scope.spawn(|| daemon.serve(timeout));
+        let facts = exchange(&mut client, &syntax_facts_request("X = 1\n"));
+        assert_eq!(facts["ok"], true, "{facts}");
         std::thread::sleep(timeout * 5 / 2);
         assert!(
             !daemon.state.retiring(),

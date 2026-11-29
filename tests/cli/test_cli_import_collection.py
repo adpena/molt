@@ -33711,6 +33711,32 @@ def test_backend_daemon_ping_health_backcompat_without_health(
     assert health is None
 
 
+@pytest.mark.parametrize(
+    ("protocol_version", "ready"),
+    [(BACKEND_DAEMON_PROTOCOL_VERSION, True), (BACKEND_DAEMON_PROTOCOL_VERSION + 1, False)],
+)
+def test_backend_daemon_is_ready_only_at_its_clients_protocol_version(
+    monkeypatch: pytest.MonkeyPatch, protocol_version: int, ready: bool
+) -> None:
+    # A daemon of another compiler generation answers ping so a client can
+    # see and retire it, but it cannot serve this client's jobs.
+    monkeypatch.setattr(
+        BACKEND_EXECUTION,
+        "_backend_daemon_request",
+        lambda socket_path, payload, timeout: (
+            {"ok": True, "pong": True, "health": {"protocol_version": protocol_version}},
+            None,
+        ),
+    )
+    answered, _ = BACKEND_EXECUTION._backend_daemon_wait_until_ready(
+        Path("/tmp/fake.sock"), ready_timeout=0.1, probe_timeout=0.1
+    )
+    assert answered is ready
+    assert BACKEND_EXECUTION.backend_daemon_health(
+        Path("/tmp/fake.sock"), timeout=0.1
+    ) == {"protocol_version": protocol_version}
+
+
 def test_retire_project_backend_daemons_retires_only_that_checkouts_live_daemons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
