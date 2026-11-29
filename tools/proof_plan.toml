@@ -6142,6 +6142,10 @@ gates = [
 # it queues and `land --fast` before it pushes (docs/design/landing_queue.md,
 # section 9).
 # The consumer gate runs it before each commit (`commit = true`, HF-937).
+# Presubmit (`--mode presubmit`) defers members reached only through root
+# Cargo or toolchain inputs to postsubmit, which runs every reached crate:
+# a whole-workspace run (30-47 min under load) lost three fast landings in a
+# row to a moving main (HF-986). changed-clippy still compiles every crate.
 [[rule]]
 name = "rust-test-changed"
 toolchains = ["python", "rustc", "cargo"]
@@ -6157,7 +6161,7 @@ globs = [
   ".cargo/**",
 ]
 gates = [
-  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}",
+  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
 ]
 
 # --- Native (Cranelift) backend Rust -------------------------------------
