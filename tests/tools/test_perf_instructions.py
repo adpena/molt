@@ -963,7 +963,11 @@ def test_compile_cells_count_runs_after_the_first(
     """dx_build_timer's receipt: run 1 is kept as `first` (it may rebuild the
     host's shared caches); runs 2..N are the samples (CPU seconds)."""
 
-    def fake_timer(command: Sequence[str], **kwargs: object) -> Any:
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    def fake_timer(command: Sequence[str], **kwargs: object) -> Done:
         receipt = Path(command[command.index("--json-out") + 1])
         phases = [
             {
@@ -980,12 +984,8 @@ def test_compile_cells_count_runs_after_the_first(
             json.dumps({"results": {"molt-build-native": {"phases": phases}}}),
             encoding="utf-8",
         )
-        assert kwargs["env"]["MOLT_BACKEND_DAEMON"] == "0"
-
-        class Done:
-            returncode = 0
-            stderr = ""
-
+        env = kwargs["env"]
+        assert isinstance(env, dict) and env["MOLT_BACKEND_DAEMON"] == "0"
         return Done()
 
     monkeypatch.setattr(pi.harness_memory_guard, "guarded_completed_process", fake_timer)
