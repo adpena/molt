@@ -82,8 +82,12 @@ schema = "molt-perf-methodology-v1"
 # sealed recipe inputs and explicit deployment ownership replace batch defaults.
 # v162: exact managed isolated CPython, shared workload custody and parity,
 # complete baseline samples, and matching observed oracle identities for comparisons.
-version = 177
-content_sha256 = "591cc7c759374bfa9379e88eb5e9fbe176ab9c2ffb0885ced97a417708f46f48"
+# v177: the instruction signal counts on an inventory host (the Intel Mac mini,
+# x86_64-apple-darwin, cross-built here), axes become <program>/<subject>/<phase>
+# with C and CPython reference subjects for the C-bar, and a Perf-Regression
+# trailer declares an expected regression. Earlier records keep their identity.
+version = 178
+content_sha256 = "4808fff8fa73879c236d80cbef2ce7bfac39f02f166c2abf1e85b3d078b2eddc"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -124,6 +128,22 @@ role = "declares the primitive programs, their operations and per-op axes"
 [[methodology]]
 path = "tools/perf_instructions.py"
 role = "declares the instruction workloads, counters, slope normalization, run identity, calibrated bounds and verdicts"
+
+[[mechanics]]
+path = "tools/cross_run.py"
+reason = "transports staged binaries and the counted launch script to an inventory host; perf_instructions owns the counted command"
+
+[[mechanics]]
+path = "src/molt/custody_layout.py"
+reason = "names the instruction sandbox worktree; outside every counted process"
+
+[[mechanics]]
+path = "tools/detached_execution.py"
+reason = "launches the per-landing signal worker; it runs before any count"
+
+[[mechanics]]
+path = "tools/driver_errors.py"
+reason = "the error type a busy signal launch raises; no count or verdict"
 
 [[mechanics]]
 path = "tools/resource_pressure.py"

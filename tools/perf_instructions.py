@@ -14,6 +14,7 @@ The primitive programs are declared in tools/perf_primitives.py.
 from __future__ import annotations
 
 import argparse
+import base64
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -30,9 +31,10 @@ import shutil
 import statistics
 import subprocess
 import sys
+import shlex
 import tempfile
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -77,6 +79,9 @@ from molt.python_interpreter import (  # noqa: E402
     benchmark_python_metadata,
 )
 
+if TYPE_CHECKING:
+    from tools import cross_run
+
 RECORD_SCHEMA = "molt.instruction-record.v2"
 VERDICT_SCHEMA = "molt.perf-verdict.v1"
 MIN_REPEATS = 5
@@ -110,6 +115,7 @@ INSTRUMENT = (
     "tools/perf_scoreboard_build_profiles.py",
     "tools/perf_scoreboard_measure.py",
     "tools/perf_primitives.py",
+    "tools/cross_run.py",
     "tools/resource_pressure.py",
     "tools/shard_partition.py",
     "tools/safe_run.py",
@@ -163,6 +169,8 @@ class AxisVerdict(StrEnum):
     REGRESSED = "regressed"
     LOST = "lost"
     NEW = "new"
+    # A regression a suspect commit declared with a Perf-Regression trailer.
+    DECLARED = "declared"
 
 
 class PerfStatus(StrEnum):
@@ -177,6 +185,62 @@ class Counter(StrEnum):
     MACOS = "macos-ri_instructions"
     PERF = "linux-perf-instructions:u"
     CALLGRIND = "callgrind-Ir-model"
+
+
+class Placement(StrEnum):
+    """Where counts run: this process's host, or one inventory host that runs
+    binaries this host cross-builds (tools/cross_hosts.toml, design 4.1)."""
+
+    LOCAL = "local"
+    REMOTE = "remote"
+
+
+# The Molt code generators a run builds with, and the profile lane of each.
+Backend = Literal["cranelift", "llvm"]
+BACKEND_LANES: Mapping[Backend, str] = {"cranelift": "native", "llvm": "llvm"}
+# Until the pinned LLVM SDK targets X86 (design 4.2, slice 4) a remote macOS
+# x86_64 host builds Cranelift only; LOCAL keeps today's native lane.
+DEFAULT_BACKENDS: tuple[Backend, ...] = ("cranelift",)
+
+
+class Subject(StrEnum):
+    """What an axis counts: a Molt backend, or a reference program."""
+
+    CRANELIFT = "cranelift"
+    LLVM = "llvm"
+    C = "c"  # clang -O2, the C-bar
+    CPYTHON = "cpython"  # the managed CPython the host runs
+
+    @property
+    def reference(self) -> bool:
+        """Reference axes are recorded and projected, never RED (invariant 8)."""
+        return self in (Subject.C, Subject.CPYTHON)
+
+
+@dataclass(frozen=True)
+class AxisId:
+    """One axis, ``<program>/<subject>/<phase>``, parsed once at each boundary."""
+
+    program: str
+    subject: Subject
+    phase: Phase
+
+    def wire(self) -> str:
+        return f"{self.program}/{self.subject}/{self.phase}"
+
+    @classmethod
+    def parse(cls, text: str) -> "AxisId":
+        parts = text.split("/")
+        if len(parts) != 3 or not parts[0]:
+            raise ValueError(f"axis {text!r} is not <program>/<subject>/<phase>")
+        return cls(parts[0], Subject(parts[1]), Phase(parts[2]))
+
+
+# A remote count runs one process at a time on its host (invariant 6); RSS
+# above this bound is a program failure, not a count.
+REMOTE_RSS_LIMIT_BYTES = 2 * 1024**3
+REMOTE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+TRAILER = "Perf-Regression"
 
 
 @dataclass(frozen=True)
@@ -263,7 +327,16 @@ def parse_count(counter: Counter, text: str) -> int:
     return int(values[0])
 
 
-def select_counter(request: str) -> Counter:
+def select_counter(request: str, host: str | None = None) -> Counter:
+    if host is not None:
+        # A remote host counts with its own OS's counter; only macOS hosts
+        # have a remote plan (design 4.1).
+        os_name = _inventory_host(host).os
+        if os_name is None or os_name.value != "macos":
+            raise ValueError(f"{host}: remote counting needs a macOS host")
+        if request not in ("auto", Counter.MACOS.value):
+            raise ValueError(f"{host} counts with {Counter.MACOS} only")
+        return Counter.MACOS
     if request != "auto":
         chosen = Counter(request)
     elif sys.platform == "darwin":
@@ -387,27 +460,260 @@ def observe(
     )
 
 
-def run_identity(counter: Counter, tier: Tier) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Staged:
+    """A local file the runner places on its host; argv names it by this."""
+
+    path: Path
+
+
+Argv = Sequence[str | Staged]
+
+
+class LocalRunner:
+    """Counts processes on this host (farm cells, lane A/B)."""
+
+    placement = Placement.LOCAL
+
+    def __init__(self, counter: Counter, scratch: Path, env: Mapping[str, str]):
+        self.counter = counter
+        self.scratch = scratch
+        self.env = dict(env)
+        self._serial = 0
+
+    def stage(self, files: Sequence[Path]) -> None:
+        """Local files need no placement."""
+
+    def count(
+        self,
+        argv: Argv,
+        *,
+        launches: int,
+        timeout: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> list[RunOutcome]:
+        """One unrecorded launch, then `launches` counted ones (design 4.4)."""
+        command = [str(a.path) if isinstance(a, Staged) else a for a in argv]
+        outcomes: list[RunOutcome] = []
+        for index in range(launches + 1):
+            self._serial += 1
+            outcome = observe(
+                self.counter,
+                command,
+                self.scratch / f"count-{self._serial}",
+                self.env if env is None else env,
+                timeout,
+                cwd=cwd,
+            )
+            if index:
+                outcomes.append(outcome)
+        return outcomes
+
+    def close(self) -> None:
+        pass
+
+
+def _remote_count_script(command: Sequence[str], launches: int) -> str:
+    """Count `launches + 1` runs of one command; the first is not reported.
+
+    Each reported launch prints one line: ``LAUNCH <rc> <report> <stdout>
+    <stderr>`` with the three files base64 encoded, so program bytes and
+    counter text cross the transport unchanged.
+    """
+    quoted = " ".join(shlex.quote(word) for word in command)
+    encode = "base64 < {0} | tr -d '\\n'"
+    return (
+        "set -u\n"
+        f"for k in $(seq 0 {launches}); do\n"
+        f'  env -i HOME="$HOME" PATH={REMOTE_PATH} LC_ALL=C PYTHONHASHSEED=0 '
+        f"/usr/bin/time -l -o rep.txt {quoted} > out.txt 2> err.txt\n"
+        "  rc=$?\n"
+        '  if [ "$k" -gt 0 ]; then\n'
+        '    printf "LAUNCH %s " "$rc"; '
+        + encode.format("rep.txt")
+        + '; printf " "; '
+        + encode.format("out.txt")
+        + '; printf " "; '
+        + encode.format("err.txt")
+        + '; printf "\\n"\n'
+        "  fi\n"
+        "  rm -f rep.txt out.txt err.txt\n"
+        "done\n"
+    )
+
+
+def parse_remote_launches(counter: Counter, text: str) -> list[RunOutcome]:
+    """Outcomes of `_remote_count_script`'s report lines, in launch order."""
+    outcomes: list[RunOutcome] = []
+    for line in text.splitlines():
+        if not line.startswith("LAUNCH "):
+            continue
+        fields = line.split(" ")
+        if len(fields) != 5:
+            raise RuntimeError(f"malformed remote count line: {line[:200]!r}")
+        rc = int(fields[1])
+        report, stdout, stderr = (
+            base64.b64decode(field).decode("utf-8", "surrogateescape")
+            for field in fields[2:]
+        )
+        rss = re.search(r"^\s*(\d+)\s+maximum resident set size\s*$", report, re.M)
+        wall = re.search(r"^\s*([\d.]+)\s+real\b", report, re.M)
+        if rss is None or wall is None:
+            raise RuntimeError(
+                f"remote counter report is incomplete: {report[-500:]!r}"
+            )
+        if rc != 0 or int(rss.group(1)) > REMOTE_RSS_LIMIT_BYTES:
+            outcomes.append(
+                ProgramFailed(
+                    rc,
+                    False,
+                    f"rc={rc} rss={rss.group(1)}: {stderr[-1000:]}",
+                )
+            )
+            continue
+        outcomes.append(
+            Measured(
+                Observation(
+                    parse_count(counter, report), float(wall.group(1)), stdout, stderr
+                )
+            )
+        )
+    return outcomes
+
+
+class RemoteRunner:
+    """Counts processes on one inventory host over its SSH transport.
+
+    Binaries and programs are staged once into the transport's owned child
+    directory. One remote count runs at a time across this run's build
+    workers (invariant 6): `lock` serializes them.
+    """
+
+    placement = Placement.REMOTE
+
+    def __init__(self, counter: Counter, host_name: str, lock: Path):
+        from tools import cross_run
+
+        hosts = {h.name: h for h in cross_run.parse_inventory(INVENTORY)}
+        if host_name not in hosts:
+            raise ValueError(f"{host_name} is not in {INVENTORY}")
+        self.host = hosts[host_name]
+        if self.host.transport != "ssh" or self.host.os is None:
+            raise ValueError(f"{host_name} is not an SSH host with a declared OS")
+        self.counter = counter
+        self.lock = lock
+        self.transport = cross_run.SSHTransport(self.host)
+        self.transport.prepare()
+        self._staged: dict[Path, str] = {}
+
+    def stage(self, files: Sequence[Path]) -> None:
+        fresh = [f for f in files if f not in self._staged]
+        names = [f.name for f in fresh]
+        if len(set(names)) != len(names) or set(names) & set(self._staged.values()):
+            raise ValueError(f"staged file names collide: {names}")
+        self.transport.push(fresh)
+        self._staged.update({f: f.name for f in fresh})
+
+    def count(
+        self,
+        argv: Argv,
+        *,
+        launches: int,
+        timeout: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> list[RunOutcome]:
+        command = [
+            self.transport.remote_path(self._staged[a.path])
+            if isinstance(a, Staged)
+            else a
+            for a in argv
+        ]
+        script = (
+            f"cd {shlex.quote(self.transport.execution_dir)}\n"
+            + _remote_count_script(command, launches)
+        )
+        import fcntl
+
+        with self.lock.open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            rc, stdout, stderr = self.transport.run(
+                ["sh", "-c", script], timeout=int(timeout * (launches + 1)) + 30
+            )
+        if rc != 0:
+            raise RuntimeError(
+                f"{self.host.name}: remote count failed: {stderr[-1000:]}"
+            )
+        outcomes = parse_remote_launches(self.counter, stdout)
+        if len(outcomes) != launches:
+            raise RuntimeError(
+                f"{self.host.name}: expected {launches} counts, got {len(outcomes)}"
+            )
+        return outcomes
+
+    def shell(self, script: str) -> str:
+        return self.transport.shell_command(script, timeout=120)
+
+    def close(self) -> None:
+        self.transport.cleanup()
+
+
+Runner = LocalRunner | RemoteRunner
+INVENTORY = ROOT / "tools" / "cross_hosts.toml"
+
+
+def run_identity(
+    counter: Counter,
+    tier: Tier,
+    *,
+    host: str | None = None,
+    backends: Sequence[Backend] = DEFAULT_BACKENDS,
+) -> dict[str, Any]:
     """What makes two records comparable (design section 3.3).
 
-    The instrument's bytes, the native target, the counter, the selected
-    profiles and the tier. Not the methodology version: its bumps were compiler
-    and runtime landings, which are what the check compares.
+    The instrument's bytes, the target, the placement and host, the counter,
+    the selected profiles of each backend and the tier. Not the methodology
+    version: its bumps were compiler and runtime landings, which are what the
+    check compares. Reference programs (C, CPython) are never RED, so their
+    toolchains are recorded in the record, not the identity.
     """
     from molt.native_target import resolve_native_target_spec
 
-    lane = profile_selection_for_backend("native", "release-output")
+    if not backends or len(set(backends)) != len(backends):
+        raise ValueError(f"backends must be distinct and non-empty: {backends}")
     return {
         "instrument": {
             path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
             for path in INSTRUMENT
         },
-        "target": resolve_native_target_spec(None).triple,
+        "target": (
+            resolve_native_target_spec(None).triple
+            if host is None
+            else _inventory_host(host).target
+        ),
+        "placement": (Placement.LOCAL if host is None else Placement.REMOTE).value,
+        "host": host,
         "counter": counter.value,
-        "selected_profiles": lane.as_record(),
+        "backends": list(backends),
+        "selected_profiles": [
+            profile_selection_for_backend(
+                BACKEND_LANES[b], "release-output"
+            ).as_record()
+            for b in backends
+        ],
         "tier": tier.value,
         "reference": _reference_protocol(),
     }
+
+
+def _inventory_host(name: str) -> "cross_run.Host":
+    from tools import cross_run
+
+    hosts = {h.name: h for h in cross_run.parse_inventory(INVENTORY)}
+    if name not in hosts:
+        raise ValueError(f"{name} is not in {INVENTORY}")
+    return hosts[name]
 
 
 def _reference_protocol() -> dict[str, object]:
@@ -462,18 +768,61 @@ def axis_key(axis: Mapping[str, Any]) -> str:
     )
 
 
+@dataclass(frozen=True)
+class Declaration:
+    """A suspect commit's `Perf-Regression: <axis> <reason>` trailer."""
+
+    axis: AxisId
+    commit: str
+    reason: str
+
+
+def declarations(repo: Path, base: str, head: str) -> dict[str, Declaration]:
+    """The Perf-Regression trailers of every commit in base..head, by axis.
+
+    A trailer whose axis does not parse declares nothing; the verdict lists it
+    under `malformed_declarations` so the author sees it.
+    """
+    text = _git(
+        repo,
+        "log",
+        "--format=%H%x00%(trailers:key=" + TRAILER + ",valueonly,separator=%x1f)%x1e",
+        f"{base}..{head}",
+    )
+    found: dict[str, Declaration] = {}
+    for chunk in text.split("\x1e"):
+        commit, _, values = chunk.strip().partition("\x00")
+        for value in filter(None, (v.strip() for v in values.split("\x1f"))):
+            axis, _, reason = value.partition(" ")
+            try:
+                parsed = AxisId.parse(axis)
+            except ValueError:
+                found.setdefault(
+                    f"malformed:{commit}:{value}",
+                    Declaration(
+                        AxisId("malformed", Subject.C, Phase.WHOLE), commit, value
+                    ),
+                )
+                continue
+            found[parsed.wire()] = Declaration(parsed, commit, reason.strip())
+    return found
+
+
 def compare(
     base: Mapping[str, Any],
     head: Mapping[str, Any],
     bounds: Mapping[str, float],
+    declared: Mapping[str, Declaration] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Classify every head axis against the base (design section 3.4).
 
     Requires equal run identities. An axis compares only when its admitted
     workload identities are comparable; otherwise, or when the base did not
     measure it, it is NEW. A measured base axis that the head could not
-    measure is LOST.
+    measure is LOST. Reference axes (C, CPython) are never classified
+    (invariant 8). A regression a suspect declared is DECLARED, not REGRESSED.
     """
+    declared = declared or {}
     _validate_record(base)
     _validate_record(head)
     if base["identity_digest"] != head["identity_digest"]:
@@ -482,6 +831,8 @@ def compare(
     result: dict[str, list[dict[str, Any]]] = {kind.value: [] for kind in AxisVerdict}
     for axis in head["axes"]:
         name = axis["axis"]
+        if AxisId.parse(name).subject.reference:
+            continue
         before = prior.get(name)
         if (
             before is None
@@ -515,7 +866,12 @@ def compare(
             "change": new / old - 1,
             "threshold": threshold,
         }
-        if new > old * (1 + threshold):
+        if new > old * (1 + threshold) and name in declared:
+            note = declared[name]
+            result[AxisVerdict.DECLARED].append(
+                {**row, "commit": note.commit, "reason": note.reason}
+            )
+        elif new > old * (1 + threshold):
             result[AxisVerdict.REGRESSED].append(row)
         elif new < old * (1 - threshold):
             result[AxisVerdict.IMPROVED].append(row)
@@ -587,6 +943,27 @@ class RecordStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.records = root / "records"
+        self.verdicts = root / "verdicts"
+        self.views = root / "cbar"
+
+    def put_verdict(self, payload: Mapping[str, Any]) -> Path:
+        """The newest verdict of (commit, identity); a rerun replaces it."""
+        from molt.file_publication import atomic_write_bytes
+
+        path = self.path(payload["commit"], payload["identity_digest"])
+        target = self.verdicts / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(target, _json_bytes(payload))
+        return target
+
+    def put_cbar(self, digest: str, markdown: str, table: Mapping[str, Any]) -> None:
+        """The C-bar view of the identity's newest record (a projection)."""
+        from molt.file_publication import atomic_write_bytes
+
+        self.path("0" * 40, digest)
+        self.views.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(self.views / f"{digest}.md", markdown.encode())
+        atomic_write_bytes(self.views / f"{digest}.json", _json_bytes(table))
 
     def path(self, commit: str, digest: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(
@@ -660,15 +1037,16 @@ class RecordStore:
         bounds: dict[str, float] = {}
         for record in self.of_identity(digest):
             for axis in record["axes"]:
-                if "samples" in axis:
+                if (
+                    "samples" in axis
+                    and not AxisId.parse(axis["axis"]).subject.reference
+                ):
                     bounds.setdefault(axis_key(axis), calibrated_bound(axis["samples"]))
         return bounds
 
 
 def default_store() -> Path:
-    from molt.dx import storage_path
-
-    return storage_path(ROOT, "benchmark-evidence", os.environ) / "instructions"
+    return store_of(ROOT)
 
 
 def _json_bytes(value: object) -> bytes:
@@ -709,9 +1087,16 @@ def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str
         "suspects": [],
         "revert_commands": [],
         "creep": None,
+        "malformed_declarations": [],
     }
     if base is not None:
-        comparison = compare(base, head, bounds)
+        notes = declarations(repo, base["commit"], head["commit"])
+        payload["malformed_declarations"] = [
+            {"commit": n.commit, "trailer": n.reason}
+            for key, n in notes.items()
+            if key.startswith("malformed:")
+        ]
+        comparison = compare(base, head, bounds, notes)
         red = bool(comparison[AxisVerdict.REGRESSED] or comparison[AxisVerdict.LOST])
         payload.update(
             {
@@ -846,23 +1231,101 @@ def workload_inputs(
     return script, application_run_args(script), molt_args_for_benchmark(script)
 
 
-def _measure(workload: Workload, ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Build once, run MIN_REPEATS times per axis, check output; one record entry."""
+def _phase_values(
+    workload: Workload, samples: Mapping[int | None, list[int]]
+) -> dict[Phase, list[float]]:
+    """Startup and per-op slope (primitives) or whole counts (benchmarks)."""
+    if workload.primitive is None:
+        return {Phase.WHOLE: [float(v) for v in samples[None]]}
+    values: dict[Phase, list[float]] = {Phase.STARTUP: [float(v) for v in samples[0]]}
+    if Phase.PER_OP in workload.phases():
+        n = workload.primitive.iterations
+        operations = workload.primitive.operations()
+        values[Phase.PER_OP] = [
+            (high - low) / operations
+            for low, high in zip(samples[0], samples[n], strict=True)
+        ]
+    return values
+
+
+def _count_subject(
+    runner: Runner,
+    workload: Workload,
+    argv: Mapping[int | None, Argv],
+    *,
+    repeats: int,
+    timeout: float,
+    cwd: Path | None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[dict[int | None, list[int]], dict[int | None, Observation]] | str:
+    """Count each N's argv `repeats` times; a failed batch reruns once.
+
+    Returns the samples and the first observation of each N, or the failure
+    detail of a program that failed twice (RUN_FAILED).
+    """
+    samples: dict[int | None, list[int]] = {}
+    first: dict[int | None, Observation] = {}
+    for n in workload.arguments():
+        for attempt in range(2):
+            outcomes = runner.count(
+                argv[n], launches=repeats, timeout=timeout, cwd=cwd, env=env
+            )
+            failed = [o for o in outcomes if isinstance(o, ProgramFailed)]
+            if not failed:
+                break
+            if attempt:
+                return failed[0].detail
+        measured = [o.observation for o in outcomes if isinstance(o, Measured)]
+        samples[n] = [o.instructions for o in measured]
+        first[n] = measured[0]
+    return samples, first
+
+
+def _compile_c(primitive: Primitive, out: Path, triple: str | None) -> Path:
+    """The C-bar reference binary: clang -O2, for the counting host's triple."""
+    source = out / f"{primitive.name}-c.c"
+    source.write_text(primitive.c_program(), encoding="utf-8")
+    binary = out / f"{primitive.name}-c"
+    target = [] if triple is None else ["-target", triple]
+    _checked_tool(["clang", "-O2", *target, "-o", str(binary), str(source)], 120)
+    return binary
+
+
+def _checked_tool(
+    command: Sequence[str], timeout: float, cwd: Path | None = None
+) -> str:
+    """One guarded toolchain command; a failure is an instrument stop."""
+    result = harness_memory_guard.guarded_completed_process(
+        list(command), prefix="MOLT_BENCH", cwd=cwd or ROOT, timeout=timeout
+    )
+    if result.returncode != 0 or result.timed_out or result.infrastructure_failure:
+        raise RuntimeError(
+            f"{command[0]} failed (rc={result.returncode}): {(result.stderr or '')[-1000:]}"
+        )
+    return result.stdout or ""
+
+
+def _measure(
+    workload: Workload, ctx: Mapping[str, Any], runner: Runner
+) -> dict[str, Any]:
+    """Build once per backend, count each subject per axis, check output."""
     counter = Counter(ctx["counter"])
+    del counter  # the runner owns the counter
     scratch = Path(ctx["scratch"])
     timeout = float(ctx["timeout"])
     repeats = int(ctx["repeats"])
-    lane = profile_selection_for_backend("native", "release-output")
-    if lane.backend != "native":
-        raise ValueError("instruction builds must use the native backend")
+    host: str | None = ctx["host"]
+    triple: str | None = ctx["triple"]
+    backends: tuple[Backend, ...] = tuple(ctx["backends"])
     programs = Path(ctx["programs"])
     script, run_args, molt_args = workload_inputs(workload, programs)
-    if workload.primitive is not None:
-        build_env = primitive_build_env(os.environ, lane.environment(), programs)
-    else:
-        build_env = dict(os.environ, PYTHONHASHSEED="0", MOLT_KEEP_SYMBOLS="1")
-        build_env.update(lane.environment())
-    entry: dict[str, Any] = {"name": workload.name, "build_s": None, "run_s": None}
+    entry: dict[str, Any] = {
+        "name": workload.name,
+        "build_s": 0.0,
+        "run_s": 0.0,
+        "binary_bytes": {},
+        "axes": [],
+    }
     with admit_benchmark_workload(
         script,
         project_root=ROOT,
@@ -871,120 +1334,168 @@ def _measure(workload: Workload, ctx: Mapping[str, Any]) -> dict[str, Any]:
         cpython_command=(ctx["cpython"], *BENCHMARK_PYTHON_ARGUMENTS),
     ) as admitted:
         identity = admitted.record
+        local_cwd = None if host is not None else admitted.source_cwd
+        env = _run_env()
+        references: dict[int | None, Outputs] = {}
 
-        def unmeasured(reason: Unmeasured, detail: str) -> list[dict[str, Any]]:
-            return [
-                {
-                    "axis": f"{workload.name}/{phase}",
-                    "workload": identity,
-                    "unmeasured": reason.value,
-                    "detail": detail[-2000:],
-                }
-                for phase in workload.phases()
-            ]
-
-        started = time.monotonic()
-        binary = bench.prepare_molt_binary(
-            str(script),
-            extra_args=[
-                "--python-version",
-                "3.12",
-                "--backend",
-                lane.codegen_backend,
-                *molt_args,
-            ],
-            env=build_env,
-            build_profile="release",
-            source_cwd=admitted.source_cwd,
-        )
-        entry["build_s"] = round(time.monotonic() - started, 3)
-        if isinstance(binary, bench.MoltFailure):
-            payload = json.dumps(bench.molt_failure_payload(binary), sort_keys=True)
-            if binary.status not in COMPILER_BUILD_FAILURES:
-                # A host refusal, guard failure, timeout or memory stop is not
-                # evidence about the compiler: stop the run (invariant 5).
-                raise RuntimeError(
-                    f"{workload.name}: build stopped by {binary.status}: {payload[-1000:]}"
-                )
-            entry["axes"] = unmeasured(Unmeasured.BUILD_FAILED, payload)
-            return entry
-        try:
-            problems = profile_binding_problems(
-                binary.build_observation, backend="native", profile=lane.runtime_profile
-            )
-            if problems:
-                raise ValueError(f"{workload.name}: {problems}")
-            env = _run_env()
-            started = time.monotonic()
-            samples: dict[int | None, list[int]] = {}
-            first: dict[int | None, Observation] = {}
-            failure = None
-            for repeat in range(repeats):
-                for n in workload.arguments():
-                    args = run_args if n is None else [str(n)]
-                    prefix = scratch / f"{workload.name}-{repeat}-{n}"
-                    command = [str(binary.path), *args]
-                    outcome = observe(
-                        counter, command, prefix, env, timeout, cwd=admitted.source_cwd
-                    )
-                    if isinstance(outcome, ProgramFailed):
-                        outcome = observe(
-                            counter,
-                            command,
-                            prefix.with_name(prefix.name + "-rerun"),
-                            env,
-                            timeout,
-                            cwd=admitted.source_cwd,
-                        )
-                    if isinstance(outcome, ProgramFailed):
-                        failure = outcome.detail
-                        break
-                    samples.setdefault(n, []).append(outcome.observation.instructions)
-                    first.setdefault(n, outcome.observation)
-                if failure is not None:
-                    break
-            entry["run_s"] = round(time.monotonic() - started, 3)
-            if failure is not None:
-                entry["axes"] = unmeasured(Unmeasured.RUN_FAILED, failure)
-                return entry
-            for n in workload.arguments():
-                reference = _reference(
+        def reference(n: int | None) -> Outputs:
+            if n not in references:
+                references[n] = _reference(
                     workload, admitted, ctx["cpython"], n, env, timeout
                 )
-                observed = first[n]
+            return references[n]
+
+        def axes(subject: Subject, values: Mapping[Phase, list[float]]) -> None:
+            for phase, samples in values.items():
+                entry["axes"].append(
+                    {
+                        "axis": AxisId(workload.name, subject, phase).wire(),
+                        "workload": identity,
+                        "samples": list(samples),
+                    }
+                )
+
+        def unmeasured(subject: Subject, reason: Unmeasured, detail: str) -> None:
+            for phase in workload.phases():
+                entry["axes"].append(
+                    {
+                        "axis": AxisId(workload.name, subject, phase).wire(),
+                        "workload": identity,
+                        "unmeasured": reason.value,
+                        "detail": detail[-2000:],
+                    }
+                )
+
+        def argv_of(binary: Argv) -> dict[int | None, Argv]:
+            return {
+                n: [*binary, *(run_args if n is None else [str(n)])]
+                for n in workload.arguments()
+            }
+
+        def parity(observed: Mapping[int | None, Observation]) -> str | None:
+            for n in workload.arguments():
                 check = compare_outputs(
-                    reference,
-                    Outputs(observed.stdout, observed.stderr, 0),
+                    reference(n),
+                    Outputs(observed[n].stdout, observed[n].stderr, 0),
                     mode=ComparisonMode.EXACT,
                     stderr_mode="exact",
                     exit_law=ExitLaw.EXACT,
                 )
                 if not check.equal:
-                    entry["axes"] = unmeasured(
-                        Unmeasured.OUTPUT_DIFFERS, f"N={n}: {check.detail}"
-                    )
-                    return entry
-            if workload.primitive is None:
-                values = {Phase.WHOLE: samples[None]}
+                    return f"N={n}: {check.detail}"
+            return None
+
+        for backend in backends:
+            subject = Subject(backend)
+            lane = profile_selection_for_backend(
+                BACKEND_LANES[backend], "release-output"
+            )
+            if workload.primitive is not None:
+                build_env = primitive_build_env(
+                    os.environ, lane.environment(), programs
+                )
             else:
-                values = {Phase.STARTUP: samples[0]}
-                if Phase.PER_OP in workload.phases():
-                    n = workload.primitive.iterations
-                    operations = workload.primitive.operations()
-                    values[Phase.PER_OP] = [
-                        (high - low) / operations
-                        for low, high in zip(samples[0], samples[n], strict=True)
-                    ]
-            entry["axes"] = [
-                {
-                    "axis": f"{workload.name}/{phase}",
-                    "workload": identity,
-                    "samples": list(values[phase]),
-                }
-                for phase in workload.phases()
-            ]
-        finally:
-            binary.temp_dir.cleanup()
+                build_env = dict(os.environ, PYTHONHASHSEED="0", MOLT_KEEP_SYMBOLS="1")
+                build_env.update(lane.environment())
+            started = time.monotonic()
+            binary = bench.prepare_molt_binary(
+                str(script),
+                extra_args=[
+                    "--python-version",
+                    "3.12",
+                    "--backend",
+                    lane.codegen_backend,
+                    *molt_args,
+                ],
+                env=build_env,
+                build_profile="release",
+                build_target="native" if triple is None else bench.CrossTarget(triple),
+                source_cwd=admitted.source_cwd,
+            )
+            entry["build_s"] += round(time.monotonic() - started, 3)
+            if isinstance(binary, bench.MoltFailure):
+                payload = json.dumps(bench.molt_failure_payload(binary), sort_keys=True)
+                if binary.status not in COMPILER_BUILD_FAILURES:
+                    # A host refusal, guard failure, timeout or memory stop is
+                    # not evidence about the compiler: stop the run (invariant 5).
+                    raise RuntimeError(
+                        f"{workload.name}/{backend}: build stopped by "
+                        f"{binary.status}: {payload[-1000:]}"
+                    )
+                unmeasured(subject, Unmeasured.BUILD_FAILED, payload)
+                continue
+            try:
+                problems = profile_binding_problems(
+                    binary.build_observation,
+                    backend=BACKEND_LANES[backend],
+                    profile=lane.runtime_profile,
+                    cross_target=triple,
+                )
+                if problems:
+                    raise ValueError(f"{workload.name}/{backend}: {problems}")
+                # One staged name per (program, backend): both builds share a stem.
+                staged = scratch / f"{workload.name}-{backend}"
+                shutil.copy2(binary.path, staged)
+            finally:
+                binary.temp_dir.cleanup()
+            entry["binary_bytes"][backend] = staged.stat().st_size
+            runner.stage([staged])
+            started = time.monotonic()
+            counted = _count_subject(
+                runner,
+                workload,
+                argv_of([Staged(staged)]),
+                repeats=repeats,
+                timeout=timeout,
+                cwd=local_cwd,
+                env=env,
+            )
+            entry["run_s"] += round(time.monotonic() - started, 3)
+            if isinstance(counted, str):
+                unmeasured(subject, Unmeasured.RUN_FAILED, counted)
+                continue
+            samples, first = counted
+            differs = parity(first)
+            if differs is not None:
+                unmeasured(subject, Unmeasured.OUTPUT_DIFFERS, differs)
+                continue
+            axes(subject, _phase_values(workload, samples))
+
+        primitive = workload.primitive
+        if primitive is None or primitive.c_loop is None:
+            return entry
+        # Reference subjects: C (clang -O2) and the counting host's CPython,
+        # counted the same way; their outputs must equal the oracle's.
+        program = programs / f"{workload.name}.py"
+        c_binary = _compile_c(primitive, scratch, triple)
+        runner.stage([c_binary, program])
+        for subject, argv in (
+            (Subject.C, [Staged(c_binary)]),
+            (
+                Subject.CPYTHON,
+                [ctx["counting_python"], *BENCHMARK_PYTHON_ARGUMENTS, Staged(program)],
+            ),
+        ):
+            counted = _count_subject(
+                runner,
+                workload,
+                argv_of(argv),
+                repeats=repeats,
+                timeout=timeout,
+                cwd=local_cwd,
+                env=env,
+            )
+            if isinstance(counted, str):
+                raise RuntimeError(
+                    f"{workload.name}: {subject} reference failed: {counted}"
+                )
+            samples, first = counted
+            differs = parity(first)
+            if differs is not None:
+                raise RuntimeError(
+                    f"{workload.name}: {subject} reference output differs: {differs}"
+                )
+            axes(subject, _phase_values(workload, samples))
     return entry
 
 
@@ -995,15 +1506,29 @@ def _measure_shard(
 
     A process per slot reproduces step 1's measured configuration, and each
     process gets its own generated bench session, so one build's daemon
-    pruning never reaches another's.
+    pruning never reaches another's. Each slot owns one runner; remote counts
+    still run one at a time (invariant 6).
     """
     os.environ.pop("MOLT_SESSION_ID", None)
     os.environ.pop("MOLT_SESSION_ID_GENERATED", None)
     registry = {w.name: w for tier in Tier for w in workloads(tier)}
+    counter = Counter(ctx["counter"])
+    scratch = Path(ctx["scratch"]) / f"slot-{os.getpid()}"
+    scratch.mkdir(parents=True, exist_ok=True)
+    runner: Runner = (
+        LocalRunner(counter, scratch, _run_env())
+        if ctx["host"] is None
+        else RemoteRunner(counter, ctx["host"], Path(ctx["scratch"]) / "remote.lock")
+    )
     rows = []
-    for name in names:
-        print(f"[instructions] {name}", flush=True)
-        rows.append(_measure(registry[name], ctx))
+    try:
+        for name in names:
+            print(f"[instructions] {name}", flush=True)
+            rows.append(
+                _measure(registry[name], {**ctx, "scratch": str(scratch)}, runner)
+            )
+    finally:
+        runner.close()
     return rows
 
 
@@ -1021,18 +1546,49 @@ def measure_record(
     started = time.monotonic()
     env = _run_env()
     cpython = _resolve_cpython(env)
+    host: str | None = identity["host"]
+    backends: list[Backend] = list(identity["backends"])
+    if host is not None and any(w.primitive is None for w in selected):
+        raise ValueError(
+            "a remote host counts the primitive programs; benchmarks run LOCAL or on the farm"
+        )
     with tempfile.TemporaryDirectory(prefix="molt-instructions-") as raw:
         scratch = Path(raw)
-        # Prove the counter with the actual child environment before any build.
-        preflight = observe(
-            counter,
-            [*cpython.command, "-c", "pass"],
-            scratch / "counter-preflight",
-            benchmark_python_environment(env),
-            min(timeout, 30),
-        )
-        if isinstance(preflight, ProgramFailed):
-            raise RuntimeError(f"counter preflight failed: {preflight.detail}")
+        # Prove the counter with the actual child environment before any build,
+        # and resolve the counting host's CPython (a reference subject).
+        references: dict[str, Any] = {"clang": _clang_version()}
+        if host is None:
+            preflight = observe(
+                counter,
+                [*cpython.command, "-c", "pass"],
+                scratch / "counter-preflight",
+                benchmark_python_environment(env),
+                min(timeout, 30),
+            )
+            if isinstance(preflight, ProgramFailed):
+                raise RuntimeError(f"counter preflight failed: {preflight.detail}")
+            counting_python = cpython.executable
+            references["cpython"] = {"host": None, "path": counting_python}
+        else:
+            probe = RemoteRunner(counter, host, scratch / "remote.lock")
+            try:
+                counting_python, digest = _remote_python(probe)
+                outcome = probe.count(
+                    [counting_python, "-c", "pass"],
+                    launches=1,
+                    timeout=min(timeout, 30),
+                )[0]
+            finally:
+                probe.close()
+            if isinstance(outcome, ProgramFailed):
+                raise RuntimeError(
+                    f"{host}: counter preflight failed: {outcome.detail}"
+                )
+            references["cpython"] = {
+                "host": host,
+                "path": counting_python,
+                "sha256": digest,
+            }
         programs = out / "programs"
         programs.mkdir(parents=True, exist_ok=True)
         for workload in selected:
@@ -1068,10 +1624,14 @@ def measure_record(
         ctx = {
             "counter": counter.value,
             "cpython": cpython.executable,
+            "counting_python": counting_python,
             "programs": str(programs),
             "scratch": str(scratch),
             "timeout": timeout,
             "repeats": repeats,
+            "host": host,
+            "triple": None if host is None else identity["target"],
+            "backends": backends,
         }
         print(
             f"[instructions] {len(selected)} workloads on {slots} build slots",
@@ -1095,6 +1655,7 @@ def measure_record(
         "identity_digest": identity_digest(identity),
         "cpython_oracle": benchmark_python_metadata(cpython),
         "recorded_at": datetime.now(UTC).isoformat(),
+        "references": references,
         "repeats": repeats,
         "build_slots": slots,
         "phase_seconds": {
@@ -1104,10 +1665,30 @@ def measure_record(
             "run_work": round(sum(row["run_s"] or 0 for row in entries), 3),
         },
         "workloads": [
-            {k: row[k] for k in ("name", "build_s", "run_s")} for row in entries
+            {k: row[k] for k in ("name", "build_s", "run_s", "binary_bytes")}
+            for row in entries
         ],
         "axes": [axis for row in entries for axis in row["axes"]],
     }
+
+
+def _clang_version() -> str:
+    """The C-bar compiler's first version line (recorded, never compared)."""
+    return _checked_tool(["clang", "--version"], 30).splitlines()[0]
+
+
+def _remote_python(runner: RemoteRunner) -> tuple[str, str]:
+    """The counting host's uv-managed CPython of the oracle's release, and its
+    sha256. Absent, provisioning is the host's step (`uv python install`)."""
+    script = (
+        'uv=$(command -v uv || echo "$HOME/.local/bin/uv"); '
+        f'p=$("$uv" python find --managed-python {CPYTHON_SELECTOR}) && '
+        'printf "%s\n" "$p" && shasum -a 256 "$p"'
+    )
+    lines = runner.shell(script).splitlines()
+    if len(lines) != 2 or not lines[1].endswith(lines[0]):
+        raise RuntimeError(f"{runner.host.name}: no managed CPython {CPYTHON_SELECTOR}")
+    return lines[0], lines[1].split()[0]
 
 
 def _select(tier: Tier, programs: Sequence[str] | None) -> tuple[Workload, ...]:
@@ -1125,14 +1706,18 @@ def _summary(payload: Mapping[str, Any]) -> str:
         f"instructions {payload['tier']} {payload['commit'][:12]}: "
         f"{payload['status'].upper()} against {(payload['base'] or 'no base')[:12]}"
     ]
-    for kind in ("regressed", "lost", "improved"):
-        for row in payload[kind]:
+    for kind in ("regressed", "lost", "declared", "improved"):
+        for row in payload.get(kind, ()):
             change = (
                 f" {row['change']:+.2%} (threshold {row['threshold']:.2%})"
                 if "change" in row
                 else f" {row['reason']}"
             )
+            if kind == "declared":
+                change += f" by {row['commit'][:12]}: {row['reason']}"
             lines.append(f"  {kind.upper()} {row['axis']}{change}")
+    for row in payload.get("malformed_declarations", ()):
+        lines.append(f"  MALFORMED {TRAILER} in {row['commit'][:12]}: {row['trailer']}")
     for row in payload["unmeasured"]:
         lines.append(f"  unmeasured {row['axis']}: {row['reason']}")
     if payload["revert_commands"]:
@@ -1147,12 +1732,24 @@ def _summary(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_BACKEND_BY_NAME: Mapping[str, Backend] = {"cranelift": "cranelift", "llvm": "llvm"}
+
+
+def _backends(args: argparse.Namespace) -> tuple[Backend, ...]:
+    """The CLI's backend names as the closed Backend type."""
+    names = args.backend or DEFAULT_BACKENDS
+    unknown = set(names) - set(_BACKEND_BY_NAME)
+    if unknown:
+        raise ValueError(f"unknown backends {sorted(unknown)}")
+    return tuple(_BACKEND_BY_NAME[name] for name in names)
+
+
 def run(args: argparse.Namespace) -> int:
     """Measure, store, compare. Returns 0 whenever it wrote a verdict, RED too."""
     tier = Tier(args.tier)
-    counter = select_counter(args.counter)
+    counter = select_counter(args.counter, args.host)
     commit = _git(ROOT, "rev-parse", "HEAD")
-    identity = run_identity(counter, tier)
+    identity = run_identity(counter, tier, host=args.host, backends=_backends(args))
     digest = identity_digest(identity)
     store = RecordStore(args.store or default_store())
     out = args.out_dir.expanduser().absolute()
@@ -1175,6 +1772,9 @@ def run(args: argparse.Namespace) -> int:
         # Main has not moved since this record: answer from it (invariant 7).
         print(f"[instructions] {commit[:12]} already measured; no new record")
     payload = verdict(store, ROOT, record)
+    store.put_verdict(payload)
+    markdown, table = render_cbar(record)
+    store.put_cbar(digest, markdown, table)
     (out / "record.json").write_bytes(_json_bytes(record))
     (out / "verdict.json").write_bytes(_json_bytes(payload))
     print(_summary(payload))
@@ -1184,8 +1784,8 @@ def run(args: argparse.Namespace) -> int:
 def measure(args: argparse.Namespace) -> int:
     """Count only: no store, no verdict (lane A/B)."""
     tier = Tier(args.tier)
-    counter = select_counter(args.counter)
-    identity = run_identity(counter, tier)
+    counter = select_counter(args.counter, args.host)
+    identity = run_identity(counter, tier, host=args.host, backends=_backends(args))
     out = args.out_dir.expanduser().absolute()
     out.mkdir(parents=True, exist_ok=False)
     record = measure_record(
@@ -1199,27 +1799,270 @@ def measure(args: argparse.Namespace) -> int:
         timeout=args.timeout,
     )
     (out / "record.json").write_bytes(_json_bytes(record))
+    markdown, table = render_cbar(record)
+    (out / "cbar.md").write_text(markdown, encoding="utf-8")
     for axis in record["axes"]:
         if "samples" in axis:
-            print(
-                f"{axis['axis']}: {statistics.median(axis['samples']):,.2f} "
-                f"(spread {relative_spread(axis['samples']):.3%})"
+            middle = statistics.median(axis["samples"])
+            spread = (
+                f"spread {relative_spread(axis['samples']):.3%}"
+                if middle > 0
+                else "folded to zero"
             )
+            print(f"{axis['axis']}: {middle:,.2f} ({spread})")
         else:
             print(f"{axis['axis']}: {axis['unmeasured']}")
+    print(markdown)
+    return 0
+
+
+# --- the C-bar view ----------------------------------------------------------
+
+
+def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The C-bar view of one record: per-iteration instructions of each Molt
+    backend, C (clang -O2) and CPython, the ratio to C, binary bytes and
+    output parity. A projection only; the record is the data (design 4.9)."""
+    identity = record["identity"]
+    host = identity.get("host") or "local"
+    measured: dict[str, dict[Subject, float | str]] = {}
+    for axis in record["axes"]:
+        axis_id = AxisId.parse(axis["axis"])
+        if axis_id.phase is not Phase.PER_OP:
+            continue
+        cell = measured.setdefault(axis_id.program, {})
+        cell[axis_id.subject] = (
+            statistics.median(axis["samples"])
+            if "samples" in axis
+            else axis["unmeasured"]
+        )
+    sizes = {row["name"]: row.get("binary_bytes", {}) for row in record["workloads"]}
+    rows = []
+    for program, cell in measured.items():
+        if Subject.C not in cell:
+            continue
+        c = cell[Subject.C]
+        row: dict[str, Any] = {
+            "cell": program,
+            "c": c,
+            "cpython": cell.get(Subject.CPYTHON),
+        }
+        for backend in get_args(Backend):
+            value = cell.get(Subject(backend), f"not measured on {host}")
+            row[backend] = value
+            row[f"{backend}_ratio"] = (
+                value / c
+                if isinstance(value, float) and isinstance(c, float) and c >= 0.5
+                else None
+            )
+            row[f"{backend}_bytes"] = sizes.get(program, {}).get(backend)
+        row["wasm32"] = "not measured"
+        rows.append(row)
+
+    def num(value: object) -> str:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return f"{value:,}"
+        if isinstance(value, float):
+            return f"{value:,.1f}"
+        return "-" if value is None else str(value)
+
+    def ratio(value: object, c: object) -> str:
+        if isinstance(value, float):
+            return f"{value:,.1f}x"
+        return "C folds the loop" if isinstance(c, float) and c < 0.5 else "-"
+
+    lines = [
+        f"# C-bar: instructions per loop iteration ({identity['target']}, "
+        f"{identity['counter']}, {record['commit'][:12]})",
+        "",
+        "Generated from the instruction record; never edit. The bar: Molt within "
+        "2x of clang -O2 per iteration (AGENTS.md).",
+        "",
+        "| cell | Molt Cranelift | Molt LLVM | C | CPython | Cranelift/C | LLVM/C "
+        "| Cranelift bytes | LLVM bytes | wasm32 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['cell']} | {num(row['cranelift'])} | {num(row['llvm'])} "
+            f"| {num(row['c'])} | {num(row['cpython'])} "
+            f"| {ratio(row['cranelift_ratio'], row['c'])} "
+            f"| {ratio(row['llvm_ratio'], row['c'])} "
+            f"| {num(row['cranelift_bytes'])} | {num(row['llvm_bytes'])} "
+            f"| {row['wasm32']} |"
+        )
+    lines.append("")
+    lines.append(
+        "A measured Molt cell matched CPython's output exactly (an unmeasured "
+        "cell names why); C and CPython print the same result."
+    )
+    table = {
+        "schema": "molt.cbar.v1",
+        "commit": record["commit"],
+        "identity_digest": record["identity_digest"],
+        "rows": rows,
+    }
+    return "\n".join(lines) + "\n", table
+
+
+# --- the per-landing signal (F1) ---------------------------------------------
+
+SIGNAL_HOST = "macmini"
+# The hard stop of one signal run (design section 6: target 20 minutes).
+SIGNAL_RUN_TIMEOUT_S = 45 * 60
+SIGNAL_STATE = "instruction-signal"
+
+
+def _instruction_sandbox(repo: Path) -> Path:
+    from molt import custody_layout
+    from molt.dx import storage_path
+
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    landing = storage_path(repo, "landing-sandbox", os.environ, common_dir=common)
+    return custody_layout.instruction_sandbox_path(common, landing_sandbox=landing)
+
+
+def request(repo: Path) -> str:
+    """Postsubmit's trigger: start the signal worker detached, never wait.
+
+    The detached supervisor admits one live worker per state directory; a live
+    worker takes main's newest head when its run ends, so a request while one
+    runs is already served (invariant 5). Returns what happened, for the log.
+    """
+    from tools.detached_execution import launch_detached
+    from tools.driver_errors import DriverError
+
+    store = store_of(repo)
+    store.mkdir(parents=True, exist_ok=True)
+    try:
+        pid = launch_detached(
+            store / SIGNAL_STATE,
+            [
+                sys.executable,
+                "-B",
+                str(Path(__file__).resolve()),
+                "signal",
+                "--repo",
+                str(repo),
+            ],
+            cwd=repo,
+            environment=os.environ,
+            replace=True,
+        )
+    except DriverError as exc:
+        return f"instruction signal already running ({exc})"
+    return f"instruction signal started: pid {pid}"
+
+
+def signal(args: argparse.Namespace) -> int:
+    """Measure origin/main's tip on the signal host until the store holds it.
+
+    The sandbox is one registered worktree, checked out detached at each tip;
+    the tip's own tool and compiler measure the tip. Intermediate heads are
+    skipped: a RED verdict lists every commit since its base as a suspect.
+    """
+    repo = args.repo.resolve()
+    sandbox = _instruction_sandbox(repo)
+    store = args.store or default_store()
+    measured: set[str] = set()
+    while True:
+        _git(repo, "fetch", "--quiet", "origin", "main")
+        tip = _git(repo, "rev-parse", "refs/remotes/origin/main")
+        if tip in measured:
+            return 0
+        if not sandbox.exists():
+            _git(repo, "worktree", "add", "--detach", str(sandbox), tip)
+        else:
+            if _git(sandbox, "status", "--porcelain", "--untracked-files=no"):
+                raise RuntimeError(
+                    f"instruction sandbox {sandbox} has changes; preserved"
+                )
+            _git(sandbox, "checkout", "--quiet", "--detach", tip)
+        out = Path(tempfile.mkdtemp(prefix=f"molt-signal-{tip[:12]}-"))
+        command = [
+            "uv",
+            "run",
+            "--no-project",
+            "python",
+            "tools/venv_exec.py",
+            "python",
+            "-B",
+            "tools/perf_scoreboard.py",
+            "instructions",
+            "run",
+            "--host",
+            args.host,
+            "--tier",
+            Tier.HOURLY.value,
+            "--store",
+            str(store),
+            "--out-dir",
+            str(out / "run"),
+        ]
+        print(f"[signal] measuring {tip[:12]} on {args.host}", flush=True)
+        started = time.monotonic()
+        result = harness_memory_guard.guarded_completed_process(
+            command,
+            prefix="MOLT_BENCH",
+            cwd=sandbox,
+            capture_output=False,
+            timeout=SIGNAL_RUN_TIMEOUT_S,
+        )
+        print(
+            f"[signal] {tip[:12]} exit {result.returncode} after "
+            f"{time.monotonic() - started:.0f} s",
+            flush=True,
+        )
+        measured.add(tip)
+        if result.returncode != 0:
+            # A host or instrument stop writes no record (invariant 7).
+            return result.returncode
+
+
+def store_of(repo: Path) -> Path:
+    """The instruction store of a repository's custody (benchmark evidence)."""
+    from molt.dx import storage_path
+
+    return storage_path(repo, "benchmark-evidence", os.environ) / "instructions"
+
+
+def latest_verdict_line(store: Path) -> str | None:
+    """The newest stored verdict as one line, for `molt_dev.py queue status`."""
+    verdicts = sorted(
+        store.joinpath("verdicts").glob("*.json"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    if not verdicts:
+        return None
+    payload = json.loads(verdicts[-1].read_text(encoding="utf-8"))
+    return _summary(payload).splitlines()[0]
+
+
+def cbar(args: argparse.Namespace) -> int:
+    """Print the newest C-bar view in the store."""
+    views = sorted(
+        (args.store or default_store()).joinpath("cbar").glob("*.md"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    if not views:
+        print("instructions: no C-bar view recorded yet", file=sys.stderr)
+        return 1
+    print(views[-1].read_text(encoding="utf-8"), end="")
     return 0
 
 
 def status(args: argparse.Namespace) -> int:
-    """Print collected verdicts for recent first-parent commits of main."""
+    """Print verdicts for recent first-parent commits of main: the store's
+    signal verdicts, then trunk_loop's collected farm verdicts."""
     from molt.dx import artifact_root
 
+    store = RecordStore(args.store or default_store())
     evidence = artifact_root(ROOT) / "evidence" / "trunk-loop"
     commits = _git(
         ROOT, "rev-list", "--first-parent", f"--max-count={args.commits}", args.ref
     ).split()
     for commit in commits:
-        found = sorted(
+        found = sorted(store.verdicts.glob(f"{commit}.*.json")) + sorted(
             evidence.glob(
                 f"{commit}/*/performance.instructions*/*/evidence/"
                 "proof-receipts/evidence/instructions*/verdict.json"
@@ -1258,20 +2101,40 @@ def main(argv: list[str]) -> int:
         mode.add_argument("--programs", nargs="+")
         mode.add_argument("--counter", choices=["auto", *Counter], default="auto")
         mode.add_argument("--timeout", type=float, default=600)
+        mode.add_argument(
+            "--host",
+            help="count on this tools/cross_hosts.toml host (cross-built here)",
+        )
+        mode.add_argument("--backend", action="append", choices=get_args(Backend))
     sub.choices["run"].add_argument(
-        "--store", type=Path, help="scratch store (default: the farm custody store)"
+        "--store",
+        type=Path,
+        help="scratch store (default: the benchmark-evidence store)",
     )
     sub.choices["measure"].add_argument("--repeats", type=int, default=MIN_REPEATS)
     reader = sub.add_parser("status")
     reader.add_argument("--commits", type=int, default=24)
     reader.add_argument("--ref", default="HEAD")
+    reader.add_argument("--store", type=Path)
+    worker = sub.add_parser("signal", help="measure main's tip on the signal host")
+    worker.add_argument("--repo", type=Path, default=ROOT)
+    worker.add_argument("--host", default=SIGNAL_HOST)
+    worker.add_argument("--store", type=Path)
+    view = sub.add_parser("cbar", help="print the newest C-bar view")
+    view.add_argument("--store", type=Path)
     args = parser.parse_args(argv)
     if args.action == "run" and args.programs and args.store is None:
         parser.error("--programs writes a partial record; it requires --store")
     if args.action == "measure" and args.repeats < MIN_REPEATS:
         parser.error(f"--repeats must be at least {MIN_REPEATS}")
     try:
-        return {"run": run, "measure": measure, "status": status}[args.action](args)
+        return {
+            "run": run,
+            "measure": measure,
+            "status": status,
+            "signal": signal,
+            "cbar": cbar,
+        }[args.action](args)
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         print(f"instructions: {exc}", file=sys.stderr)
         return 2
