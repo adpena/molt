@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=signal.raise
 """Purpose: differential coverage for signal/KeyboardInterrupt handling."""
 
 try:
