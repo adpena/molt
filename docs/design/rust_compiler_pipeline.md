@@ -21,14 +21,21 @@ below 30 ms. No Python design reaches it; the discovery lane measured the floor 
 
 ## Decision
 
-1. **Rust, phase by phase, from the front of the pipeline.** Each phase moves whole: its Rust
-   implementation lands with the deletion of the Python one, in the same change. There is never a
-   second implementation of a phase, a fallback to the old one, or a flag that selects between them.
-2. **One boundary: the Rust compiler process.** Moved phases run in the existing Rust compiler
-   (the `molt-backend` binary and daemon), behind the existing CLI-to-backend protocol with typed
-   MessagePack framing (`backend_compile_daemon.md`). The Rust side reads source files itself and
-   returns typed results (for discovery: the module graph and scan outputs). As phases move, the
-   Rust process becomes the driver and the Python CLI shrinks to nothing.
+1. **Rust, query by query, in dependency order.** The unit of porting is a query: one typed,
+   content-addressed answer in the compiler's dependency graph (a module's parse, its symbol
+   table, its guarded binding table, one solve, one function's lowering). A query moves whole: its
+   Rust implementation lands with the deletion of its Python producer, in the same change. There
+   is never a second implementation of a query, a fallback to the old one, or a flag that selects
+   between them. A query moves only after every query it reads has moved, so a Rust answer never
+   waits on Python. Phases end when their last query moves; no phase has a big switch.
+2. **One boundary, crossed once per build, priced by what Python still reads.** The Rust compiler
+   process (the `molt-backend` binary and daemon) owns the query database. The Python CLI sends
+   one request per build naming the entry and target, and receives one content-addressed result
+   artifact holding exactly the answers its unported code reads, generated from the one boundary
+   schema and read lazily, so Python decodes only what it touches. No per-wave or per-module round
+   trips, and no answer crosses back into Rust. Each port shrinks the artifact; the driver moves
+   (HF-982) when the artifact is empty. A port lands only if the build's wall, CPU and peak memory
+   are no worse with the boundary cost counted, measured on the five-import program and SQLGlot.
 3. **Parser: Ruff's `ruff_python_parser` and `ruff_python_ast`** (MIT), the parser Ruff, ty and
    Pyrefly share. They are not on crates.io: pin a git revision with provenance, apply the
    newest-release-at-least-7-days rule, and record the license notice. Parse acceptance must match
@@ -94,7 +101,11 @@ None of them produces the typed, per-module, incremental design the targets need
 
 ## Order
 
-By measured share of user compile latency; each phase states its before and after numbers.
+By measured share of user compile latency; each query states its before and after numbers. The
+query graph has independent frontiers, so separate lanes port separate queries at once without
+touching the same files: the binding solve (the 677 CPU s of SQLGlot discovery), the no-change check
+(it reads only the build record), and frontend lowering of a module whose analysis answers are
+already Rust queries. The phases below name where the queries live, not a sequence of switches.
 
 1. Discovery and binding analysis: `runtime/molt-discovery`, guarded module-local tables, global
    solve, shipped stdlib tables (HF-938; lane in flight).
@@ -198,6 +209,9 @@ and is expensive to retrofit:
   from the store, against 1.8 s and 0.61 s in Python. CPython's `Lib/symtable.py` treats any table
   named `top` as module scope; the Rust port reads real scopes, so a `def top`'s locals no longer
   enter the universe.
+- The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) become part of
+  the one request per build when the binding solve moves into the Rust process; batching waves
+  earlier was measured and refused (it described 308 sources instead of 42 and raised warm CPU).
 - Next (HF-938): scan records keyed by unit in the Rust content-addressed store, each carrying its
   M1 premise read set, so the Python solver reuses them warm; then the binding solve itself over
   the per-module tables. The namespace summary moves where the solver needs it.
@@ -211,9 +225,10 @@ and is expensive to retrofit:
 
 ## Invariants
 
-- One implementation per phase; deletion lands with replacement.
+- One implementation per query; deletion lands with replacement.
+- One request and one result artifact per build across the Python/Rust boundary.
 - Every open row touching a migrated phase is closed or explicitly owned when the phase lands.
-- Equal outputs: every moved phase passes a differential that compares its outputs (module graph,
+- Equal outputs: every moved query passes a differential that compares its outputs (module graph,
   scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
   before the Python code is deleted.
 - One typed boundary schema, generated from one source for both sides.
