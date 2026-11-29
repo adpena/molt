@@ -5,6 +5,7 @@ from __future__ import annotations
 from molt.compiler_analysis.python_imports import is_compiler_intrinsics_module
 
 from molt.compiler_analysis.python_imports import normalize_stdlib_module_name
+from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.compiler_analysis.python_identity_catalog_generated import (
     BUILTIN_NAMES_BY_IDENTITY,
     PythonIdentity,
@@ -1240,6 +1241,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 "inline)"
             )
         init_args = self._emit_call_args(list(node.args))
+        # The site enters the compiled initializer directly, inline or by a
+        # direct call: no runtime class call reaches its generic body.
+        self.direct_constructions.add(python_node_source_key(node))
         res = MoltValue(self.next_var(), type_hint=DeclaredClass(class_id))
         self.emit(
             MoltOp(

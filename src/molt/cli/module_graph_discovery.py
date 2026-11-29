@@ -806,8 +806,18 @@ def _joined(
 
 
 def _settled(premise: PythonNamespacePremise | None) -> PythonNamespacePremise | None:
-    """A premise as a scan reads it: exact receivers join after discovery."""
-    return None if premise is None else replace(premise, exact_receivers=())
+    """A premise as a scan reads it: exact receivers and resolved
+    initializers join after discovery."""
+    return (
+        None
+        if premise is None
+        else replace(
+            premise,
+            exact_receivers=(),
+            resolved_initializers=(),
+            initializer_refusals=(),
+        )
+    )
 
 
 def _runtime_catalog_unadmitted(
@@ -2316,16 +2326,22 @@ def _discovery_pass(
     # Exact receivers are a fact of the final graph that only lowering reads:
     # no scan consumes them, so they join each premise once the graph is
     # closed and never revise a scan or its cache key.
+    # Resolved initializers are the same kind of final-graph fact.
     receivers_by_module = demands.exact_receivers()
+    initializers_by_module, refusals_by_module = demands.resolved_initializers()
     for module_name, authority in tuple(scan_sources.items()):
         premise = authority.namespace_premise
         if premise is None or premise.opaque_activation_sources is None:
             continue
-        exact_receivers = receivers_by_module.get(module_name, ())
-        if exact_receivers != premise.exact_receivers:
+        lowering_facts = replace(
+            premise,
+            exact_receivers=receivers_by_module.get(module_name, ()),
+            resolved_initializers=initializers_by_module.get(module_name, ()),
+            initializer_refusals=refusals_by_module.get(module_name, ()),
+        )
+        if lowering_facts != premise:
             scan_sources[module_name] = replace(
-                authority,
-                namespace_premise=replace(premise, exact_receivers=exact_receivers),
+                authority, namespace_premise=lowering_facts
             )
     state.derived_premises = {
         name: namespace_premise(

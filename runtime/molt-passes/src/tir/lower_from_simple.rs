@@ -156,6 +156,7 @@ fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFu
         is_extern: false,
         codegen_partition: ir.codegen_partition,
         frame_locals_exposed: ir.frame_locals_exposed,
+        entries_resolved: ir.entries_resolved,
         code_temperature: ir.code_temperature,
         parameter_custody: ir.parameter_custody.clone(),
         execution_context: ir.execution_context,
@@ -360,6 +361,12 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
             if ir.frame_locals_exposed {
                 a.insert(
                     super::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
+                    super::ops::AttrValue::Bool(true),
+                );
+            }
+            if ir.entries_resolved {
+                a.insert(
+                    super::function::ENTRIES_RESOLVED_ATTR.into(),
                     super::ops::AttrValue::Bool(true),
                 );
             }

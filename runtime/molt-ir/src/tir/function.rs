@@ -16,6 +16,8 @@ pub const CODEGEN_PARTITION_ATTR: &str = "codegen_partition";
 /// An observer may mutate the activation through its frame
 /// (`FunctionIR::frame_locals_exposed`).
 pub const FRAME_LOCALS_EXPOSED_ATTR: &str = "frame_locals_exposed";
+/// The function attribute carrying `FunctionIR::entries_resolved`.
+pub const ENTRIES_RESOLVED_ATTR: &str = "entries_resolved";
 
 /// Attribute projection of the typed FunctionIR parameter custody fact: the
 /// [`ParameterCustody::encode`] bytes, one per parameter of the declared
@@ -102,6 +104,15 @@ impl TirFunction {
     pub fn is_codegen_partition(&self) -> bool {
         matches!(
             self.attrs.get(CODEGEN_PARTITION_ATTR),
+            Some(super::ops::AttrValue::Bool(true))
+        )
+    }
+
+    /// Whether only resolved call sites enter this body
+    /// (`FunctionIR::entries_resolved`).
+    pub fn entries_resolved(&self) -> bool {
+        matches!(
+            self.attrs.get(ENTRIES_RESOLVED_ATTR),
             Some(super::ops::AttrValue::Bool(true))
         )
     }

@@ -250,6 +250,30 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             return None
         return class_id
 
+    def _record_initializer_entries(
+        self, class_node: ast.ClassDef, item: ast.FunctionDef, symbol: str
+    ) -> None:
+        """Note the construction sites of a class whose initializer only
+        resolved constructions enter (``PythonSourceDemands.resolved_initializers``);
+        serialization marks the initializer once each site entered it directly,
+        so the backend's type flow joins no unseen caller's stores. Otherwise
+        name the entry that refused it in the build's binding diagnostics."""
+        premise = self.namespace_premise
+        if premise is None:
+            return
+        owner = python_node_source_key(class_node)
+        initializer = python_node_source_key(item)
+        for row in premise.resolved_initializers:
+            if row.initializer == initializer and row.owner == owner:
+                self.initializer_sites[symbol] = row.sites
+                return
+        reason = dict(premise.initializer_refusals).get(owner)
+        if reason is not None:
+            self.constructor_fallbacks.setdefault(symbol, []).append(
+                f"{self.module_name}:{symbol}: unseen callers may enter the "
+                f"initializer: {reason}"
+            )
+
     def _class_method_descriptor(
         self, class_node: ast.ClassDef, item: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> tuple[MethodDescriptor, Literal["setter", "deleter"] | None]:
@@ -565,6 +589,8 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                 code_slots=code_slots,
                 source_node=item,
             )
+            if method_name == "__init__":
+                self._record_initializer_entries(class_node, item, method_symbol)
             self.parameter_bindings = parameter_bindings
             if has_closure:
                 self.free_vars = {name: idx for idx, name in enumerate(free_vars)}

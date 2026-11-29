@@ -192,6 +192,16 @@ class PythonSourceCallDispatch(StrEnum):
     TUPLE_LITERAL_RECEIVER = "tuple_literal_receiver"
 
 
+class ResolvedInitializer(NamedTuple):
+    """A class statement whose initializer only resolved constructions enter
+    (``PythonSourceDemands.resolved_initializers``)."""
+
+    initializer: PythonSourceKey
+    owner: PythonSourceKey
+    # Every call whose candidates contain the class, all in its module.
+    sites: tuple[PythonSourceKey, ...]
+
+
 class PythonSourceCall(NamedTuple):
     """Source call value transfer, with argument facts already bound by analysis."""
 
@@ -1483,4 +1493,5 @@ __all__ = [
     "python_static_value_key",
     "reachable_statement_prefix",
     "same_python_static_value",
+    "ResolvedInitializer",
 ]

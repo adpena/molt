@@ -119,6 +119,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     imported_names: dict[str, str]
     in_annotation: Any
     in_generator: Any
+    initializer_sites: dict[str, tuple[PythonSourceKey, ...]]
     instance_attr_mutations: dict[ClassId, set[str]]
     is_entry_module: bool
     known_classes: dict[ClassId, ClassModel]
@@ -2204,6 +2205,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> None: ...
 
     def _record_imported_module_attr_mutation(self, target: ast.Attribute) -> None: ...
+
+    def _record_initializer_entries(
+        self, class_node: ast.ClassDef, item: ast.FunctionDef, symbol: str
+    ) -> None: ...
 
     def _record_instance_attr_mutation(self, class_id: ClassId, attr: str) -> None: ...
 

@@ -89,8 +89,11 @@ schema = "molt-perf-methodology-v1"
 # v179: a full hourly instruction run adds compile-latency axes (dx_build_timer,
 # CPU seconds of the waited build tree; HF-222 F2), and every remote count holds
 # the counting host's own lockf. Earlier records keep their identity.
-version = 179
-content_sha256 = "b05e0057e97fbb2fd2a96c37f776a833dfeb6a3a4de536a66f6f7ad33fd9a579"
+# v180: field facts type exact field reads (resolved initializers in binding
+# flow), so instruction counts of object-model cells can move. Earlier records
+# keep their identity.
+version = 180
+content_sha256 = "f8fc0ec24fab6fcc1168d761c62df8e2c37d95ffd647bdc86b94e984cb79cff5"
 
 [[methodology]]
 path = "tools/safe_run.py"

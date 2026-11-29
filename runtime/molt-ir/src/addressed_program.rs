@@ -462,6 +462,7 @@ impl FunctionIR {
             execution_context: _,
             codegen_partition: _,
             frame_locals_exposed: _,
+            entries_resolved: _,
             code_temperature: _,
             parameter_custody,
         } = self;

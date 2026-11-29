@@ -15,6 +15,7 @@ from molt.compiler_analysis.python_binding_facts import (
     PythonSourceElement,
     PythonNativeInitializerSource,
     PythonSourceClass,
+    ResolvedInitializer,
 )
 
 from collections import defaultdict, deque
@@ -72,6 +73,9 @@ class ClassLifecycleWrite(IntFlag):
     INIT_SUBCLASS = 1
     MRO = 2
 
+
+# Instance attribute names whose store replaces every field at once.
+_INSTANCE_FIELD_REPLACING = frozenset({"__dict__", "__class__"})
 
 _CLASS_LIFECYCLE_WRITES = {
     "__init_subclass__": ClassLifecycleWrite.INIT_SUBCLASS,
@@ -529,6 +533,12 @@ class PythonSourceDemands:
         ] = {}
         self.classes: dict[SourceValue, PythonSourceClass] = {}
         self.class_lifecycle_writes: dict[SourceValue, ClassLifecycleWrite] = {}
+        # Class statement -> the first attribute write on one of its instances
+        # that is no plain attribute store: a computed name, a call
+        # (``setattr``, ``object.__setattr__``), or a ``__dict__``/``__class__``
+        # replacement. The backend cannot attribute it to a field, so
+        # `resolved_initializers` refuses the class.
+        self.instance_computed_writes: dict[SourceValue, str] = {}
         self.pending_modules: dict[str, set[SourceValue]] = {}
         # Per attribute value: the functions it selected through an instance
         # (the receiver fills their first parameter) and through anything else.
@@ -1077,6 +1087,20 @@ class PythonSourceDemands:
                 )
                 reached = prior
                 for write in writes:
+                    if (
+                        value.kind == "instance"
+                        and value.value not in self.instance_computed_writes
+                        and (
+                            write.names is None
+                            or not _INSTANCE_FIELD_REPLACING.isdisjoint(write.names)
+                            # ``setattr``, ``object.__setattr__``: a call the
+                            # backend sees as no attribute store.
+                            or write.site[-1] != "Attribute"
+                        )
+                    ):
+                        self.instance_computed_writes[value.value] = (
+                            f"{writer}:{write.site[0]}"
+                        )
                     names = (
                         _CLASS_LIFECYCLE_WRITES if write.names is None else write.names
                     )
@@ -1206,6 +1230,145 @@ class PythonSourceDemands:
                 continue
             rows.setdefault(module, []).append((source, owner[1]))
         return {module: tuple(sorted(found)) for module, found in rows.items()}
+
+    def resolved_initializers(
+        self,
+    ) -> tuple[
+        dict[str, tuple[ResolvedInitializer, ...]],
+        dict[str, tuple[tuple[PythonSourceKey, str], ...]],
+    ]:
+        """Per module, each class statement's initializer that only resolved
+        constructions enter, as (initializer source, class statement source,
+        construction sites), sorted; and per module, for each class statement
+        refused, the first entry or exposure that refused it (a lost fact says
+        why).
+
+        The generalization of `exact_receivers` to the entry the runtime
+        makes: a construction enters `__init__` with a fresh instance, so
+        "every entry" reads the same bookkeeping (`_direct_entries`,
+        `unbound_members`, `_opaque_activation_sources`, `value_candidates`)
+        over the calls whose candidates contain the class. Every such call has
+        the class as its sole candidate and passes positional arguments only;
+        neither the class statement nor its initializer reaches code the
+        analysis cannot follow (an escaped instance or class is an opaque
+        activation of the statement); no call or class-level selection enters
+        the initializer directly; and no other class selects it (a subclass
+        construction would bind another receiver). Every construction lies in
+        the class statement's own module, so the frontend that lowers the
+        initializer also lowers each site and keeps the row only when each one
+        enters the initializer directly (a runtime class call is an entry the
+        backend cannot see). Read once the graph is closed: the rows only grow
+        less precise as entries are found.
+        """
+        unbound = {
+            member.value
+            for members in self.unbound_members.values()
+            for member in members
+        }
+        # Keyed by (module, class statement source).
+        refused: dict[tuple[str, PythonSourceKey], str] = {}
+        constructed: dict[tuple[str, PythonSourceKey], set[PythonSourceKey]] = {}
+        for (module, key), call in sorted(self.calls.items(), key=repr):
+            if (module, key) in self.import_bindings:
+                continue
+            site = call.owner
+            candidates = set().union(
+                *(
+                    self.value_candidates.get((module, callee), ())
+                    for callee in call.callees
+                )
+            )
+            classes = [
+                candidate
+                for candidate in candidates
+                if candidate.kind == "value" and self._source_class_candidate(candidate)
+            ]
+            if not classes:
+                continue
+            positional = all(isinstance(name, int) for name, _, _ in call.arguments)
+            for candidate in classes:
+                assert candidate.source is not None
+                class_value = (candidate.module, candidate.source)
+                constructed.setdefault(class_value, set()).add(site)
+                if class_value in refused:
+                    continue
+                if module != candidate.module:
+                    refused[class_value] = (
+                        f"{module}:{site[0]}: a construction in another module"
+                    )
+                elif len(candidates) != 1:
+                    refused[class_value] = (
+                        f"{module}:{site[0]}: a construction whose callee may be "
+                        "another object"
+                    )
+                elif not positional:
+                    refused[class_value] = (
+                        f"{module}:{site[0]}: a construction with keyword or "
+                        "unpacked arguments"
+                    )
+        rows: dict[str, list[ResolvedInitializer]] = {}
+        refusals: dict[str, list[tuple[PythonSourceKey, str]]] = {}
+        for class_value in sorted(constructed, key=repr):
+            module, class_source = class_value
+            reason = refused.get(class_value)
+            opaque = self._opaque_activation_sources.get(module, ())
+            if reason is None and (
+                writer := self.instance_computed_writes.get(class_value)
+            ):
+                reason = (
+                    f"{writer}: an attribute write that is no plain store may "
+                    "reach an instance"
+                )
+            if reason is None and class_source in opaque:
+                reason = (
+                    f"{module}: the class or an instance reaches code the "
+                    "analysis cannot follow"
+                )
+            lookup = _ClassMemberLookup(
+                SourceCandidate(module, class_source, "instance"), "__init__", False
+            )
+            result = self._class_members.get(lookup)
+            members = () if result is None else tuple(result.members)
+            initializer = None
+            if reason is None:
+                if len(members) != 1:
+                    reason = f"{module}: the initializer is not one source function"
+                else:
+                    (initializer,) = members
+                    if (
+                        initializer.module != module
+                        or initializer.source is None
+                        or initializer.source[-1] != "FunctionDef"
+                    ):
+                        reason = f"{module}: the initializer is not this module's own"
+            if reason is None and initializer is not None:
+                assert initializer.source is not None
+                owners = self._receiver_classes.get(initializer.value, set())
+                if initializer.source in opaque:
+                    reason = f"{module}: code the analysis cannot follow may call the initializer"
+                elif initializer.value in self._direct_entries:
+                    reason = f"{module}: a call enters the initializer directly"
+                elif initializer.value in unbound:
+                    reason = f"{module}: the initializer is selected through the class"
+                elif owners - {(module, class_source)}:
+                    reason = (
+                        f"{module}: another class's instance selects the initializer"
+                    )
+            if reason is None and initializer is not None:
+                assert initializer.source is not None
+                rows.setdefault(module, []).append(
+                    ResolvedInitializer(
+                        initializer.source,
+                        class_source,
+                        tuple(sorted(constructed[class_value])),
+                    )
+                )
+            elif reason is not None:
+                refusals.setdefault(module, []).append((class_source, reason))
+        return (
+            {module: tuple(sorted(found)) for module, found in rows.items()},
+            {module: tuple(sorted(found)) for module, found in refusals.items()},
+        )
 
     def drain_opaque_activation_changes(self) -> frozenset[str]:
         changed = frozenset(self._opaque_activation_changes)

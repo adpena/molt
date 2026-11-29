@@ -22,6 +22,7 @@ from molt.compiler_analysis.python_binding_facts import (
     PythonSourceElement,
     PythonNativeInitializerSource,
     PythonSourceClass,
+    ResolvedInitializer,
 )
 
 import functools
@@ -573,6 +574,13 @@ def _namespace_premise_cache_identity(
         "cell_writer": premise.cell_writer,
         "normal_none_intrinsics": premise.normal_none_intrinsics,
         "exact_receivers": [list(row) for row in premise.exact_receivers],
+        "resolved_initializers": [
+            [row.initializer, row.owner, list(row.sites)]
+            for row in premise.resolved_initializers
+        ],
+        "initializer_refusals": [
+            [owner, reason] for owner, reason in premise.initializer_refusals
+        ],
         "foreign_universe": (
             None
             if premise.foreign_universe is None
@@ -602,6 +610,8 @@ def _decode_namespace_premise_cache_identity(
             "cell_writer",
             "normal_none_intrinsics",
             "exact_receivers",
+            "resolved_initializers",
+            "initializer_refusals",
             "foreign_universe",
         },
     )
@@ -676,6 +686,35 @@ def _decode_namespace_premise_cache_identity(
     exact_receivers = tuple(receiver_rows)
     if tuple(sorted(set(exact_receivers))) != exact_receivers:
         raise ValueError("invalid namespace premise exact receivers")
+    initializer_rows = []
+    for row in _source_cache_list(item["resolved_initializers"]):
+        if not (isinstance(row, list) and len(row) == 3):
+            raise ValueError("invalid namespace premise resolved initializer")
+        sites = tuple(
+            decode_python_source_key(site) for site in _source_cache_list(row[2])
+        )
+        if not sites or tuple(sorted(set(sites))) != sites:
+            raise ValueError("invalid namespace premise construction sites")
+        initializer_rows.append(
+            ResolvedInitializer(
+                decode_python_source_key(row[0]),
+                decode_python_source_key(row[1]),
+                sites,
+            )
+        )
+    resolved_initializers = tuple(initializer_rows)
+    if tuple(sorted(set(resolved_initializers))) != resolved_initializers:
+        raise ValueError("invalid namespace premise resolved initializers")
+    refusal_rows = []
+    for row in _source_cache_list(item["initializer_refusals"]):
+        if not (
+            isinstance(row, list) and len(row) == 2 and type(row[1]) is str and row[1]
+        ):
+            raise ValueError("invalid namespace premise initializer refusal")
+        refusal_rows.append((decode_python_source_key(row[0]), row[1]))
+    initializer_refusals = tuple(refusal_rows)
+    if tuple(sorted(dict(initializer_refusals).items())) != initializer_refusals:
+        raise ValueError("invalid namespace premise initializer refusals")
     return PythonNamespacePremise(
         foreign,
         members,
@@ -691,6 +730,8 @@ def _decode_namespace_premise_cache_identity(
         universe,
         cell_writer=cell_writer,
         normal_none_intrinsics=normal_none,
+        resolved_initializers=resolved_initializers,
+        initializer_refusals=initializer_refusals,
     )
 
 
@@ -968,7 +1009,8 @@ def _resolved_module_cache_key(path_str: str, *parts: str) -> str:
 # 55: bounded string spellings inform import and namespace invalidation.
 # 56: generic positional argument exposure retains its qualified call site.
 # 70: import-cache subscriptions publish the selected value's source origin.
-_IMPORT_SCAN_CACHE_SCHEMA_VERSION = 73
+# 74: namespace premises carry resolved initializers and their refusals.
+_IMPORT_SCAN_CACHE_SCHEMA_VERSION = 74
 
 
 def _import_scan_cache_key(

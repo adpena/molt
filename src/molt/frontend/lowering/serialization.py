@@ -775,6 +775,19 @@ class SerializationMixin(
                 and any(op.get("kind") == WireKinds.STATE_YIELD for op in json_ops)
             ):
                 func_entry["frame_locals_exposed"] = True
+            if (sites := self.initializer_sites.get(name)) is not None:
+                runtime_calls = [
+                    site for site in sites if site not in self.direct_constructions
+                ]
+                if runtime_calls:
+                    # A runtime class call enters the generic body unseen.
+                    self.constructor_fallbacks.setdefault(name, []).append(
+                        f"{self.module_name}:{name}: unseen callers may enter "
+                        f"the initializer: the construction at line "
+                        f"{runtime_calls[0][0]} keeps the runtime class call"
+                    )
+                else:
+                    func_entry["entries_resolved"] = True
             if name in self.constructor_fallbacks:
                 metadata["constructor_fallbacks"] = list(
                     self.constructor_fallbacks[name]

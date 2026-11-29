@@ -24,6 +24,7 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
     NO_INVALID_MEMBERS,
     ALL_INVALID_MEMBERS,
 )
+from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingFlowPolicy,
     python_canonical_member_writes,
@@ -136,6 +137,15 @@ class PythonNamespacePremise:
     # creates it (design 78, 5.10 step 4: static ``super()``).
     cell_writer: str | None = None
     normal_none_intrinsics: int = 0
+    # Rows (initializer source, class statement source, construction sites),
+    # sorted: only resolved constructions enter the class's initializer
+    # (`PythonSourceDemands.resolved_initializers`, the generalization of
+    # ``exact_receivers``), so no unseen caller runs its generic body once
+    # each site enters it directly.
+    resolved_initializers: tuple[ResolvedInitializer, ...] = ()
+    # Pairs (class statement source, reason), sorted: the first entry or
+    # exposure that refused each constructed class statement its row.
+    initializer_refusals: tuple[tuple[PythonSourceKey, str], ...] = ()
 
     def scan_view(
         self, universe: frozenset[str] | None = None
@@ -684,6 +694,17 @@ def join_python_namespace_premises(
         cell_writer=left.cell_writer or right.cell_writer,
         normal_none_intrinsics=left.normal_none_intrinsics
         & right.normal_none_intrinsics,
+        resolved_initializers=tuple(
+            sorted(set(left.resolved_initializers) & set(right.resolved_initializers))
+        ),
+        initializer_refusals=tuple(
+            sorted(
+                {
+                    **dict(right.initializer_refusals),
+                    **dict(left.initializer_refusals),
+                }.items()
+            )
+        ),
     )
 
 
