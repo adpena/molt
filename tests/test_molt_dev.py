@@ -14520,8 +14520,8 @@ def _storage_legacy_roots(tmp_path, monkeypatch):
 @pytest.mark.usefixtures("developer_host_context", "_storage_legacy_roots")
 class TestStorageAuthority:
     def test_unbound_sdk_cache_and_typed_location_share_one_selector(
-        self, tmp_path, unbound_checkout_family
-    ):
+        self, tmp_path: Path, unbound_checkout_family: None
+    ) -> None:
         from molt.default_paths import _default_molt_cache
         from molt.dx import storage_location
 
@@ -15311,9 +15311,9 @@ class TestStorageAuthority:
 
     def test_default_cache_uses_the_family_binding_without_an_environment_override(
         self,
-        tmp_path,
-        unbound_checkout_family,
-    ):
+        tmp_path: Path,
+        unbound_checkout_family: None,
+    ) -> None:
         from molt.default_paths import _default_molt_cache
         from molt.dx import set_artifact_root_binding, DxConfigError
 
