@@ -5180,7 +5180,7 @@ def test_entry_search_path_graph_matches_cpython(tmp_path: Path, module: bool) -
 
 @pytest.mark.parametrize("filename", ["entry.py", "__init__.py"])
 def test_nested_script_keeps_enclosing_package_admission(
-    tmp_path: Path, filename: str
+    tmp_path: Path, filename: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from tests.process_guard_common import run_guarded_test_process
 
@@ -5203,6 +5203,23 @@ def test_nested_script_keeps_enclosing_package_admission(
     )
     assert oracle.returncode == 0, oracle.stderr
     assert oracle.stdout == "sib-abs\n"
+    # The helper imports the third-party neighbor at module level. Leaving it
+    # out of the graph would compile a program that raises ImportError where
+    # CPython succeeds, so the build refuses and names the admission remedy.
+    prepared, error = _prepare_entry_build_graph(
+        tmp_path, file_path=entry, module_roots_env=roots
+    )
+    assert prepared is None and error is not None
+    assert "module 'probe_pkg.helper' imports 'neighbor'" in capsys.readouterr().err
+    # Without that import, the enclosing package stays program source and the
+    # neighbor stays out of the graph.
+    (roots / "probe_pkg" / "helper.py").write_text(
+        "from .sibling import SIBLING\n"
+        "from probe_pkg.absolute_sibling import VALUE\n"
+        "def ping():\n"
+        "    return SIBLING + VALUE\n",
+        encoding="utf-8",
+    )
     graph = _entry_build_graph(tmp_path, file_path=entry, module_roots_env=roots)
     assert {
         "probe_pkg",
