@@ -135,9 +135,6 @@ _PROGRAMS = {
 _ROUNDS = 3
 
 
-_PROGRAM_HANG_GUARD_S = 300.0
-
-
 @pytest.mark.slow
 def test_concurrent_builds_of_same_named_programs_run_their_own_code(
     tmp_path: Path,
@@ -190,22 +187,15 @@ def test_concurrent_builds_of_same_named_programs_run_their_own_code(
         # A build must transfer its shared compiler daemon to the suite. Even
         # when all programs finish first, command cleanup must not kill it.
         assert not build.orphaned_process_groups, build.termination_reports
-        # Hang guards, not latency bounds: a fresh binary's first launch pays
-        # macOS's launch scan, which passed 60 s under postsubmit's four-lane
-        # load (2026-11-29).
         expected = run_guarded_test_process(
             [sys.executable, str(source)],
             capture_output=True,
             text=True,
-            timeout=_PROGRAM_HANG_GUARD_S,
+            timeout=60.0,
             check=True,
         ).stdout
         actual = run_guarded_test_process(
-            [str(binary)],
-            capture_output=True,
-            text=True,
-            timeout=_PROGRAM_HANG_GUARD_S,
-            check=True,
+            [str(binary)], capture_output=True, text=True, timeout=60.0, check=True
         ).stdout
         return expected, actual
 
