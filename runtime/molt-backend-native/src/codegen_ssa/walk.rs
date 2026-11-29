@@ -145,7 +145,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 self.unpack_sequence_op(b, op),
                 "verified UnpackSequence must lower through the canonical runtime ABI"
             ),
-            OpCode::ObjectNewBound => {
+            OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => {
                 let Some(&class) = op.operands.first() else {
                     panic!("{:?} requires class operand", op.opcode);
                 };

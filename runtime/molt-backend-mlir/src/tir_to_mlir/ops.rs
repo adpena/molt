@@ -490,6 +490,7 @@ pub(super) fn emit_tir_op<'c, 'a>(
             OpCode::CheckedAdd
             | OpCode::CheckedMul
             | OpCode::ObjectNewBound
+            | OpCode::ObjectAllocPlanned
             | OpCode::DeleteVar
             | OpCode::OrdAt
             | OpCode::DelBoundary

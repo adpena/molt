@@ -78,7 +78,14 @@ impl<'a> SsaContext<'a> {
         op: &OpIR,
         var_stacks: &HashMap<String, Vec<ValueId>>,
     ) -> TirOp {
-        let opcode = kind_to_opcode(op.kind);
+        // A class allocation whose plain layout the closed world proved
+        // (`class_model.release_plan`) is its own opcode: it runs no Python
+        // and only its own allocation can fail (design alloc.design.md S1).
+        let opcode = if op.kind == crate::OpKind::ObjectNewBound && op.release_plan.is_some() {
+            OpCode::ObjectAllocPlanned
+        } else {
+            kind_to_opcode(op.kind)
+        };
         let mapped_kind = kind_to_opcode_table(op.kind).is_some();
         // Resolve operands from args.
         // SimpleIR args can be variable names OR inline constants (e.g., "1", "3.14").

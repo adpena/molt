@@ -297,6 +297,7 @@ pub fn opcode_name(op: &OpCode, spelling: OpcodeSpelling) -> &'static str {
         OpCode::Alloc => "alloc",
         OpCode::StackAlloc => "stack_alloc",
         OpCode::ObjectNewBound => "object_new_bound",
+        OpCode::ObjectAllocPlanned => "object_alloc_planned",
         OpCode::Free => "free",
         OpCode::LoadAttr => "load_attr",
         OpCode::LoadMethod => "load_method",

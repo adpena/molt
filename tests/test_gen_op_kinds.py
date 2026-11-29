@@ -7618,3 +7618,29 @@ def test_closed_operation_types_equal_registry() -> None:
         assert set(re.findall(r"OpKind::(\w+)", body)) == {
             variant(kind) for kind in expected
         }, name
+
+
+def test_planned_allocation_carries_its_wire_kind(tmp_path: Path) -> None:
+    """A lifted opcode names the wire kind it lowers to: the planned
+    allocation is `object_new_bound` on the wire, so the verifier admits its
+    class identity, and a `wire_kind` that no other opcode maps is refused."""
+    gen = _gen()
+    data = gen.load_table()
+    planned = next(row for row in data["opcode"] if row["name"] == "ObjectAllocPlanned")
+    assert planned["wire_kind"] == "object_new_bound"
+    generated = (
+        Path(__file__).resolve().parents[1]
+        / "runtime/molt-ir/src/tir/op_kinds_generated.rs"
+    ).read_text(encoding="utf-8")
+    assert "OpCode::ObjectAllocPlanned => Some(OpKind::ObjectNewBound)," in generated
+    text = gen.TABLE.read_text(encoding="utf-8")
+    assert text.count('wire_kind = "object_new_bound"') == 1
+    bad = tmp_path / "op_kinds.toml"
+    bad.write_text(
+        text.replace(
+            'wire_kind = "object_new_bound"', 'wire_kind = "object_alloc_planned"'
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(gen.OpKindTableError, match="wire_kind"):
+        gen.load_table(bad)

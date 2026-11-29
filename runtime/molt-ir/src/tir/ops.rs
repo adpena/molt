@@ -122,6 +122,11 @@ pub enum OpCode {
     /// allocation size and finalizer are derived from the class layout
     /// rather than a fixed heap-block descriptor.
     ObjectNewBound,
+    /// `ObjectNewBound` of a class whose plain layout the closed world
+    /// proved (`OpIR::release_plan`): the `value` attr is the payload bytes,
+    /// the allocation compiles its plan in, and it runs no Python. Its only
+    /// exception is MemoryError from its own allocation.
+    ObjectAllocPlanned,
     Free,
     LoadAttr,
     /// CPython's `LOAD_ATTR` in method form.

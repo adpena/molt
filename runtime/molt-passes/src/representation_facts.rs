@@ -811,6 +811,7 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
         | OpCode::Alloc
         | OpCode::StackAlloc
         | OpCode::ObjectNewBound
+        | OpCode::ObjectAllocPlanned
         | OpCode::Free
         | OpCode::LoadAttr
         | OpCode::LoadMethod

@@ -845,7 +845,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             value: attr_int(&op.attrs, "value"),
             ..OpIR::new(molt_ir::OpKind::StackAlloc)
         }),
-        OpCode::ObjectNewBound => Some(OpIR {
+        OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => Some(OpIR {
             kind: molt_ir::OpKind::ObjectNewBound,
             args: Some(operand_args(op)),
             out: out_var,
@@ -865,6 +865,12 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             // `__del__` and must not be stack-promoted / RC-stripped.
             defines_del: attr_bool(&op.attrs, "defines_del"),
             bound_local: attr_bool(&op.attrs, "bound_local"),
+            // The planned opcode is the lift of a proven release plan; the
+            // round trip restores the plan, which selects it again.
+            release_plan: match op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR) {
+                Some(&AttrValue::Int(words)) => u16::try_from(words).ok(),
+                _ => None,
+            },
             ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
         }),
         OpCode::Free => Some(OpIR {

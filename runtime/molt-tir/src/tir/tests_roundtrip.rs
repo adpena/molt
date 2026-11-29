@@ -1348,6 +1348,38 @@ mod tests {
         );
     }
 
+    /// A proven release plan lifts to `ObjectAllocPlanned` and lowers back to
+    /// `object_new_bound` with the same field word count; an allocation
+    /// without a plan keeps none.
+    #[test]
+    fn roundtrip_planned_allocation_preserves_release_plan() {
+        let ops = vec![
+            op_out_args(molt_ir::OpKind::ModuleGetAttr, "cls", &["mod", "name"]),
+            OpIR {
+                kind: molt_ir::OpKind::ObjectNewBound,
+                args: Some(vec!["cls".to_string()]),
+                out: Some("planned".into()),
+                class_definition: Some("class:m:Point".into()),
+                release_plan: Some(2),
+                ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
+            },
+            OpIR {
+                kind: molt_ir::OpKind::ObjectNewBound,
+                args: Some(vec!["cls".to_string()]),
+                out: Some("guarded".into()),
+                class_definition: Some("class:m:Point".into()),
+                ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
+            },
+            op_args(molt_ir::OpKind::Ret, &["planned"]),
+        ];
+        let plans: Vec<Option<u16>> = roundtrip_no_opt(ops)
+            .iter()
+            .filter(|o| o.kind == molt_ir::OpKind::ObjectNewBound)
+            .map(|o| o.release_plan)
+            .collect();
+        assert_eq!(plans, vec![Some(2), None]);
+    }
+
     #[test]
     fn pipeline_alloc_task_preserves_task_metadata() {
         let ops = vec![
