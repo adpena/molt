@@ -1,0 +1,89 @@
+//! Source admission: whether CPython of a target minor accepts a module.
+//!
+//! Acceptance is the parser's verdict plus every version-gated syntax check
+//! for the target minor. A source CPython would refuse never reaches a table.
+
+use ruff_python_ast::{ModModule, PythonVersion};
+use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
+use ruff_text_size::TextRange;
+
+use crate::admission::{AdmissionRefusal, first_refusal};
+
+/// A supported CPython target minor (Molt targets 3.12 through 3.15).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub enum TargetMinor {
+    Py312,
+    Py313,
+    Py314,
+    Py315,
+}
+
+impl TargetMinor {
+    pub const ALL: [TargetMinor; 4] = [Self::Py312, Self::Py313, Self::Py314, Self::Py315];
+
+    /// The minor as CPython spells it in `sys.version_info`.
+    pub fn minor(self) -> u8 {
+        match self {
+            Self::Py312 => 12,
+            Self::Py313 => 13,
+            Self::Py314 => 14,
+            Self::Py315 => 15,
+        }
+    }
+
+    pub fn from_minor(minor: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.minor() == minor)
+    }
+
+    fn python_version(self) -> PythonVersion {
+        match self {
+            Self::Py312 => PythonVersion::PY312,
+            Self::Py313 => PythonVersion::PY313,
+            Self::Py314 => PythonVersion::PY314,
+            Self::Py315 => PythonVersion::PY315,
+        }
+    }
+}
+
+/// Why a source is not admitted for a target minor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ParseRefusal {
+    /// The grammar rejects the source.
+    Syntax { range: TextRange, message: String },
+    /// The grammar accepts it, but the target minor does not support a construct.
+    UnsupportedForTarget { range: TextRange, message: String },
+    /// A parse-time rule CPython enforces beyond the grammar (`admission`).
+    Rule(AdmissionRefusal),
+}
+
+/// An admitted module: its syntax tree for one target minor.
+pub struct ParsedModule {
+    pub target: TargetMinor,
+    pub parsed: Parsed<ModModule>,
+}
+
+/// Parse `source` as a module for `target`, refusing exactly what CPython of
+/// that minor refuses at parse time.
+pub fn parse_module(source: &str, target: TargetMinor) -> Result<ParsedModule, ParseRefusal> {
+    let options = ParseOptions::from(Mode::Module).with_target_version(target.python_version());
+    let parsed = parse_unchecked(source, options);
+    if let Some(error) = parsed.errors().first() {
+        return Err(ParseRefusal::Syntax {
+            range: error.location,
+            message: error.error.to_string(),
+        });
+    }
+    if let Some(error) = parsed.unsupported_syntax_errors().first() {
+        return Err(ParseRefusal::UnsupportedForTarget {
+            range: error.range,
+            message: error.to_string(),
+        });
+    }
+    let parsed = parsed
+        .try_into_module()
+        .expect("a module-mode parse yields a module");
+    if let Some(refusal) = first_refusal(parsed.syntax(), source, target) {
+        return Err(ParseRefusal::Rule(refusal));
+    }
+    Ok(ParsedModule { target, parsed })
+}

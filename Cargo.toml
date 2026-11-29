@@ -41,6 +41,7 @@ members = [
     "runtime/molt-wasm-facts",
     "runtime/molt-cpython-abi",
     "runtime/molt-cext-discovery",
+    "runtime/molt-discovery",
     "runtime/molt-embed",
     "runtime/molt-harness",
     "runtime/molt-runtime-protobuf",
@@ -71,6 +72,12 @@ object = { path = "vendor/rust/object" }
 cranelift-object = { path = "vendor/rust/cranelift-object" }
 zlib-rs = { path = "vendor/rust/zlib-rs" }
 regalloc2 = { path = "vendor/rust/regalloc2" }
+
+# Ruff's parser crates are pinned by git revision in runtime/molt-discovery.
+# One maintained repair: algorithmic Tangut ideograph names, which CPython 3.13+
+# resolves (vendor/rust/ruff_unicode_names2/PROVENANCE.md, molt-repair.diff).
+[patch."https://github.com/astral-sh/ruff"]
+ruff_unicode_names2 = { path = "vendor/rust/ruff_unicode_names2" }
 
 [workspace.package]
 edition = "2024"

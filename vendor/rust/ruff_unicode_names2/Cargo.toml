@@ -1,0 +1,22 @@
+[package]
+name = "ruff_unicode_names2"
+version = "0.0.23"
+description = "This is an internal component crate of Ruff"
+authors = ["Charlie Marsh <charlie.r.marsh@gmail.com>"]
+edition = "2024"
+rust-version = "1.98"
+repository = "https://github.com/astral-sh/ruff"
+license = "(MIT OR Apache-2.0) AND Unicode-DFS-2016"
+
+[dependencies]
+phf = { version = "0.14.0", default-features = false }
+
+[build-dependencies]
+ruff_unicode_names2_generator = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+
+[lib]
+name = "unicode_names2"
+# Upstream unit tests, benchmarks, and macro doctests require nightly Rust.
+test = false
+bench = false
+
