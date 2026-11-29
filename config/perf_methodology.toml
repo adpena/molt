@@ -87,7 +87,7 @@ schema = "molt-perf-methodology-v1"
 # with C and CPython reference subjects for the C-bar, and a Perf-Regression
 # trailer declares an expected regression. Earlier records keep their identity.
 version = 177
-content_sha256 = "28806909fae077ec8b4457b210eaa3da4a2f7bc24af2519daae339cbe704e87f"
+content_sha256 = "164f67bc6fcbdcb29548c7371acd997396f42124e57fb22df72267ee7de6249c"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -129,17 +129,9 @@ role = "declares the primitive programs, their operations and per-op axes"
 path = "tools/perf_instructions.py"
 role = "declares the instruction workloads, counters, slope normalization, run identity, calibrated bounds and verdicts"
 
-[[methodology]]
+[[mechanics]]
 path = "tools/cross_run.py"
-role = "stages cross-built instruction workloads on an inventory host and runs their counted launches"
-
-[[mechanics]]
-path = "tools/release/__init__.py"
-reason = "package marker of the release tools cross_run imports; no count"
-
-[[mechanics]]
-path = "tools/release/execution_root.py"
-reason = "places cross_run's local work root; outside every counted process"
+reason = "transports staged binaries and the counted launch script to an inventory host; perf_instructions owns the counted command"
 
 [[mechanics]]
 path = "src/molt/custody_layout.py"

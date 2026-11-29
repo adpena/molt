@@ -9897,6 +9897,8 @@ def test_queue_status_bounds_result_bodies_and_live_inventory(
             key=lambda row: (datetime.fromisoformat(row["finished_at"]), row["commit"]),
             reverse=True,
         )[:recent],
+        # No instruction signal has measured this repository.
+        "instructions": None,
     }
     # A positive selection must read every completion timestamp exactly once.
     assert sorted(reads) == (sorted(records) if recent else [])
