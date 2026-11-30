@@ -469,6 +469,72 @@ def _molt_build_python_executable(env: Mapping[str, str] | None = None) -> str:
     return sys.executable
 
 
+def _is_native_launcher(path: Path) -> bool:
+    """A native `molt`, not a console script (which starts with `#!`)."""
+    try:
+        with path.open("rb") as stream:
+            return path.is_file() and os.access(path, os.X_OK) and stream.read(2) != b"#!"
+    except OSError:
+        return False
+
+
+def _molt_launcher(python: str, staging: Path, env: Mapping[str, str]) -> Path:
+    """The native `molt` the measured builds run, beside ``python``.
+
+    An environment that installed Molt has it in its scripts directory. A
+    managed image installs no project, so the checkout's launcher is built and
+    staged in an environment layout whose interpreter is ``python``: the
+    launcher then runs exactly the interpreter and the source the builds use.
+    """
+    interpreter = Path(python)
+    beside = interpreter.with_name("molt.exe" if os.name == "nt" else "molt")
+    if _is_native_launcher(beside):
+        return beside
+    from molt.dx import project_cargo_target_dir
+
+    build_env = {
+        **env,
+        "CARGO_TARGET_DIR": str(project_cargo_target_dir(REPO_ROOT, env)),
+    }
+    cmd = [
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "molt-launcher",
+        "--bin",
+        "molt",
+        "--message-format=json-render-diagnostics",
+    ]
+    proc, _ = _run_completed(cmd, build_env, REPO_ROOT, progress_label="molt launcher")
+    if proc.returncode != 0:
+        raise RuntimeError(f"cannot build the molt launcher:\n{_output_text(proc.stderr)[-4000:]}")
+    built = next(
+        (
+            Path(message["executable"])
+            for message in map(json.loads, _output_text(proc.stdout).splitlines())
+            if message.get("reason") == "compiler-artifact"
+            and message.get("target", {}).get("name") == "molt"
+            and message.get("executable")
+        ),
+        None,
+    )
+    if built is None:
+        raise RuntimeError("cargo built no molt launcher")
+    scripts = staging / "launch-environment" / ("Scripts" if os.name == "nt" else "bin")
+    shutil.rmtree(scripts.parent, ignore_errors=True)
+    scripts.mkdir(parents=True)
+    prefix = interpreter.parent.parent
+    for name in ("pyvenv.cfg", "lib"):
+        if (prefix / name).exists():
+            (scripts.parent / name).symlink_to(prefix / name)
+    (scripts / interpreter.name).symlink_to(interpreter)
+    launcher = scripts / beside.name
+    shutil.copy2(built, launcher)
+    return launcher
+
+
 def _drain_current_session_backend_daemons(env: Mapping[str, str]) -> int:
     """Terminate only backend daemons proven by this dx session's identity files."""
 
@@ -494,13 +560,13 @@ def _molt_build_command(
     output: Path,
     measurement: MoltMeasurement,
     diagnostics_file: Path,
-    python_executable: str | None = None,
+    launcher: Path,
 ) -> list[str]:
+    """The user's command: the native `molt` launcher, which answers an
+    unchanged build from its record before any Python starts (HF-250)."""
     cli_target = "wasm" if target == "wasm-split" else target
     cmd = [
-        python_executable or _molt_build_python_executable(),
-        "-m",
-        "molt.cli",
+        str(launcher),
         "build",
         str(source),
         "--target",
@@ -962,6 +1028,7 @@ def main() -> int:
         molt_build_python = _molt_build_python_executable(env)
         scenario_root = _molt_build_output_root(args) / label
         scenario_root.mkdir(parents=True, exist_ok=True)
+        molt_launcher = _molt_launcher(molt_build_python, scenario_root, env)
         # Changing MOLT_CACHE must not implicitly redirect compiler provisioning.
         compiler_home = str(_default_molt_home(environ=env, cwd=REPO_ROOT).resolve())
         reuse_outer_guard = _outer_memory_guard_reuse_enabled(env)
@@ -1078,7 +1145,7 @@ def main() -> int:
                         output=output,
                         measurement=args.molt_measurement,
                         diagnostics_file=diagnostics_file,
-                        python_executable=molt_build_python,
+                        launcher=molt_launcher,
                     )
                     _write_snapshot(
                         args,

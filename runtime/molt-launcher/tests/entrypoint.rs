@@ -169,3 +169,69 @@ fn native_entrypoint_refuses_an_unrecognized_layout() {
         "{output:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-record")
+        .expect("create launcher fixture under Cargo custody");
+    let temporary = artifacts.path();
+    let environment = temporary.join("venv");
+    let scripts = environment.join("bin");
+    let project = temporary.join("project");
+    fs::create_dir_all(&scripts).expect("scripts");
+    fs::create_dir_all(&project).expect("project");
+    fs::write(environment.join("pyvenv.cfg"), b"home = /nowhere\n").expect("pyvenv.cfg");
+    let executable = scripts.join("molt");
+    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    fs::copy(
+        env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
+        scripts.join("python3"),
+    )
+    .expect("compiler stand-in");
+    let log = temporary.join("starts.log");
+    let output = project.join("app");
+    let run = |args: &[&str]| {
+        let result = artifacts
+            .command(&executable)
+            .expect("launcher command")
+            .args(args)
+            .current_dir(&project)
+            .env("MOLT_CACHE", temporary.join("cache"))
+            .env("PROBE_LOG", &log)
+            .env("PROBE_OUTPUT", &output)
+            .env("MOLT_BUILD_RECORD_HANDOFF", "inherited values never pass")
+            .output()
+            .expect("launch");
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        String::from_utf8(result.stderr).expect("stderr")
+    };
+    let starts = || fs::read_to_string(&log).unwrap_or_default();
+
+    run(&["build", "app.py"]);
+    assert_eq!(starts(), "NoRecord\n", "the first build runs the compiler");
+    let hit = run(&["build", "app.py"]);
+    assert_eq!(
+        starts(),
+        "NoRecord\n",
+        "an unchanged build starts no Python"
+    );
+    assert!(
+        hit.contains(&format!(
+            "Successfully built {} (inputs unchanged)",
+            output.display()
+        )),
+        "{hit}"
+    );
+    run(&["build", "app.py", "--verbose"]);
+    assert_eq!(starts(), "NoRecord\nNoRecord\n", "argv is keyed");
+    fs::write(&output, b"tampered").expect("tamper");
+    run(&["build", "app.py"]);
+    assert_eq!(starts(), "NoRecord\nNoRecord\nOutputChanged\n");
+    run(&["run", "app.py"]);
+    assert_eq!(
+        starts().lines().last(),
+        Some("NoHandoff"),
+        "only build checks a record, and an inherited handoff never passes"
+    );
+}

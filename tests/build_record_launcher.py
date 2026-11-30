@@ -1,0 +1,208 @@
+"""Drive the native launcher's build-record check from tests (HF-250).
+
+The launcher's check (`molt_launcher::record::check`) is the one reader of a
+build record. Tests write records through the real Python writer and judge
+them through `molt-launcher-record-check`, built once per test process with
+the checkout's own Cargo target.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import shutil
+import site
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from tests.process_guard_common import run_guarded_test_process
+
+if TYPE_CHECKING:
+    from molt.cli.build_request import BuildRequest
+
+ROOT = Path(__file__).resolve().parents[1]
+_BINARY = "molt-launcher-record-check"
+# The launcher's miss kinds, spelled as the deleted Python reader reported
+# them, so fixtures keep their established miss assertions.
+_MESSAGES = {
+    "NoRecord": "no record for this request",
+    "KeyMismatch": "no record for this request",
+    "SchemaMismatch": "no record for this schema",
+    "Unreadable": "unreadable record",
+    "MaintenanceDue": "maintenance due",
+}
+_PATH_PREFIXES = {
+    "FileChanged": "file",
+    "DirectoryChanged": "directory",
+    "LookupChanged": "lookup",
+    "ListingChanged": "listing",
+    "PublicationResidue": "publication residue",
+}
+_PATH_SUFFIXES = {"OutputChanged": "output", "ProductChanged": "product"}
+
+
+@dataclass(frozen=True)
+class LauncherHit:
+    """A current record: the product a user runs and the success-line choice."""
+
+    consumer: Path
+    quiet: bool
+    use_stamp: Path | None
+
+
+@functools.cache
+def _launcher_binary(name: str) -> Path:
+    """Build one launcher target with the checkout's Cargo target."""
+    if os.name == "nt":
+        pytest.skip("the launcher record reader currently requires POSIX (HF-1040)")
+    from molt.dx import project_cargo_target_dir
+
+    environment = {
+        **os.environ,
+        "CARGO_TARGET_DIR": os.fspath(project_cargo_target_dir(ROOT, os.environ)),
+    }
+    completed = run_guarded_test_process(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "molt-launcher",
+            "--bin",
+            name,
+            "--message-format=json-render-diagnostics",
+        ],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+    )
+    for line in completed.stdout.splitlines():
+        message = json.loads(line)
+        if (
+            message.get("reason") == "compiler-artifact"
+            and message.get("target", {}).get("name") == name
+            and message.get("executable")
+        ):
+            return Path(message["executable"])
+    raise AssertionError(f"cargo built no {name}")
+
+
+def record_check_binary() -> Path:
+    return _launcher_binary(_BINARY)
+
+
+def stage_cli_launcher(root: Path) -> tuple[Path, str]:
+    """Use the test interpreter and dependencies in an isolated site layout.
+
+    The dependencies remain on the import path. The test environment's own
+    startup extensions do not run in this user-command witness.
+    """
+    launcher = _launcher_binary("molt")
+    scripts = root / "bin"
+    scripts.mkdir(parents=True)
+    (root / "pyvenv.cfg").write_text(
+        f"home = {Path(sys._base_executable).parent}\ninclude-system-site-packages = false\n",
+        encoding="utf-8",
+    )
+    (scripts / "python3").symlink_to(sys.executable)
+    staged = scripts / launcher.name
+    shutil.copy2(launcher, staged)
+    pythonpath = os.pathsep.join((os.fspath(ROOT / "src"), *site.getsitepackages()))
+    return staged, pythonpath
+
+
+def launcher_verdict(
+    record: Path, key: bytes | str, *, cwd: Path | None = None
+) -> dict[str, object]:
+    """The check binary's raw verdict (one JSON object)."""
+    key_hex = key.hex() if isinstance(key, bytes) else key
+    completed = run_guarded_test_process(
+        [
+            os.fspath(record_check_binary()),
+            os.fspath(record),
+            key_hex,
+            os.fspath(cwd or Path.cwd()),
+        ],
+        check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def launcher_check(
+    record: Path, key: bytes | str, *, cwd: Path | None = None
+) -> LauncherHit | str:
+    """The launcher's verdict: a hit, or the miss as `<kind> <path>`."""
+    verdict = launcher_verdict(record, key, cwd=cwd)
+    if verdict["hit"]:
+        stamp = verdict["use_stamp"]
+        return LauncherHit(
+            Path(verdict["consumer"]),
+            verdict["quiet"],
+            None if stamp is None else Path(stamp),
+        )
+    kind, path = verdict["miss"], verdict["path"]
+    if kind in _MESSAGES:
+        return _MESSAGES[kind]
+    if kind in _PATH_PREFIXES:
+        return f"{_PATH_PREFIXES[kind]} {path}"
+    return f"{_PATH_SUFFIXES[kind]} {path} changed"
+
+
+def emulate_launcher(
+    build: Callable[[BuildRequest], int],
+) -> Callable[[BuildRequest], int]:
+    """Stand in for the native launcher in front of a Python build function.
+
+    The launcher keys argv and the environment; a test keys the resolved
+    request, the environment and the working directory, which distinguish the
+    same requests. A hit prints the success line and skips the build; a miss
+    hands the build the launcher's handoff, as the real launcher's exec does.
+    """
+    import hashlib
+    import re
+    import sys
+
+    from molt import build_record
+    from molt import build_record_schema_generated as schema
+    from molt.cli.build_command import recording_launcher_build
+    from molt.cli.build_request import build_request_values
+    from molt.default_paths import _default_molt_cache
+
+    @functools.wraps(build)
+    def launched(request: BuildRequest) -> int:
+        material = repr(
+            (
+                sorted(build_request_values(request).items(), key=repr),
+                sorted(os.environ.items()),
+                os.getcwd(),
+            )
+        )
+        key = hashlib.sha256(material.encode("utf-8", "surrogateescape")).digest()
+        record = build_record.record_path(_default_molt_cache(), key.hex())
+        verdict = launcher_verdict(record, key)
+        if verdict["hit"]:
+            if not verdict["quiet"]:
+                print(
+                    f"Successfully built {verdict['consumer']} (inputs unchanged)",
+                    file=sys.stderr,
+                )
+            return 0
+        kind = re.sub(r"(?<!^)(?=[A-Z])", "_", str(verdict["miss"])).upper()
+        path = verdict["path"]
+        handoff = schema.Handoff(
+            schema_digest=schema.SCHEMA_DIGEST,
+            key=key,
+            record_path=os.fsencode(record),
+            miss=schema.MissKind[kind],
+            miss_detail=b"" if path is None else os.fsencode(str(path)),
+        )
+        with recording_launcher_build(build, handoff) as recorded_build:
+            return recorded_build(request)
+
+    return launched

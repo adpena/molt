@@ -101,9 +101,12 @@ schema = "molt-perf-methodology-v1"
 # v183: an unchanged build checks a v19 MessagePack record of plain rows
 # (listings instead of import-topology replay; HF-250 S2), so no-change
 # rebuild axes can move. JSON requests are no longer recorded.
+# v184: the native launcher checks the record before Python starts and
+# dx_build_timer runs it as the user's command (HF-250 S3), so no-change
+# rebuild axes move.
 # Earlier records keep their identity.
-version = 183
-content_sha256 = "a64bd70924afa6640f4ebbc8305b58d3cb7e52b33af376a22660b96ae2a2c4b8"
+version = 184
+content_sha256 = "7fea9c66b8e525a7d82577d9bf84c92d94f407def5b3a321063f1b96fad9f5ef"
 
 [[methodology]]
 path = "tools/safe_run.py"

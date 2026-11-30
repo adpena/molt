@@ -678,13 +678,64 @@ an inode with the output could be corrupted in place. Each has a regression
 test. The review also showed the output name and directory change the binary,
 which removed the artifact store.
 
+## The native launcher answers an unchanged build (HF-250)
+
+`molt` is the native launcher `runtime/molt-launcher` in the checkout and in
+platform wheels (setuptools-rust builds it into the environment's scripts
+directory, in the Cargo target `molt.dx` selects). For `molt build` it checks
+the record before any Python starts:
+
+- The key is the SHA-256 of `KeyMaterial`: argv, the working directory, the
+  environment sorted by name bytes (without terminal-session names, the
+  registry's output-neutral names and the handoff), the launch mode, the
+  interpreter path as selected, and uname with the CPU identity. Python never
+  computes it. Configuration files, the resolved interpreter and every other
+  input are recorded facts, not key material.
+- The record lives at `<compile cache>/build_records/v19/<xx>/<key>.rec`. The
+  launcher projects `default_paths.user_state_location("compile-cache")`;
+  Python writes only where its own selection names the same path.
+- The Python writer and Rust reader share the generated types from
+  `runtime/build_record_schema.toml`. Its digest is in every record and key.
+  A record interns its paths and stores up to 16 MiB of products, files,
+  directories, strict lookups and listings. Import listing rows come from the
+  same directory read that validates the consumed import facts.
+- The check (`molt_launcher::record::check`) is the one reader. It verifies the
+  output and product tokens, refuses a publication journal beside a product,
+  then checks every row over up to eight threads; the lowest changed row
+  names the miss. A record whose writer ran checkout-state and cache
+  maintenance more than a day ago is a miss, so hits never starve maintenance.
+  A hit prints the success line, renews the environment's use stamp at most
+  hourly and starts no process.
+- A miss execs Python (`-P -m molt.cli`, or the bundle bootstrap) with
+  `MOLT_BUILD_RECORD_HANDOFF`: the key, the record path and the miss.
+  `molt.cli.__main__` takes it before anything can start a child; the
+  bundle bootstrap passes it to no other process. Python records the first
+  configuration lookup and the resulting build in the same scope, so edits
+  between request resolution and compilation cannot change the record's inputs.
+  The scope binds Python's startup paths and declarative site files. Executable
+  startup extensions require a full build because they can read inputs before
+  recording begins. `--verbose` reports the reason for a miss or refusal.
+
+Routes without the launcher (`python -m molt.cli build`, the batch server,
+`wrapper_build`'s `--json` builds) run the full build. Windows takes the full
+build path while the stat-token and realpath ports remain open under HF-1040.
+
+On macOS arm64, 20 interleaved unchanged builds per side used `--verbose`,
+Cranelift dev, and CPython 3.12.16 as the baseline launcher interpreter. The
+five-import program (`os`, `sys`, `json`, `re`, `collections`) went from
+421.78 ms to 16.17 ms median wall time, from 728.54 ms to 24.74 ms p90, and
+from 280.16 ms to 35.80 ms median CPU. The highest measured peak RSS fell from
+49.10 MB to 6.37 MB. Load averages were 49.7 to 49.2. A separate kernel
+process observation counted one exec in the baseline and zero in the
+candidate, with zero forks in both. The candidate median exceeded the 10 ms
+target by 6.17 ms under that load. An earlier 468,515-byte record had 4,047
+runtime-source checks among 5,175 file checks and hashed 436,399 bytes in 44
+checks. The final reader avoids following each non-link again during listings
+and reuses its path buffer when walking a lookup's components.
+
 ## Next
 
-1. `runtime/molt-launcher` (the native `molt`) checks the record in parallel
-   before it starts Python, keyed by the invocation; the hit then costs tens of
-   milliseconds.
-2. A compact record.
-3. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm
+1. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm
    build) reuse the ledger to prove by stat that nothing changed.
    Their source half comes from Cargo's own per-unit outputs
    ([Cargo input authority](cargo_input_authority.md)).
@@ -693,7 +744,7 @@ which removed the artifact store.
    own artifact and capability receipts. A source build runs any deferred SDK
    compile-link probe before starting Cargo and checks the plan again afterward.
    Full SDK verification and release attestation keep their existing proof.
-4. Runtime tables use pinned Unicode data selected by the target Python version;
+2. Runtime tables use pinned Unicode data selected by the target Python version;
    native errno uses target headers with CPython's conditional publication
    policy. Rust artifacts have no build-Python dependency; explicit source
    generators and differential oracles retain development-side Python custody.
@@ -704,9 +755,11 @@ which removed the artifact store.
    unsupported targets report the existing `SystemError`, while out-of-range
    code points retain their false predicate result. Source facts do not admit a
    guest version or establish target qualification.
-5. A directory the build lists records the projection it used (its module
-   candidates), not its token, so a new log or editor file beside the entry
-   does not invalidate the record; Bazel's `GlobValue` cuts off the same way.
+3. A directory the import resolver lists is a full listing row in a v19
+   record, so a new log or editor file beside the entry is a miss (stricter
+   than the resolver's projection, which the v18 replay checked). Recording
+   the projection it used (its module candidates) as plain rows returns that
+   precision, as Bazel's `GlobValue` cuts off (HF-938 R4).
    Executable search already does this (HF-976): it records each probed name,
    absent or found, never a directory. A compiler generation runs by absolute
    path from a content-addressed directory, so publishing a sibling
@@ -714,7 +767,7 @@ which removed the artifact store.
    2 s racy window after publishing its compiler still cannot record it:
    `exec` is an unbound read of the new file. One extra unchanged build pays
    for that (10.15 s, then 0.28 s, SQLGlot on Linux arm64).
-6. Recent source edits now record through consumed-byte evidence. Remaining
+4. Recent source edits now record through consumed-byte evidence. Remaining
    weak metadata inputs keep the conservative window until their actual
    consuming authority can prove a stronger contract; filesystem precision alone
    does not justify relaxing it.

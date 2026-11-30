@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from argparse import ArgumentParser, Namespace
 import os
 import sys
 import time
@@ -145,6 +146,28 @@ def main(build_fn: Callable[[BuildRequest], int] | None = None) -> int:
         parser.print_help()
         sys.exit(0)
 
+    if args.command == "build":
+        from molt import build_record_handoff
+
+        handoff = build_record_handoff.current()
+        if isinstance(handoff, build_record_handoff.HandoffRejection):
+            if args.verbose:
+                print(f"Build record not used: {handoff.value}", file=sys.stderr)
+        elif handoff is not None:
+            from molt.build_record import report_python_startup
+            from molt.cli.build_command import recording_launcher_build
+
+            with recording_launcher_build(build_fn, handoff) as recorded_build:
+                report_python_startup()
+                return _dispatch_parsed_command(args, parser, recorded_build)
+    return _dispatch_parsed_command(args, parser, build_fn)
+
+
+def _dispatch_parsed_command(
+    args: Namespace,
+    parser: ArgumentParser,
+    build_fn: Callable[[BuildRequest], int],
+) -> int:
     # A parsed command needs the project configuration and the dispatcher;
     # `--version`, `--help` and usage errors exit inside parse_args without
     # importing them (HF-228).
@@ -154,19 +177,14 @@ def main(build_fn: Callable[[BuildRequest], int] | None = None) -> int:
         _resolve_build_config,
         _resolve_capabilities_config,
         _resolve_command_config,
+        configuration_root,
     )
-    from molt.cli.project_roots import _find_project_root
     from molt.process_guard import (
         GuardInfrastructureError,
         guard_infrastructure_exit_code,
     )
 
-    config_root = _find_project_root(Path.cwd())
-    if getattr(args, "file", None):
-        try:
-            config_root = _find_project_root(Path(args.file).resolve())
-        except OSError:
-            config_root = _find_project_root(Path.cwd())
+    config_root = configuration_root(getattr(args, "file", None))
     config = _load_molt_config(config_root)
     try:
         build_cfg = _resolve_build_config(config)

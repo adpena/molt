@@ -255,6 +255,8 @@ class _ArtifactRootBinding:
 
 
 _ARTIFACT_BINDING_SCHEMA = "molt.artifact-root-binding.v2"
+# The family binding record beside the Git common directory's molt state.
+ARTIFACT_BINDING_NAME = "artifact-root.v2.json"
 _ARTIFACT_BINDING_MAX_BYTES = 16 * 1024
 _ARTIFACT_BINDING_REMEDY = (
     "Mount/restore the bound directory or free space there; to change the binding run "
@@ -283,7 +285,7 @@ def artifact_root_binding_path(
         )
     except (OSError, ValueError, RuntimeError) as exc:
         raise DxConfigError(str(exc)) from exc
-    return None if state is None else state / "artifact-root.v2.json"
+    return None if state is None else state / ARTIFACT_BINDING_NAME
 
 
 def _read_artifact_root_binding(

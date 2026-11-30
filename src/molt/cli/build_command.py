@@ -17,67 +17,23 @@ from molt.compilation_target import TargetKind, is_wasm_target
 
 import functools
 import os
+import stat
 import sys
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from molt.backend_environment import CodegenSelection
 from molt import build_record as _build_record
 from molt import input_report as _input_report
 from molt.input_report import BuildOutputRole
-from molt.cli.build_request import BuildRequest, build_request_values
+from molt.cli.build_request import BuildRequest
 from molt.cli.output import fail as _fail
-from molt.cli.output import success as _success
 from molt.default_paths import _default_molt_cache
 
-
-# How much a build prints does not change what it builds. The output path and
-# the output directory do: the linker signs the binary under its file name and
-# its debug map names the object files under the output directory.
-_RECORD_PRESENTATION_ARGUMENTS = frozenset({"verbose"})
-
-
-def _host_identity(portable: bool) -> dict[str, str]:
-    """Machine facts a native artifact depends on.
-
-    A non-portable build targets the host CPU's features, so the CPU model
-    joins the key; a record never crosses hosts that would compile differently.
-    """
-    import platform
-
-    identity = {
-        "system": platform.system(),
-        "release": platform.release(),
-        "machine": platform.machine(),
-    }
-    if not portable:
-        identity["cpu"] = _cpu_model()
-    return identity
-
-
-def _cpu_model() -> str:
-    if sys.platform == "darwin":
-        import ctypes
-
-        libc = ctypes.CDLL(None)
-        size = ctypes.c_size_t(256)
-        buffer = ctypes.create_string_buffer(size.value)
-        name = b"machdep.cpu.brand_string"
-        if libc.sysctlbyname(name, buffer, ctypes.byref(size), None, 0) == 0:
-            return buffer.value.decode("utf-8", "replace")
-        return "unknown-darwin-cpu"
-    try:
-        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as handle:
-            lines = [
-                line
-                for line in handle
-                if line.startswith(("model name", "flags", "Features"))
-            ]
-        return "".join(sorted(set(lines)))
-    except OSError:
-        import platform
-
-        return platform.processor() or "unknown-cpu"
+if TYPE_CHECKING:
+    from molt.build_record_schema_generated import Handoff
 
 
 def _wasm_cutoff_request(request: BuildRequest) -> bool:
@@ -94,8 +50,8 @@ def _admit_import_graph_reuse(request: BuildRequest) -> bool:
     )
 
 
-def _early_cutoff_request(request: BuildRequest) -> tuple[str, Path] | None:
-    """(key, record path) when this request may reuse a recorded build.
+def _early_cutoff_request(request: BuildRequest) -> bool:
+    """Whether this request's build may be recorded for reuse.
 
     A native binary build or a qualifying WASM build (`_wasm_cutoff_request`)
     with the cache enabled qualifies. Its actual output selection comes from
@@ -105,7 +61,7 @@ def _early_cutoff_request(request: BuildRequest) -> tuple[str, Path] | None:
     """
     capabilities = request.capabilities
     native = request.target is TargetKind.NATIVE
-    if (
+    return not (
         not (native or _wasm_cutoff_request(request))
         or not request.cache
         # A JSON result is not recorded: its reuse returns with the Rust
@@ -133,32 +89,51 @@ def _early_cutoff_request(request: BuildRequest) -> tuple[str, Path] | None:
         or request.type_hint_policy == "trust"
         or os.environ.get("MOLT_BUILD_DIAGNOSTICS")
         or os.environ.get("MOLT_BUILD_DIAGNOSTICS_FILE")
+        or os.environ.get("MOLT_CLI_PROFILE", "").strip()
         or os.environ.get("MOLT_EXTERNAL_STATIC_PACKAGES")
-    ):
-        return None
-    key = _build_record.request_key(
-        {
-            name: value
-            for name, value in build_request_values(request).items()
-            if name not in _RECORD_PRESENTATION_ARGUMENTS
-        },
-        environment=os.environ,
-        cwd=os.getcwd(),
-        interpreter=sys.executable,
-        interpreter_version=sys.version,
-        host=_host_identity(request.portable),
     )
-    if key is None:
-        return None
-    return key, _build_record.record_path(_default_molt_cache(), key)
+
+
+def _record_target(handoff: Handoff, cache_root: Path) -> Path | str:
+    """The agreed record path, or why the launcher cannot record here.
+
+    The native launcher (runtime/molt-launcher) checks the record before any
+    Python starts and computes the key and the record path; Python never
+    computes either. The record path is an equality fence, not a second
+    authority: Python writes only where its own compile-cache selection agrees.
+    """
+    record = Path(os.fsdecode(handoff.record_path))
+    expected = _build_record.record_path(cache_root, handoff.key.hex())
+    if record != expected:
+        return (
+            f"the launcher selected record {record}, the compile cache selects "
+            f"{expected}"
+        )
+    return record
+
+
+def _miss_message(handoff: Handoff) -> str:
+    """The launcher's miss as one line: its kind and path."""
+    kind = handoff.miss.name.lower().replace("_", " ")
+    detail = os.fsdecode(handoff.miss_detail)
+    return f"{kind} {detail}" if detail else kind
 
 
 def _report_executed_code(ledger: _build_record.InputLedger) -> None:
     """Every module this process executed is compiler code the build ran."""
+    package_roots: set[str] = set()
     for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if isinstance(filename, str):
             ledger.file(filename, _input_report.stat_token(filename), None)
+        locations = getattr(module, "__path__", ())
+        package_roots.update(os.path.abspath(location) for location in locations)
+    for root in sorted(package_roots):
+        token = _input_report.stat_token(root)
+        if token is not None and stat.S_ISDIR(token.mode):
+            ledger.directory(root, token)
+        else:
+            ledger.probe(root, _input_report.resolved_probe(root))
 
 
 def _guard_profile_roots(compiler_root: Path) -> tuple[Path, ...]:
@@ -266,7 +241,7 @@ def _excluded_read_roots(request: BuildRequest) -> tuple[Path, ...]:
 
 def _record_build(
     record: Path,
-    key: str,
+    key: bytes,
     ledger: _build_record.InputLedger,
     request: BuildRequest,
 ) -> str | None:
@@ -286,6 +261,11 @@ def _record_build(
         ) != request.linked_output:
             return "named WASM link output differs from the build request"
         _report_executed_code(ledger)
+        # The launcher keys the interpreter path as selected; the interpreter
+        # it resolves to (a venv's base Python, a replaced binary) is an input.
+        ledger.probe(sys.executable, _input_report.resolved_probe(sys.executable))
+        interpreter = os.path.realpath(sys.executable)
+        ledger.file(interpreter, _input_report.stat_token(interpreter), None)
         capabilities = request.capabilities
         if isinstance(capabilities, str):
             # Inline capabilities name a file only when one exists there.
@@ -308,42 +288,56 @@ def _record_build(
         return f"record failed: {type(error).__name__}: {error}"
 
 
-def _with_early_cutoff(
+@contextmanager
+def recording_launcher_build(
     build_function: Callable[[BuildRequest], int],
-) -> Callable[[BuildRequest], int]:
-    """Finish at once when the recorded build of this request is current;
-    otherwise build, recording what the build read."""
+    handoff: Handoff,
+) -> Generator[Callable[[BuildRequest], int]]:
+    """Capture the request's first configuration read and its build in one ledger.
 
-    @functools.wraps(build_function)
-    def build(request: BuildRequest) -> int:
-        first = _build_record.enter_build()
-        cutoff = _early_cutoff_request(request)
-        if cutoff is None:
-            return build_function(request)
-        key, record = cutoff
-        change = _build_record.check(record, key)
-        if isinstance(change, _build_record.BuildRecordHit):
-            _success(
-                f"Successfully built {change.consumer} (inputs unchanged)",
-                file=sys.stderr,
-            )
-            return 0
-        verbose = request.verbose
-        if verbose:
-            print(f"Build record: {change}", file=sys.stderr)
-        if not first:
-            return build_function(request)
-        with _build_record.recording(
-            _build_record.transient_root(_default_molt_cache())
-        ) as ledger:
+    The caller resolves the parsed command inside this scope and invokes its
+    yielded build once. Ineligible requests close the recording before building.
+    """
+    cache_root = _default_molt_cache()
+    target = _record_target(handoff, cache_root)
+    with ExitStack() as scope:
+        ledger = None
+        refusal = target if isinstance(target, str) else None
+        if refusal is None:
+            if _build_record.enter_build():
+                try:
+                    ledger = scope.enter_context(
+                        _build_record.recording(
+                            _build_record.transient_root(cache_root)
+                        )
+                    )
+                except OSError as error:
+                    refusal = f"cannot begin recording: {error}"
+            else:
+                refusal = "this process already entered a build-record scope"
+
+        def build(request: BuildRequest) -> int:
+            if request.verbose:
+                print(f"Build record: {_miss_message(handoff)}", file=sys.stderr)
+            if (
+                ledger is None
+                or isinstance(target, str)
+                or not _early_cutoff_request(request)
+            ):
+                scope.close()
+                if request.verbose:
+                    reason = refusal or "request is not eligible for recording"
+                    print(f"Build record not written: {reason}", file=sys.stderr)
+                return build_function(request)
             result = build_function(request)
-        if result == 0:
-            reason = _record_build(record, key, ledger, request)
-            if reason is not None and verbose:
-                print(f"Build record not written: {reason}", file=sys.stderr)
-        return result
+            scope.close()
+            if result == 0:
+                reason = _record_build(target, handoff.key, ledger, request)
+                if reason is not None and request.verbose:
+                    print(f"Build record not written: {reason}", file=sys.stderr)
+            return result
 
-    return build
+        yield build
 
 
 def _in_build_scope(
@@ -386,7 +380,6 @@ def _in_build_scope(
 
 
 @_in_build_scope
-@_with_early_cutoff
 def build(request: BuildRequest) -> int:
     from molt.cli.config_resolution import (
         _resolve_build_config,

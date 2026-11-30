@@ -23,6 +23,7 @@ from molt import build_record, input_report
 from molt.build_output_selection import BuildOutputSelection
 from molt.input_report import BuildOutputRole
 from molt.process_birth import current_process_started_ns
+from tests.build_record_launcher import LauncherHit, launcher_check
 
 if TYPE_CHECKING:
     from molt.build_record_schema_generated import BuildRecord
@@ -36,6 +37,18 @@ def _decoded(record: Path) -> BuildRecord:
     from molt import build_record_schema_generated as schema
 
     return msgspec.msgpack.decode(record.read_bytes(), type=schema.BuildRecord)
+
+
+def _record_paths(record: BuildRecord) -> list[str]:
+    from molt.build_record_schema_generated import NO_PATH
+
+    paths: list[str] = []
+    for node in record.paths:
+        name = os.fsdecode(node.name)
+        paths.append(
+            name if node.parent == NO_PATH else paths[node.parent] + os.sep + name
+        )
+    return paths
 
 
 def _rewrite_raw(record: Path, mutate: Callable[[list[object]], list[object]]) -> None:
@@ -78,7 +91,9 @@ def _write(
     selection = BuildOutputSelection.capture(
         str(output), output, out_dir=None, project_root=tmp_path
     )
-    return record, build_record.write_record(record, KEY, ledger, output=selection)
+    return record, build_record.write_record(
+        record, bytes.fromhex(KEY), ledger, output=selection
+    )
 
 
 def _fixture(tmp_path: Path):
@@ -105,8 +120,8 @@ def _fixture(tmp_path: Path):
 
 
 def _current(record: Path, output: Path, key: str = KEY) -> bool:
-    result = build_record.check(record, key)
-    return isinstance(result, build_record.BuildRecordHit) and result.output == output
+    result = launcher_check(record, key)
+    return isinstance(result, LauncherHit) and result.consumer == output
 
 
 def test_an_unchanged_build_is_current(tmp_path: Path) -> None:
@@ -258,12 +273,17 @@ def test_hot_cache_ownership_keeps_source_probes_bindings_and_foreign_files(
     assert not _current(record, output), "a newly available earlier import wins"
 
 
-def test_no_change_build_tokens_ignore_device_renumbering(tmp_path, monkeypatch):
-    _source, _tool, output, record = _fixture(tmp_path)
-    capture = input_report.stat_token
-    captures = []
+def test_no_change_build_tokens_ignore_device_renumbering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.durable_file_identity import StatToken
 
-    def renumbered(path, metadata=None):
+    capture = input_report.stat_token
+    captures: list[Path | str] = []
+
+    def renumbered(
+        path: Path | str, metadata: os.stat_result | None = None
+    ) -> StatToken | None:
         current = os.stat(path) if metadata is None else metadata
         fields = list(current)
         fields[stat.ST_DEV] += 6
@@ -278,13 +298,11 @@ def test_no_change_build_tokens_ignore_device_renumbering(tmp_path, monkeypatch)
         captures.append(path)
         return capture(path, replayed)
 
-    def unexpected_hash(_path):
-        pytest.fail("device renumbering invalidated unchanged cache metadata")
-
-    monkeypatch.setattr(build_record, "stat_token", renumbered)
-    monkeypatch.setattr(build_record, "_file_sha256", unexpected_hash)
+    with monkeypatch.context() as patch:
+        patch.setattr(input_report, "stat_token", renumbered)
+        source, tool, output, record = _fixture(tmp_path)
+    assert {source, source.parent, tool} <= set(captures)
     assert _current(record, output)
-    assert captures
 
 
 def test_output_selection_survives_first_publication_and_checks_directory_kind(
@@ -298,15 +316,17 @@ def test_output_selection_survives_first_publication_and_checks_directory_kind(
     output.write_bytes(b"first published binary")
     record = build_record.record_path(tmp_path / "state", KEY)
     assert (
-        build_record.write_record(record, KEY, _future_ledger(), output=selection)
+        build_record.write_record(
+            record, bytes.fromhex(KEY), _future_ledger(), output=selection
+        )
         is None
     )
-    result = build_record.check(record, KEY)
-    assert isinstance(result, build_record.BuildRecordHit) and result.output == output
+    result = launcher_check(record, KEY)
+    assert isinstance(result, LauncherHit) and result.consumer == output
     output.unlink()
     output.mkdir()
     (output / "default").write_bytes(b"other binary")
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 def test_output_selection_detects_redirected_directory_with_identical_output_inode(
@@ -328,13 +348,15 @@ def test_output_selection_detects_redirected_directory_with_identical_output_ino
     )
     record = build_record.record_path(tmp_path / "state", KEY)
     assert (
-        build_record.write_record(record, KEY, _future_ledger(), output=selection)
+        build_record.write_record(
+            record, bytes.fromhex(KEY), _future_ledger(), output=selection
+        )
         is None
     )
     alias.unlink()
     alias.symlink_to(second, target_is_directory=True)
     assert input_report.stat_token(alias / "app") == input_report.stat_token(binary)
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 def test_reported_output_selection_uses_the_existing_worker_fact_protocol(
@@ -382,7 +404,7 @@ def test_a_path_node_before_its_parent_misses(tmp_path: Path) -> None:
         return value
 
     _rewrite_raw(record, forward_parent)
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 def test_another_schema_digest_is_no_record(tmp_path: Path) -> None:
@@ -393,7 +415,7 @@ def test_another_schema_digest_is_no_record(tmp_path: Path) -> None:
         return value
 
     _rewrite_raw(record, other_schema)
-    assert build_record.check(record, KEY) == "no record for this schema"
+    assert launcher_check(record, KEY) == "no record for this schema"
 
 
 def test_equal_bytes_rewritten_stay_current_only_with_a_digest(tmp_path: Path) -> None:
@@ -407,7 +429,7 @@ def test_equal_bytes_rewritten_stay_current_only_with_a_digest(tmp_path: Path) -
 def test_a_content_change_is_stale(tmp_path: Path) -> None:
     source, _tool, output, record = _fixture(tmp_path)
     source.write_text("print('b')\n", encoding="utf-8")
-    assert build_record.check(record, KEY) == f"file {source}"
+    assert launcher_check(record, KEY) == f"file {source}"
 
 
 def test_a_changed_or_missing_output_is_stale(tmp_path: Path) -> None:
@@ -591,7 +613,7 @@ def test_equal_byte_cargo_tool_alias_retargeting_cannot_reuse_output(
     assert reason is None and _current(record, output)
     alias.unlink()
     alias.symlink_to(second)
-    assert build_record.check(record, KEY) == f"lookup {alias}"
+    assert launcher_check(record, KEY) == f"lookup {alias}"
     with pytest.raises(ValueError):
         captured.verify()
 
@@ -962,10 +984,10 @@ def test_refusals_and_changes_after_the_read_block_the_record(tmp_path: Path) ->
     changed = _future_ledger()
     changed.file(source, input_report.stat_token(source), None)
     source.write_text("x = 22\n", encoding="utf-8")
-    assert (
-        _write(tmp_path, changed, output)[1]
-        == f"input changed during the build: file {source}"
-    )
+    # The writer reads no record: the launcher's first check sees the change.
+    record, reason = _write(tmp_path, changed, output)
+    assert reason is None
+    assert launcher_check(record, KEY) == f"file {source}"
     twice = _future_ledger()
     twice.file(source, input_report.stat_token(source), None)
     twice.file(source, (0, 0, 0, 0, 0, 0), None)
@@ -1555,7 +1577,7 @@ def test_non_record_values_miss_without_failing_builds(
 
     _source, _tool, output, record = _fixture(tmp_path)
     record.write_bytes(msgspec.msgpack.encode(payload))
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 # BuildRecord field indices: files 8, directories 9, probes 10, listings 11.
@@ -1571,13 +1593,13 @@ def test_malformed_record_collections_miss_without_raising(tmp_path, field, valu
         return raw
 
     _rewrite_raw(record, replace)
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 def test_excessively_nested_record_misses(tmp_path: Path) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
     record.write_bytes(b"\x91" * 2_000 + b"\x00")
-    assert isinstance(build_record.check(record, KEY), str)
+    assert isinstance(launcher_check(record, KEY), str)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork unavailable")
@@ -2249,9 +2271,9 @@ def test_fresh_project_config_records_the_bytes_used(
         assert observation.sha256 == hashlib.sha256(config.read_bytes()).hexdigest()
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None
-    assert isinstance(build_record.check(record, KEY), build_record.BuildRecordHit)
+    assert isinstance(launcher_check(record, KEY), LauncherHit)
     pyproject.write_bytes(b"[project]\rrequires-python = '>=3.13'\r")
-    assert str(pyproject) in build_record.check(record, KEY)
+    assert str(pyproject) in launcher_check(record, KEY)
 
 
 @pytest.mark.parametrize("raw_order", ["before", "after", "second", "thread"])
@@ -2373,8 +2395,8 @@ def test_read_receipts_require_complete_matching_publication(
 
 
 def test_checksum_validation_survives_aging_and_equal_metadata(
-    tmp_path, transient, monkeypatch
-):
+    tmp_path: Path, transient: Path
+) -> None:
     from molt.cli.module_source import PythonSourceSnapshot
 
     source = tmp_path / "source.py"
@@ -2389,10 +2411,9 @@ def test_checksum_validation_survives_aging_and_equal_metadata(
     import msgspec
 
     from molt import build_record_schema_generated as schema
-    from molt.durable_file_identity import StatToken
 
     decoded = _decoded(record)
-    paths = build_record._decoded_paths(decoded.paths)
+    paths = _record_paths(decoded)
     index, row = next(
         (index, row)
         for index, row in enumerate(decoded.files)
@@ -2407,22 +2428,17 @@ def test_checksum_validation_survives_aging_and_equal_metadata(
     record.write_bytes(
         msgspec.msgpack.encode(msgspec.structs.replace(decoded, files=tuple(files)))
     )
-    frozen_token = StatToken(
-        (old.inode_hi << 64) | old.inode_lo, old.mode, old.size, 1, 1
-    )
-    real_stat_token = build_record.stat_token
-
-    def equal_source_metadata(path, metadata=None):
-        if os.fspath(path) == str(source):
-            return frozen_token
-        return real_stat_token(path, metadata)
-
-    monkeypatch.setattr(build_record, "stat_token", equal_source_metadata)
     assert _current(record, output)
     assert _decoded(record).files == tuple(files)
     source.write_bytes(b"x = 2\n")
     assert source.read_bytes() == b"x = 2\n", "the independent byte oracle changed"
-    assert build_record.check(record, KEY) == f"file {source}"
+    current = input_report.stat_token(source)
+    assert current is not None
+    files[index] = msgspec.structs.replace(row, token=build_record._wire_token(current))
+    record.write_bytes(
+        msgspec.msgpack.encode(msgspec.structs.replace(decoded, files=tuple(files)))
+    )
+    assert launcher_check(record, KEY) == f"file {source}"
 
 
 @pytest.mark.parametrize("mode", ["metadata", None, 2, {}, [1]])
@@ -2622,3 +2638,134 @@ def test_legacy_build_record_is_a_cold_miss_without_rewriting_it(
     assert not _current(record, output)
     assert not record.exists()
     assert legacy.read_bytes() == before
+
+
+def test_launcher_lookups_equal_cpython_strict_realpath(tmp_path: Path) -> None:
+    # The launcher's realpath port against CPython's resolved_probe, through
+    # the record: every lookup Python recorded must hold for the launcher.
+    real = tmp_path / "real"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "file").write_text("f", encoding="utf-8")
+    (tmp_path / "link-dir").symlink_to(real, target_is_directory=True)
+    (tmp_path / "chain").symlink_to(tmp_path / "link-dir")
+    (tmp_path / "relative").symlink_to("real/pkg")
+    (tmp_path / "dangling").symlink_to(tmp_path / "missing-target")
+    (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
+    (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+    lookups = [
+        real / "pkg" / "mod.py",
+        tmp_path / "chain" / "pkg" / "mod.py",
+        tmp_path / "relative" / "mod.py",
+        tmp_path / "link-dir" / "pkg" / ".." / "pkg" / "." / "mod.py",
+        tmp_path / "dangling",
+        tmp_path / "loop-a" / "x",
+        tmp_path / "file" / "child",
+        tmp_path / "absent" / "child",
+        Path("/"),
+    ]
+    ledger = _future_ledger()
+    for lookup in lookups:
+        ledger.probe(lookup, input_report.resolved_probe(lookup))
+    output = tmp_path / "app"
+    output.write_bytes(b"compiled output")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None
+    assert _current(record, output), "every CPython lookup holds for the launcher"
+    (tmp_path / "relative").unlink()
+    (tmp_path / "relative").symlink_to("real")
+    assert launcher_check(record, KEY) == f"lookup {tmp_path / 'relative' / 'mod.py'}"
+
+
+@pytest.mark.parametrize(
+    "selection",
+    ["cache", "relative-cache", "artifact-root", "xdg", "home", "home-tilde"],
+)
+def test_launcher_record_root_equals_the_compile_cache_selection(
+    tmp_path: Path, selection: str
+) -> None:
+    from molt.default_paths import _default_molt_cache
+    from tests.build_record_launcher import ROOT, record_check_binary
+    from tests.process_guard_common import run_guarded_test_process
+
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    home = tmp_path / "home"
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"MOLT_CACHE", "MOLT_EXT_ROOT", "XDG_CACHE_HOME"}
+    }
+    environment["HOME"] = os.fspath(home)
+    environment.update(
+        {
+            "cache": {"MOLT_CACHE": os.fspath(tmp_path / "explicit")},
+            "relative-cache": {"MOLT_CACHE": "relative/cache"},
+            "artifact-root": {"MOLT_EXT_ROOT": os.fspath(tmp_path / "ext")},
+            "xdg": {"XDG_CACHE_HOME": os.fspath(tmp_path / "xdg")},
+            "home": {},
+            "home-tilde": {"MOLT_CACHE": "~/tilde-cache"},
+        }[selection]
+    )
+    completed = run_guarded_test_process(
+        [os.fspath(record_check_binary()), "--compile-cache", os.fspath(ROOT)],
+        cwd=cwd,
+        env=environment,
+        check=True,
+    )
+    launcher = json.loads(completed.stdout)["compile_cache"]
+    assert launcher == os.fspath(_default_molt_cache(environ=environment, cwd=cwd))
+
+
+def test_an_overdue_maintenance_record_misses(tmp_path: Path) -> None:
+    import msgspec
+
+    _source, _tool, output, record = _fixture(tmp_path)
+    decoded = _decoded(record)
+    assert _current(record, output)
+    stale = decoded.maintained_at_ns - 2 * 86_400 * 10**9
+    record.write_bytes(
+        msgspec.msgpack.encode(msgspec.structs.replace(decoded, maintained_at_ns=stale))
+    )
+    assert launcher_check(record, KEY) == "maintenance due"
+
+
+def test_the_handoff_is_taken_once_and_foreign_values_are_refused() -> None:
+    import msgspec
+
+    from molt import build_record_handoff
+    from molt import build_record_schema_generated as schema
+
+    handoff = schema.Handoff(
+        schema_digest=schema.SCHEMA_DIGEST,
+        key=bytes(32),
+        record_path=b"/records/a.rec",
+        miss=schema.MissKind.NO_RECORD,
+        miss_detail=b"",
+    )
+    encoded = msgspec.msgpack.encode(handoff).hex()
+    saved = build_record_handoff._HANDOFF, build_record_handoff._TAKEN
+    try:
+        for value, expected in (
+            (encoded, handoff),
+            ("zz", build_record_handoff.HandoffRejection.MALFORMED),
+            (
+                msgspec.msgpack.encode(
+                    msgspec.structs.replace(handoff, schema_digest=bytes(32))
+                ).hex(),
+                build_record_handoff.HandoffRejection.FOREIGN_SCHEMA,
+            ),
+        ):
+            build_record_handoff._HANDOFF, build_record_handoff._TAKEN = None, False
+            environ = {build_record_handoff.HANDOFF_VARIABLE: value}
+            build_record_handoff.take(environ)
+            assert build_record_handoff.HANDOFF_VARIABLE not in environ
+            assert build_record_handoff.current() == expected
+        # A later take only strips the variable again: the first value stays.
+        build_record_handoff._HANDOFF, build_record_handoff._TAKEN = None, False
+        build_record_handoff.take({build_record_handoff.HANDOFF_VARIABLE: encoded})
+        again = {build_record_handoff.HANDOFF_VARIABLE: "00"}
+        build_record_handoff.take(again)
+        assert not again and build_record_handoff.current() == handoff
+    finally:
+        build_record_handoff._HANDOFF, build_record_handoff._TAKEN = saved

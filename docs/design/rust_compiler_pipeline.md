@@ -231,6 +231,15 @@ and is expensive to retrofit:
 - Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
+## Phase 3 progress
+
+- S1 installs the native `molt` executable and S2 makes v19 MessagePack the build-record format.
+  S3 moves replay to the launcher and keeps the Python writer on the same generated schema.
+  A POSIX hit returns before the interpreter starts. On the five-import native Cranelift dev
+  checkpoint, 20 interleaved samples per side measured 421.78 ms to 16.17 ms median wall time.
+  The [build-record design](build_early_cutoff.md) records the proof scope and remaining latency
+  work. The Windows port remains under HF-1040.
+
 ## Invariants
 
 - One implementation per query; deletion lands with replacement.

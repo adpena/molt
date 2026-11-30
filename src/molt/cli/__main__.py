@@ -2,9 +2,16 @@
 launcher runs in an environment (``-P -m molt.cli``) and the bundle bootstrap
 runs through ``runpy``."""
 
+import os
 import sys
 
-from molt.host_python import unsupported_frontend_python
+from molt import build_record_handoff
+
+# The launcher's handoff reaches this process only: take it before anything
+# can start a child (HF-250, invariant I7).
+build_record_handoff.take(os.environ)
+
+from molt.host_python import unsupported_frontend_python  # noqa: E402
 
 # Name an unsupported interpreter before an unrelated import fails (HF-759).
 _UNSUPPORTED = unsupported_frontend_python()

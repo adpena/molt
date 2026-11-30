@@ -183,6 +183,9 @@ def main() -> None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"molt: invalid release bundle: {exc}") from exc
     env = os.environ.copy()
+    # The launcher's build-record handoff belongs to the final compiler process
+    # alone (HF-250): no uv probe or other child receives it.
+    handoff = env.pop("MOLT_BUILD_RECORD_HANDOFF", None)
     # User project/resolver/install policy cannot alter the shipped dependency
     # closure. Keep only uv's operational cache/offline controls.
     for name in tuple(env):
@@ -220,6 +223,8 @@ def main() -> None:
     # Re-entering Python children (REPL, extension tooling) inherit the same
     # source authority, not a missing or ambient site-packages Molt copy.
     env["PYTHONPATH"] = str(root / "source" / "src")
+    if handoff is not None:
+        env["MOLT_BUILD_RECORD_HANDOFF"] = handoff
     # The bundled source is the only Molt import authority. The uv environment
     # contains dependencies only, never a second installed copy of Molt.
     args = [

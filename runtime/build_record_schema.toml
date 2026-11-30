@@ -20,6 +20,57 @@ type = "u32"
 value = 0xFFFFFFFF
 doc = "The path field value that names no path."
 
+[[constant]]
+name = "MAX_BUILD_RECORD_BYTES"
+type = "u32"
+value = 16_777_216
+doc = "Maximum encoded build-record size. Larger records take the full build path."
+
+[[constant]]
+name = "RECORD_REFRESH_INTERVAL_NS"
+type = "i64"
+value = 3_600_000_000_000
+doc = "A hit renews its record's mtime at most this often; trimming runs at most this often."
+
+[[constant]]
+name = "MAINTENANCE_INTERVAL_NS"
+type = "i64"
+value = 86_400_000_000_000
+doc = "A record whose writer last ran checkout-state and cache maintenance longer ago than this is a miss (`maintenance_due`), so maintenance never starves behind hits."
+
+# The publication custody names a reader treats as a publication in progress
+# (`molt.artifact_publication`): `<prefix>[v3-]<32 hex><suffix>` journals and
+# `<journal><stage><32 hex><stage suffix>` journal stages, matched casefolded.
+[[constant]]
+name = "PUBLICATION_JOURNAL_PREFIX"
+type = "str"
+value = ".molt-artifact-publication-"
+doc = "Every publication journal name starts so."
+
+[[constant]]
+name = "PUBLICATION_JOURNAL_VERSION"
+type = "str"
+value = "v3-"
+doc = "The optional version infix after the prefix."
+
+[[constant]]
+name = "PUBLICATION_JOURNAL_SUFFIX"
+type = "str"
+value = ".json"
+doc = "The journal name's suffix after its transaction id."
+
+[[constant]]
+name = "PUBLICATION_JOURNAL_STAGE"
+type = "str"
+value = ".stage-"
+doc = "A journal stage appends this and a nonce to the journal name."
+
+[[constant]]
+name = "PUBLICATION_STAGE_SUFFIX"
+type = "str"
+value = ".tmp"
+doc = "A journal stage name's suffix after its nonce."
+
 [[enum]]
 name = "FileValidation"
 doc = "How a recorded file is checked: its stat token, or its bytes."
@@ -29,6 +80,29 @@ variants = [
   # The build consumed these bytes: size and SHA-256 equal.
   "checksum",
 ]
+
+[[enum]]
+name = "MissKind"
+doc = "Why a record does not hold: the first failing check, by row order."
+variants = [
+  "no_record",
+  "unreadable",
+  "schema_mismatch",
+  "key_mismatch",
+  "output_changed",
+  "product_changed",
+  "publication_residue",
+  "file_changed",
+  "directory_changed",
+  "lookup_changed",
+  "listing_changed",
+  "maintenance_due",
+]
+
+[[enum]]
+name = "LaunchMode"
+doc = "How the native launcher reached Python: a release bundle's bootstrap, or a Python environment's interpreter."
+variants = ["bundle", "environment"]
 
 [[enum]]
 name = "ProbeKind"
@@ -129,4 +203,38 @@ fields = [
   { name = "directories", type = "[DirectoryRow]" },
   { name = "probes", type = "[ProbeRow]" },
   { name = "listings", type = "[ListingRow]" },
+  { name = "use_stamp", type = "bytes?", doc = "The environment's checkout-state use stamp a hit renews, never creates." },
+  { name = "maintained_at_ns", type = "i64", doc = "When the writing process ran checkout-state and cache maintenance." },
+]
+
+[[struct]]
+name = "Handoff"
+doc = "What the launcher tells Python after a miss, in MOLT_BUILD_RECORD_HANDOFF (hex of this value)."
+fields = [
+  { name = "schema_digest", type = "bytes32" },
+  { name = "key", type = "bytes32" },
+  { name = "record_path", type = "bytes", doc = "Where the record lives; Python writes only if its own selection agrees." },
+  { name = "miss", type = "MissKind" },
+  { name = "miss_detail", type = "bytes", doc = "The path of the miss, or empty." },
+]
+
+[[struct]]
+name = "EnvEntry"
+doc = "One keyed environment variable (OS bytes)."
+fields = [
+  { name = "name", type = "bytes" },
+  { name = "value", type = "bytes" },
+]
+
+[[struct]]
+name = "KeyMaterial"
+doc = "Everything a request's key covers; the key is the SHA-256 of this value's encoding."
+fields = [
+  { name = "schema_digest", type = "bytes32" },
+  { name = "argv", type = "[bytes]", doc = "The command's arguments after the program name." },
+  { name = "cwd", type = "bytes" },
+  { name = "environment", type = "[EnvEntry]", doc = "Sorted by name bytes, without session, output-neutral and handoff names." },
+  { name = "mode", type = "LaunchMode" },
+  { name = "interpreter", type = "bytes", doc = "The interpreter path as selected, before resolution." },
+  { name = "host", type = "[bytes]", doc = "uname sysname, release, machine and the CPU identity." },
 ]

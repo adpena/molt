@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import threading
 import time
 from collections.abc import Generator, Mapping
@@ -50,7 +51,6 @@ _RECORD_SUFFIX = ".rec"
 _SEP = os.fsencode(os.sep)
 _U64_MASK = (1 << 64) - 1
 _ENCODER = msgspec.msgpack.Encoder()
-_DECODER = msgspec.msgpack.Decoder(_schema.BuildRecord)
 # Keys that name the terminal or login session. No build step reads them for
 # its artifact (`TERM` only styles progress output); they change between
 # shells and would defeat every hit. Everything else is keyed, `PWD` included:
@@ -86,7 +86,7 @@ _SESSION_ENVIRONMENT_KEYS = frozenset(
 # Records unused this long are trimmed; a hit refreshes its record's mtime at
 # most once per interval, and trimming runs at most once per interval.
 _RECORD_UNUSED_LIMIT_NS = 7 * 24 * 3600 * 1_000_000_000
-_RECORD_REFRESH_INTERVAL_NS = 3600 * 1_000_000_000
+_RECORD_REFRESH_INTERVAL_NS = _schema.RECORD_REFRESH_INTERVAL_NS
 _TRIM_MARKER = ".trimmed"
 # Each recorded build's own transient files, beside the records it writes.
 _TRANSIENT_DIRNAME = ".transient"
@@ -363,6 +363,93 @@ def enter_build() -> bool:
     with _BUILDS_LOCK:
         _BUILDS_ENTERED += 1
         return _BUILDS_ENTERED == 1
+
+
+def report_python_startup() -> None:
+    """Bind the interpreter's import roots and declarative environment setup.
+
+    CPython processes site files before the CLI can install its input sink.
+    An executable site file can read inputs or produce effects outside that
+    sink, so a build using one cannot publish a launcher record.
+    """
+    if not input_report.active():
+        return
+    import locale
+    import site
+
+    executable = Path(sys.executable)
+    for parent in (executable.parent, executable.parent.parent):
+        configuration = parent / "pyvenv.cfg"
+        observed = input_report.report_probe(configuration)
+        if observed is not None and observed[0]:
+            input_report.report_file(configuration)
+
+    for name in sys.path:
+        root = Path(name or os.getcwd())
+        observed = input_report.report_probe(root)
+        if observed is None or not observed[0]:
+            continue
+        if stat.S_ISDIR(observed[1]):
+            input_report.report_directory(root)
+        elif stat.S_ISREG(observed[1]):
+            input_report.report_file(root)
+
+    site_roots = site.getsitepackages()
+    if site.ENABLE_USER_SITE:
+        site_roots.append(site.getusersitepackages())
+    for root in map(Path, site_roots):
+        observed = input_report.report_probe(root)
+        if observed is None or not observed[0] or not stat.S_ISDIR(observed[1]):
+            continue
+        input_report.report_directory(root)
+        try:
+            if sys.version_info >= (3, 15):
+                for startup in root.glob("*.start"):
+                    if not startup.name.startswith("."):
+                        input_report.refuse(
+                            f"executable Python startup file: {startup}"
+                        )
+            for startup in sorted(root.glob("*.pth")):
+                if startup.name.startswith("."):
+                    continue
+                input_report.report_probe(startup)
+                input_report.report_file(startup)
+                content = startup.read_bytes()
+                try:
+                    text = content.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    text = content.decode(locale.getencoding())
+                for line in text.splitlines():
+                    if line.startswith(("import ", "import\t")):
+                        input_report.refuse(
+                            f"executable Python startup file: {startup}"
+                        )
+                        break
+                    if line.strip() and not line.startswith("#"):
+                        input_report.report_probe(root / line.rstrip())
+        except (OSError, UnicodeError) as error:
+            input_report.refuse(
+                f"Python startup inputs under {root} could not be read: {error}"
+            )
+
+    from molt import __file__ as molt_package
+
+    customization = sys.modules.get("sitecustomize")
+    if customization is not None:
+        installed = (
+            None
+            if molt_package is None
+            else Path(molt_package).parent.parent / "sitecustomize.py"
+        )
+        origin = getattr(customization, "__file__", None)
+        if (
+            installed is None
+            or origin is None
+            or Path(origin).resolve() != installed.resolve()
+        ):
+            input_report.refuse("external Python sitecustomize executed")
+    if "usercustomize" in sys.modules:
+        input_report.refuse("Python usercustomize executed")
 
 
 def transient_root(state_root: Path) -> Path:
@@ -689,20 +776,6 @@ class _PathTable:
         return node
 
 
-def _decoded_paths(nodes: tuple[_schema.PathNode, ...]) -> list[str]:
-    """Every node's path; a parent always precedes its children."""
-    paths: list[str] = []
-    for index, node in enumerate(nodes):
-        name = os.fsdecode(node.name)
-        if node.parent == _schema.NO_PATH:
-            paths.append(name)
-        elif node.parent < index:
-            paths.append(paths[node.parent] + os.sep + name)
-        else:
-            raise ValueError("path node precedes its parent")
-    return paths
-
-
 def _probe_row(table: _PathTable, name: str, outcome: ProbeOutcome) -> _schema.ProbeRow:
     path = table.intern(name)
     if outcome is None:
@@ -731,108 +804,18 @@ def _probe_row(table: _PathTable, name: str, outcome: ProbeOutcome) -> _schema.P
     )
 
 
-def _row_outcome(row: _schema.ProbeRow, paths: list[str]) -> ProbeOutcome:
-    if row.kind is _schema.ProbeKind.ABSENT:
-        return None
-    if row.kind is _schema.ProbeKind.FAILED:
-        return "", row.errno
-    return paths[row.target], row.file_type
-
-
-def _listing(directory: str) -> tuple[_schema.ListingEntry, ...] | None:
-    """The sorted entries of ``directory`` with kinds following links; None
-    when it cannot be listed.
-
-    The record is written after the build published its outputs, so its own
-    products are entries of both listings. A publication in progress leaves a
-    journal or stage entry, which is a miss.
-    """
-    try:
-        with os.scandir(directory) as scan:
-            entries = list(scan)
-    except OSError:
-        return None
-    listed = []
-    for entry in entries:
-        try:
-            if entry.is_dir():
-                kind = _schema.EntryKind.DIRECTORY
-            elif entry.is_file():
-                kind = _schema.EntryKind.FILE
-            else:
-                kind = _schema.EntryKind.OTHER
-        except OSError:
-            kind = _schema.EntryKind.OTHER
-        listed.append(_schema.ListingEntry(name=os.fsencode(entry.name), kind=kind))
-    return tuple(sorted(listed, key=lambda item: item.name))
-
-
-def _publication_residue(directory: Path) -> Path | None:
-    """A publication journal or journal stage left in ``directory``."""
-    from molt.artifact_publication import publication_residue
-
-    return publication_residue(directory)
-
-
-def _first_change(record: _schema.BuildRecord, paths: list[str]) -> str | None:
-    """The first recorded fact that no longer holds, in row order, or None."""
-    current = stat_token(paths[record.output])
-    if current is None or _wire_token(current) != record.output_token:
-        return f"output {paths[record.output]} changed"
-    parents: dict[str, None] = {}
-    for row in record.products:
-        current = stat_token(paths[row.path])
-        if current is None or _wire_token(current) != row.token:
-            return f"product {paths[row.path]} changed"
-        parents[os.path.dirname(paths[row.path])] = None
-    for parent in parents:
-        residue = _publication_residue(Path(parent))
-        if residue is not None:
-            return f"publication residue {residue}"
-    for row in record.files:
-        name = paths[row.path]
-        current = stat_token(name)
-        expected = None if row.sha256 is None else row.sha256.hex()
-        if row.validation is _schema.FileValidation.CHECKSUM:
-            if (
-                current is None
-                or current.size != row.token.size
-                or _file_sha256(name) != expected
-            ):
-                return f"file {name}"
-            continue
-        if current is not None and _wire_token(current) == row.token:
-            continue
-        # A rewritten file with equal bytes (a touch, a checkout) is unchanged
-        # when its content digest was recorded.
-        if (
-            expected is None
-            or current is None
-            or current.size != row.token.size
-            or _file_sha256(name) != expected
-        ):
-            return f"file {name}"
-    for row in record.directories:
-        current = stat_token(paths[row.path])
-        if current is None or _wire_token(current) != row.token:
-            return f"directory {paths[row.path]}"
-    for row in record.probes:
-        if resolved_probe(paths[row.path]) != _row_outcome(row, paths):
-            return f"lookup {paths[row.path]}"
-    for row in record.listings:
-        if _listing(paths[row.path]) != row.entries:
-            return f"listing {paths[row.path]}"
-    return None
-
-
 def write_record(
-    path: Path, key: str, ledger: InputLedger, *, output: BuildOutputSelection
+    path: Path, key: bytes, ledger: InputLedger, *, output: BuildOutputSelection
 ) -> str | None:
     """Publish the record of a build that produced ``output``.
 
-    Returns why no record was written: a ledger refusal, a racy input, an
-    input that no longer matches what the build read, or a failed write.
+    Returns why no record was written: a ledger refusal, a racy input, a
+    lookup that changed during the build, or a failed write. Python reads no
+    record: the native launcher's check (runtime/molt-launcher) re-validates
+    every row on every hit, so an input that changed during the build makes
+    the record's first check a miss.
     """
+    from molt.checkout_state import use_stamp_path
     from molt.cli import progress
 
     if ledger.refusals:
@@ -845,16 +828,17 @@ def write_record(
     linked_selection = ledger.output_selections.get(BuildOutputRole.LINKED_WASM)
     product_paths = () if ledger.products is None else ledger.products.paths()
     probes = dict(ledger.probes)
-    listed: set[str] = set()
+    listed: dict[Path, tuple[_schema.ListingEntry, ...]] = {}
     try:
         for owner in ledger.import_topologies.values():
-            lookups, listings = owner.lookup_paths()
-            for lookup in lookups:
+            facts = owner.build_record_facts()
+            for lookup, outcome in facts.probes.items():
                 name = os.fspath(lookup)
-                outcome = resolved_probe(name)
                 if probes.setdefault(name, outcome) != outcome:
                     return f"input changed during the build: lookup {name}"
-            listed.update(map(os.fspath, listings))
+            for directory, entries in facts.listings.items():
+                if listed.setdefault(directory, entries) != entries:
+                    return f"input changed during the build: listing {directory}"
         selections = [output]
         output.verify()
         if linked_selection is not None:
@@ -874,6 +858,7 @@ def write_record(
     if output_token is None or not stat.S_ISREG(output_token.mode):
         return f"output {output.path} is not a regular file"
     table = _PathTable()
+    stamp = use_stamp_path(Path(sys.prefix))
     consumer = output.path
     products: list[_schema.ProductRow] = []
     if ledger.products is not None:
@@ -892,17 +877,9 @@ def write_record(
             products.append(
                 _schema.ProductRow(path=table.intern(product), token=_wire_token(token))
             )
-    listings = []
-    for directory in sorted(listed, key=os.fsencode):
-        entries = _listing(directory)
-        if entries is None:
-            return f"input changed during the build: listing {directory}"
-        listings.append(
-            _schema.ListingRow(path=table.intern(directory), entries=entries)
-        )
     record = _schema.BuildRecord(
         schema_digest=_schema.SCHEMA_DIGEST,
-        key=bytes.fromhex(key),
+        key=key,
         paths=(),
         output=table.intern(output.path),
         output_token=_wire_token(output_token),
@@ -934,62 +911,32 @@ def write_record(
                 probes.items(), key=lambda item: os.fsencode(item[0])
             )
         ),
-        listings=tuple(listings),
+        listings=tuple(
+            _schema.ListingRow(path=table.intern(directory), entries=entries)
+            for directory, entries in sorted(
+                listed.items(), key=lambda pair: os.fsencode(pair[0])
+            )
+        ),
+        use_stamp=None if stamp is None else os.fsencode(stamp),
+        # This process runs checkout-state and cache maintenance right after
+        # the build (`build_command._in_build_scope`).
+        maintained_at_ns=time.time_ns(),
     )
     record = msgspec.structs.replace(record, paths=tuple(table.nodes))
-    changed = _first_change(record, _decoded_paths(record.paths))
-    if changed is not None:
-        return f"input changed during the build: {changed}"
+    encoded = _ENCODER.encode(record)
+    if len(encoded) > _schema.MAX_BUILD_RECORD_BYTES:
+        return f"build record exceeds {_schema.MAX_BUILD_RECORD_BYTES} bytes"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         file_publication.atomic_write_bytes(
             path,
-            _ENCODER.encode(record),
+            encoded,
             durability=file_publication.PublicationDurability.RECONSTRUCTIBLE,
         )
     except OSError as error:
         return f"record write failed: {error}"
     trim_if_due(path.parent.parent)
     return None
-
-
-@dataclass(frozen=True, slots=True)
-class BuildRecordHit:
-    output: Path
-    # The product a user runs: the selected output, or a member of its family.
-    consumer: Path
-
-
-def check(path: Path, key: str) -> BuildRecordHit | str:
-    """The verified output when current, otherwise the first difference.
-
-    Current means every recorded fact still holds and the output and every
-    product still hold what that build published. Never raises.
-    """
-    try:
-        metadata = os.stat(path)
-        with open(path, "rb") as handle:
-            record = _DECODER.decode(handle.read())
-        if record.schema_digest != _schema.SCHEMA_DIGEST:
-            return "no record for this schema"
-        if record.key != bytes.fromhex(key):
-            return "no record for this request"
-        paths = _decoded_paths(record.paths)
-        changed = _first_change(record, paths)
-        if changed is not None:
-            return changed
-        if time.time_ns() - metadata.st_mtime_ns > _RECORD_REFRESH_INTERVAL_NS:
-            os.utime(path)
-        return BuildRecordHit(Path(paths[record.output]), Path(paths[record.consumer]))
-    except FileNotFoundError:
-        return "no record for this request"
-    except (
-        OSError,
-        ValueError,
-        IndexError,
-        msgspec.DecodeError,
-    ) as error:
-        return f"unreadable record: {error}"
 
 
 def trim_if_due(records_root: Path) -> None:

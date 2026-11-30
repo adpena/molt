@@ -24,6 +24,7 @@ from molt import build_record, input_report
 from molt.file_hashing import DIGEST_RACY_WINDOW_NS
 from molt.cli import build_command
 from molt.cli.build_request import BuildRequest
+from tests.build_record_launcher import emulate_launcher, launcher_check
 
 
 def test_graph_replay_eligibility_is_independent_of_binary_cutoff(
@@ -35,7 +36,7 @@ def test_graph_replay_eligibility_is_independent_of_binary_cutoff(
     diagnostic = BuildRequest(file_path=str(source), diagnostics=True)
     exact_capture = BuildRequest(file_path=str(source), capture_link_inputs=True)
     no_cache = BuildRequest(file_path=str(source), cache=False)
-    assert build_command._early_cutoff_request(diagnostic) is None
+    assert not build_command._early_cutoff_request(diagnostic)
     assert build_command._admit_import_graph_reuse(diagnostic)
     assert not build_command._admit_import_graph_reuse(exact_capture)
     assert not build_command._admit_import_graph_reuse(no_cache)
@@ -130,9 +131,7 @@ def test_an_unchanged_build_reuses_its_output(
 ) -> None:
     monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
     calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_build(calls))
-    )
+    build = emulate_launcher(build_command._in_build_scope(_fake_build(calls)))
     output = tmp_path / "out" / "app"
     output.parent.mkdir()
     from molt import dx
@@ -158,7 +157,50 @@ def test_an_unchanged_build_reuses_its_output(
     _run(build, project, output)
     assert len(calls) == 2, "an edited input rebuilds"
     assert output.read_text(encoding="utf-8") == "binary of print(2)\n"
-    assert published == [1, 1, 2], "the no-child cache hit also publishes maintenance"
+    assert published == [1, 2], "only full builds execute checkout maintenance"
+
+
+def test_record_binds_the_configuration_used_to_resolve_the_request(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import build_record_handoff
+    from molt.build_record_schema_generated import Handoff, MissKind, SCHEMA_DIGEST
+    from molt.cli import config_resolution, entrypoint
+
+    configuration = project / "molt.toml"
+    output = tmp_path / "configured"
+    configuration.write_text(
+        f'[tool.molt.build]\noutput = "{output}"\n', encoding="utf-8"
+    )
+    key = bytes(32)
+    record = build_record.record_path(tmp_path / "state", key.hex())
+    monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
+    # This in-process fixture models a launcher handoff after startup.
+    monkeypatch.setattr(build_record, "report_python_startup", lambda: None)
+    monkeypatch.setattr(
+        build_record_handoff,
+        "_HANDOFF",
+        Handoff(
+            schema_digest=SCHEMA_DIGEST,
+            key=key,
+            record_path=os.fsencode(record),
+            miss=MissKind.NO_RECORD,
+            miss_detail=b"",
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["molt", "build", "app.py", "--verbose"])
+    load_config = config_resolution._load_molt_config
+
+    def remove_after_loading(root: Path) -> dict[str, Any]:
+        config = load_config(root)
+        configuration.unlink(missing_ok=True)
+        return config
+
+    monkeypatch.setattr(config_resolution, "_load_molt_config", remove_after_loading)
+    assert entrypoint.main(_fake_build([])) == 0
+    assert output.is_file()
+    verdict = launcher_check(record, key)
+    assert verdict == f"file {configuration}" or verdict == f"lookup {configuration}"
 
 
 def _judge_changes_during_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,9 +263,7 @@ def test_ir_lease_products_do_not_hide_explicit_source_inputs(
             handle.write(extra_text)
         return result
 
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(compile_program)
-    )
+    build = build_command._in_build_scope(emulate_launcher(compile_program))
     _run(build, project, output)
     _run(build, project, output)
     assert len(calls) == 1, "reading and deleting derived IR must not force a rebuild"
@@ -305,7 +345,7 @@ def test_import_fact_scope_controls_unrelated_parent_churn(
         topology.validate()
         return emit(request)
 
-    build = build_command._with_early_cutoff(compile_with_import_fact)
+    build = emulate_launcher(compile_with_import_fact)
     _run(build, project, output)
     _run(build, project, output)
     assert len(calls) == (1 if reusable else 2)
@@ -335,7 +375,7 @@ def test_a_new_entry_in_a_listed_import_directory_misses(
         topology.validate()
         return emit(request)
 
-    build = build_command._with_early_cutoff(compile_listing)
+    build = emulate_launcher(compile_listing)
     _run(build, project, output)
     _run(build, project, output)
     assert len(calls) == 1, "the output published into the listing holds"
@@ -377,7 +417,7 @@ def test_a_changed_positive_import_fact_rebuilds(
         output.write_text(f"{observed.path}:{observed.mode}", encoding="utf-8")
         return result
 
-    build = build_command._with_early_cutoff(compile_with_import_fact)
+    build = emulate_launcher(compile_with_import_fact)
     _run(build, project, output)
     original = output.read_text(encoding="utf-8")
     _run(build, project, output)
@@ -413,7 +453,7 @@ def test_temporary_files_leave_the_recorded_build_current(
             pass
         return fake(*args, **kwargs)
 
-    build = build_command._with_early_cutoff(build_with_temporary_file)
+    build = emulate_launcher(build_with_temporary_file)
     output = tmp_path / "app"
     _run(build, project, output)
     _run(build, project, output)
@@ -470,7 +510,7 @@ def test_a_guarded_child_leaves_the_recorded_build_current(
                 os.utime(lock)
         return fake(*args, **kwargs)
 
-    build = build_command._with_early_cutoff(guarded_build)
+    build = emulate_launcher(guarded_build)
     output = tmp_path / "app"
     _run(build, project, output)
     _run(build, project, output)
@@ -482,7 +522,7 @@ def test_a_changed_output_or_another_name_rebuilds(
 ) -> None:
     monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
     calls: list[str] = []
-    build = build_command._with_early_cutoff(_fake_build(calls))
+    build = emulate_launcher(_fake_build(calls))
     output = tmp_path / "app"
     _run(build, project, output)
     output.write_text("tampered", encoding="utf-8")
@@ -497,7 +537,7 @@ def test_a_later_build_in_one_process_never_records(
 ) -> None:
     monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
     calls: list[str] = []
-    build = build_command._with_early_cutoff(_fake_build(calls))
+    build = emulate_launcher(_fake_build(calls))
     output = tmp_path / "app"
     _run(build, project, output, first=False)
     _run(build, project, output, first=False)
@@ -509,7 +549,7 @@ def test_actual_output_selection_cuts_off_ordinary_builds(
     project: Path, tmp_path: Path, coordinate: str
 ) -> None:
     calls: list[str] = []
-    build = build_command._with_early_cutoff(_fake_build(calls))
+    build = emulate_launcher(_fake_build(calls))
     if coordinate == "default":
         output = None
         expected = tmp_path / "bin" / "app_molt"
@@ -542,7 +582,7 @@ def test_package_name_and_relative_out_dir_use_actual_layout(
     nested.mkdir()
     monkeypatch.chdir(nested)
     calls: list[str] = []
-    build = build_command._with_early_cutoff(
+    build = emulate_launcher(
         _fake_build(calls, project_root=project, entry_module="package.__main__")
     )
     request = BuildRequest(file_path=str(source), out_dir="products")
@@ -559,7 +599,7 @@ def test_a_file_output_replaced_by_a_directory_selects_a_new_binary(
     project: Path,
 ) -> None:
     calls: list[str] = []
-    build = build_command._with_early_cutoff(_fake_build(calls))
+    build = emulate_launcher(_fake_build(calls))
     _run(build, project, "program")
     (project / "program").unlink()
     (project / "program").mkdir()
@@ -575,7 +615,7 @@ def test_every_native_codegen_backend_may_reuse_a_record(
     # Each backend's compiler inputs (LLVM: its SDK headers, libraries and
     # llvm-config) report to the record, so the backend is only a key value.
     request = BuildRequest(file_path=str(project / "app.py"), codegen_backend=backend)
-    assert build_command._early_cutoff_request(request) is not None
+    assert build_command._early_cutoff_request(request)
 
 
 @pytest.mark.parametrize("option", ["diagnostics", "cache_report"])
@@ -583,7 +623,7 @@ def test_requests_for_additional_results_still_do_not_cut_off(
     project: Path, option: str
 ) -> None:
     request = BuildRequest(file_path=str(project / "app.py"), **{option: True})
-    assert build_command._early_cutoff_request(request) is None
+    assert not build_command._early_cutoff_request(request)
 
 
 @pytest.mark.parametrize(
@@ -701,7 +741,7 @@ def test_input_capture_never_cuts_off_a_fresh_observation(
 ):
     monkeypatch.setattr(build_record, "_BUILDS_ENTERED", 0)
     calls = []
-    build = build_command._with_early_cutoff(_fake_build(calls))
+    build = emulate_launcher(_fake_build(calls))
     request = BuildRequest(
         file_path=os.fspath(project / "app.py"),
         output=os.fspath(tmp_path / "app"),
@@ -721,16 +761,14 @@ def test_a_json_request_never_cuts_off(project: Path) -> None:
     structured = build_command._early_cutoff_request(
         BuildRequest(file_path=str(project / "app.py"), json_output=True)
     )
-    assert plain is not None and structured is None
+    assert plain and not structured
 
 
 def test_json_without_a_recorded_result_still_runs_the_compiler(
     project: Path, tmp_path: Path
 ) -> None:
     calls = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_build(calls))
-    )
+    build = build_command._in_build_scope(emulate_launcher(_fake_build(calls)))
     request = BuildRequest(
         file_path=str(project / "app.py"),
         output=str(tmp_path / "app"),
@@ -882,9 +920,7 @@ def test_an_unchanged_linked_wasm_build_reuses_its_product_family(
     linked_output: str | None,
 ) -> None:
     calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls))
-    )
+    build = build_command._in_build_scope(emulate_launcher(_fake_wasm_build(calls)))
     out_dir = tmp_path / "web"
     request = _wasm_request(project, out_dir, linked_output=linked_output)
     linked = out_dir / (linked_output or "output_linked.wasm")
@@ -919,9 +955,7 @@ def test_named_wasm_link_output_reselects_a_retargeted_directory(
         pytest.skip(f"host cannot create output directory alias: {exc}")
 
     calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls))
-    )
+    build = build_command._in_build_scope(emulate_launcher(_fake_wasm_build(calls)))
     request = _wasm_request(project, out, linked_output="named")
     _run_wasm(build, request)
     _run_wasm(build, request)
@@ -954,9 +988,7 @@ def test_each_published_wasm_product_must_still_hold_what_the_build_made(
     project: Path, tmp_path: Path, product: str, change: str
 ) -> None:
     calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls))
-    )
+    build = build_command._in_build_scope(emulate_launcher(_fake_wasm_build(calls)))
     out_dir = tmp_path / "web"
     request = _wasm_request(project, out_dir)
     _run_wasm(build, request)
@@ -977,7 +1009,7 @@ def test_a_wasm_build_that_reports_no_products_never_records(
 ) -> None:
     calls: list[str] = []
     build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls, report_products=False))
+        emulate_launcher(_fake_wasm_build(calls, report_products=False))
     )
     request = _wasm_request(project, tmp_path / "web")
     _run_wasm(build, request)
@@ -1001,9 +1033,7 @@ def test_split_cutoff_invalidates_the_full_publication(
     from molt.artifact_publication import publication_receipt_path
 
     calls: list[str] = []
-    build = build_command._in_build_scope(
-        build_command._with_early_cutoff(_fake_wasm_build(calls))
-    )
+    build = build_command._in_build_scope(emulate_launcher(_fake_wasm_build(calls)))
     out_dir = tmp_path / "split"
     request = _wasm_request(
         project, out_dir, linked=False, require_linked=False, split_runtime=True
@@ -1030,7 +1060,7 @@ def test_split_cutoff_invalidates_the_full_publication(
 
 def test_precompiled_wasm_never_cuts_off(project: Path, tmp_path: Path) -> None:
     request = _wasm_request(project, tmp_path / "web", precompile=True)
-    assert build_command._early_cutoff_request(request) is None
+    assert not build_command._early_cutoff_request(request)
 
 
 @pytest.mark.parametrize(
@@ -1047,9 +1077,9 @@ def test_only_the_default_wasm_target_is_a_verified_cutoff_cell(
         linked=True,
         out_dir=os.fspath(tmp_path / "web"),
     )
-    assert build_command._early_cutoff_request(request) is None
+    assert not build_command._early_cutoff_request(request)
     default = _wasm_request(project, tmp_path / "web")
-    assert build_command._early_cutoff_request(default) is not None
+    assert build_command._early_cutoff_request(default)
 
 
 def test_another_checkouts_store_renewal_leaves_the_record_current(
@@ -1077,7 +1107,7 @@ def test_another_checkouts_store_renewal_leaves_the_record_current(
         ledger.read_text(encoding="utf-8")
         return emit(request)
 
-    build = build_command._with_early_cutoff(build_reading_the_store)
+    build = emulate_launcher(build_reading_the_store)
     output = tmp_path / "app"
     _run(build, project, output)
     _run(build, project, output)

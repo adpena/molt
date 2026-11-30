@@ -13,6 +13,19 @@ from tests.process_guard_common import start_owned_test_process
 from tools import dx_build_timer
 from molt.cli.build_request import BuildRequest
 
+_STAGE_LAUNCHER = dx_build_timer._molt_launcher
+
+
+@pytest.fixture(autouse=True)
+def _launcher_beside_the_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured builds run the launcher beside their interpreter; staging one
+    (a Cargo build) is proved by its own test."""
+    monkeypatch.setattr(
+        dx_build_timer,
+        "_molt_launcher",
+        lambda python, staging, env: Path(python).with_name("molt"),
+    )
+
 # Cargo runs in this file are fakes; build capacity is not under test.
 pytestmark = pytest.mark.usefixtures("admitted_build_capacity")
 
@@ -472,7 +485,7 @@ def test_molt_build_command_wires_split_runtime_diagnostics(tmp_path: Path) -> N
     source = tmp_path / "hello.py"
     out_dir = tmp_path / "out"
     diagnostics = tmp_path / "diagnostics.json"
-    python = module._molt_build_python_executable()
+    launcher = tmp_path / "molt"
 
     assert module._molt_build_command(
         source=source,
@@ -483,10 +496,9 @@ def test_molt_build_command_wires_split_runtime_diagnostics(tmp_path: Path) -> N
         measurement=module.MoltMeasurement.ATTRIBUTION,
         cache_dir=tmp_path / "cache",
         diagnostics_file=diagnostics,
+        launcher=launcher,
     ) == [
-        python,
-        "-m",
-        "molt.cli",
+        str(launcher),
         "build",
         str(source),
         "--target",
@@ -545,6 +557,7 @@ def test_trial_cache_overrides_project_config_through_real_dispatch(
         measurement=module.MoltMeasurement.LATENCY,
         cache_dir=trial,
         diagnostics_file=tmp_path / "diagnostics.json",
+        launcher=tmp_path / "molt",
     )
     resolved = []
 
@@ -557,7 +570,7 @@ def test_trial_cache_overrides_project_config_through_real_dispatch(
     without_explicit_cache = command[:flag] + command[flag + 2 :]
     for candidate in (without_explicit_cache, command):
         parser = entrypoint_parser._build_entrypoint_parser()
-        args = parser.parse_args(candidate[3:])
+        args = parser.parse_args(candidate[1:])
         assert (
             entrypoint_dispatch._dispatch_entrypoint_command(
                 args,
@@ -786,7 +799,7 @@ def test_main_molt_build_scenario_skips_daemon_prime_and_records_phases(
     python = module._molt_build_python_executable()
     for phase in result["phases"]:
         command = phase["command"]
-        assert command[:4] == [python, "-m", "molt.cli", "build"]
+        assert command[:2] == [str(Path(python).with_name("molt")), "build"]
         assert "--output" in command
         assert not {
             "--cache-report",
@@ -1013,7 +1026,7 @@ def test_invalid_build_preserves_failure_evidence_and_stops_phases(
         stdout = _build_success(cmd, b"current")
         artifact = Path(json.loads(stdout)["data"]["output"])
         if defect == "source_mutation":
-            Path(cmd[4]).write_bytes(b"print(99)\n")
+            Path(cmd[cmd.index("build") + 1]).write_bytes(b"print(99)\n")
         elif defect == "artifact_digest_mismatch":
             artifact.write_bytes(b"earlier")
         elif defect == "missing_artifact":
@@ -1179,6 +1192,7 @@ def test_measurement_command_preserves_real_cli_cutoff_admission(
         measurement=dx_build_timer.MoltMeasurement(measurement),
         cache_dir=tmp_path / "cache",
         diagnostics_file=tmp_path / "diagnostics.json",
+        launcher=tmp_path / "molt",
     )
     flags = {"--json", "--cache-report", "--diagnostics", "--diagnostics-file"}
     assert flags.intersection(command) == (
@@ -1193,7 +1207,7 @@ def test_measurement_command_preserves_real_cli_cutoff_admission(
         return 0
 
     parser = entrypoint_parser._build_entrypoint_parser()
-    args = parser.parse_args(command[3:])
+    args = parser.parse_args(command[1:])
     assert (
         entrypoint_dispatch._dispatch_entrypoint_command(
             args,
@@ -1215,7 +1229,7 @@ def test_measurement_command_preserves_real_cli_cutoff_admission(
     assert len(admitted) == 1
     # Latency measurements exercise real build-record reuse for every output
     # form here. Attribution requests diagnostics and runs the full pipeline.
-    assert (admitted[0] is not None) is (measurement == "latency")
+    assert admitted[0] is (measurement == "latency")
     assert ("--split-runtime" in command) is (target == "wasm-split")
 
 
@@ -1343,3 +1357,24 @@ def test_explicit_edit_preserves_companion_bytes_and_refuses_foreign_original(tm
     with pytest.raises(ValueError):
         dx_build_timer._apply_python_edit(source, before, after)
     assert source.read_bytes() == foreign
+
+
+def test_measured_builds_run_the_native_launcher_beside_their_interpreter(
+    tmp_path: Path,
+) -> None:
+    # A console script is not the launcher: the timer must not measure a
+    # route that loses build-record reuse (HF-250).
+    module = dx_build_timer
+    scripts = tmp_path / "env" / "bin"
+    scripts.mkdir(parents=True)
+    python = scripts / "python3"
+    python.write_text("", encoding="utf-8")
+    launcher = scripts / "molt"
+    launcher.write_bytes(b"\x7fELF native")
+    launcher.chmod(0o755)
+    assert _STAGE_LAUNCHER(str(python), tmp_path / "stage", {}) == launcher
+    script = tmp_path / "script-env" / "bin"
+    script.mkdir(parents=True)
+    (script / "molt").write_text("#!/usr/bin/env python\n", encoding="utf-8")
+    (script / "molt").chmod(0o755)
+    assert not module._is_native_launcher(script / "molt")

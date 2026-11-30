@@ -396,7 +396,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `guard-wiring-source-observation` | 3 | 0 |
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
-| `build-early-cutoff` | 10 | 0 |
+| `build-early-cutoff` | 17 | 0 |
 | `runtime-wasm-signatures` | 27 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `rust-toolchain` | 11 | 1 |
