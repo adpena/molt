@@ -5,6 +5,11 @@ Commands:
   anatomy  Machine-code anatomy of each compiled function in a symbolized native
            build: instructions, branches and calls by callee, for the whole
            function and for each loop (a backward branch marks a loop body).
+  facts    Why a function's objects stay on the heap and its frame homes stay
+           eager: build once (fresh cache, one-shot backend, LLVM) with the
+           passes' own reports on, and print per function the fixed-layout
+           allocations SROA saw with each refusal, the home words placement
+           kept eager with its reason, and the final TIR (design 79).
   profile  Sample one run (macOS `/usr/bin/sample`) and split self time into
            cost buckets: compiled code, runtime entry, reference counting,
            allocation, attribute access, call dispatch, exceptions, other
@@ -17,6 +22,7 @@ existing binary. Compiled functions are the symbols `<module>__<qualname>`;
 
 Usage:
     python3 tools/opt_explorer.py anatomy prog.py [--function REGEX] [--json]
+    python3 tools/opt_explorer.py facts prog.py --function main [--json]
     python3 tools/opt_explorer.py profile prog.py [--callers SYMBOL] [--json]
 """
 
@@ -489,6 +495,130 @@ def build_symbolized(source: Path, out_dir: Path) -> Path:
     return binary
 
 
+_SROA_SUMMARY = re.compile(
+    r"\[SROA\] fn=(?P<function>\S+) fixed_layout_allocations=(?P<allocations>\d+) "
+    r"candidates=(?P<candidates>\d+) promoted=(?P<promoted>\d+)"
+)
+_SROA_REFUSAL = re.compile(r"^\s+root (?P<value>v\d+) REJECTED: (?P<reason>.*?)\s*$")
+_HOME_REASON = re.compile(r"\[TIR-HOMES\] (?P<reason>.*?)\s*$")
+_TIR_HEADER = re.compile(r"\[LLVM\] TIR for '(?P<function>[^']+)':\s*$")
+
+
+@dataclass
+class FunctionFacts:
+    """One function's heap and frame-home facts, from the passes' own reports."""
+
+    function: str
+    allocations: int = 0
+    candidates: int = 0
+    promoted: int = 0
+    refusals: list[str] = field(default_factory=list)
+    eager_homes: list[str] = field(default_factory=list)
+    tir: list[str] = field(default_factory=list)
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "function": self.function,
+            "allocations": self.allocations,
+            "candidates": self.candidates,
+            "promoted": self.promoted,
+            "refusals": self.refusals,
+            "eager_homes": self.eager_homes,
+            "tir": "\n".join(self.tir),
+        }
+
+
+def parse_facts(log: str, function: str) -> list[FunctionFacts]:
+    """The facts of every compiled function whose name contains ``function``.
+
+    SROA prints a summary per function and one line per refused root after it;
+    frame-home placement explains each eager word of the traced function; the
+    LLVM driver prints each function's final TIR. Worker threads may share an
+    output line, so a summary or header is found anywhere in a line.
+    """
+    facts: dict[str, FunctionFacts] = {}
+    current: FunctionFacts | None = None
+    in_tir: FunctionFacts | None = None
+    for line in log.splitlines():
+        if in_tir is not None:
+            in_tir.tir.append(line)
+            if line == "}":
+                in_tir = None
+            continue
+        if header := _TIR_HEADER.search(line):
+            name = header["function"]
+            in_tir = (
+                facts.setdefault(name, FunctionFacts(name))
+                if function in name
+                else None
+            )
+            continue
+        if summary := _SROA_SUMMARY.search(line):
+            name = summary["function"]
+            current = None
+            if function in name:
+                current = facts.setdefault(name, FunctionFacts(name))
+                current.allocations = int(summary["allocations"])
+                current.candidates = int(summary["candidates"])
+                current.promoted = int(summary["promoted"])
+            continue
+        if (refusal := _SROA_REFUSAL.match(line)) and current is not None:
+            current.refusals.append(f"{refusal['value']}: {refusal['reason']}")
+            continue
+        current = None
+        if reason := _HOME_REASON.search(line):
+            for found in facts.values():
+                if function in found.function:
+                    found.eager_homes.append(reason["reason"])
+    return sorted(facts.values(), key=lambda found: found.function)
+
+
+def build_facts(source: Path, function: str, out_dir: Path) -> str:
+    """Build ``source`` with the heap and home reports on; return the log."""
+    cache = out_dir / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    env = dict(
+        os.environ,
+        MOLT_CACHE=str(cache),
+        MOLT_BACKEND_DAEMON="0",
+        MOLT_SROA_REPORT="1",
+        MOLT_TIR_TRACE_FUNC=function,
+        MOLT_TIR_DUMP="1",
+    )
+    command = [sys.executable, "-m", "molt.cli", "build", "--build-profile", "release"]
+    result = _COMMANDS.run(
+        [
+            *command,
+            "--backend",
+            "llvm",
+            "--verbose",
+            "--out-dir",
+            str(out_dir),
+            str(source),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=3600,
+    )
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def render_facts(facts: list[FunctionFacts], show_tir: bool) -> str:
+    lines: list[str] = []
+    for found in facts:
+        lines.append(
+            f"{found.function}: {found.allocations} fixed-layout allocation(s), "
+            f"{found.candidates} SROA candidate(s), {found.promoted} promoted"
+        )
+        lines.extend(f"  heap: {refusal}" for refusal in found.refusals)
+        lines.extend(f"  eager home: {reason}" for reason in found.eager_homes)
+        if show_tir:
+            lines.extend(f"  | {line}" for line in found.tir)
+    return "\n".join(lines)
+
+
 def _resolve_binary(target: Path, out_dir: Path | None) -> Path:
     if target.suffix != ".py":
         return target
@@ -725,6 +855,12 @@ def render_profile(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    facts = sub.add_parser("facts")
+    facts.add_argument("target", type=Path, help="a .py file")
+    facts.add_argument("--function", required=True, help="substring of function names")
+    facts.add_argument("--out-dir", type=Path, help="build directory")
+    facts.add_argument("--tir", action="store_true", help="print each final TIR")
+    facts.add_argument("--json", action="store_true")
     for name in ("anatomy", "profile"):
         command = sub.add_parser(name)
         command.add_argument("target", type=Path, help="a .py file or a built binary")
@@ -740,6 +876,16 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("--callers", action="append", default=[])
     profile.add_argument("args", nargs="*", help="program arguments")
     args = parser.parse_args(argv)
+    if args.command == "facts":
+        root = args.out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-facts-"))
+        found = parse_facts(
+            build_facts(args.target, args.function, root), args.function
+        )
+        if args.json:
+            print(json.dumps([item.to_json() for item in found], indent=2))
+        else:
+            print(render_facts(found, args.tir))
+        return 0
 
     module = args.module or args.target.stem.removesuffix("_molt")
     binary = _resolve_binary(args.target, args.out_dir)
