@@ -1420,3 +1420,32 @@ def test_super_method_prefix_consumes_nullable_before_keyword_or_suspension(
         if op["kind"] in {"call_func", "call_guarded", "state_yield"}
     ]
     assert effects and all(ops.index(prefix) < ops.index(op) for op in effects)
+
+
+@pytest.mark.parametrize(
+    ("module_name", "role", "native"),
+    [
+        # CPython implements sys in C: Molt's sys is C glue.
+        ("sys", "stdlib", True),
+        # CPython ships os as Python source: Molt's os is Python code.
+        ("os", "stdlib", False),
+        # A user module named like a C module is user code.
+        ("sys", "user", False),
+    ],
+)
+def test_c_glue_functions_carry_the_native_execution_kind(
+    module_name: str, role: str, native: bool
+) -> None:
+    # HF-1035: SourceOwner.C_GLUE from CPYTHON_C_MODULES and the source role.
+    gen = SimpleTIRGenerator(
+        module_name=module_name,
+        module_source_role=role,
+        target_python=(3, 15),
+    )
+    gen.visit(ast.parse("def f():\n    return 1\n"))
+    kinds = {
+        func.get("execution_kind")
+        for func in gen.to_json()["functions"]
+        if func.get("module") == module_name
+    }
+    assert kinds == ({"native"} if native else {None})

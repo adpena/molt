@@ -734,6 +734,7 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
                 frame_locals_exposed: false,
                 entries_resolved: false,
                 code_temperature: Default::default(),
+                execution_kind: Default::default(),
                 // The verified TIR projection already owns the canonical
                 // absence of all-borrowed custody. Preserve that absence on
                 // the wire; do not expand it into a second vector encoding.

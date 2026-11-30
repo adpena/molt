@@ -230,6 +230,7 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
         };
         if exact_return {
             typed_provider.ops = vec![
@@ -261,6 +262,7 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
         };
         let context = crate::SimpleBackend::prepare_module_context(&mut vec![
             typed_provider.clone(),

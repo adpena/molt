@@ -894,7 +894,15 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     };
 
     let plan = placement_plan(func, am);
-    for (block_id, index, _) in plan.call_sites {
+    // C-module glue observes no pending work at its own call returns, as a
+    // CPython C function does not; its caller's call-return poll does
+    // (HF-1035). Its loop latches still poll.
+    let call_sites = if func.execution_kind.polls_call_returns() {
+        plan.call_sites
+    } else {
+        Vec::new()
+    };
+    for (block_id, index, _) in call_sites {
         let observation =
             post_operation_observation(func, block_id, index, &plan.predecessors, &plan.raise);
         if let Some(PostOperationObservation::Check(existing_block, existing_index)) = observation {
@@ -1566,9 +1574,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_call_returns_and_loop_backedges_share_one_poll_marker() {
+    /// A loop whose header calls and whose latch checks: one call-return
+    /// site (the header's check) and one backedge site (the latch's).
+    fn call_then_latch(name: &str) -> (TirFunction, BlockId, BlockId) {
         let mut func = TirFunction::new(
-            "polls".into(),
+            name.into(),
             vec![],
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
@@ -1594,6 +1604,35 @@ mod tests {
                 },
             },
         );
+        (func, header, latch)
+    }
+
+    /// C-module glue (HF-1035): a CPython C function checks no eval breaker
+    /// at its own call returns, so the header's post-call check stays a plain
+    /// exception check; the loop latch still polls.
+    #[test]
+    fn native_glue_polls_only_at_loop_backedges() {
+        let (mut func, header, latch) = call_then_latch("glue");
+        func.execution_kind = molt_ir::ir::ExecutionKind::Native;
+        let stats = run_verified(&mut func);
+        assert_eq!(stats.attrs_changed, 1);
+        let header_check = func.blocks[&header]
+            .ops
+            .iter()
+            .find(|op| op.opcode == OpCode::CheckException)
+            .expect("post-call check");
+        assert!(!header_check.is_async_work_poll(), "no call-return poll");
+        let latch_check = func.blocks[&latch]
+            .ops
+            .iter()
+            .find(|op| op.opcode == OpCode::CheckException)
+            .expect("latch check");
+        assert!(latch_check.is_async_work_poll(), "the backedge still polls");
+    }
+
+    #[test]
+    fn generated_call_returns_and_loop_backedges_share_one_poll_marker() {
+        let (mut func, _, _) = call_then_latch("polls");
         let stats = run_verified(&mut func);
         assert_eq!(stats.attrs_changed, 2);
         for block in func.blocks.values() {

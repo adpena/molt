@@ -89,6 +89,7 @@ class _GeneratorProtocolAttrs(Protocol):
     boxed_local_hints: dict[str, TypeHint]
     boxed_locals: dict[str, MoltValue]
     bytearray_len_hints: dict[str, int]
+    c_glue_module: Any
     callable_declarations: dict[str, CallableDeclaration]
     class_annotation_exec_counter: Any
     class_annotation_exec_map: MoltValue | None
@@ -147,4 +148,3 @@ class _GeneratorProtocolAttrs(Protocol):
     global_imported_attr_names: dict[str, str]
     global_imported_module_attr_mutations: set[tuple[str, str]]
     global_imported_module_provenance: dict[str, frozenset[str]]
-    global_imported_modules: dict[str, str]

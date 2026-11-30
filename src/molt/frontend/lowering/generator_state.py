@@ -9,6 +9,8 @@ and module chunk reset paths.
 
 from __future__ import annotations
 
+from molt._python_release_generated import CPYTHON_C_MODULES
+
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
@@ -455,6 +457,15 @@ class GeneratorStateMixin(GeneratorMixinBase):
         if module_source_role not in {"user", "stdlib"}:
             raise ValueError(f"invalid source provider role: {module_source_role!r}")
         self.module_source_role: ModuleSourceRole = module_source_role
+        # SourceOwner.C_GLUE (HF-1035): a stdlib module standing in for one
+        # CPython implements in C runs as C-level code. Its functions carry
+        # `execution_kind = native`.
+        self.c_glue_module = (
+            module_source_role == "stdlib"
+            and module_name is not None
+            and module_name.partition(".")[0]
+            in CPYTHON_C_MODULES[f"{target_python[0]}.{target_python[1]}"]
+        )
         self.namespace_premise: PythonNamespacePremise | None = namespace_premise
         self.binding_namespace_view = binding_namespace_view
         # A bundled stdlib module is identified by its logical source path,

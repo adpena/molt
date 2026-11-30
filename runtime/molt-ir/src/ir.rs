@@ -549,6 +549,36 @@ pub enum CodeTemperature {
     Cold,
 }
 
+/// How a body executes relative to Python's eval loop (HF-1035).
+///
+/// A body compiled from C-module glue (a Molt stdlib module standing in for a
+/// module CPython implements in C, `molt._python_release_generated
+/// .CPYTHON_C_MODULES`) is C-level code. A CPython C function has no
+/// eval-breaker check inside it: its caller observes pending work after it
+/// returns. So a native body gets no call-return polls; its caller's own
+/// call-return poll observes the work. Loop backedges still poll, so a long
+/// glue loop keeps servicing signals and the GIL hand-over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionKind {
+    /// Python code: CPython checks the eval breaker after calls.
+    #[default]
+    Python,
+    /// C-module glue: no eval-breaker check at its call returns.
+    Native,
+}
+
+impl ExecutionKind {
+    pub const fn is_python(&self) -> bool {
+        matches!(self, Self::Python)
+    }
+
+    /// Whether the body observes pending asynchronous work at call returns.
+    pub const fn polls_call_returns(self) -> bool {
+        matches!(self, Self::Python)
+    }
+}
+
 impl CodeTemperature {
     pub const fn is_hot(&self) -> bool {
         matches!(self, Self::Hot)
@@ -614,6 +644,9 @@ pub struct FunctionIR {
     /// How much machine code the body is worth (cold: runs once).
     #[serde(default, skip_serializing_if = "CodeTemperature::is_hot")]
     pub code_temperature: CodeTemperature,
+    /// Python code or C-module glue (HF-1035).
+    #[serde(default, skip_serializing_if = "ExecutionKind::is_python")]
+    pub execution_kind: ExecutionKind,
     /// Reference custody of each entry parameter, aligned with `params`
     /// (design 20 §1.6). Empty means every parameter is borrowed. Otherwise it
     /// names every parameter and at least one `Transferred`: the activation
@@ -824,6 +857,7 @@ impl FunctionIR {
             frame_locals_exposed: self.frame_locals_exposed,
             entries_resolved: self.entries_resolved,
             code_temperature: self.code_temperature,
+            execution_kind: self.execution_kind,
             parameter_custody: self.parameter_custody.clone(),
         })
     }
@@ -1439,6 +1473,11 @@ impl FunctionIR {
                 Some(value) => CodeTemperature::deserialize(value)
                     .map_err(|error| format!("{ctx}.code_temperature: {error}"))?,
             },
+            execution_kind: match obj.get("execution_kind") {
+                None | Some(JsonValue::Null) => ExecutionKind::Python,
+                Some(value) => ExecutionKind::deserialize(value)
+                    .map_err(|error| format!("{ctx}.execution_kind: {error}"))?,
+            },
             parameter_custody: match obj.get("parameter_custody") {
                 None | Some(JsonValue::Null) => Vec::new(),
                 Some(custody) => Vec::<ParameterCustody>::deserialize(custody)
@@ -1808,6 +1847,35 @@ mod code_temperature_tests {
             "temperature changes code generation, so it names a different contract"
         );
     }
+
+    /// HF-1035: the wire names C-module glue and omits the Python default, and
+    /// the kind is part of the compile contract (polls differ).
+    #[test]
+    fn the_wire_names_native_glue_and_omits_the_python_default() {
+        let python: super::FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "work", "return_abi": "void", "params": [], "ops": [], "param_types": null
+        }))
+        .unwrap();
+        assert_eq!(python.execution_kind, super::ExecutionKind::Python);
+        assert!(
+            serde_json::to_value(&python)
+                .unwrap()
+                .get("execution_kind")
+                .is_none()
+        );
+        let native: super::FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "work", "return_abi": "void", "params": [], "ops": [], "param_types": null,
+            "execution_kind": "native"
+        }))
+        .unwrap();
+        assert_eq!(native.execution_kind, super::ExecutionKind::Native);
+        assert!(!native.execution_kind.polls_call_returns());
+        let table = crate::FunctionTable::default();
+        assert_ne!(
+            super::FunctionIrContractDigest::of(&python, &table).unwrap(),
+            super::FunctionIrContractDigest::of(&native, &table).unwrap(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1904,6 +1972,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -2556,6 +2625,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2572,6 +2642,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Inherited,
         };
@@ -2608,6 +2679,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2660,6 +2732,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -4075,6 +4148,7 @@ mod json_parse_tests {
                 frame_locals_exposed: exposed,
                 entries_resolved: false,
                 code_temperature: Default::default(),
+                execution_kind: Default::default(),
                 ops: vec![OpIR {
                     kind: crate::OpKind::RetVoid,
                     ..crate::OpIR::new(crate::OpKind::RetVoid)

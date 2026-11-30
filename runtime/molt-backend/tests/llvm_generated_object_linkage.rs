@@ -23,6 +23,7 @@ fn llvm_object_retains_exact_generated_object_abi_through_dead_strip() {
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
         }],
         profile: None,
     };

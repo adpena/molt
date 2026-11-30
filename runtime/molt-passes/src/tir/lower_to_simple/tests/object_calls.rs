@@ -156,6 +156,7 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -742,6 +743,7 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
