@@ -1406,7 +1406,10 @@ mod tests {
             crate::state::runtime_state::set_thread_runtime_state(&mut *isolate);
             assert!(std::ptr::eq(tls.bound_state.get(), &*isolate));
             assert!(std::ptr::eq(crate::runtime_state(guard.token()), &*isolate));
-            assert_eq!(compiled_poll_word(guard.token()), thread_poll_word(&isolate));
+            assert_eq!(
+                compiled_poll_word(guard.token()),
+                thread_poll_word(&isolate)
+            );
             crate::state::runtime_state::clear_thread_runtime_state();
             assert!(tls.bound_state.get().is_null());
             assert_eq!(published_poll_word(std::ptr::from_ref(tls) as u64), 0);
