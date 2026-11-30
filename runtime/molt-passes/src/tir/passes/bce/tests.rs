@@ -2,6 +2,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -117,7 +118,7 @@ fn constant_zero_index_into_nonempty_marked_safe() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert_eq!(
-        index_op.attrs.get("bce_safe"),
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "const 0 index into a length-1 list must be bce_safe"
     );
@@ -154,7 +155,10 @@ fn positive_constant_index_in_bounds_marked_safe() {
         .iter()
         .find(|o| o.opcode == OpCode::Index)
         .unwrap();
-    assert_eq!(index_op.attrs.get("bce_safe"), Some(&AttrValue::Bool(true)));
+    assert_eq!(
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
+        Some(&AttrValue::Bool(true))
+    );
 }
 
 // ------------------------------------------------------------------
@@ -194,7 +198,7 @@ fn constant_index_out_of_bounds_not_marked() {
         .find(|o| o.opcode == OpCode::Index)
         .unwrap();
     assert!(
-        !index_op.attrs.contains_key("bce_safe"),
+        !index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()),
         "an out-of-bounds const index must keep its runtime bounds check"
     );
 }
@@ -232,7 +236,7 @@ fn negative_constant_index_not_marked() {
         .iter()
         .find(|o| o.opcode == OpCode::Index)
         .unwrap();
-    assert!(!index_op.attrs.contains_key("bce_safe"));
+    assert!(!index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()));
 }
 
 // ------------------------------------------------------------------
@@ -268,7 +272,7 @@ fn non_constant_index_not_marked() {
         .iter()
         .find(|o| o.opcode == OpCode::Index)
         .unwrap();
-    assert!(!index_op.attrs.contains_key("bce_safe"));
+    assert!(!index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()));
 }
 
 // ------------------------------------------------------------------
@@ -332,11 +336,19 @@ fn mixed_indices_only_safe_ones_marked() {
         .collect();
     assert_eq!(index_ops.len(), 3);
     assert_eq!(
-        index_ops[0].attrs.get("bce_safe"),
+        index_ops[0].attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true))
     );
-    assert!(!index_ops[1].attrs.contains_key("bce_safe"));
-    assert!(!index_ops[2].attrs.contains_key("bce_safe"));
+    assert!(
+        !index_ops[1]
+            .attrs
+            .contains_key(ProofKind::BoundsChecked.attr())
+    );
+    assert!(
+        !index_ops[2]
+            .attrs
+            .contains_key(ProofKind::BoundsChecked.attr())
+    );
 }
 
 // ==================================================================
@@ -464,7 +476,7 @@ fn range_loop_index_eliminated() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present in loop body");
     assert_eq!(
-        index_op.attrs.get("bce_safe"),
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "Index in range loop with matching container length must be bce_safe"
     );
@@ -494,11 +506,15 @@ fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
         }
         run_bce(&mut func);
         assert!(
-            !func.blocks[&header].ops[0].attrs.contains_key("bce_safe"),
+            !func.blocks[&header].ops[0]
+                .attrs
+                .contains_key(ProofKind::BoundsChecked.attr()),
             "the final guard probes index 10 in a length-10 list"
         );
         assert_eq!(
-            func.blocks[&body].ops[0].attrs.get("bce_safe"),
+            func.blocks[&body].ops[0]
+                .attrs
+                .get(ProofKind::BoundsChecked.attr()),
             Some(&AttrValue::Bool(true)),
             "success-edge body retains exact [0,9] proof"
         );
@@ -518,7 +534,7 @@ fn range_loop_negative_index_preserved() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present in loop body");
     assert!(
-        !index_op.attrs.contains_key("bce_safe"),
+        !index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()),
         "Negative index inside range loop must NOT be marked bce_safe"
     );
     assert_eq!(stats.values_changed, 0);
@@ -612,7 +628,7 @@ fn non_range_loop_index_preserved() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert!(
-        !index_op.attrs.contains_key("bce_safe"),
+        !index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()),
         "Index with non-range iterator must NOT be marked bce_safe"
     );
     assert_eq!(stats.values_changed, 0);
@@ -632,7 +648,7 @@ fn range_loop_container_too_small_not_marked() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present in loop body");
     assert!(
-        !index_op.attrs.contains_key("bce_safe"),
+        !index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()),
         "Index in range loop with container smaller than bound must NOT be bce_safe"
     );
     assert_eq!(stats.values_changed, 0);
@@ -651,7 +667,7 @@ fn range_loop_container_larger_than_bound() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert_eq!(
-        index_op.attrs.get("bce_safe"),
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "Index in range loop with oversized container must be bce_safe"
     );
@@ -801,7 +817,7 @@ fn while_loop_guard_le_store_index_marked_safe() {
         .find(|o| o.opcode == OpCode::StoreIndex)
         .expect("StoreIndex op must be present");
     assert_eq!(
-        store_op.attrs.get("bce_safe"),
+        store_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "StoreIndex in while(i<=n) with is_prime=[True]*(n+1) must be bce_safe"
     );
@@ -836,7 +852,7 @@ fn while_loop_guard_le_index_marked_safe() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert_eq!(
-        index_op.attrs.get("bce_safe"),
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "Index in while(i<=n) with container=[True]*(n+1) must be bce_safe"
     );
@@ -868,7 +884,7 @@ fn while_loop_guard_lt_index_marked_safe() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert_eq!(
-        index_op.attrs.get("bce_safe"),
+        index_op.attrs.get(ProofKind::BoundsChecked.attr()),
         Some(&AttrValue::Bool(true)),
         "Index in while(i<n) with container of length n must be bce_safe"
     );
@@ -992,7 +1008,7 @@ fn while_lt_len_container_index_marked_safe() {
             .find(|op| op.opcode == OpCode::Index)
             .unwrap();
         assert_eq!(
-            index.attrs.get("bce_safe") == Some(&AttrValue::Bool(true)),
+            index.attrs.get(ProofKind::BoundsChecked.attr()) == Some(&AttrValue::Bool(true)),
             primitive
         );
         assert_eq!(stats.values_changed > 0, primitive);
@@ -1099,7 +1115,7 @@ fn full_deopt_symbolic_len_index_not_marked_safe() {
         .find(|o| o.opcode == OpCode::Index)
         .expect("Index op must be present");
     assert!(
-        !index_op.attrs.contains_key("bce_safe"),
+        !index_op.attrs.contains_key(ProofKind::BoundsChecked.attr()),
         "full-range checked accumulator under symbolic len guard must keep bounds check"
     );
     assert_eq!(stats.values_changed, 0);

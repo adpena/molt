@@ -6,6 +6,7 @@
 //! representation and never licenses raw storage by itself.
 
 use crate::deterministic_hash::HashMap;
+use crate::tir::op_kinds_generated::ProofKind;
 
 use super::op_kinds_generated::{
     OPCODE_EFFECTS_IMPURE, OPCODE_EFFECTS_PURE, OpcodeEffects, PredicateSemantics,
@@ -415,9 +416,9 @@ pub fn op_instance_effects_for_op(
     let mut effects = op_instance_facts_for_op(op, value_types)
         .map_or_else(|| opcode_effects_table(op.opcode), |facts| facts.effects);
     // The late lowering stage replaced an op that could not raise.
-    effects.nothrow |= op.has_nothrow_proof();
+    effects.nothrow |= op.has_proof(ProofKind::Nothrow);
     // Its only callback was a release that runs no code (design 79, part 3).
-    effects.may_call_python &= !op.has_callback_free_proof();
+    effects.may_call_python &= !op.has_proof(ProofKind::CallbackFree);
     if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod) && op.proven_target() {
         // The frontend proved the selection (design 78, 3.8; `super()`: 5.9 B):
         // the exact receiver's namespace-closed class resolves the name to a

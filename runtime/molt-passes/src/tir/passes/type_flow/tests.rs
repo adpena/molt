@@ -239,7 +239,9 @@ fn factory_result_specializes_a_field_only_clone() {
     new.attrs
         .insert("class_definition".into(), AttrValue::Str(symbol.into()));
     new.attrs.insert(
-        molt_ir::class_identity::STABLE_INSTANCE_CLASS_ATTR.into(),
+        molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass
+            .attr()
+            .into(),
         AttrValue::Bool(true),
     );
     push(&mut factory, entry, new);
@@ -813,7 +815,9 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
         .attrs
         .insert("class_definition".into(), AttrValue::Str(symbol.into()));
     alloc.attrs.insert(
-        molt_ir::class_identity::STABLE_INSTANCE_CLASS_ATTR.into(),
+        molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass
+            .attr()
+            .into(),
         AttrValue::Bool(true),
     );
     push(&mut driver, entry, alloc);

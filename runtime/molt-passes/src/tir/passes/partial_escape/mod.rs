@@ -44,6 +44,7 @@
 //! 4. Allocation failure: a materialization's MemoryError surfaces at the
 //!    materialization point (verified subset contract).
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_ir::OpKind;
@@ -163,7 +164,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                     .iter()
                     .enumerate()
                     .filter(|(_, op)| {
-                        op.release_is_unobservable()
+                        op.has_proof(ProofKind::ReleaseUnobservable)
                             && super::typed_slot_access::boxed_allocation_layout(op).is_some()
                     })
                     .map(move |(index, _)| (bid, index))
@@ -310,7 +311,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
             if let Some((target, offset)) = op.plain_typed_slot_store() {
                 if in_web(target)
                     && !in_web(op.operands[1])
-                    && op.has_nothrow_proof()
+                    && op.has_proof(ProofKind::Nothrow)
                     && layout.admits_field_offset(offset)
                 {
                     offsets.insert(offset);
@@ -1318,8 +1319,8 @@ fn materialize(
         store.origin = Some(OpKind::Store);
         store.attrs.insert("value".into(), AttrValue::Int(offset));
         // A fresh instance's in-order first store over the missing word.
-        store.mark_nothrow_proof();
-        store.mark_callback_free_proof();
+        store.mark_proof(ProofKind::Nothrow);
+        store.mark_proof(ProofKind::CallbackFree);
         store.source_span = plan.span;
         ops.push(store);
     }

@@ -4,6 +4,7 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::LabelAllocator;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::owned_alias;
 use crate::tir::passes::spliced_frame::{self, Level};
@@ -385,7 +386,7 @@ pub(super) fn splice(
                 observer,
             );
             let mut scalar = TirOp::new(OpCode::Copy, vec![raw], vec![inline]);
-            scalar.mark_inline_int_proof();
+            scalar.mark_proof(ProofKind::InlineInt);
             let fit = insert(caller, vec![scalar], jump(resume));
             let fits = caller.fresh_value();
             let fit = test_block(
