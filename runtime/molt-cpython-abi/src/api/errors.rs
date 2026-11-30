@@ -4104,7 +4104,11 @@ pub unsafe extern "C" fn PyThreadState_SetAsyncExc(
             None => return 0,
         }
     };
-    unsafe { (crate::hooks::hooks_or_stubs().set_async_exc)(id as u64, exception_bits) }
+    // `c_ulong` is 32 bits on Windows and 64 elsewhere; the runtime's thread
+    // ident is 64 bits on every target.
+    #[allow(clippy::unnecessary_cast)]
+    let id = id as u64;
+    unsafe { (crate::hooks::hooks_or_stubs().set_async_exc)(id, exception_bits) }
 }
 
 /// CPython `PyErr_SetInterrupt`: `PyErr_SetInterruptEx(SIGINT)`.
