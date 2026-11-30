@@ -592,6 +592,11 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     )
     assert record["status"] == state.value == expected
     assert record["commit"] == head and record["last_green"] == starting_green
+    # The person landing next sees a red main, and only a red one.
+    health = queue.main_health_report(paths)
+    assert (health is not None) == (expected == "red")
+    if health is not None:
+        assert "RED" in health and head[:10] in health
     # Only a candidate failure implicates commits or proposes a restoration.
     assert record["suspects"] == ([head] if expected == "red" else [])
     assert record["revert_commands"] == (
