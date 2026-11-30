@@ -14,6 +14,7 @@ private def response (args : Json) : Except String Json := do
     match operation with
     | "expression.eval" => args.getObjValAs? (List Json) "inputs" >>= expressionOutputs
     | "expression.compare_trace" => args.getObjValAs? (List Json) "inputs" >>= comparisonOutputs
+    | "expression.bool_trace" => args.getObjValAs? (List Json) "inputs" >>= booleanOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"

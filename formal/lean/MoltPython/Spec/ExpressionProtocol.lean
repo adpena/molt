@@ -80,31 +80,69 @@ def expressionOutputs (inputs : List Json) : Except String (List Json) := do
       -- behavior. Do not fabricate an exception class or a value.
       return Json.mkObj [("status", toJson "unclassified")]
 
-/-- Observe the shared chain rule with instrumented operand callbacks. The
-callbacks evaluate the existing pure AST and append one label on entry. This
-does not interpret Python calls or infer an exception class. -/
+private structure OperandProbe where
+  label : String
+  expression : PyExpr
+  truthFails : Bool
+
+private abbrev TraceM := OptionT (StateM (List String))
+
+private def decodeOperands (raw : Array Json) : Except String (Array OperandProbe) :=
+  raw.mapM fun j => do
+    let label ← j.getObjValAs? String "label"
+    let expression ← j.getObjVal? "value" >>= decodeExpr 128
+    let truthFails ← match j.getObjVal? "truth_fails" with
+      | .error _ => pure false
+      | .ok v => fromJson? v
+    return ⟨label, expression, truthFails⟩
+
+private def record (label : String) : TraceM Unit :=
+  OptionT.lift (modify (label :: ·))
+
+private def inspectOperand (eventKind : String) (probes : Array OperandProbe) (index : Nat) :
+    TraceM (OperandProbe × PyValue) := do
+  let some probe := probes[index]? | failure
+  record (eventKind ++ probe.label)
+  match evalPyExprDefault PyEnv.empty probe.expression with
+  | some value => pure (probe, value)
+  | none => failure
+
+private def traceResult (outcome : Option Json) (effects : List String) : Json :=
+  let outcome := outcome.getD (Json.mkObj [("status", toJson "unclassified")])
+  Json.mkObj [("outcome", outcome), ("effects", toJson effects.reverse)]
+
+/-- Observe the shared comparison rule with instrumented operand callbacks. -/
 def comparisonOutputs (inputs : List Json) : Except String (List Json) := do
   inputs.mapM fun input => do
     let ops ← (← input.getObjValAs? (List String) "ops").mapM cmpOperator
     let raw ← input.getObjValAs? (Array Json) "operands"
     if ops.isEmpty || raw.size != ops.length + 1 then throw "invalid observed comparison chain"
-    let probes ← raw.mapM fun j => do
-      let label ← j.getObjValAs? String "label"
-      let expr ← j.getObjVal? "value" >>= decodeExpr 128
-      return (label, expr)
-    let probe : Nat → OptionT (StateM (List String)) PyValue := fun index => do
-      match probes[index]? with
-      | none => failure
-      | some (label, expr) =>
-        OptionT.lift (modify (label :: ·))
-        match evalPyExprDefault PyEnv.empty expr with
-        | some value => pure value
-        | none => failure
+    let probes ← decodeOperands raw
+    let probe : Nat → TraceM PyValue := fun index => Prod.snd <$> inspectOperand "" probes index
     let rights := (List.range ops.length).map (· + 1)
     let (result, effects) := (compareChainM probe ops.length 0 ops rights).run.run []
-    let outcome := match result with
-      | some b => Json.mkObj [("return", toJson b)]
-      | none => Json.mkObj [("status", toJson "unclassified")]
-    return Json.mkObj [("outcome", outcome), ("effects", toJson effects.reverse)]
+    return traceResult (result.map fun b => Json.mkObj [("return", toJson b)]) effects
+
+/-- Exercise the same Boolean rule with observable operand evaluation and
+truth testing. A returned label witnesses selection, not general object identity. -/
+def booleanOutputs (inputs : List Json) : Except String (List Json) := do
+  inputs.mapM fun input => do
+    let op ← input.getObjValAs? String "op"
+    let op ← match op with
+      | "and" => pure BoolOp.and
+      | "or" => pure BoolOp.or
+      | _ => throw "invalid observed Boolean operator"
+    let probes ← input.getObjValAs? (Array Json) "operands" >>= decodeOperands
+    let some first := probes[0]? | throw "invalid observed Boolean chain"
+    if probes.size < 2 then throw "invalid observed Boolean chain"
+    let truth : OperandProbe × PyValue → TraceM Bool := fun (probe, value) => do
+      record ("truth:" ++ probe.label)
+      if probe.truthFails then failure else pure value.truthy
+    let (result, effects) :=
+      (boolChainM (inspectOperand "eval:" probes) truth (boolContinuesOn op)
+        (first, .noneVal) probes.size (List.range probes.size)).run.run []
+    let outcome := result.bind fun (probe, value) =>
+      (encodeValue 128 value).map fun j => Json.mkObj [("selected", toJson probe.label), ("return", j)]
+    return traceResult outcome effects
 
 end MoltPython.Spec

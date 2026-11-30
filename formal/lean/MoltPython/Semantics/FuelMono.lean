@@ -65,6 +65,36 @@ private theorem compareChain_fuel_mono
           simpa [compareChainM, hl'] using
             compareChainFrom_fuel_mono a b hEval (f + 1) lv (op :: ops) (e :: es) r h (g + 1) hle
 
+private theorem boolChain_fuel_mono
+    (a b : PyExpr → Option PyValue)
+    (hEval : ∀ e v, a e = some v → b e = some v)
+    (c : Bool) (z v : PyValue) (f : Nat) (es : List PyExpr)
+    (h : boolChainM a (some ∘ PyValue.truthy) c z f es = some v)
+    (g : Nat) (hle : f ≤ g) :
+    boolChainM b (some ∘ PyValue.truthy) c z g es = some v := by
+  induction f generalizing g es with
+  | zero =>
+    cases es with
+    | nil => cases g <;> simp_all [boolChainM]
+    | cons => simp [boolChainM] at h
+  | succ f ih =>
+    obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
+    cases es with
+    | nil => simpa [boolChainM] using h
+    | cons e rest =>
+      cases rest with
+      | nil => exact hEval e v (by simpa [boolChainM] using h)
+      | cons next tail =>
+        cases he : a e with
+        | none => simp [boolChainM, he] at h
+        | some ve =>
+          have he' := hEval e ve he
+          by_cases hc : ve.truthy = c
+          · simpa [boolChainM, he', hc] using
+              ih (next :: tail) (by simpa [boolChainM, he, hc] using h) g (by omega)
+          · simpa [boolChainM, he', hc] using
+              (show some ve = some v by simpa [boolChainM, he, hc] using h)
+
 /-- Mutual fuel monotonicity: all four evaluation functions are monotone in fuel. -/
 private theorem fuel_mono_quad (f : Nat) :
     (∀ (env : PyEnv) (e : PyExpr) (v : PyValue),
@@ -94,8 +124,8 @@ private theorem fuel_mono_quad (f : Nat) :
         | cons => simp [evalCompareChain, compareChainM] at h
     · intro env op vals v h f' hle
       cases vals with
-      | nil => cases op <;> cases f' <;> simp_all [evalBoolOp]
-      | cons => simp [evalBoolOp] at h
+      | nil => cases op <;> cases f' <;> simp_all [evalBoolOp, boolChainM]
+      | cons => simp [evalBoolOp, boolChainM] at h
   | succ m ih =>
     obtain ⟨ih_e, ih_l, ih_c, ih_b⟩ := ih
     refine ⟨?_, ?_, ?_, ?_⟩
@@ -194,25 +224,9 @@ private theorem fuel_mono_quad (f : Nat) :
       intro env op vals v heval f' hle
       obtain ⟨n, rfl⟩ : ∃ n, f' = n + 1 := ⟨f' - 1, by omega⟩
       have hmn : m ≤ n := by omega
-      cases vals with
-      | nil => cases op <;> simp_all [evalBoolOp]
-      | cons e rest =>
-        match hrest : rest with
-        | [] =>
-          subst hrest
-          simp only [evalBoolOp] at heval ⊢
-          exact ih_e env e v heval n hmn
-        | _ :: _ =>
-          cases op <;> simp only [evalBoolOp] at heval ⊢
-          all_goals (
-            match he : evalPyExpr m env e with
-            | some ve =>
-              rw [ih_e env e ve he n hmn]
-              simp [he] at heval ⊢
-              split at heval
-              · split; exact heval; contradiction
-              · split; contradiction; exact ih_b env _ _ v heval n hmn
-            | none => simp [he] at heval)
+      simp only [evalBoolOp] at heval ⊢
+      exact boolChain_fuel_mono _ _ (fun e x h => ih_e env e x h n hmn)
+        _ _ v (m + 1) vals heval (n + 1) hle
 
 /-- evalPyExpr is monotone in fuel. -/
 theorem evalPyExpr_fuel_mono (f : Nat) (env : PyEnv) (e : PyExpr) (v : PyValue)

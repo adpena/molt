@@ -87,7 +87,7 @@ rule do not increase surface coverage.
 | Family | Implemented here | Next assurance boundary |
 | --- | --- | --- |
 | Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
-| Conditions, boolean operators, chained comparisons | Pure expressions, short-circuit examples, and observed comparison operand entry | General expression effects, statements, loop and control transfers |
+| Conditions, boolean operators, chained comparisons | Pure expressions, comparison operand entry, and Boolean operand selection and truth testing | General expression effects, statements, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
 | Exceptions and cleanup | Exact integer divmod class and terminal finally outcome | Exception propagation, finally, with, iteration and generators |
@@ -120,6 +120,18 @@ comparisons. It does not interpret arbitrary callbacks, rich comparison
 objects, or dispatch exceptions. No native or Wasm product claim follows.
 See the [Python language reference](https://docs.python.org/3.15/reference/expressions.html#comparisons).
 
+### Boolean operand selection
+
+The source evaluator and `expression.bool_trace` share the short-circuit
+rule. Operands can have observable evaluation and truth tests. The selected
+operand is returned unchanged, the final operand does not need a truth test,
+and the trace records what was reached before a short circuit or failure.
+Lean proves the final-operand rule. The CPython checker runs real chains
+using objects with an observable `__bool__` and checks which original object
+was returned; the Lean probe represents that selection by the operand label.
+It does not model arbitrary callbacks, Python object identity, or typed
+exceptions.
+
 ### Inventory and next effect witnesses
 
 Run `python3 formal/tests/python_spec_inventory.py --json` from the root.
@@ -135,7 +147,7 @@ Start extending the existing source semantics against these admitted witnesses:
 
 | Fixture | Observable behavior to model |
 | --- | --- |
-| [Boolean evaluation order](../tests/differential/basic/bool_short_circuit_order.py) | Return the selected operand and record only the effects of the evaluated calls |
+| [Boolean evaluation order](../tests/differential/basic/bool_short_circuit_order.py) | Lean covers operand selection and effect order through probes; run this admitted fixture on compiled native and Wasm |
 | [Exception and finally precedence](../tests/differential/basic/try_except_finally_precedence.py) | Carry pending return, loop exit, and exception outcomes through cleanup; cleanup may replace the pending outcome |
 | [Assignment aliasing](../tests/differential/basic/assignment_aliasing_mutability.py) | Distinguish a shared location from a copy, without assuming all immutable values have the same identity |
 | [Closure cell protocol](../tests/differential/basic/closure_cell_protocol.py) | Preserve empty versus None, the identity of shared bindings, and the error when an empty cell is read |

@@ -147,6 +147,29 @@ def compareChainM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
       let lv ← evaluate left
       compareChainFromM evaluate (fuel + 1) lv ops comps
 
+/-- Return the selected operand, and only truth-test operands with a successor.
+The truth test is itself a caller action: it can have effects or fail. -/
+def boolChainM {operand value : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m value) (truth : value → m Bool)
+    (continueOn : Bool) (empty : value) : Nat → List operand → m value
+  | _, [] => pure empty
+  | 0, _ :: _ => failure
+  | _ + 1, [e] => evaluate e
+  | fuel + 1, e :: next :: rest => do
+      let value ← evaluate e
+      if (← truth value) == continueOn then
+        boolChainM evaluate truth continueOn empty fuel (next :: rest)
+      else pure value
+
+theorem boolChainM_last_not_tested {operand value : Type} {m : Type → Type}
+    [Monad m] [Alternative m] (evaluate : operand → m value) (truth : value → m Bool)
+    (continueOn : Bool) (empty : value) (fuel : Nat) (last : operand) :
+    boolChainM evaluate truth continueOn empty (fuel + 1) [last] = evaluate last := rfl
+
+def boolContinuesOn : BoolOp → Bool
+  | .and => true
+  | .or => false
+
 mutual
 
 /-- Evaluate a Python expression. Uses fuel for termination.
@@ -213,20 +236,14 @@ def evalCompareChain : Nat → PyEnv → PyExpr → List CompareOp → List PyEx
   | fuel + 1, env, left, ops, comps =>
       (compareChainM (evalPyExpr fuel env) (fuel + 1) left ops comps).map .boolVal
 
-/-- Evaluate short-circuit boolean operators. -/
+/-- Pure projection of the shared short-circuit rule. -/
 def evalBoolOp : Nat → PyEnv → BoolOp → List PyExpr → Option PyValue
-  | _, _, .and, [] => some (.boolVal true)
-  | _, _, .or, [] => some (.boolVal false)
-  | 0, _, _, _ :: _ => none
-  | fuel + 1, env, _, [e] => evalPyExpr fuel env e
-  | fuel + 1, env, .and, e :: rest =>
-      match evalPyExpr fuel env e with
-      | some v => if !v.truthy then some v else evalBoolOp fuel env .and rest
-      | none => none
-  | fuel + 1, env, .or, e :: rest =>
-      match evalPyExpr fuel env e with
-      | some v => if v.truthy then some v else evalBoolOp fuel env .or rest
-      | none => none
+  | 0, _, op, es =>
+      boolChainM (fun _ => none) (some ∘ PyValue.truthy)
+        (boolContinuesOn op) (.boolVal (boolContinuesOn op)) 0 es
+  | fuel + 1, env, op, es =>
+      boolChainM (evalPyExpr fuel env) (some ∘ PyValue.truthy)
+        (boolContinuesOn op) (.boolVal (boolContinuesOn op)) (fuel + 1) es
 
 end
 

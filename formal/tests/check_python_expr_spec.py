@@ -103,6 +103,60 @@ def cpython_chain(ops, operands, labels):
     return {"outcome": outcome, "effects": observed}
 
 
+def boolean_trace_cases():
+    def val(v, truth_fails=False):
+        return literal(v), repr(v), truth_fails
+
+    stop = (binary("//", 1, 0), "1 // 0", False)
+    yield "and", [val(False), val(True)]
+    yield "or", [val(True), val(False)]
+    yield "and", [val("left"), val(0), stop]
+    yield "or", [val(""), val([0]), stop]
+    yield "and", [val(True), val([0]), val([], truth_fails=True)]
+    yield "or", [val(0), val(None), val([], truth_fails=True)]
+    yield "and", [val(1, truth_fails=True), stop]
+    yield "or", [val(0), val(None, truth_fails=True), stop]
+    yield "and", [stop, val(1)]
+    yield "or", [val(None), stop]
+    yield "and", [val(1), val(1), val(1)]
+    yield "or", [val(0), val(0), val(0)]
+
+
+def cpython_boolean(op, operands, labels):
+    effects = []
+    seen = {}
+
+    class ObservedOperand:
+        def __init__(self, i, value, truth_fails):
+            self.i = i
+            self.value = value
+            self.truth_fails = truth_fails
+
+        def __bool__(self):
+            effects.append(f"truth:{labels[self.i]}")
+            if self.truth_fails:
+                raise RuntimeError("truth hook interrupted")
+            return bool(self.value)
+
+    def on_operand(i):
+        effects.append(f"eval:{labels[i]}")
+        _, source, truth_fails = operands[i]
+        value = eval(source, {"__builtins__": {}})
+        seen[i] = ObservedOperand(i, value, truth_fails)
+        return seen[i]
+
+    source = f" {op} ".join(f"on_operand({i})" for i in range(len(operands)))
+    try:
+        result = eval(source, {"__builtins__": {}, "on_operand": on_operand})
+    except (ZeroDivisionError, RuntimeError):
+        outcome = {"status": "unclassified"}
+    else:
+        if result is not seen[result.i]:
+            raise AssertionError("CPython did not return the selected object")
+        outcome = {"return": literal(result.value), "selected": labels[result.i]}
+    return {"outcome": outcome, "effects": effects}
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_expr_spec.py /path/to/python_spec")
@@ -149,6 +203,22 @@ def main():
             raise AssertionError((reply, trace_expected))
         if run([{"ops": ["<"], "operands": []}], "expression.compare_trace").returncode != 2:
             raise AssertionError("malformed comparison trace did not fail closed")
+        bool_inputs, bool_expected = [], []
+        for op, operands in boolean_trace_cases():
+            labels = [f"operand-{i}" for i in range(len(operands))]
+            bool_inputs.append({"op": op, "operands": [
+                {"label": label, "value": ast, "truth_fails": truth_fails}
+                for label, (ast, _, truth_fails) in zip(labels, operands, strict=True)
+            ]})
+            bool_expected.append(cpython_boolean(op, operands, labels))
+        observed = run(bool_inputs, "expression.bool_trace")
+        observed.check_returncode()
+        reply = json.loads(observed.stdout)
+        if reply != {"version": 1, "outputs": bool_expected}:
+            raise AssertionError((reply, bool_expected))
+        if run([{"op": "and", "operands": []}], "expression.bool_trace").returncode != 2:
+            raise AssertionError("malformed Boolean chain did not fail closed")
+    print(f"CPython {sys.version.split()[0]}: {len(bool_expected)} Boolean evaluation and truth traces")
     print(f"CPython {sys.version.split()[0]}: {len(trace_expected)} comparison operand traces")
     print(f"CPython {sys.version.split()[0]}: {len(records)} modeled observations across {len(counts)} families")
     for family, count in sorted(counts.items()):
