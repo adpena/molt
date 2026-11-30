@@ -157,7 +157,7 @@ fn loop_function(first: ValueId, body: Vec<TirOp>, next: ValueId) -> TirFunction
 /// The terminal phase's order: the nothrow proofs, then placement.
 fn place(func: &mut TirFunction) -> PassStats {
     prove_home_writes_nothrow(func);
-    run(func, &mut AnalysisManager::new(), true)
+    run(func, &mut AnalysisManager::new(), true, Bindings::Unowned)
 }
 
 fn home_writes_in(func: &TirFunction, bid: BlockId) -> Vec<(i64, ValueId)> {
@@ -829,4 +829,144 @@ fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
     assert_eq!(homes(2, 7), Some(vec![Bound(ValueId(5)), Unbound]));
     // The exit sees the header's binding.
     assert_eq!(homes(4, 0), Some(vec![Bound(ValueId(2)), Unbound]));
+}
+
+/// A planned allocation of a quiet class (design 79, fact 1).
+fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
+    let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
+    op.attrs.insert("value".into(), AttrValue::Int(24));
+    op.attrs.insert(
+        "class_definition".into(),
+        AttrValue::Str("class:m:Point".into()),
+    );
+    op.mark_release_unobservable();
+    op
+}
+
+/// Owned placement (design 79, part 3): a quiet instance's home store leaves
+/// the loop's normal path. The allocation stays a reader, but only of its
+/// failure: the home is written on its check's exceptional edge, so a
+/// traceback shows the binding CPython's frame holds there. The poll's cold
+/// path and the loop's exit write it too.
+#[test]
+fn a_quiet_owned_binding_is_written_on_failure_and_poll_paths_only() {
+    let object = ValueId(10);
+    let mut func = loop_function(
+        ValueId(1),
+        vec![
+            quiet_allocation(ValueId(5), object),
+            check(),
+            store(object, None, 1),
+            poll(),
+        ],
+        ValueId(2),
+    );
+    func.blocks
+        .get_mut(&BlockId(0))
+        .unwrap()
+        .ops
+        .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
+    func.value_types.insert(object, TirType::DynBox);
+    prove_home_writes_nothrow(&mut func);
+    let stats = run(
+        &mut func,
+        &mut AnalysisManager::new(),
+        true,
+        Bindings::Owned,
+    );
+    assert!(
+        stats.ops_removed > 0 || stats.values_changed > 0,
+        "{stats:?}"
+    );
+    let body = &func.blocks[&BlockId(2)];
+    assert!(
+        !body
+            .ops
+            .iter()
+            .any(|op| is_home_store(op) && op.operands == [object]),
+        "the normal path writes no home: {:?}",
+        body.ops
+    );
+    // The allocation's check now names a cold block that writes the home and
+    // continues to the handler.
+    let labels = dominators::exception_label_to_block(&func);
+    let check = body
+        .ops
+        .iter()
+        .find(|op| op.opcode == OpCode::CheckException && !op.is_async_work_poll())
+        .expect("the allocation's check");
+    let cold = dominators::exception_transfer_target(check, &labels).expect("a cold target");
+    assert_ne!(cold, BlockId(9));
+    // The binding the header carries is written under its flag: the body
+    // ran, so the home holds the previous iteration's instance.
+    let cold_block = &func.blocks[&cold];
+    let Terminator::CondBranch {
+        then_block,
+        else_block,
+        ..
+    } = cold_block.terminator
+    else {
+        panic!(
+            "a carried write tests the header's flag: {:?}",
+            cold_block.terminator
+        );
+    };
+    assert_eq!(else_block, BlockId(9));
+    let write = &func.blocks[&then_block];
+    assert!(
+        write
+            .ops
+            .iter()
+            .any(|op| is_home_store(op) && home_slot(op) == Some(1)),
+        "{:?}",
+        write.ops
+    );
+    assert!(matches!(
+        write.terminator,
+        Terminator::Branch {
+            target: BlockId(9),
+            ..
+        }
+    ));
+    assert_eq!(
+        labels.get(&HANDLER_LABEL),
+        Some(&BlockId(9)),
+        "the handler keeps its label"
+    );
+}
+
+/// A loop holding an owned value whose release may run code keeps every
+/// owned home store: drop insertion's later release could observe a stale
+/// home.
+#[test]
+fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
+    let object = ValueId(10);
+    let mut allocation = quiet_allocation(ValueId(5), object);
+    allocation
+        .attrs
+        .remove(crate::tir::ops::RELEASE_UNOBSERVABLE_ATTR);
+    let mut func = loop_function(
+        ValueId(1),
+        vec![allocation, check(), store(object, None, 1), poll()],
+        ValueId(2),
+    );
+    func.blocks
+        .get_mut(&BlockId(0))
+        .unwrap()
+        .ops
+        .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
+    func.value_types.insert(object, TirType::DynBox);
+    prove_home_writes_nothrow(&mut func);
+    run(
+        &mut func,
+        &mut AnalysisManager::new(),
+        true,
+        Bindings::Owned,
+    );
+    assert!(
+        func.blocks[&BlockId(2)]
+            .ops
+            .iter()
+            .any(|op| is_home_store(op) && op.operands == [object])
+    );
 }

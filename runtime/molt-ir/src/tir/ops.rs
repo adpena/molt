@@ -617,6 +617,17 @@ pub const I64_EXACT_PROOF_ATTR: &str = "i64_exact_proof";
 /// placement records it on a home store that boxes nothing. Every raise
 /// classifier reads it (HF-866).
 pub const NOTHROW_PROOF_ATTR: &str = "nothrow_proof";
+/// Proof carried through TIR: this op runs no Python code. Its only callback
+/// was releasing a value, and that value's release runs no code: a store's
+/// old field word or a reference count's object is an exact builtin scalar
+/// or an instance whose release is unobservable (design 79, part 3). Every
+/// effect classifier reads it, as it reads the nothrow proof.
+pub const CALLBACK_FREE_PROOF_ATTR: &str = "callback_free_proof";
+/// Proof carried through TIR on a planned class allocation: releasing the
+/// instance is unobservable. The class has no finalizer, and the closed program
+/// forms no weak reference to its instances and observes no lifetimes
+/// (design 79, "Facts this design needs", 1). The module phase records it.
+pub const RELEASE_UNOBSERVABLE_ATTR: &str = "release_unobservable";
 /// Proof carried through TIR: the exact scalar family or class of this op's
 /// result. Records the result of closed-world call analysis, or preserves a
 /// proof when a rewrite replaces the original producer.
@@ -1210,6 +1221,41 @@ impl TirOp {
     pub fn mark_nothrow_proof(&mut self) {
         self.attrs
             .insert(NOTHROW_PROOF_ATTR.into(), AttrValue::Bool(true));
+    }
+
+    /// Whether this op carries the proof that it runs no Python code.
+    #[inline]
+    pub fn has_callback_free_proof(&self) -> bool {
+        matches!(
+            self.attrs.get(CALLBACK_FREE_PROOF_ATTR),
+            Some(AttrValue::Bool(true))
+        )
+    }
+
+    /// Record that this op runs no Python code. Only a pass that proves every
+    /// release the op performs runs no code may call it.
+    pub fn mark_callback_free_proof(&mut self) {
+        self.attrs
+            .insert(CALLBACK_FREE_PROOF_ATTR.into(), AttrValue::Bool(true));
+    }
+
+    /// Whether this planned allocation carries the module phase's proof that
+    /// releasing its instance is unobservable (design 79, fact 1).
+    #[inline]
+    pub fn release_is_unobservable(&self) -> bool {
+        self.opcode == OpCode::ObjectAllocPlanned
+            && matches!(
+                self.attrs.get(RELEASE_UNOBSERVABLE_ATTR),
+                Some(AttrValue::Bool(true))
+            )
+    }
+
+    /// Record that releasing this planned allocation's instance is
+    /// unobservable. Only the release-observability module pass calls it.
+    pub fn mark_release_unobservable(&mut self) {
+        debug_assert_eq!(self.opcode, OpCode::ObjectAllocPlanned);
+        self.attrs
+            .insert(RELEASE_UNOBSERVABLE_ATTR.into(), AttrValue::Bool(true));
     }
 
     /// The exact type proved for this op's result.

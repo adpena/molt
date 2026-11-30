@@ -533,16 +533,42 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
             _sync_main_worktree(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
-            if lane.startswith("lane/"):
-                _install_hooks(repo)
-                _say(
-                    "    retire the lane: python -B tools/molt_dev.py lane retire "
-                    + lane.removeprefix("lane/")
-                )
+            _retire_landed(git, repo, lane, args)
             return EXIT_OK
         head = git.head_sha()
     _fail(f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published")
     return EXIT_FAIL
+
+
+def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) -> None:
+    """End the lane this landing published, as the queue runner does: the
+    landing is a managed lane's terminal event on every route."""
+    if not lane.startswith("lane/"):
+        _say(
+            f"    {lane} is not a managed lane, so its checkout is retained; "
+            "land from a `lane start` lane to retire it automatically"
+        )
+        return
+    from tools.molt_dev_lanes import retire_landed_lane
+
+    slug = lane.removeprefix("lane/")
+    kept = retire_landed_lane(
+        repo,
+        slug=slug,
+        remote=args.remote,
+        branch=args.branch,
+        tip=git.head_sha(),
+        worktree=repo,
+    )
+    if kept is None:
+        _ok(f"retired {lane}")
+        return
+    _install_hooks(repo)
+    _warn(
+        f"{lane} landed but was kept: {kept}. Integration owner: reconcile "
+        f"custody, then run `molt_dev.py lane retire {slug}`; do not rerun "
+        "landing gates."
+    )
 
 
 def _start_postsubmit(git: Git, args: argparse.Namespace) -> None:

@@ -184,16 +184,186 @@ impl Joins {
     }
 }
 
+/// Every field's fact over the closed world: the join of its writers, or the
+/// first writer or entry that lost it.
+pub(in crate::tir) struct FieldFacts {
+    closed: HashMap<ClassId, Result<(), &'static str>>,
+    joins: Joins,
+    names: HashMap<Field, String>,
+}
+
+impl FieldFacts {
+    /// Join every attributable writer of `module` (module docs).
+    pub(super) fn solve(module: &TirModule, members: &ExactMembers) -> Self {
+        let slots = members.field_slots();
+        let body_index = module.body_index();
+        // A function object's creation is no entry: only a call runs the body.
+        // Neither is an allocation naming the initializer its site inlined.
+        let mut entered: HashSet<FunctionId> = HashSet::default();
+        for op in module
+            .functions
+            .iter()
+            .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+        {
+            if let Some(callee) = op.callee
+                && !matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
+                && !matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                )
+            {
+                entered.insert(callee);
+            }
+        }
+        // A class whose methods publish no exact `__init__` entry still names
+        // its initializer at every inline construction (the allocation's
+        // callee); the sites must agree.
+        let mut constructed: HashMap<ClassId, Result<FunctionId, &'static str>> =
+            HashMap::default();
+        for op in module
+            .functions
+            .iter()
+            .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+            .filter(|op| {
+                matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                )
+            })
+        {
+            let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition") else {
+                continue;
+            };
+            let site = op
+                .callee
+                .ok_or("a construction of the class names no initializer");
+            constructed
+                .entry(ClassId::of_definition(definition))
+                .and_modify(|agreed| {
+                    if *agreed != site {
+                        *agreed = Err("the class's constructions name different initializers");
+                    }
+                })
+                .or_insert(site);
+        }
+        let closed = |class: ClassId| -> Result<(), &'static str> {
+            let initializer = match members.initializer(class) {
+                Some(initializer) => initializer,
+                None => constructed.get(&class).copied().unwrap_or(Err(
+                    "no `__init__` an exact instance selects records its entries",
+                ))?,
+            };
+            let body = body_index
+                .get(initializer.index())
+                .copied()
+                .flatten()
+                .ok_or("the initializer links from another object")?;
+            if module.functions[body].entries_resolved() {
+                Ok(())
+            } else {
+                Err(
+                    "a writer or entry the backend cannot see refused the initializer \
+                     (see the constructor diagnostics)",
+                )
+            }
+        };
+        let closed: HashMap<ClassId, Result<(), &'static str>> =
+            slots.keys().map(|&class| (class, closed(class))).collect();
+        let mut joins = Joins::default();
+        if !slots.is_empty() {
+            for (func, id) in module.functions.iter().zip(&module.ids) {
+                if func.entries_resolved() && !entered.contains(id) {
+                    continue;
+                }
+                joins.join_body(func, members);
+            }
+        }
+        let names = slots
+            .iter()
+            .flat_map(|(&class, fields)| {
+                fields
+                    .iter()
+                    .map(move |(name, &offset)| ((class, offset), name.clone()))
+            })
+            .collect();
+        Self {
+            closed,
+            joins,
+            names,
+        }
+    }
+
+    /// The exact type every value stored into `field` has: `Ok(None)` when no
+    /// writer stores one, so the field only ever holds the missing word.
+    fn stored_type(&self, field: Field) -> Result<Option<TirType>, String> {
+        let name = self
+            .names
+            .get(&field)
+            .ok_or_else(|| "the class statement records no such field".to_owned())?;
+        self.closed
+            .get(&field.0)
+            .copied()
+            .unwrap_or(Err("the class statement records no field slots"))
+            .map_err(str::to_owned)?;
+        if let Some(reason) = [
+            self.joins.lost_names.get(name),
+            self.joins.lost_offsets.get(&field.1),
+            self.joins.lost.get(&field),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        {
+            return Err(reason.clone());
+        }
+        match self.joins.facts.get(&field) {
+            None => Ok(None),
+            Some(ty) if exact_field_type(ty) => Ok(Some(ty.clone())),
+            Some(_) => Err("a writer stores a value of no exact type".to_owned()),
+        }
+    }
+
+    fn fact(&self, field: Field) -> Result<TirType, String> {
+        self.stored_type(field)?
+            .ok_or_else(|| "no store writes the field".to_owned())
+    }
+
+    /// Per class statement, the exact type of each field's stored values
+    /// (`None`: never written), or why some field keeps no fact.
+    pub(in crate::tir) fn class_fields(
+        &self,
+    ) -> HashMap<ClassId, Result<Vec<Option<TirType>>, String>> {
+        let mut fields: HashMap<ClassId, Vec<i64>> = HashMap::default();
+        for &(class, offset) in self.names.keys() {
+            fields.entry(class).or_default().push(offset);
+        }
+        for &class in self.closed.keys() {
+            fields.entry(class).or_default();
+        }
+        fields
+            .into_iter()
+            .map(|(class, mut offsets)| {
+                offsets.sort_unstable();
+                let types = offsets
+                    .into_iter()
+                    .map(|offset| self.stored_type((class, offset)))
+                    .collect::<Result<Vec<_>, _>>();
+                (class, types)
+            })
+            .collect()
+    }
+}
+
 /// Mark each field read on an exact receiver with its field's fact, and
 /// report each read field that keeps none. Returns the bodies it changed.
 pub(super) fn type_field_loads(
     module: &mut TirModule,
     members: &ExactMembers,
+    facts: &FieldFacts,
     changed: &mut BTreeSet<FunctionId>,
     report: &mut Vec<String>,
 ) {
-    let slots = members.field_slots();
-    if slots.is_empty() {
+    if members.field_slots().is_empty() {
         return;
     }
     let reads = |op: &TirOp| op.opcode == OpCode::LoadAttr && op.origin == Some(OpKind::Load);
@@ -205,75 +375,7 @@ pub(super) fn type_field_loads(
     {
         return;
     }
-    let body_index = module.body_index();
-    // A function object's creation is no entry: only a call runs the body.
-    let mut entered: HashSet<FunctionId> = HashSet::default();
-    for op in module
-        .functions
-        .iter()
-        .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
-    {
-        if let Some(callee) = op.callee
-            && !matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
-        {
-            entered.insert(callee);
-        }
-    }
-    let closed = |class: ClassId| -> Result<(), &'static str> {
-        let initializer = members
-            .initializer(class)
-            .ok_or("no `__init__` an exact instance selects records its entries")?;
-        let body = body_index
-            .get(initializer.index())
-            .copied()
-            .flatten()
-            .ok_or("the initializer links from another object")?;
-        if module.functions[body].entries_resolved() {
-            Ok(())
-        } else {
-            Err(
-                "a writer or entry the backend cannot see refused the initializer \
-                 (see the constructor diagnostics)",
-            )
-        }
-    };
-    let closed: HashMap<ClassId, Result<(), &'static str>> =
-        slots.keys().map(|&class| (class, closed(class))).collect();
-    let mut joins = Joins::default();
-    for (func, id) in module.functions.iter().zip(&module.ids) {
-        if func.entries_resolved() && !entered.contains(id) {
-            continue;
-        }
-        joins.join_body(func, members);
-    }
-    let fact = |field: Field, name: &str| -> Result<TirType, String> {
-        closed[&field.0].map_err(str::to_owned)?;
-        if let Some(reason) = [
-            joins.lost_names.get(name),
-            joins.lost_offsets.get(&field.1),
-            joins.lost.get(&field),
-        ]
-        .into_iter()
-        .flatten()
-        .next()
-        {
-            return Err(reason.clone());
-        }
-        joins
-            .facts
-            .get(&field)
-            .cloned()
-            .filter(exact_field_type)
-            .ok_or_else(|| "no store writes the field".to_owned())
-    };
-    let names: HashMap<Field, &str> = slots
-        .iter()
-        .flat_map(|(&class, fields)| {
-            fields
-                .iter()
-                .map(move |(name, &offset)| ((class, offset), name.as_str()))
-        })
-        .collect();
+    let names = &facts.names;
     let mut outcomes: HashMap<Field, Result<TirType, String>> = HashMap::default();
     for (func, &id) in module.functions.iter_mut().zip(&module.ids) {
         if !func.blocks.values().flat_map(|b| &b.ops).any(reads) {
@@ -291,10 +393,10 @@ pub(super) fn type_field_loads(
                 continue;
             };
             let field = (*class, offset);
-            let Some(&name) = names.get(&field) else {
+            if !names.contains_key(&field) {
                 continue;
-            };
-            let outcome = outcomes.entry(field).or_insert_with(|| fact(field, name));
+            }
+            let outcome = outcomes.entry(field).or_insert_with(|| facts.fact(field));
             if let Ok(ty) = outcome
                 && op.exact_result_proof().as_ref() != Some(ty)
             {
@@ -311,7 +413,7 @@ pub(super) fn type_field_loads(
             let field = format!(
                 "{}.{}",
                 members.definition(class),
-                names.get(&(class, offset)).copied().unwrap_or("?")
+                names.get(&(class, offset)).map_or("?", String::as_str)
             );
             match outcome {
                 Ok(ty) => format!("[field_facts] {field}: {ty:?}"),

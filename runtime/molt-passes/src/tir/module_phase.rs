@@ -111,7 +111,7 @@ pub fn run_module_pipeline(
     tti: &TargetInfo,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
-    cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
+    mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
 ) -> ModulePhaseOutcome {
     let audit_start = Instant::now();
@@ -155,7 +155,7 @@ pub fn run_module_pipeline(
         tti,
         non_inlinable,
         report_type_flow,
-        cell_registry,
+        cell_registry.as_deref_mut(),
     );
     emit_module_stage_audit(
         "after-type-flow",
@@ -174,6 +174,27 @@ pub fn run_module_pipeline(
             flow.results_bounded,
         );
         for line in &flow.report {
+            text.push_str(line);
+            text.push('\n');
+        }
+        eprint!("{text}");
+        let _ = crate::debug_artifacts::append_debug_artifact("tir/type_flow.txt", text);
+    }
+    // Which classes' releases the closed program can observe (design 79,
+    // fact 1): recorded on each planned allocation of a quiet class, after
+    // the type flow has joined every field's writers and made its clones.
+    let release = super::passes::release_observability::run(
+        module,
+        cell_registry.as_deref(),
+        &flow.class_fields,
+    );
+    if report_type_flow {
+        let mut text = format!(
+            "[release_observability] module '{}': {} planned allocation(s) release unobservably\n",
+            module.name, release.marked
+        );
+        for line in &release.refusals {
+            text.push_str("[release_observability] ");
             text.push_str(line);
             text.push('\n');
         }

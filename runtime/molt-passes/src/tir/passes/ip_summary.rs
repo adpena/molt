@@ -5,11 +5,13 @@
 //! cost input), and what type does it return (the IPSCCP / return-type
 //! backpropagation seed).
 //!
-//! This is the minimal, sound summary set S4 needs to stand up the module phase
-//! and replace the native leaf scan. The richer slots the IPO tier will add
-//! (does-not-capture-param[i] for IP-escape E3, is-pure for CSE/LICM of user
-//! calls) extend [`FunctionSummary`] when those arcs land; they are intentionally
-//! *not* fabricated here, because an unsound `is_pure=true` would miscompile.
+//! The escape summaries (design 79, fact 2) are computed here once per callee
+//! and attached to each call site by `CallFacts`: which parameters the body
+//! cannot retain, and whether it allocates nothing. `no_alloc` reads callee
+//! summaries, so the module computes it bottom-up over the call graph's
+//! strongly connected components; a call into its own component allocates as
+//! far as the summary knows. Parameter capture needs no callee summary: a call
+//! is a frame observer, which already captures every parameter.
 
 use molt_ir::{FunctionId, FunctionSet};
 
@@ -32,6 +34,54 @@ pub struct FunctionSummary {
     /// The function's declared return type. The IPSCCP / return-type
     /// backpropagation seed for call sites.
     pub return_type: TirType,
+    /// Per physical parameter, whether the body cannot retain it
+    /// (`escape_analysis::noncapturing_parameters`; empty: none proven).
+    pub noncapturing_parameters: Box<[bool]>,
+    /// The body performs no heap allocation: no allocation site, no runtime
+    /// call, no operation that may run Python, no result that may own a
+    /// new reference, and only calls to callees whose summaries say the same.
+    pub no_alloc: bool,
+}
+
+/// Whether `func` allocates nothing itself, given which callees allocate
+/// nothing (module docs).
+fn allocates_nothing(func: &TirFunction, no_alloc_callee: impl Fn(FunctionId) -> bool) -> bool {
+    use crate::tir::ops::OpCode;
+    let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+    let mut forwards = false;
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        if crate::tir::op_kinds_generated::opcode_is_escape_alloc_site_table(op.opcode)
+            || op.opcode == OpCode::CallRuntime
+            || op.runtime.is_some()
+        {
+            return false;
+        }
+        if let Some(call) = crate::tir::call_targets::static_call(op) {
+            if !no_alloc_callee(call.callee) {
+                return false;
+            }
+            continue;
+        }
+        if op.is_async_work_poll()
+            || super::effects::op_effects_with_types(op, &exact).may_call_python
+        {
+            return false;
+        }
+        forwards |= !op.results.is_empty();
+    }
+    if !forwards {
+        return true;
+    }
+    // A result that may own a reference may be a new object.
+    let repr = crate::representation_facts::analyze_representations(func);
+    func.blocks.values().flat_map(|block| &block.ops).all(|op| {
+        op.results.iter().all(|result| {
+            repr.get(result)
+                .is_some_and(|carrier| carrier.carrier_refcount_is_noop())
+                || super::value_identity::no_heap_alias_source(op).is_some()
+                || op.plain_typed_slot_load().is_some()
+        })
+    })
 }
 
 /// The ops of `func` a splice moves into its caller: every op except the
@@ -54,15 +104,59 @@ pub struct ModuleSummaries {
 }
 
 impl ModuleSummaries {
-    /// Collect body-local facts by function row. These facts do not depend
-    /// on a callee summary, so this query does not request SCC order.
+    /// Summarize every body, bottom-up over the call graph's strongly
+    /// connected components (module docs).
     pub fn compute(module: &TirModule, call_graph: &CallGraph) -> ModuleSummaries {
-        let mut summaries = vec![None; module.table.len()];
+        let mut summaries: Vec<Option<FunctionSummary>> = vec![None; module.table.len()];
+        let body_index = module.body_index();
+        let body = |id: FunctionId| {
+            body_index
+                .get(id.index())
+                .copied()
+                .flatten()
+                .map(|index| &module.functions[index])
+        };
+        for component in call_graph.bottom_up_order() {
+            let members: Vec<(FunctionId, &TirFunction)> = component
+                .iter()
+                .filter_map(|&id| body(id).map(|func| (id, func)))
+                .collect();
+            let mut fresh = Vec::with_capacity(members.len());
+            for &(id, func) in &members {
+                let no_alloc = allocates_nothing(func, |callee| {
+                    !component.contains(&callee)
+                        && summaries
+                            .get(callee.index())
+                            .and_then(Option::as_ref)
+                            .is_some_and(|summary| summary.no_alloc)
+                });
+                fresh.push((
+                    id,
+                    FunctionSummary {
+                        is_leaf: !call_graph.makes_any_call(id),
+                        op_count: spliced_op_count(func),
+                        return_type: func.return_type.clone(),
+                        noncapturing_parameters: super::escape_analysis::noncapturing_parameters(
+                            func,
+                        )
+                        .into_boxed_slice(),
+                        no_alloc,
+                    },
+                ));
+            }
+            for (id, summary) in fresh {
+                summaries[id.index()] = Some(summary);
+            }
+        }
+        // A body the call graph does not order still gets its local facts.
         for (&id, func) in module.ids.iter().zip(&module.functions) {
-            summaries[id.index()] = Some(FunctionSummary {
+            summaries[id.index()].get_or_insert_with(|| FunctionSummary {
                 is_leaf: !call_graph.makes_any_call(id),
                 op_count: spliced_op_count(func),
                 return_type: func.return_type.clone(),
+                noncapturing_parameters: super::escape_analysis::noncapturing_parameters(func)
+                    .into_boxed_slice(),
+                no_alloc: false,
             });
         }
         ModuleSummaries { summaries }
@@ -177,6 +271,53 @@ mod tests {
         assert!(sb.is_leaf);
         assert_eq!(sb.return_type, TirType::Str);
         assert_eq!(sb.op_count, 3);
+    }
+
+    /// Design 79, fact 2: `no_alloc` flows bottom-up from callees; an
+    /// allocation anywhere below makes every caller above allocate.
+    #[test]
+    fn no_alloc_flows_bottom_up_over_the_call_graph() {
+        let funcs = || {
+            let mut c = func_calling("c", TirType::None, &[], 0);
+            let list = c.fresh_value();
+            let entry = c.entry_block;
+            c.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
+                origin: None,
+                runtime: None,
+                callee: None,
+                dialect: Dialect::Molt,
+                opcode: OpCode::BuildList,
+                operands: vec![],
+                results: vec![list],
+                attrs: AttrDict::default(),
+                source_span: None,
+            });
+            vec![
+                func_calling("a", TirType::None, &["b"], 1),
+                func_calling("b", TirType::None, &[], 2),
+                c,
+                func_calling("d", TirType::None, &["c"], 0),
+            ]
+        };
+        let cg = CallGraph::build(&module(funcs()));
+        let m = module(funcs());
+        let summaries = ModuleSummaries::compute(&m, &cg);
+        assert!(
+            summaries.get(id("b")).unwrap().no_alloc,
+            "constants allocate nothing"
+        );
+        assert!(
+            summaries.get(id("a")).unwrap().no_alloc,
+            "its callee allocates nothing"
+        );
+        assert!(
+            !summaries.get(id("c")).unwrap().no_alloc,
+            "it builds a list"
+        );
+        assert!(
+            !summaries.get(id("d")).unwrap().no_alloc,
+            "its callee allocates"
+        );
     }
 
     #[test]

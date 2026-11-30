@@ -19143,7 +19143,6 @@ impl OpKind {
             | OpKind::Not
             | OpKind::NotIn
             | OpKind::ObjectNew
-            | OpKind::ObjectNewBound
             | OpKind::OperatorIndex
             | OpKind::Or
             | OpKind::Ord
@@ -19277,6 +19276,7 @@ impl OpKind {
             | OpKind::Call
             | OpKind::CallAsync
             | OpKind::CallKeywords
+            | OpKind::ObjectNewBound
             | OpKind::StatefulLocalsRegister => FunctionReferenceRole::Optional,
             OpKind::CallClassCandidate
             | OpKind::CallGuarded

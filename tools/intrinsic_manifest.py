@@ -12,11 +12,19 @@ it, and reachability selects or refuses the feature from it.
 
 An optional ``# argument-binder: ...`` names the native adapter that maps
 Python arguments to the intrinsic ABI. The compiler and runtime both use it.
+
+An optional ``# release-observer: ...`` declares that the entry can make an
+object's release observable (design 79, "Facts this design needs", 1):
+``weak-reference(param, ...)`` weakly references the named parameters,
+``weak-reference`` returns a value that weakly references any object it is
+given, and ``global-lifetimes`` observes object lifetimes program-wide
+(``gc.get_objects`` and its siblings).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 import re
 from tools.public_objects import PublicObjectIdentity
 
@@ -167,6 +175,53 @@ def parse_runtime_cfg(text: str) -> RuntimeCfg:
     return cfg
 
 
+class ReleaseObserverKind(StrEnum):
+    """How a runtime entry can observe an object's release."""
+
+    WEAK_REFERENCE = "weak-reference"
+    GLOBAL_LIFETIMES = "global-lifetimes"
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseObserver:
+    """A runtime entry's release observation. ``operands`` are the indices of
+    the weakly referenced parameters; empty for a weak reference means any
+    object the entry's result is later given."""
+
+    kind: ReleaseObserverKind
+    operands: tuple[int, ...] = ()
+
+
+_RELEASE_OBSERVER_RE = re.compile(
+    rf"# release-observer: (?P<kind>global-lifetimes|weak-reference)"
+    rf"(?:\((?P<params>{_IDENT}(?:, {_IDENT})*)\))?"
+)
+
+
+def _release_observer(
+    name: str, declaration: str | None, parameter_names: tuple[str, ...]
+) -> ReleaseObserver | None:
+    if declaration is None:
+        return None
+    match = _RELEASE_OBSERVER_RE.fullmatch(declaration)
+    if match is None:
+        raise ValueError(f"{name}: invalid release-observer declaration")
+    kind = ReleaseObserverKind(match["kind"])
+    params = tuple(match["params"].split(", ")) if match["params"] else ()
+    if kind is ReleaseObserverKind.GLOBAL_LIFETIMES and params:
+        raise ValueError(f"{name}: a global lifetime observer names no parameters")
+    operands: list[int] = []
+    for param in params:
+        if param not in parameter_names:
+            raise ValueError(
+                f"{name}: release-observer names unknown parameter {param!r}"
+            )
+        operands.append(parameter_names.index(param))
+    if operands != sorted(set(operands)):
+        raise ValueError(f"{name}: release-observer parameters must be in order")
+    return ReleaseObserver(kind, tuple(operands))
+
+
 class IntrinsicEntry:
     __slots__ = (
         "name",
@@ -178,6 +233,7 @@ class IntrinsicEntry:
         "parameter_names",
         "runtime_roots",
         "argument_binder",
+        "release_observer",
     )
 
     def __init__(
@@ -192,6 +248,7 @@ class IntrinsicEntry:
         parameter_names: tuple[str, ...],
         runtime_roots: tuple[str, ...] = (),
         argument_binder: str | None = None,
+        release_observer: ReleaseObserver | None = None,
     ) -> None:
         if (
             len(parameter_names) != arity
@@ -211,6 +268,7 @@ class IntrinsicEntry:
         # code references a declaring intrinsic.
         self.runtime_roots = runtime_roots
         self.argument_binder = argument_binder
+        self.release_observer = release_observer
 
 
 def _iter_defs(text: str) -> list[tuple[str, dict[str, str]]]:
@@ -241,6 +299,11 @@ def _iter_defs(text: str) -> list[tuple[str, dict[str, str]]]:
                 if "runtime-roots" in metadata:
                     raise ValueError("duplicate runtime-roots declaration")
                 metadata["runtime-roots"] = match.group(1)
+                continue
+            if line.startswith("# release-observer"):
+                if "release-observer" in metadata:
+                    raise ValueError("duplicate release-observer declaration")
+                metadata["release-observer"] = line
                 continue
             if line.startswith(("# runtime-symbol", "# argument-binder")):
                 match = re.fullmatch(
@@ -387,7 +450,7 @@ def parse_intrinsic_manifest(text: str) -> list[IntrinsicEntry]:
             raise ValueError(f"duplicate intrinsic name: {name}")
         params = _split_params(match["params"])
         if "runtime-symbol" in metadata:
-            for key in ("cfg", "argument-binder"):
+            for key in ("cfg", "argument-binder", "release-observer"):
                 if key in metadata:
                     raise ValueError(
                         f"{name} shares an executable; its {key} belongs to the canonical "
@@ -399,17 +462,21 @@ def parse_intrinsic_manifest(text: str) -> list[IntrinsicEntry]:
             raise ValueError(f"{name}: {exc}") from exc
         if cfg == ALWAYS_DEFINED:
             raise ValueError(f"{name}: an empty cfg declaration is not allowed")
+        parameter_names = tuple(
+            param.split(":", 1)[0].split("=", 1)[0].strip() for param in params
+        )
         entries[name] = IntrinsicEntry(
             name=name,
             symbol=metadata.get("runtime-symbol", name),
             arity=len(params),
             defaults=_parse_intrinsic_defaults(name, params),
             cfg=cfg or ALWAYS_DEFINED,
-            parameter_names=tuple(
-                param.split(":", 1)[0].split("=", 1)[0].strip() for param in params
-            ),
+            parameter_names=parameter_names,
             runtime_roots=_runtime_roots(name, metadata.get("runtime-roots")),
             argument_binder=metadata.get("argument-binder"),
+            release_observer=_release_observer(
+                name, metadata.get("release-observer"), parameter_names
+            ),
         )
         signatures[name] = (tuple(params), match["ret"].strip())
     for entry in entries.values():
@@ -424,4 +491,5 @@ def parse_intrinsic_manifest(text: str) -> list[IntrinsicEntry]:
             raise ValueError(f"runtime-symbol signature mismatch for {entry.name}")
         entry.cfg = target.cfg
         entry.argument_binder = target.argument_binder
+        entry.release_observer = target.release_observer
     return list(entries.values())

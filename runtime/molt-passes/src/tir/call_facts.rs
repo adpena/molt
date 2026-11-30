@@ -17,9 +17,10 @@
 //! | [`CallFacts::leaf`] | `CallGraph::makes_any_call` | `Proven` iff the resolved callee makes no call of any kind; `False` iff it provably does; `Unknown` for an unresolved (opaque) target |
 //! | [`CallFacts::no_throw`] | shared operation-aware effect contract | `Proven` only when the operation contract is statically no-throw; else `Unknown`. Handler absence and builtin names are not effect proofs. |
 //! | [`CallFacts::inlinable`] | `inliner::classify_inline_eligibility` | the typed [`InlineEligibility`] (Eligible \| WhyNot(reason)) — the SAME value `inliner::is_inlineable` derives its bool from (single source of truth) |
+//! | [`CallFacts::no_alloc`] | the callee's `FunctionSummary::no_alloc`, bottom-up over SCCs | `Proven` only for a resolved callee that allocates nothing, else `Unknown` |
+//! | [`CallFacts::args_noescape`] | the callee's `FunctionSummary::noncapturing_parameters` | per operand, `Proven` only for a checked positional binding of a parameter the body cannot retain |
 //!
-//! `no_alloc` and `no_escape_args` remain conservative until a sound producer
-//! and consumer are implemented. Unknown facts cannot authorize optimizations.
+//! Unknown facts cannot authorize optimizations.
 //!
 //! Precise `leaf`, `inlinable`, and target classification require callee bodies
 //! and module membership. The per-function [`Analysis`] trait cannot provide

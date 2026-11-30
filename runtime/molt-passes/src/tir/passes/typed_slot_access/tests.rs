@@ -481,3 +481,166 @@ fn storing_an_escaped_allocation_keeps_presence_not_pristine_identity() {
         "published objects have lost pristine backing proof"
     );
 }
+
+// Fresh-object stores (design 79, part 2).
+
+fn int(func: &mut TirFunction, value: i64) -> ValueId {
+    let result = func.fresh_value();
+    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
+    constant.attrs.insert("value".into(), AttrValue::Int(value));
+    append(func, constant);
+    result
+}
+
+fn store(func: &mut TirFunction, object: ValueId, value: ValueId, offset: i64) -> AccessSite {
+    append(func, field(OpCode::StoreAttr, object, value, offset))
+}
+
+fn check(func: &mut TirFunction) {
+    let mut check = op(OpCode::CheckException, vec![], vec![]);
+    check.attrs.insert("value".into(), AttrValue::Int(7));
+    append(func, check);
+}
+
+fn fresh_sites(func: &TirFunction) -> BTreeSet<AccessSite> {
+    fresh_proofs(func).into_keys().collect()
+}
+
+fn fresh_proofs(func: &TirFunction) -> BTreeMap<AccessSite, FreshStoreProof> {
+    let types = crate::tir::type_refine::extract_exact_scalar_map(func);
+    fresh_store_nothrow_sites(func, &types)
+}
+
+#[test]
+fn in_order_stores_into_a_fresh_instance_cannot_raise_across_checks() {
+    let (mut func, object) = fixture(true);
+    let zero = int(&mut func, 0);
+    check(&mut func);
+    let first = store(&mut func, object, zero, 0);
+    check(&mut func);
+    let second = store(&mut func, object, zero, 8);
+    check(&mut func);
+    // Overwriting a word this function stored with an exact int.
+    let third = store(&mut func, object, zero, 0);
+    assert_eq!(fresh_sites(&func), BTreeSet::from([first, second, third]));
+}
+
+#[test]
+fn a_first_store_below_a_present_word_is_not_proven() {
+    let (mut func, object) = fixture(true);
+    let zero = int(&mut func, 0);
+    let high = store(&mut func, object, zero, 8);
+    let low = store(&mut func, object, zero, 0);
+    // The out-of-order insertion may build the dictionary: nothing after it.
+    let again = store(&mut func, object, zero, 8);
+    assert_eq!(fresh_sites(&func), BTreeSet::from([high]));
+    assert!(!fresh_sites(&func).contains(&low));
+    assert!(!fresh_sites(&func).contains(&again));
+}
+
+#[test]
+fn code_that_can_reach_the_instance_ends_the_proof() {
+    let (mut func, object) = fixture(true);
+    let zero = int(&mut func, 0);
+    let before = store(&mut func, object, zero, 0);
+    let result = func.fresh_value();
+    let mut call = op(OpCode::Call, vec![], vec![result]);
+    call.attrs
+        .insert("s_value".into(), AttrValue::Str("f".into()));
+    append(&mut func, call);
+    let after = store(&mut func, object, zero, 8);
+    assert_eq!(fresh_sites(&func), BTreeSet::from([before]));
+    assert!(!fresh_sites(&func).contains(&after));
+}
+
+#[test]
+fn a_stored_instance_and_one_passed_elsewhere_are_no_longer_fresh() {
+    let (mut func, outer) = fixture(true);
+    let inner = func.fresh_value();
+    // A planned allocation runs no Python, so `outer` stays fresh.
+    let mut second = allocation(OpCode::ObjectAllocPlanned, 24);
+    second.results = vec![inner];
+    append(&mut func, second);
+    let zero = int(&mut func, 0);
+    // `inner` escapes into `outer`; the store itself is proven.
+    let publish = store(&mut func, outer, inner, 0);
+    // A value whose release may finalize: overwriting it can run code.
+    let overwrite = store(&mut func, outer, zero, 0);
+    let after_release = store(&mut func, outer, zero, 8);
+    let into_inner = store(&mut func, inner, zero, 0);
+    let sites = fresh_sites(&func);
+    assert!(sites.contains(&publish));
+    assert!(!sites.contains(&into_inner));
+    assert!(sites.contains(&overwrite));
+    assert!(!sites.contains(&after_release));
+    let proofs = fresh_proofs(&func);
+    assert!(
+        proofs[&publish].callback_free,
+        "the missing word releases nothing"
+    );
+    assert!(
+        !proofs[&overwrite].callback_free,
+        "the published instance's release may finalize"
+    );
+}
+
+#[test]
+fn a_join_keeps_only_what_every_path_proves() {
+    let (mut func, object) = fixture(true);
+    let zero = int(&mut func, 0);
+    let flag = func.fresh_value();
+    let mut condition = op(OpCode::ConstBool, vec![], vec![flag]);
+    condition
+        .attrs
+        .insert("value".into(), AttrValue::Bool(true));
+    append(&mut func, condition);
+    let then_block = func.fresh_block();
+    let else_block = func.fresh_block();
+    let join = func.fresh_block();
+    let entry = func.entry_block;
+    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+        cond: flag,
+        then_block,
+        then_args: vec![],
+        else_block,
+        else_args: vec![],
+    };
+    let mut then_ops = TirBlock {
+        id: then_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Unreachable,
+    };
+    then_ops.ops.push(field(OpCode::StoreAttr, object, zero, 8));
+    then_ops.terminator = Terminator::Branch {
+        target: join,
+        args: vec![],
+    };
+    let mut else_ops = TirBlock {
+        id: else_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Unreachable,
+    };
+    else_ops.terminator = Terminator::Branch {
+        target: join,
+        args: vec![],
+    };
+    let mut join_ops = TirBlock {
+        id: join,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Unreachable,
+    };
+    // Word 8 may be present: a first store to word 0 may be out of order.
+    join_ops.ops.push(field(OpCode::StoreAttr, object, zero, 0));
+    join_ops.ops.push(field(OpCode::StoreAttr, object, zero, 8));
+    join_ops.terminator = Terminator::Return { values: vec![] };
+    for block in [then_ops, else_ops, join_ops] {
+        func.blocks.insert(block.id, block);
+    }
+    let sites = fresh_sites(&func);
+    assert!(sites.contains(&(then_block, 0)));
+    assert!(!sites.contains(&(join, 0)));
+    assert!(!sites.contains(&(join, 1)));
+}

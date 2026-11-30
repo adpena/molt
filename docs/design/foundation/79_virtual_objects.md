@@ -58,16 +58,62 @@ function can reach a set of SSA values, allocated only where something can obser
 4. **Partial escape analysis with materialization** (Stadler, Wurthinger and Mossenbock, CGO 2014).
    Per allocation, a flow-sensitive state: *virtual* (the class and one SSA value per field) or
    *materialized* (an object value). Field loads and stores on a virtual object read and replace
-   its field values. At an escape point (a call of unproven code, a store into a heap object, a
-   return, a cold home write, an exception edge whose handler or traceback can read the slot) the
-   object is materialized once on that path: allocate, store the current field values, and use the
-   object from then on. A merge of a virtual and a materialized state materializes on the virtual
-   edge. The materialization sequence is built by the same frame-state module the inliner uses for
-   spliced frames (`spliced_frame.rs`), so a frame state lists a virtual object as its field values
-   (Graal's `VirtualObjectState`) and binds a home only when an observer runs.
+   its field values. At an escape point the object is materialized once on that path: allocate,
+   store the current field values, and use the object from then on.
+   As built (V3, `passes/partial_escape`, 2026-11-30), the pass runs in the drop phase after owned
+   placement (part 3) and before drop insertion, so placement stays the one reader model: each
+   home write placement left (at a reader, on a poll's cold path, on a loop exit, on an
+   allocation's failure edge) is a materialization point, and V3 owns the web of the object
+   (copies, and block parameters every edge of which passes the web or `None`), the field
+   dataflow, the scalarization of a carrying header's parameter into one parameter per field,
+   and the materialization builder. Every other use (a call, a return, a store into another
+   object, a check's payload, an eager home store with a view) keeps the object on the heap.
+   A materialization publishes the object: a reader may keep it or change it. The pass tracks
+   each object's publication (PEA's *materialized* state) as a forward dataflow over the web. A
+   later write of a published object reuses it. A merge of published and unpublished paths
+   carries the object, or `None`, in a block parameter. A write after that merge tests the
+   parameter and allocates only on `None`. A field access after a possible publication, and an
+   exception edge that merges the two states, refuse the candidate. A
+   materialization repeats the allocation's check, retargeted through placement's failure block
+   to the handler it continues to; on a path an exception edge enters it takes no check, as the
+   pending exception is the one that unwinds. A body with handlers is refused until a
+   materialization knows each point's region (the next slice). Spliced frames
+   (`spliced_frame.rs`) and `local_raise_transfer::virtualize` use the object as an escape until
+   they list a virtual object as its field values (Graal's `VirtualObjectState`).
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).
+
+## Facts this design needs, and where they come from
+
+Every fact below is computed once, recorded on a typed TIR value or call operation, and read by
+every consumer; none is re-derived from shape (AGENTS.md, "Facts live on typed SSA values").
+The single closed-world analysis of HF-938's core supplies the facts that need the whole program;
+TIR's own module phase supplies the rest until then.
+
+1. **Release observability, per class** (premise of part 3 and part 4). Releasing an instance of
+   class `C` can be observed when `C` or a class on its MRO defines `__del__`, when the program can
+   form a weak reference to an instance of `C`, or when the program reaches a global lifetime
+   observer. The runtime ABI manifest (`runtime/runtime_abi.toml`) declares, per runtime entry,
+   the operands it weakly references (`weak_reference_operands`, for `weakref_register`, the weak
+   containers and `weakref.finalize`) and whether it observes lifetimes globally
+   (`observes_lifetimes = true`, for `gc_get_objects`, `gc_get_referrers`, `gc_get_referents` and
+   `sys_getrefcount`). The runtime ABI generator (`tools/gen_intrinsics.py`) emits both as typed tables. A module pass reads every call to
+   those entries: the type flow's exact class of each weakly referenced operand joins the
+   observable set; an operand whose class is unknown, or any reachable global observer, makes every
+   class observable. The result is one bit per `ClassId`, recorded with the class's exact members
+   (`ExactMembers`), and a refusal names the call site that made a class observable.
+2. **Escape summaries on calls** (`CallFacts.args_noescape`, `CallFacts.no_alloc`). Escape
+   analysis computes whether a callee lets each argument escape and SROA computes which
+   allocations a body realizes, then both discard the answer (`tools/call_fact_coverage.py`:
+   TRANSIENT). Both become per-callee summaries, computed bottom-up over the call graph's strongly
+   connected components and attached to each call site. Part 4 treats a call whose argument does
+   not escape as a non-escaping use: a virtual object passed to it is materialized into a stack
+   slot instead of the heap (HotSpot's `ArgEscape`), and a fully inlined callee needs nothing.
+3. **Fresh-object stores** (part 2). A store into an object this function allocated, before the
+   object can escape, releases a value the function itself stored or the allocation's empty word.
+   The proof is recorded on the store (HF-866's one nothrow proof), so check elimination and the
+   exception-region verifier read the same fact.
 
 ## Invariants
 
@@ -85,6 +131,19 @@ are replaced by it, with the name-keyed SimpleIR escape pass and its switch dele
 - **One authority.** Escape points, readers and materialization have one implementation shared by
   the inliner (stage 7, HF-824), frame-home placement and this pass. The tee readers' materializing
   exits (`hotcode.design3`) are an instance, not a second mechanism.
+
+## Verification
+
+Each slice that consumes a new fact passes three independent checks before it lands:
+
+- **Differentials** against CPython 3.12 and 3.15 on Cranelift, LLVM native and LLVM wasm32: the
+  frame-observer families (`sys._getframe`, tracebacks, `f_locals`), identity (`is`, `id`),
+  finalizer order (`__del__` with lazy homes), and weak references (callbacks and liveness).
+- **Translation validation** of every rewrite through the pass-delta records
+  (`tools/translation_validator.py`), and the independent fact checker of HF-204 for any fact that
+  removes a check.
+- **Generative fuzzing** (`tools/fuzz_compiler.py`) with programs that allocate in loops, rebind
+  locals, raise inside loops and observe frames, shrunk to a differential case on any mismatch.
 
 ## Targets and order
 

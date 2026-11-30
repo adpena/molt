@@ -26,10 +26,35 @@ def fuzz_one_safe(
     verbose: bool,
     tmpdir: str,
 ) -> FuzzResult:
-    t0 = time.monotonic()
     gen = SafeProgramGenerator(rng, max_depth=3, max_stmts=15)
-    source = gen.generate()
+    return evaluate_safe_source(
+        program_id=program_id,
+        seed=seed,
+        source=gen.generate(),
+        profile=profile,
+        timeout=timeout,
+        env=env,
+        verbose=verbose,
+        tmpdir=tmpdir,
+    )
 
+
+def evaluate_safe_source(
+    program_id: int,
+    seed: int,
+    source: str,
+    profile: str,
+    timeout: float,
+    env: dict[str, str],
+    verbose: bool,
+    tmpdir: str,
+) -> FuzzResult:
+    """Run *source* under CPython and Molt and classify the outcome.
+
+    The one evaluation of a safe-mode program: generation and shrinking both
+    call it, so a shrunk program fails for the reason its original did.
+    """
+    t0 = time.monotonic()
     source_path = os.path.join(tmpdir, f"fuzz_{program_id:06d}.py")
     Path(source_path).write_text(source, encoding="utf-8")
 

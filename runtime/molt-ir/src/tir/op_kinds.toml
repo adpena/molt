@@ -478,8 +478,9 @@ simpleir_function_reference_s_value_kinds = ["func_new", "func_new_closure"]
 # caller that spells a callee instead of reading the definer's symbol).
 # `optional`: the op names a compiled function or, failing that, its runtime
 # or external target (decoded at TIR ingest, HF-821 B1); `alloc_task` may name
-# a runtime poll function (`molt_async_sleep_poll`). Dead-function
-# elimination retains exactly the ids these operations carry.
+# a runtime poll function (`molt_async_sleep_poll`); `object_new_bound` names
+# the initializer its inline construction enters (design 79, fact 1).
+# Dead-function elimination retains exactly the ids these operations carry.
 simpleir_function_reference_roles = [
     { kind = "call", role = "optional" },
     { kind = "call_internal", role = "required" },
@@ -491,6 +492,7 @@ simpleir_function_reference_roles = [
     { kind = "alloc_task", role = "optional" },
     { kind = "call_async", role = "optional" },
     { kind = "stateful_locals_register", role = "optional" },
+    { kind = "object_new_bound", role = "optional" },
 ]
 simpleir_runtime_qualified_callable = [
     { qualified = "builtins.__import__", symbol = "molt_importlib_import_transaction" },

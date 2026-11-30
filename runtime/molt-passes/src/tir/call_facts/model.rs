@@ -242,8 +242,12 @@ pub struct CallFacts {
     pub leaf: FactValue,
     /// The call provably cannot raise on this edge.
     pub no_throw: FactValue,
-    /// The call performs no heap allocation. Phase 2 fills this.
+    /// The call performs no heap allocation: the resolved callee's summary
+    /// (`FunctionSummary::no_alloc`, design 79, fact 2).
     pub no_alloc: FactValue,
+    /// Per call operand, `Proven` when it binds a parameter the resolved
+    /// callee cannot retain (`FunctionSummary::noncapturing_parameters`).
+    pub args_noescape: Box<[FactValue]>,
     /// Inline eligibility plus the typed why-not reason.
     pub inlinable: InlineEligibility,
 }
@@ -257,6 +261,7 @@ impl CallFacts {
             leaf: FactValue::Unknown,
             no_throw: FactValue::Unknown,
             no_alloc: FactValue::Unknown,
+            args_noescape: Box::default(),
             inlinable: InlineEligibility::Unknown,
         }
     }
