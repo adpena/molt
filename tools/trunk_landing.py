@@ -181,7 +181,7 @@ def request_digest(request: dict) -> str:
     ).hexdigest()
 
 
-def admit_result(receipt: dict, request: dict) -> None:
+def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     expected = {
         "schema": SCHEMA,
         "source_commit": request["commit"],
@@ -218,12 +218,25 @@ def admit_result(receipt: dict, request: dict) -> None:
         selected
     ):
         raise DriverError("remote landing receipt omits selected gates")
-    # A refused toolchain's gates were deferred to the caller; every other
-    # requested toolchain carries the host's admission fingerprint.
+    # The host fingerprints the closure of the gates it ran, and defers a gate
+    # only when that gate's closure holds a toolchain the host refused. A
+    # deferred gate's closure therefore never reaches the receipt: comparing
+    # against the whole request's closure would refuse every deferral.
+    gates = decode_gates(request["gates"])
+    ran = [gate for ordinal, gate in enumerate(gates) if ordinal not in deferred]
     refused = set(receipt.get("refused_toolchains", {}))
-    if not isinstance(receipt.get("toolchains"), dict) or (
-        set(receipt["toolchains"]) | refused
-    ) != set(request["toolchains"]):
+    if not refused <= set(request["toolchains"]):
+        raise DriverError("remote landing receipt refuses toolchains it was not sent")
+    for ordinal, gate in enumerate(gates):
+        if bool(refused & set(config.admitted_toolchain_names([gate]))) != (
+            ordinal in deferred
+        ):
+            raise DriverError(
+                "remote landing receipt defers gates other than the refused ones"
+            )
+    if not isinstance(receipt.get("toolchains"), dict) or set(
+        receipt["toolchains"]
+    ) != set(config.admitted_toolchain_names(ran)):
         raise DriverError("remote landing receipt omits admitted toolchains")
     # `passed` owns outcomes. Timings are evidence: a gate with a collection
     # pass records one timing for it and one for the gate, so a run that
@@ -331,7 +344,7 @@ def _run_remote(
     if not result.is_file():
         raise DriverError(f"remote landing omitted its receipt: {record_path}")
     receipt = json.loads(result.read_text(encoding="utf-8"))
-    admit_result(receipt, request)
+    admit_result(receipt, request, config=config)
     failure = (
         str(receipt.get("error"))
         if receipt["status"] == trunk_loop.TerminalStatus.FAILURE.value
@@ -509,10 +522,9 @@ def exec_remote(argv: Sequence[str]) -> int:
         run = run_remote(repo, commit, [gate], host=args.host, config=config)
         seconds, logs = run.seconds, run.logs
         if run.deferred:
-            refused = ", ".join(sorted(gate.toolchains))
             print(
-                f"farm: {args.host} cannot admit this command's toolchains ({refused}); "
-                f"see {logs}",
+                f"farm: {args.host} deferred this command: it refused a toolchain "
+                f"in its closure ({', '.join(sorted(gate.toolchains))}); see {logs}",
                 file=sys.stderr,
             )
             return 1
