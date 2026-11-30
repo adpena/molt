@@ -393,8 +393,9 @@ mod tests {
             // executable) leaves no output to explain it.
             assert!(
                 child.status.success(),
-                "probe child {}: {}{}",
+                "probe child {} at {}: {}{}",
                 child.status,
+                path.display(),
                 String::from_utf8_lossy(&child.stdout),
                 String::from_utf8_lossy(&child.stderr)
             );
@@ -402,15 +403,20 @@ mod tests {
             fs::remove_file(&output).unwrap();
             identity
         };
-        let original = identity(&exe);
-        assert_eq!(original, identity(&copy));
+        // The kernel caches a validated code signature per file and kills
+        // (SIGKILL) a later exec of a file changed in place, so the changed
+        // image is its own copy, modified before its first exec.
+        let changed = dir.join("changed");
+        fs::copy(&exe, &changed).unwrap();
         File::options()
             .append(true)
-            .open(&copy)
+            .open(&changed)
             .unwrap()
             .write_all(b"changed")
             .unwrap();
-        assert_ne!(original, identity(&copy));
+        let original = identity(&exe);
+        assert_eq!(original, identity(&copy));
+        assert_ne!(original, identity(&changed));
         fs::remove_dir_all(dir).unwrap();
     }
 
