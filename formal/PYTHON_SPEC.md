@@ -102,3 +102,28 @@ for reproducible tests by family. Unmodeled syntax is rejected as a protocol
 request; legacy evaluation failures are reported as `unclassified` and
 must not be counted as typed exception coverage. The existing formal
 proof-plan invocation with `--build` runs both expression and divmod tests.
+
+
+### Inventory and next effect witnesses
+
+Run `python3 formal/tests/python_spec_inventory.py --json` from the root.
+This uses the existing verified-subset suite selector and coordinate policy.
+It emits source digests, scope and source role, suite membership, and admitted
+and expected-failure coordinates. Build profiles are listed separately. The
+generated inventory is deliberately not a conformance receipt: a fixture
+may exercise many behaviors, and neither presence nor an expected failure
+establishes a proof. Keep individual spec observations linked to exact
+fixture bytes when promoting them in the coverage map.
+
+Start extending the existing source semantics against these admitted witnesses:
+
+| Fixture | Observable behavior to model |
+| --- | --- |
+| [Boolean evaluation order](../tests/differential/basic/bool_short_circuit_order.py) | Return the selected operand and record only the effects of the evaluated calls |
+| [Exception and finally precedence](../tests/differential/basic/try_except_finally_precedence.py) | Carry pending return, loop exit, and exception outcomes through cleanup; cleanup may replace the pending outcome |
+| [Assignment aliasing](../tests/differential/basic/assignment_aliasing_mutability.py) | Distinguish a shared location from a copy, without assuming all immutable values have the same identity |
+| [Closure cell protocol](../tests/differential/basic/closure_cell_protocol.py) | Preserve empty versus None, the identity of shared bindings, and the error when an empty cell is read |
+
+These are worklist anchors, not language exclusions or claims that the
+effectful behavior has been formalized. Use one typed outcome and state
+model for the source evaluator instead of adding a second interpreter.
