@@ -827,9 +827,11 @@ fn definition_after_transfer_cannot_supply_the_earlier_handler() {
 fn resume_keeps_entry_parameter_direct_but_not_first_entry_only_definition() {
     let ops = vec![
         OpIR {
-            state_targets: Some(vec![(1, 70)]),
             ..op(crate::OpKind::StateSwitch)
-        },
+        }
+        .with_cold(|cold| {
+            cold.state_targets = Some(vec![(1, 70)]);
+        }),
         op_val_out(crate::OpKind::Const, 42, "first_entry"),
         op(crate::OpKind::RetVoid),
         op_val(crate::OpKind::StateLabel, 70),

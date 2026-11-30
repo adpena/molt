@@ -88,9 +88,11 @@ fn const_float(out: &str, value: f64) -> OpIR {
     OpIR {
         kind: molt_ir::OpKind::ConstFloat,
         out: Some(out.to_string()),
-        f_value: Some(value),
         ..OpIR::new(molt_ir::OpKind::ConstFloat)
     }
+    .with_cold(|cold| {
+        cold.f_value = Some(value);
+    })
 }
 
 fn final_result(function: &TirFunction, opcode: crate::tir::ops::OpCode) -> ValueId {

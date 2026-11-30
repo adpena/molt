@@ -29971,6 +29971,24 @@ def test_backend_daemon_config_digest_tracks_compiler_content_fingerprints(
     assert digest_a != digest_b
     assert BACKEND_EXECUTION._backend_daemon_slot_digest(tmp_path, "dev-fast") == slot_a
 
+    # A build passes its admitted compiler in the backend environment; the
+    # slot must not see it either, or a compiler edit starts a second slot
+    # and the old daemon idles for its timeout (HF-998).
+    def by_env(fingerprint: str) -> tuple[str, str]:
+        env = {"MOLT_BACKEND_COMPILER_FINGERPRINT": fingerprint}
+        return (
+            BACKEND_EXECUTION._backend_daemon_config_digest(
+                tmp_path, "dev-fast", env=env
+            ),
+            BACKEND_EXECUTION._backend_daemon_slot_digest(
+                tmp_path, "dev-fast", env=env
+            ),
+        )
+
+    (config_a, env_slot_a), (config_b, env_slot_b) = by_env("a" * 64), by_env("b" * 64)
+    assert config_a != config_b
+    assert env_slot_a == env_slot_b
+
 
 def test_backend_daemon_identity_ignores_frontend_source(
     monkeypatch: pytest.MonkeyPatch,

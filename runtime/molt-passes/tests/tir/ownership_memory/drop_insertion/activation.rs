@@ -55,7 +55,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
         .unwrap();
-    assert_eq!(switch.state_targets, Some(vec![(9, 71), (4001, 71)]));
+    assert_eq!(switch.cold().state_targets, Some(vec![(9, 71), (4001, 71)]));
     let encoded = serde_json::to_string(switch).unwrap();
     assert_eq!(serde_json::from_str::<OpIR>(&encoded).unwrap(), *switch);
     let cfg = molt_passes::tir::cfg::CFG::build(&ops);
@@ -84,7 +84,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
             .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
             .unwrap();
         switch.kind = kind;
-        switch.state_targets = Some(targets);
+        switch.cold_mut().state_targets = Some(targets);
         assert!(
             molt_ir::ir_schema::validate_state_dispatch(&malformed)
                 .unwrap_err()
@@ -142,7 +142,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     let simple = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&func);
     let targets = simple
         .iter()
-        .find_map(|op| op.state_targets.as_ref())
+        .find_map(|op| op.cold().state_targets.as_ref())
         .expect("typed dispatch map survives lowering");
     let label = targets.iter().find(|(state, _)| *state == 9).unwrap().1;
     let resume_index = simple
