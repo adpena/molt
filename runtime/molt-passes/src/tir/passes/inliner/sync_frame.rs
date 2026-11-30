@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use molt_ir::deterministic_hash::HashMap;
-use molt_ir::frame_entry::FrameEntryKind;
+use molt_ir::frame_entry::{FrameEntryKind, FrameShape};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
@@ -59,6 +59,56 @@ fn bound_homes(bindings: &[HomeBinding]) -> Option<Rc<[(i64, ValueId)]>> {
     Some(Rc::from(homes))
 }
 
+/// The frame shape `func`'s entry declares: its first operation is the
+/// record's `trace_enter_slot` marker, with no operands or results and a
+/// synchronous entry value. `None` for any other entry.
+pub(super) fn entry_shape(func: &TirFunction) -> Option<FrameShape> {
+    let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
+    if !is_marker(entry, OpKind::TraceEnterSlot)
+        || !entry.operands.is_empty()
+        || !entry.results.is_empty()
+    {
+        return None;
+    }
+    let Some(AttrValue::Int(value)) = entry.attrs.get("value") else {
+        return None;
+    };
+    FrameEntryKind::from_entry_value(*value)
+        .shape()
+        .filter(|shape| shape.entry_value() == *value)
+}
+
+/// When a synchronous activation's record releases each value its homes bind
+/// as it clears: the rank of the code slot a home store writes the value to,
+/// in the target's frame-clear order (last slot first when `shape` descends,
+/// CPython 3.14 and later; molt-runtime `FramePolicy::for_each_slot`). A
+/// record clears each slot whichever path bound it, so the rank follows the
+/// store, not the binding a path reaches. `None` when a home store names no
+/// slot of the shape.
+pub(super) fn record_clear_ranks(
+    func: &TirFunction,
+    shape: FrameShape,
+) -> Option<HashMap<ValueId, usize>> {
+    let homes = shape.homes as usize;
+    let mut ranks: HashMap<ValueId, usize> = HashMap::default();
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        if op.origin != Some(OpKind::FrameHomeStore) {
+            continue;
+        }
+        let slot = frame_location_placement::home_slot(op).filter(|&slot| slot < homes)?;
+        let rank = if shape.descending {
+            homes - 1 - slot
+        } else {
+            slot
+        };
+        for &value in &op.operands {
+            let entry = ranks.entry(value).or_insert(rank);
+            *entry = (*entry).min(rank);
+        }
+    }
+    Some(ranks)
+}
+
 impl SyncFrame {
     pub(super) fn point(&self, block: BlockId, index: usize) -> Option<&FramePoint> {
         self.points.get(&block)?.get(index)?.as_ref()
@@ -85,24 +135,7 @@ impl SyncFrame {
         if func.is_codegen_partition() {
             return Err(R::CodegenPartition);
         }
-        let entry = func
-            .blocks
-            .get(&func.entry_block)
-            .and_then(|block| block.ops.first())
-            .ok_or(R::EntryMarker)?;
-        if !is_marker(entry, OpKind::TraceEnterSlot)
-            || !entry.operands.is_empty()
-            || !entry.results.is_empty()
-        {
-            return Err(R::EntryMarker);
-        }
-        let Some(AttrValue::Int(entry_value)) = entry.attrs.get("value") else {
-            return Err(R::EntryMarker);
-        };
-        let shape = FrameEntryKind::from_entry_value(*entry_value)
-            .shape()
-            .filter(|shape| shape.entry_value() == *entry_value)
-            .ok_or(R::EntryMarker)?;
+        let shape = entry_shape(func).ok_or(R::EntryMarker)?;
         let mut carriers = None;
         for (&id, block) in &func.blocks {
             for (at, op) in block.ops.iter().enumerate() {
