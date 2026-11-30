@@ -19,10 +19,21 @@
 //! cold paths. Any other use (a call, a return, a store into another object,
 //! a check's payload, an unknown field) leaves the object on the heap.
 //!
+//! A materialization publishes the object into its home slot: a reader may
+//! keep or change it. From there on the object is that one allocation on that
+//! path, so the pass tracks, per object, whether it is published (PEA's
+//! *materialized* state). The home slot holds the published object until
+//! something else writes the slot, so a later write of a published object to
+//! that slot is dropped; a merge of published and unpublished paths carries a
+//! raw `bool` in a parameter, and a write after it materializes only when the
+//! flag is clear. A web that reuses a publication writes one slot; a write
+//! after another value took its slot, and a field access after a publication,
+//! refuse the candidate.
+//!
 //! Invariants:
-//! 1. Identity: a materialization point allocates one object, which only that
-//!    write's home holds; no path compares it with another object, since every
-//!    identity use of the web refuses the candidate.
+//! 1. Identity: one object per path. A write reuses the object an earlier
+//!    write published; every other identity use of the web refuses the
+//!    candidate.
 //! 2. Reference counts: a virtual object owns no reference. Each field value
 //!    keeps its own SSA reference until its last use; a materialization's
 //!    stores retain it as the eager stores did. Drop insertion runs after this
@@ -38,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_ir::OpKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
-use crate::tir::blocks::BlockId;
+use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -59,6 +70,42 @@ enum Field {
 
 /// Field values by offset.
 type Fields = BTreeMap<i64, Field>;
+
+/// Whether an object has been published on the paths reaching a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Publication {
+    Unpublished,
+    /// Every path published it, and its home slot still holds it.
+    Published,
+    /// Some paths published it and some did not: a `bool` parameter says
+    /// which.
+    Mixed,
+    /// Some path published it and then wrote its slot with something else.
+    Clobbered,
+}
+
+impl Publication {
+    fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Self::Clobbered, _) | (_, Self::Clobbered) => Self::Clobbered,
+            _ => Self::Mixed,
+        }
+    }
+}
+
+/// Publication of each object root (the allocation, the web parameters).
+type Publications = BTreeMap<ValueId, Publication>;
+
+/// The publication dataflow's result for one candidate.
+struct PublicationPlan {
+    /// The publication before each write.
+    at: BTreeMap<(BlockId, usize), Publication>,
+    /// Merge blocks that carry an object root's publication in a parameter.
+    params: BTreeSet<(BlockId, ValueId)>,
+    /// Each block's publications on entry.
+    entry: HashMap<BlockId, Publications>,
+}
 
 /// How the pass rewrites one operation of a virtualized web.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +136,13 @@ struct Plan {
     /// The fields each edge passes into a web parameter: (pred, edge index,
     /// param value) -> fields, or `None` when the edge passes `None`.
     edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>>,
+    /// The object root each edge passes into a web parameter, or `None`.
+    edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
+    /// The allocation's result.
+    root: ValueId,
+    /// Each value's object, through copies and home-store views.
+    object_of: HashMap<ValueId, ValueId>,
+    publication: PublicationPlan,
 }
 
 /// Virtualize every planned allocation of a quiet class whose uses are all
@@ -265,8 +319,8 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 }
                 return Err("a store publishes the object or is not proven fresh");
             }
-            if let Some((_, offset)) = op.plain_typed_slot_load() {
-                if !layout.admits_field_offset(offset) {
+            if let Some((target, offset)) = op.plain_typed_slot_load() {
+                if !layout.admits_field_offset(offset) || !in_web(target) {
                     return Err("a load outside the layout");
                 }
                 uses.insert((bid, index), Use::Load);
@@ -381,6 +435,11 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                         let fields = state.get(&object(op.operands[0])).cloned();
                         if sweep == 1 {
                             let fields = fields.ok_or("a reader's object is not known here")?;
+                            if let Some((_, offset)) = op.plain_typed_slot_load()
+                                && !matches!(fields.get(&offset), Some(Field::Value(_)))
+                            {
+                                return Err("a load of a word the object may not hold");
+                            }
                             fields_at.insert((bid, index), fields);
                         }
                     }
@@ -473,6 +532,16 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
         let (bid, index) = param_site[&param];
         params.entry(bid).or_default().push(index);
     }
+    let mut edge_roots: BTreeMap<(BlockId, usize, ValueId), Option<ValueId>> = BTreeMap::new();
+    for (&param, edges) in &inputs {
+        if web.contains(&param) {
+            for &(pred, edge, input) in edges {
+                let passed = (!nones.contains(&input)).then_some(input);
+                edge_roots.insert((pred, edge, param), passed);
+            }
+        }
+    }
+    let publication = publications(func, &labels, &uses, &object, root, &edge_roots)?;
     Ok(Plan {
         class,
         attrs: allocation_op.attrs.clone(),
@@ -483,7 +552,217 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
         uses,
         fields_at,
         edge_fields,
+        edge_roots,
+        root,
+        object_of: object_of.clone(),
+        publication,
     })
+}
+
+/// Each object's publication along the CFG (module docs): the state before
+/// each write, and the merge blocks whose entry needs a parameter for it.
+fn publications(
+    func: &TirFunction,
+    labels: &HashMap<i64, BlockId>,
+    uses: &BTreeMap<(BlockId, usize), Use>,
+    object: &dyn Fn(ValueId) -> ValueId,
+    root: ValueId,
+    edge_roots: &BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
+) -> Result<PublicationPlan, &'static str> {
+    let mut entry: HashMap<BlockId, Publications> = HashMap::default();
+    let mut incoming: HashMap<BlockId, usize> = HashMap::default();
+    let mut exception_targets: HashSet<BlockId> = HashSet::default();
+    for block in func.blocks.values() {
+        block
+            .terminator
+            .for_each_edge(|target, _| *incoming.entry(target).or_default() += 1);
+        for op in &block.ops {
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
+                *incoming.entry(handler).or_default() += 1;
+                exception_targets.insert(handler);
+            }
+        }
+    }
+    let meet_into = |entry: &mut HashMap<BlockId, Publications>,
+                     target: BlockId,
+                     state: Publications|
+     -> bool {
+        match entry.get_mut(&target) {
+            None => {
+                entry.insert(target, state);
+                true
+            }
+            Some(current) => {
+                let before = current.clone();
+                current.retain(|key, publication| match state.get(key) {
+                    Some(&other) => {
+                        *publication = publication.meet(other);
+                        true
+                    }
+                    None => false,
+                });
+                *current != before
+            }
+        }
+    };
+    // One walk of a block: the state after each op, the writes' states and
+    // the states each successor receives.
+    type Walk = (
+        Vec<((BlockId, usize), Publication)>,
+        Vec<(BlockId, Publications)>,
+    );
+    // The slots the web writes.
+    let slots: BTreeSet<Option<usize>> = uses
+        .iter()
+        .filter(|(_, use_)| **use_ == Use::Materialize)
+        .map(|(&(bid, index), _)| {
+            super::frame_location_placement::home_slot(&func.blocks[&bid].ops[index])
+        })
+        .collect();
+    // Every other publication leaves its slot when the slot is rewritten.
+    let clobber = |state: &mut Publications, keep: Option<ValueId>| {
+        for (key, publication) in state.iter_mut() {
+            if Some(*key) != keep
+                && matches!(publication, Publication::Published | Publication::Mixed)
+            {
+                *publication = Publication::Clobbered;
+            }
+        }
+    };
+    let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, &'static str> {
+        let block = &func.blocks[&bid];
+        let mut writes = Vec::new();
+        let mut out = Vec::new();
+        for (index, op) in block.ops.iter().enumerate() {
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels) {
+                out.push((handler, state.clone()));
+            }
+            if !uses.contains_key(&(bid, index)) && rewrites_slot(op, &slots) {
+                clobber(&mut state, None);
+            }
+            match uses.get(&(bid, index)) {
+                Some(Use::Allocation) => {
+                    state.insert(root, Publication::Unpublished);
+                }
+                Some(Use::Store | Use::Load) => {
+                    let target = op.operands[0];
+                    if state.get(&object(target)) != Some(&Publication::Unpublished) {
+                        return Err("a field access after the object may be published");
+                    }
+                }
+                Some(Use::Materialize) => {
+                    let key = object(op.operands[0]);
+                    let before = *state
+                        .get(&key)
+                        .ok_or("a write's object is not known here")?;
+                    if before == Publication::Clobbered {
+                        return Err("a write after its slot held another value");
+                    }
+                    writes.push(((bid, index), before));
+                    clobber(&mut state, Some(key));
+                    state.insert(key, Publication::Published);
+                }
+                Some(Use::Copy) | None => {}
+            }
+        }
+        let mut edge = 0;
+        block.terminator.for_each_edge(|target, _| {
+            let mut passed = state.clone();
+            for arg in &func.blocks[&target].args {
+                if let Some(input) = edge_roots.get(&(bid, edge, arg.id)) {
+                    let publication = match input {
+                        None => Publication::Unpublished,
+                        Some(input) => state
+                            .get(input)
+                            .copied()
+                            .unwrap_or(Publication::Unpublished),
+                    };
+                    passed.insert(arg.id, publication);
+                }
+            }
+            out.push((target, passed));
+            edge += 1;
+        });
+        Ok((writes, out))
+    };
+    entry.insert(func.entry_block, Publications::new());
+    let mut pending = vec![func.entry_block];
+    let mut queued: HashSet<BlockId> = HashSet::default();
+    while let Some(bid) = pending.pop() {
+        queued.remove(&bid);
+        let (_, out) = walk(bid, entry[&bid].clone())?;
+        for (target, state) in out {
+            if meet_into(&mut entry, target, state) && queued.insert(target) {
+                pending.push(target);
+            }
+        }
+    }
+    let mut published_at = BTreeMap::new();
+    let mut params = BTreeSet::new();
+    for (&bid, state) in &entry {
+        let (writes, _) = walk(bid, state.clone())?;
+        published_at.extend(writes);
+        for (&key, &publication) in state {
+            if publication == Publication::Mixed && incoming.get(&bid).copied().unwrap_or(0) > 1 {
+                if exception_targets.contains(&bid) {
+                    return Err("an exception edge merges published and unpublished paths");
+                }
+                params.insert((bid, key));
+            }
+        }
+    }
+    // A dropped or conditional write relies on the slot holding the object:
+    // one slot for the whole web.
+    if slots.len() > 1
+        && published_at
+            .values()
+            .any(|publication| *publication != Publication::Unpublished)
+    {
+        return Err("a web that reuses a publication writes more than one slot");
+    }
+    // A conditional write splits its block: it must be the block's last use
+    // of the web and sit outside the structured-loop metadata.
+    for (&(bid, index), &publication) in &published_at {
+        if publication == Publication::Mixed
+            && (func
+                .loop_roles
+                .get(&bid)
+                .is_some_and(|role| *role != crate::tir::blocks::LoopRole::None)
+                || uses
+                    .range((bid, index + 1)..=(bid, usize::MAX))
+                    .next()
+                    .is_some())
+        {
+            return Err("a conditional write must be its block's last use of the object");
+        }
+    }
+    Ok(PublicationPlan {
+        at: published_at,
+        params,
+        entry,
+    })
+}
+
+/// Whether `op`, not a write of the web, can change what one of the web's
+/// slots holds.
+fn rewrites_slot(op: &TirOp, slots: &BTreeSet<Option<usize>>) -> bool {
+    if op.opcode != OpCode::Copy {
+        return false;
+    }
+    match op.origin {
+        Some(OpKind::FrameLocalsSet) => true,
+        Some(
+            OpKind::FrameHomeStore
+            | OpKind::FrameHomeTake
+            | OpKind::FrameHomeClear
+            | OpKind::FrameHomeCell
+            | OpKind::FrameHomePrivateCell,
+        ) => {
+            let slot = super::frame_location_placement::home_slot(op);
+            slot.is_none() || slots.contains(&slot) || slots.contains(&None)
+        }
+        _ => false,
+    }
 }
 
 /// The zero a `None` edge passes for a carried field no read sees.
@@ -639,37 +918,131 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         }
     }
 
-    // 2. Rewrite the web's operations. A block an exception edge enters, and
-    // every block only such blocks reach, runs with an exception pending:
-    // its materializations take no check of their own (the pending exception
-    // is the one that unwinds).
+    // 2. Each merge that carries a publication gets a `bool` parameter: set
+    // when the slot holds the object.
+    let flag = |func: &mut TirFunction, value: bool| {
+        let result = func.fresh_value();
+        func.value_types.insert(result, TirType::Bool);
+        let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
+        op.attrs.insert("value".into(), AttrValue::Bool(value));
+        (result, op)
+    };
+    let (unpublished, unpublished_op) = flag(func, false);
+    let (published, published_op) = flag(func, true);
+    let mut carried: HashMap<(BlockId, ValueId), ValueId> = HashMap::default();
+    for &(bid, key) in &plan.publication.params {
+        let value = func.fresh_value();
+        func.value_types.insert(value, TirType::Bool);
+        func.blocks
+            .get_mut(&bid)
+            .expect("publication block")
+            .args
+            .push(TirValue {
+                id: value,
+                ty: TirType::Bool,
+            });
+        carried.insert((bid, key), value);
+    }
+
+    // 3. Rewrite the web's operations in reverse postorder, tracking each
+    // object's flag. A block an exception edge enters, and every block only
+    // such blocks reach, runs with an exception pending: its materializations
+    // take no check of their own (the pending exception is the one that
+    // unwinds).
     let unwinding = unwinding_blocks(func);
-    for bid in block_ids {
-        let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
-        if !has_work {
-            continue;
+    let labels = crate::tir::dominators::exception_label_to_block(func);
+    let order = crate::tir::dominators::executable_reverse_postorder(func);
+    let mut single_pred: HashMap<BlockId, Option<(BlockId, usize)>> = HashMap::default();
+    for (&bid, block) in &func.blocks {
+        let mut edge = 0;
+        block.terminator.for_each_edge(|target, _| {
+            single_pred
+                .entry(target)
+                .and_modify(|pred| *pred = None)
+                .or_insert(Some((bid, edge)));
+            edge += 1;
+        });
+    }
+    type Flags = HashMap<ValueId, ValueId>;
+    let mut exits: HashMap<BlockId, Flags> = HashMap::default();
+    let mut handler_entry: HashMap<BlockId, Flags> = HashMap::default();
+    // (block, index in the rewritten ops, flag, fields, write): a write that
+    // materializes only when the flag is clear.
+    let mut conditional: Vec<(BlockId, usize, ValueId, Fields, TirOp)> = Vec::new();
+    for &bid in &order {
+        let mut current: Flags = match (handler_entry.remove(&bid), single_pred.get(&bid)) {
+            (Some(state), _) => state,
+            (None, Some(Some((pred, edge)))) => {
+                let mut state = exits.get(pred).cloned().unwrap_or_default();
+                // A web parameter's object arrives under its new name.
+                for arg in &func.blocks[&bid].args {
+                    if let Some(input) = plan.edge_roots.get(&(*pred, *edge, arg.id)) {
+                        let value = input
+                            .and_then(|input| state.get(&input).copied())
+                            .unwrap_or(unpublished);
+                        state.insert(arg.id, value);
+                    }
+                }
+                state
+            }
+            _ => Flags::default(),
+        };
+        for (&(block, key), &value) in &carried {
+            if block == bid {
+                current.insert(key, value);
+            }
         }
-        let old = std::mem::take(&mut func.blocks.get_mut(&bid).expect("block").ops);
+        // Settled publications name their flag directly.
+        if let Some(state) = plan.publication.entry.get(&bid) {
+            for (&key, &publication) in state {
+                match publication {
+                    Publication::Unpublished => {
+                        current.insert(key, unpublished);
+                    }
+                    Publication::Published => {
+                        current.insert(key, published);
+                    }
+                    Publication::Mixed | Publication::Clobbered => {}
+                }
+            }
+        }
+        let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
+        let old = if has_work {
+            std::mem::take(&mut func.blocks.get_mut(&bid).expect("block").ops)
+        } else {
+            func.blocks[&bid].ops.clone()
+        };
         let mut ops = Vec::with_capacity(old.len());
         for (index, op) in old.into_iter().enumerate() {
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(&op, &labels) {
+                handler_entry.insert(handler, current.clone());
+            }
             match plan.uses.get(&(bid, index)) {
                 None => ops.push(op),
-                Some(Use::Allocation | Use::Store | Use::Copy) => stats.ops_removed += 1,
+                Some(Use::Allocation) => {
+                    current.insert(plan.root, unpublished);
+                    stats.ops_removed += 1;
+                }
+                Some(Use::Store | Use::Copy) => stats.ops_removed += 1,
                 Some(Use::Load) => {
                     let (_, offset) = op.plain_typed_slot_load().expect("load");
                     let fields = resolve(&plan.fields_at[&(bid, index)], &replacement);
-                    match fields.get(&offset) {
-                        Some(Field::Value(value)) => {
-                            ops.push(super::ownership_lattice_min::owned_alias(
-                                *value,
-                                op.results[0],
-                                op.source_span,
-                            ));
-                            stats.values_changed += 1;
-                        }
-                        // A missing or unrecorded word keeps its runtime path
-                        // on a materialized object.
-                        _ => {
+                    let Some(Field::Value(value)) = fields.get(&offset) else {
+                        unreachable!("planned loads read stored words");
+                    };
+                    ops.push(super::ownership_lattice_min::owned_alias(
+                        *value,
+                        op.results[0],
+                        op.source_span,
+                    ));
+                    stats.values_changed += 1;
+                }
+                Some(Use::Materialize) => {
+                    let key = object_root(&plan, &op);
+                    let fields = resolve(&plan.fields_at[&(bid, index)], &replacement);
+                    let mut write = op;
+                    match plan.publication.at[&(bid, index)] {
+                        Publication::Unpublished => {
                             let object = materialize(
                                 func,
                                 &plan,
@@ -678,29 +1051,206 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                                 &mut ops,
                                 stats,
                             );
-                            let mut load = op;
-                            load.operands[0] = object;
-                            ops.push(load);
+                            write.operands[0] = object;
+                            ops.push(write);
                         }
+                        // The slot already holds the object.
+                        Publication::Published => stats.ops_removed += 1,
+                        Publication::Mixed => {
+                            conditional.push((bid, ops.len(), current[&key], fields, write));
+                        }
+                        Publication::Clobbered => unreachable!("planning refuses the write"),
                     }
-                }
-                Some(Use::Materialize) => {
-                    let fields = resolve(&plan.fields_at[&(bid, index)], &replacement);
-                    let object = materialize(
-                        func,
-                        &plan,
-                        &fields,
-                        unwinding.contains(&bid),
-                        &mut ops,
-                        stats,
-                    );
-                    let mut write = op;
-                    write.operands[0] = object;
-                    ops.push(write);
+                    current.insert(key, published);
                 }
             }
         }
-        func.blocks.get_mut(&bid).expect("block").ops = ops;
+        if has_work {
+            func.blocks.get_mut(&bid).expect("block").ops = ops;
+        }
+        exits.insert(bid, current);
+    }
+
+    // 4. Each edge into a publication parameter passes its object's flag.
+    let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    for pred in block_ids {
+        let exit = exits.get(&pred).cloned().unwrap_or_default();
+        let mut edge = 0;
+        let mut extra: Vec<(usize, Vec<ValueId>)> = Vec::new();
+        let terminator = func.blocks[&pred].terminator.clone();
+        terminator.for_each_edge(|target, _| {
+            let mut args = Vec::new();
+            for &(block, key) in &plan.publication.params {
+                if block != target {
+                    continue;
+                }
+                let source = match plan.edge_roots.get(&(pred, edge, key)) {
+                    Some(input) => *input,
+                    None => Some(key),
+                };
+                args.push(
+                    source
+                        .and_then(|source| exit.get(&source).copied())
+                        .unwrap_or(unpublished),
+                );
+            }
+            if !args.is_empty() {
+                extra.push((edge, args));
+            }
+            edge += 1;
+        });
+        if extra.is_empty() {
+            continue;
+        }
+        let mut edge = 0;
+        func.blocks
+            .get_mut(&pred)
+            .expect("listed block")
+            .terminator
+            .for_each_edge_mut(|_, args| {
+                if let Some((_, added)) = extra.iter().find(|(at, _)| *at == edge) {
+                    args.extend(added.iter().copied());
+                }
+                edge += 1;
+            });
+    }
+
+    // 5. A write after a merge of published and unpublished paths:
+    //   cond_br %published, ^join, ^make
+    //   ^make: <materialize>; <the write>; br ^join
+    //   ^join: <the rest of the block>
+    for (bid, at, flag, fields, mut write) in conditional.into_iter().rev() {
+        let unwound = unwinding.contains(&bid);
+        let block = func.blocks.get_mut(&bid).expect("conditional block");
+        let tail = block.ops.split_off(at);
+        let (make, join) = (func.fresh_block(), func.fresh_block());
+        let block = func.blocks.get_mut(&bid).expect("conditional block");
+        let terminator = std::mem::replace(
+            &mut block.terminator,
+            Terminator::CondBranch {
+                cond: flag,
+                then_block: join,
+                then_args: vec![],
+                else_block: make,
+                else_args: vec![],
+            },
+        );
+        let mut made = Vec::new();
+        write.operands[0] = materialize(func, &plan, &fields, unwound, &mut made, stats);
+        made.push(write);
+        func.blocks.insert(
+            make,
+            crate::tir::blocks::TirBlock {
+                id: make,
+                args: vec![],
+                ops: made,
+                terminator: Terminator::Branch {
+                    target: join,
+                    args: vec![],
+                },
+            },
+        );
+        func.blocks.insert(
+            join,
+            crate::tir::blocks::TirBlock {
+                id: join,
+                args: vec![],
+                ops: tail,
+                terminator,
+            },
+        );
+        stats.ops_added += 1;
+    }
+    prune_publication_params(func, carried.values().copied().collect());
+    let entry = func.entry_block;
+    let entry_ops = &mut func.blocks.get_mut(&entry).expect("entry block").ops;
+    entry_ops.insert(0, published_op);
+    entry_ops.insert(0, unpublished_op);
+}
+
+/// Delete the publication parameters no write reads. A parameter is live
+/// when an operation or a terminator's own operand reads it, or an edge
+/// passes it to a block parameter that is not a dead publication parameter.
+/// A dead parameter costs a register move on every edge into its block.
+fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>) {
+    // Edges between candidates: (passed value, receiving parameter).
+    let mut feeds: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut live: HashSet<ValueId> = HashSet::default();
+    for block in func.blocks.values() {
+        for op in &block.ops {
+            live.extend(op.operands.iter().copied());
+        }
+        block.terminator.for_each_direct_value(|value| {
+            live.insert(value);
+        });
+        block.terminator.for_each_edge(|target, args| {
+            for (arg, param) in args.iter().zip(&func.blocks[&target].args) {
+                if candidates.contains(&param.id) {
+                    feeds.push((*arg, param.id));
+                } else {
+                    live.insert(*arg);
+                }
+            }
+        });
+    }
+    loop {
+        let before = live.len();
+        for &(arg, param) in &feeds {
+            if live.contains(&param) {
+                live.insert(arg);
+            }
+        }
+        if live.len() == before {
+            break;
+        }
+    }
+    let dead: HashSet<ValueId> = candidates
+        .into_iter()
+        .filter(|value| !live.contains(value))
+        .collect();
+    if dead.is_empty() {
+        return;
+    }
+    let removed: HashMap<BlockId, Vec<bool>> = func
+        .blocks
+        .iter()
+        .filter(|(_, block)| block.args.iter().any(|arg| dead.contains(&arg.id)))
+        .map(|(&bid, block)| {
+            (
+                bid,
+                block
+                    .args
+                    .iter()
+                    .map(|arg| dead.contains(&arg.id))
+                    .collect(),
+            )
+        })
+        .collect();
+    for block in func.blocks.values_mut() {
+        block.args.retain(|arg| !dead.contains(&arg.id));
+        block.terminator.for_each_edge_mut(|target, args| {
+            if let Some(mask) = removed.get(target) {
+                let mut index = 0;
+                args.retain(|_| {
+                    let keep = !mask[index];
+                    index += 1;
+                    keep
+                });
+            }
+        });
+    }
+    for value in dead {
+        func.value_types.remove(&value);
+    }
+}
+
+/// The object root a write names: the allocation or a web parameter.
+fn object_root(plan: &Plan, write: &TirOp) -> ValueId {
+    let operand = write.operands[0];
+    if plan.param_fields.contains_key(&operand) {
+        operand
+    } else {
+        plan.object_of.get(&operand).copied().unwrap_or(operand)
     }
 }
 

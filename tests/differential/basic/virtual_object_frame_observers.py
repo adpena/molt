@@ -12,11 +12,40 @@ class Point:
         self.y = y
 
 
+SAVED: list = []
+
+
 def observe(tag: str) -> None:
     caller = sys._getframe(1)
     p = caller.f_locals.get("p")
     same = p is caller.f_locals.get("p")
+    SAVED.append(p)
     print(tag, "i =", caller.f_locals.get("i"), "p =", (p.x, p.y) if p is not None else None, same)
+
+
+def mutate() -> None:
+    caller = sys._getframe(1)
+    p = caller.f_locals["p"]
+    p.y + 0
+    SAVED.append(p)
+
+
+def report(tag: str) -> None:
+    p = sys._getframe(1).f_locals["p"]
+    print(tag, p.x, p.y, p is SAVED[-1])
+
+
+def loop_with_mutating_observer(n: int) -> int:
+    i = 0
+    while i < n:
+        p = Point(i, i)
+        p.y = i * 3
+        if i == n - 1:
+            mutate()
+        i += 1
+    # The binding the observer mutated and kept is still `p`.
+    report("after mutation")
+    return i
 
 
 def loop_with_observer(n: int) -> int:
@@ -28,6 +57,8 @@ def loop_with_observer(n: int) -> int:
         if i % 3 == 1:
             observe("seen")
         i += 1
+    # The last observation kept the object `p` still names.
+    report("after observation")
     return i
 
 
@@ -54,6 +85,7 @@ def raise_inside(n: int) -> int:
 
 def main() -> None:
     print("returned", loop_with_observer(5))
+    print("mutated", loop_with_mutating_observer(3))
     print("after", loop_then_read(4))
     print("empty", loop_then_read(0))
     try:

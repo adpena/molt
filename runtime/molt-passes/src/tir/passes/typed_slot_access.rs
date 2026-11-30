@@ -550,7 +550,9 @@ impl FreshStoreFacts<'_> {
         } else if super::value_identity::forwarded_python_value_source(op).is_none()
             // A check's operands bind its handler's parameters only on the
             // exceptional edge, which `walk` gives facts without them.
-            && !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef | OpCode::CheckException)
+            && op.opcode != OpCode::CheckException
+            && !crate::tir::op_kinds_generated::opcode_refcount_balance_role_table(op.opcode)
+                .is_refcount_balance()
         {
             for &operand in &op.operands {
                 fresh.remove(&self.object(operand));

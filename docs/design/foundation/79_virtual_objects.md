@@ -67,7 +67,13 @@ function can reach a set of SSA values, allocated only where something can obser
    (copies, and block parameters every edge of which passes the web or `None`), the field
    dataflow, the scalarization of a carrying header's parameter into one parameter per field,
    and the materialization builder. Every other use (a call, a return, a store into another
-   object, a check's payload, an eager home store with a view) keeps the object on the heap. A
+   object, a check's payload, an eager home store with a view) keeps the object on the heap.
+   A materialization publishes the object: a reader may keep it or change it. The pass tracks
+   each object's publication (PEA's *materialized* state) as a forward dataflow over the web. A
+   later write of a published object reuses it. A merge of published and unpublished paths
+   carries the object, or `None`, in a block parameter. A write after that merge tests the
+   parameter and allocates only on `None`. A field access after a possible publication, and an
+   exception edge that merges the two states, refuse the candidate. A
    materialization repeats the allocation's check, retargeted through placement's failure block
    to the handler it continues to; on a path an exception edge enters it takes no check, as the
    pending exception is the one that unwinds. A body with handlers is refused until a

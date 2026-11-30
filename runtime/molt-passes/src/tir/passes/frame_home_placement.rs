@@ -348,10 +348,22 @@ pub(crate) fn failure_handler(func: &TirFunction, block: BlockId) -> Option<Bloc
                 Terminator::Branch { target, args } if target == else_block && forwards(args) => {
                     Some(*else_block)
                 }
-                _ => None,
+                Terminator::Branch { .. }
+                | Terminator::CondBranch { .. }
+                | Terminator::Switch { .. }
+                | Terminator::StateDispatch { .. }
+                | Terminator::Return { .. }
+                | Terminator::Unwind
+                | Terminator::Unreachable => None,
             }
         }
-        _ => None,
+        Terminator::Branch { .. }
+        | Terminator::CondBranch { .. }
+        | Terminator::Switch { .. }
+        | Terminator::StateDispatch { .. }
+        | Terminator::Return { .. }
+        | Terminator::Unwind
+        | Terminator::Unreachable => None,
     }
 }
 
