@@ -1573,7 +1573,6 @@ mod tests {
         }
     }
 
-    #[test]
     /// A loop whose header calls and whose latch checks: one call-return
     /// site (the header's check) and one backedge site (the latch's).
     fn call_then_latch(name: &str) -> (TirFunction, BlockId, BlockId) {
