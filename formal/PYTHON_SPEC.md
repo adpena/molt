@@ -87,7 +87,7 @@ rule do not increase surface coverage.
 | Family | Implemented here | Next assurance boundary |
 | --- | --- | --- |
 | Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
-| Conditions, boolean operators, chained comparisons | Pure expressions and short-circuit examples | Statements, evaluation order with effects, loop and control transfers |
+| Conditions, boolean operators, chained comparisons | Pure expressions, short-circuit examples, and observed comparison operand entry | General expression effects, statements, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
 | Exceptions and cleanup | Exact integer divmod class and terminal finally outcome | Exception propagation, finally, with, iteration and generators |
@@ -103,6 +103,22 @@ request; legacy evaluation failures are reported as `unclassified` and
 must not be counted as typed exception coverage. The existing formal
 proof-plan invocation with `--build` runs the expression, divmod, and cleanup tests.
 
+
+### Comparison operand order
+
+The same Lean chain rule drives pure evaluation and the
+`expression.compare_trace` probe. Each reached operand is evaluated once,
+and the cached right value becomes the next comparison’s left value.
+The probe records entry order for supplied callbacks, including the prefix
+observed before a false comparison or a failed operand. The Lean fuel
+monotonicity theorem still applies; chain steps and operand recursion each
+have a fuel bound. The CPython differential exercises actual chained
+expressions with instrumented callbacks.
+
+This models operand entry and Boolean results for admitted built-in
+comparisons. It does not interpret arbitrary callbacks, rich comparison
+objects, or dispatch exceptions. No native or Wasm product claim follows.
+See the [Python language reference](https://docs.python.org/3.15/reference/expressions.html#comparisons).
 
 ### Inventory and next effect witnesses
 

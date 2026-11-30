@@ -80,4 +80,31 @@ def expressionOutputs (inputs : List Json) : Except String (List Json) := do
       -- behavior. Do not fabricate an exception class or a value.
       return Json.mkObj [("status", toJson "unclassified")]
 
+/-- Observe the shared chain rule with instrumented operand callbacks. The
+callbacks evaluate the existing pure AST and append one label on entry. This
+does not interpret Python calls or infer an exception class. -/
+def comparisonOutputs (inputs : List Json) : Except String (List Json) := do
+  inputs.mapM fun input => do
+    let ops ← (← input.getObjValAs? (List String) "ops").mapM cmpOperator
+    let raw ← input.getObjValAs? (Array Json) "operands"
+    if ops.isEmpty || raw.size != ops.length + 1 then throw "invalid observed comparison chain"
+    let probes ← raw.mapM fun j => do
+      let label ← j.getObjValAs? String "label"
+      let expr ← j.getObjVal? "value" >>= decodeExpr 128
+      return (label, expr)
+    let probe : Nat → OptionT (StateM (List String)) PyValue := fun index => do
+      match probes[index]? with
+      | none => failure
+      | some (label, expr) =>
+        OptionT.lift (modify (label :: ·))
+        match evalPyExprDefault PyEnv.empty expr with
+        | some value => pure value
+        | none => failure
+    let rights := (List.range ops.length).map (· + 1)
+    let (result, effects) := (compareChainM probe ops.length 0 ops rights).run.run []
+    let outcome := match result with
+      | some b => Json.mkObj [("return", toJson b)]
+      | none => Json.mkObj [("status", toJson "unclassified")]
+    return Json.mkObj [("outcome", outcome), ("effects", toJson effects.reverse)]
+
 end MoltPython.Spec

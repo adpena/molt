@@ -122,6 +122,31 @@ def evalSubscript (container index : PyValue) : Option PyValue :=
   | .dictVal entries, key => dictLookup entries key
   | _, _ => none
 
+/-- Continue a comparison chain with the value already observed on its left.
+The operand action is called only for a reached right operand. -/
+def compareChainFromM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m PyValue) :
+    Nat → PyValue → List CompareOp → List operand → m Bool
+  | _, _, [], _ | _, _, _, [] => pure true
+  | 0, _, _ :: _, _ :: _ => failure
+  | fuel + 1, lv, op :: ops, expr :: rest => do
+      let rv ← evaluate expr
+      match evalCompareOp op lv rv with
+      | some true => compareChainFromM evaluate fuel rv ops rest
+      | some false => pure false
+      | none => failure
+
+/-- Run the shared rule. Operand evaluation and its effects are supplied by
+the caller. Each comparison consumes one unit of chain fuel. -/
+def compareChainM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m PyValue) :
+    Nat → operand → List CompareOp → List operand → m Bool
+  | _, _, [], _ | _, _, _, [] => pure true
+  | 0, _, _ :: _, _ :: _ => failure
+  | fuel + 1, left, ops@(_ :: _), comps@(_ :: _) => do
+      let lv ← evaluate left
+      compareChainFromM evaluate (fuel + 1) lv ops comps
+
 mutual
 
 /-- Evaluate a Python expression. Uses fuel for termination.
@@ -181,20 +206,12 @@ def evalExprList : Nat → PyEnv → List PyExpr → Option (List PyValue)
       | some v, some vs => some (v :: vs)
       | _, _ => none
 
-/-- Evaluate a chained comparison: a op1 b op2 c ... -/
+/-- The existing pure evaluator and effect-aware observations use the same
+comparison rule. The fuel supplied to each operand bounds its own evaluation. -/
 def evalCompareChain : Nat → PyEnv → PyExpr → List CompareOp → List PyExpr → Option PyValue
-  | _, _, _, [], _ => some (.boolVal true)
-  | _, _, _, _, [] => some (.boolVal true)
-  | 0, _, _, _ :: _, _ :: _ => none
-  | fuel + 1, env, left, op :: ops, comp :: comps =>
-      match evalPyExpr fuel env left, evalPyExpr fuel env comp with
-      | some lv, some rv =>
-          match evalCompareOp op lv rv with
-          | some result =>
-              if !result then some (.boolVal false)
-              else evalCompareChain fuel env comp ops comps
-          | none => none
-      | _, _ => none
+  | 0, _, left, ops, comps => (compareChainM (m := Option) (fun _ => none) 0 left ops comps).map .boolVal
+  | fuel + 1, env, left, ops, comps =>
+      (compareChainM (evalPyExpr fuel env) (fuel + 1) left ops comps).map .boolVal
 
 /-- Evaluate short-circuit boolean operators. -/
 def evalBoolOp : Nat → PyEnv → BoolOp → List PyExpr → Option PyValue

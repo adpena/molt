@@ -9,6 +9,62 @@ set_option autoImplicit false
 
 namespace MoltPython
 
+private theorem compareChainFrom_fuel_mono
+    (a b : PyExpr → Option PyValue)
+    (hEval : ∀ e v, a e = some v → b e = some v)
+    (f : Nat) (lv : PyValue) (ops : List CompareOp) (es : List PyExpr) (r : Bool)
+    (h : compareChainFromM a f lv ops es = some r)
+    (g : Nat) (hle : f ≤ g) :
+    compareChainFromM b g lv ops es = some r := by
+  induction f generalizing g lv ops es with
+  | zero =>
+    cases g <;> cases ops <;> cases es <;> simp_all [compareChainFromM]
+  | succ f ih =>
+    obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
+    cases ops with
+    | nil => simpa [compareChainFromM] using h
+    | cons op ops =>
+      cases es with
+      | nil => simpa [compareChainFromM] using h
+      | cons e es =>
+        cases hRight : a e with
+        | none => simp [compareChainFromM, hRight] at h
+        | some rv =>
+          have hRight' := hEval e rv hRight
+          cases hc : evalCompareOp op lv rv with
+          | none => simp [compareChainFromM, hRight, hc] at h
+          | some x =>
+            cases x
+            · simpa [compareChainFromM, hRight', hc] using
+                (show some false = some r by simpa [compareChainFromM, hRight, hc] using h)
+            · simpa [compareChainFromM, hRight', hc] using
+                ih rv ops es (by simpa [compareChainFromM, hRight, hc] using h) g (by omega)
+
+private theorem compareChain_fuel_mono
+    (a b : PyExpr → Option PyValue)
+    (hEval : ∀ e v, a e = some v → b e = some v)
+    (f g : Nat) (hle : f ≤ g) (left : PyExpr) (ops : List CompareOp)
+    (es : List PyExpr) (r : Bool)
+    (h : compareChainM a f left ops es = some r) :
+    compareChainM b g left ops es = some r := by
+  cases f with
+  | zero => cases g <;> cases ops <;> cases es <;> simp_all [compareChainM]
+  | succ f =>
+    obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
+    cases ops with
+    | nil => simpa [compareChainM] using h
+    | cons op ops =>
+      cases es with
+      | nil => simpa [compareChainM] using h
+      | cons e es =>
+        cases hl : a left with
+        | none => simp [compareChainM, hl] at h
+        | some lv =>
+          have hl' := hEval left lv hl
+          simp only [compareChainM, hl] at h
+          simpa [compareChainM, hl'] using
+            compareChainFrom_fuel_mono a b hEval (f + 1) lv (op :: ops) (e :: es) r h (g + 1) hle
+
 /-- Mutual fuel monotonicity: all four evaluation functions are monotone in fuel. -/
 private theorem fuel_mono_quad (f : Nat) :
     (∀ (env : PyEnv) (e : PyExpr) (v : PyValue),
@@ -31,11 +87,11 @@ private theorem fuel_mono_quad (f : Nat) :
       | cons => simp [evalExprList] at h
     · intro env left ops comps v h f' hle
       cases ops with
-      | nil => cases f' <;> simp_all [evalCompareChain]
+      | nil => cases f' <;> simp_all [evalCompareChain, compareChainM]
       | cons op ops' =>
         cases comps with
-        | nil => cases f' <;> simp_all [evalCompareChain]
-        | cons => simp [evalCompareChain] at h
+        | nil => cases f' <;> simp_all [evalCompareChain, compareChainM]
+        | cons => simp [evalCompareChain, compareChainM] at h
     · intro env op vals v h f' hle
       cases vals with
       | nil => cases op <;> cases f' <;> simp_all [evalBoolOp]
@@ -126,26 +182,14 @@ private theorem fuel_mono_quad (f : Nat) :
       intro env left ops comps v heval f' hle
       obtain ⟨n, rfl⟩ : ∃ n, f' = n + 1 := ⟨f' - 1, by omega⟩
       have hmn : m ≤ n := by omega
-      cases ops with
-      | nil => cases comps <;> simp_all [evalCompareChain]
-      | cons op ops' =>
-        cases comps with
-        | nil => simp_all [evalCompareChain]
-        | cons comp comps' =>
-          simp only [evalCompareChain] at heval ⊢
-          match hl : evalPyExpr m env left, hc : evalPyExpr m env comp with
-          | some lv, some rv =>
-            rw [ih_e env left lv hl n hmn, ih_e env comp rv hc n hmn]
-            simp [hl, hc] at heval
-            match hcmp : evalCompareOp op lv rv with
-            | some result =>
-              simp [hcmp] at heval ⊢
-              split at heval
-              · split; exact heval; contradiction
-              · split; contradiction; exact ih_c env comp ops' comps' v heval n hmn
-            | none => simp [hcmp] at heval
-          | some _, none => simp [hl, hc] at heval
-          | none, _ => simp [hl] at heval
+      simp only [evalCompareChain] at heval ⊢
+      cases hc : compareChainM (evalPyExpr m env) (m + 1) left ops comps with
+      | none => simp [hc] at heval
+      | some result =>
+        have he : ∀ e v, evalPyExpr m env e = some v → evalPyExpr n env e = some v :=
+          fun e v h => ih_e env e v h n hmn
+        rw [compareChain_fuel_mono _ _ he (m + 1) (n + 1) hle left ops comps result hc]
+        simpa [hc] using heval
     · -- evalBoolOp
       intro env op vals v heval f' hle
       obtain ⟨n, rfl⟩ : ∃ n, f' = n + 1 := ⟨f' - 1, by omega⟩

@@ -69,6 +69,40 @@ def cases():
                                                  index=literal(idx)), f"{seq!r}[{idx}]"
 
 
+def comparison_trace_cases():
+    # The expressions are real CPython operands. The adapter logs entry even
+    # if evaluation fails; the current model intentionally leaves errors unclassified.
+    stop = (binary("//", 1, 0), "1 // 0")
+
+    def val(v):
+        return literal(v), repr(v)
+
+    yield ["<", "<="], [val(1), val(2), val(2)]
+    yield ["<", "<"], [val(2), val(1), stop]
+    yield ["<", "<", "<"], [val(1), val(2), val(0), stop]
+    yield ["<", "<"], [val(1), val(2), stop]
+    yield ["<", "<"], [stop, val(2), val(3)]
+    yield ["<", "<"], [val(1), val("incompatible"), stop]
+    yield ["==", "!="], [val(True), val(1), val(0)]
+
+
+def cpython_chain(ops, operands, labels):
+    observed = []
+
+    def on_operand(i):
+        observed.append(labels[i])
+        return eval(operands[i][1], {"__builtins__": {}})
+
+    expr = "on_operand(0)" + "".join(
+        f" {op} on_operand({i})" for i, op in enumerate(ops, 1)
+    )
+    try:
+        outcome = {"return": eval(expr, {"__builtins__": {}, "on_operand": on_operand})}
+    except (TypeError, ZeroDivisionError):
+        outcome = {"status": "unclassified"}
+    return {"outcome": outcome, "effects": observed}
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_expr_spec.py /path/to/python_spec")
@@ -77,9 +111,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="molt-expression-spec-") as tmp:
         path = Path(tmp) / "request.json"
 
-        def run(inputs):
+        def run(inputs, operation="expression.eval"):
             path.write_text(json.dumps({
-                "version": 1, "operation": "expression.eval", "inputs": inputs,
+                "version": 1, "operation": operation, "inputs": inputs,
             }), encoding="utf-8")
             return subprocess.run([executable, path], capture_output=True, text=True, timeout=20)
 
@@ -100,6 +134,22 @@ def main():
             raise AssertionError("legacy model failures may not claim an exception class")
         if run([node("call")]).returncode != 2:
             raise AssertionError("unmodeled syntax did not fail closed")
+        trace_inputs, trace_expected = [], []
+        for ops, operands in comparison_trace_cases():
+            labels = [f"operand-{i}" for i in range(len(operands))]
+            trace_inputs.append({"ops": ops, "operands": [
+                {"label": label, "value": value}
+                for label, (value, _) in zip(labels, operands, strict=True)
+            ]})
+            trace_expected.append(cpython_chain(ops, operands, labels))
+        observed = run(trace_inputs, "expression.compare_trace")
+        observed.check_returncode()
+        reply = json.loads(observed.stdout)
+        if reply != {"version": 1, "outputs": trace_expected}:
+            raise AssertionError((reply, trace_expected))
+        if run([{"ops": ["<"], "operands": []}], "expression.compare_trace").returncode != 2:
+            raise AssertionError("malformed comparison trace did not fail closed")
+    print(f"CPython {sys.version.split()[0]}: {len(trace_expected)} comparison operand traces")
     print(f"CPython {sys.version.split()[0]}: {len(records)} modeled observations across {len(counts)} families")
     for family, count in sorted(counts.items()):
         print(f"  {family}: {count}")
