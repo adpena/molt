@@ -1174,31 +1174,18 @@ def test_typed_memoryview_tobytes_keeps_keyword_expression(keyword):
         and op["args"][0] in _local_reads(ops, "effect")
     ]
     assert len(effect["args"]) == 1
+    # The loaded pair, then the keyword's value: one keyword call that adopts
+    # its whole value stack, with no builder (HF-670).
     (call,) = [
         op
         for op in ops
-        if op["kind"] == "call_bind" and op["args"][0] == attribute["var"]
+        if op["kind"] == "call_loaded_method" and op["args"][0] == attribute["var"]
     ]
-    (push,) = [
-        op
-        for op in ops
-        if op["kind"] == "callargs_push_kw" and op["args"][0] == call["args"][1]
-    ]
-    (prefix,) = [
-        op
-        for op in ops
-        if op["kind"] == "callargs_push_method_receiver"
-        and op["args"] == [call["args"][1], attribute["out"]]
-    ]
-    assert call["argument_custody"] == ["transferred", "transferred"]
-    assert push["args"][2] == effect["out"]
-    assert (
-        ops.index(attribute)
-        < ops.index(prefix)
-        < ops.index(effect)
-        < ops.index(push)
-        < ops.index(call)
-    )
+    assert call["args"] == [attribute["var"], attribute["out"], effect["out"]]
+    assert call["keyword_names"] == [keyword]
+    assert call["argument_custody"] == ["transferred"] * 3
+    assert ops.index(attribute) < ops.index(effect) < ops.index(call)
+    assert not any(op["kind"].startswith("callargs_") for op in ops)
     assert not any(op["kind"] == "memoryview_tobytes" for op in ops)
 
 

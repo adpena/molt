@@ -439,7 +439,7 @@ def test_context_constructor_spelling_never_manufactures_a_context(
     assert not any(op.kind in {"CONTEXT_NULL", "CONTEXT_CLOSING"} for op in ops)
     # The runtime binds the keyword against the live callable.
     if callee.startswith("contextlib."):
-        assert _live_method_call(ops, name).kind == "CALL_BIND"
+        assert _live_method_call(ops, name).kind == "CALL_LOADED_METHOD"
     else:
         assert any(op.kind == "CALL_KEYWORDS" for op in ops)
 
@@ -449,7 +449,7 @@ def test_math_spelling_does_not_authorize_truncation(prefix: str) -> None:
     ops = _raw_ops(f"{prefix}value = math.trunc(argument(), custom=1)\n")
     assert not any(op.kind == "TRUNC" for op in ops)
     # The runtime binds the keyword against the live method-form load.
-    assert _live_method_call(ops, "trunc").kind == "CALL_BIND"
+    assert _live_method_call(ops, "trunc").kind == "CALL_LOADED_METHOD"
 
 
 @pytest.mark.parametrize("is_call", [False, True])
@@ -482,7 +482,8 @@ def test_file_result_kind_does_not_authorize_method_substitution(
     )
     # The runtime binds the keyword against the live method, whatever it is.
     call = _live_method_call(ops, method)
-    assert call.kind == "CALL_BIND"
+    assert call.kind == "CALL_LOADED_METHOD"
+    assert (call.metadata or {})["keyword_names"] == ["custom"]
     assert call.result.type_hint == "Any"
 
 

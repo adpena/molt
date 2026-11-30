@@ -226,8 +226,8 @@ def test_set_arguments_precede_all_iteration_and_mutation(method: str) -> None:
         # CPython's CALL form: the method-form load, then the loaded call.
         ("", "LOAD_METHOD", "CALL_LOADED_METHOD"),
         ("1, 2, 3", "LOAD_METHOD", "CALL_LOADED_METHOD"),
-        # Keywords push self_or_null into the builder before the arguments.
-        ("unexpected=callback()", "LOAD_METHOD", "CALL_BIND"),
+        # Named keywords: the loaded pair, then the keyword values (HF-670).
+        ("unexpected=callback()", "LOAD_METHOD", "CALL_LOADED_METHOD"),
         # CALL_FUNCTION_EX calls an ordinary bound attribute.
         ("*values", "GETATTR_GENERIC_OBJ", "CALL_INDIRECT"),
     ],

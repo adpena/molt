@@ -623,6 +623,10 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
             keyword_target = metadata.get("target")
             if isinstance(keyword_target, str):
                 keywords_entry["s_value"] = keyword_target
+            if metadata.get("proven_target") is True:
+                # A resolved method of an exact receiver (design 78, 3.8);
+                # TIR binds it against the method's signature.
+                keywords_entry["proven_target"] = True
             custody = self._call_argument_custody(
                 op, "call_keywords", None, len(op.args)
             )
@@ -671,6 +675,10 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                 ],
                 "out": op.result.name,
             }
+            loaded_keywords = (op.metadata or {}).get("keyword_names")
+            if loaded_keywords is not None:
+                # Its last values are these keywords' (HF-670 slice a).
+                entry["keyword_names"] = list(loaded_keywords)
             custody = self._call_argument_custody(
                 op, "call_loaded_method", None, len(op.args) + 1
             )

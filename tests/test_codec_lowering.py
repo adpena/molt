@@ -1314,15 +1314,14 @@ def test_format_keyword_call_preserves_method_pair_and_keyword_binding():
     ops = _all_ops(ir)
     (method,) = [op for op in ops if op["kind"] == "load_method"]
     assert method["s_value"] == "format"
-    (call,) = [op for op in ops if op["kind"] == "call_bind"]
-    assert call["args"][0] == method["var"]
-    (receiver,) = [op for op in ops if op["kind"] == "callargs_push_method_receiver"]
-    assert receiver["args"] == [call["args"][1], method["out"]]
-    (keyword,) = [op for op in ops if op["kind"] == "callargs_push_kw"]
-    assert keyword["args"][0] == call["args"][1]
+    # The loaded pair, then the keyword value: one keyword call the vector
+    # entry binds, with no builder (HF-670).
+    (call,) = [op for op in ops if op["kind"] == "call_loaded_method"]
+    assert call["args"][:2] == [method["var"], method["out"]]
+    assert call["keyword_names"] == ["name"]
+    assert not any(op["kind"].startswith("callargs_") for op in ops)
     definitions = {op["out"]: op for op in ops if "out" in op}
-    assert definitions[keyword["args"][1]]["s_value"] == "name"
-    assert definitions[keyword["args"][2]]["s_value"] == "a"
+    assert definitions[call["args"][2]]["s_value"] == "a"
 
 
 def test_local_annotation_keeps_the_original_value_and_body() -> None:

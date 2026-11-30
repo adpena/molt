@@ -409,11 +409,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// values, which the call adopted with its callable, then each keyword
     /// name as its literal's word; no builder object and no tuple. The
     /// runtime releases every adopted input once; a failed materialization
-    /// skips entry and releases them through operation-local custody.
+    /// skips entry and releases them through operation-local custody. A
+    /// keyword `call_loaded_method` spills its load's `self_or_null` first
+    /// and enters `molt_call_loaded_method_vector_owned`.
     pub(crate) fn call_vector_owned_runtime(&self, b: &mut B, op: &TirOp) -> B::Word {
         let names = op
             .keyword_names()
-            .expect("admission gives every call_keywords its names");
+            .expect("admission gives every keyword call its names");
+        let loaded = op.opcode == OpCode::CallLoadedMethod;
         let view = self.operands();
         let mut custody = view.begin_call(
             b,
@@ -437,10 +440,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             spilled.push(b.expect_word(literal));
         }
         let (words_ptr, _) = spill_words(b, &spilled, "keyword_call_words");
-        let positional = op.operands.len() - 1 - names.len();
+        let positional = op.operands.len() - 1 - usize::from(loaded) - names.len();
         let npos = b.constant(positional as u64);
         let nkw = b.constant(names.len() as u64);
-        let entry = b.runtime_callee(RuntimeFn::CallVectorOwned);
+        let entry = b.runtime_callee(if loaded {
+            RuntimeFn::CallLoadedMethodVectorOwned
+        } else {
+            RuntimeFn::CallVectorOwned
+        });
         view.surrender(b, &custody, &op.operands, &[]);
         let call_args = [
             b.word_value(words[0]),
@@ -864,6 +871,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal(format!(
                 "malformed {op:?}: a loaded method call adopts its pair and every argument"
             ));
+            return;
+        }
+        if op.keyword_names().is_some() {
+            // Named keywords (HF-670): the vector entry binds the loaded
+            // method; no method site serves a keyword call.
+            let result = self.call_vector_owned_runtime(b, op);
+            let result = b.word_value(result);
+            self.bind_owned(b, op, result);
             return;
         }
         let lane = "call_loaded_method";

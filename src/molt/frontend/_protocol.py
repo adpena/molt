@@ -1269,7 +1269,13 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         *,
         target: str | None,
         result_hint: TypeHint,
+        leading: tuple[MoltValue, ...] = ...,
+        proven_target: bool = ...,
     ) -> MoltValue: ...
+
+    def _emit_keyword_values(
+        self, node: ast.Call
+    ) -> tuple[list[MoltValue], list[str]]: ...
 
     def _emit_known_module_task_func_call(
         self, target_module: str, func_id: str, node: ast.Call, *, needs_bind: bool
@@ -1889,6 +1895,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _is_module_entry(self, name: str | None = ...) -> bool: ...
 
     def _is_native_python_export(self, target_module: str, attr_name: str) -> bool: ...
+
+    def _is_runtime_executable(self, callee: object) -> bool: ...
 
     def _is_safe_intrinsic_namespace_expr(self, expr: ast.expr) -> bool: ...
 

@@ -41,9 +41,17 @@ def _definer_facts(module: str, name: str, kind: str) -> dict[str, object]:
 OPS_ERROR = ClassId("nativepkg.ops", "OpsError")
 
 # Wire kinds that invoke a callable operand. A method-shaped call lowers to
-# load_method and then call_loaded_method or, with keywords, call_bind.
+# load_method and then call_loaded_method (named keywords included), or, with
+# a star, call_bind; another keyword stack call is call_keywords (HF-670).
 CALL_KINDS = frozenset(
-    {"call_func", "call_bind", "call_indirect", "call_guarded", "call_loaded_method"}
+    {
+        "call_func",
+        "call_bind",
+        "call_indirect",
+        "call_guarded",
+        "call_keywords",
+        "call_loaded_method",
+    }
 )
 
 
@@ -238,6 +246,9 @@ def test_shared_native_dispatch_is_total_before_import_refusal(
     assert result is not None, (
         "native object dispatch must consume the call before later policy fallthrough"
     )
+    # visit_Call marks the instruction that evaluates the source call; this
+    # probe enters dispatch below it, so it marks the call the same way.
+    generator._mark_source_call(result, node)
     # The probe emits after the module's return; the dispatch contract is a
     # lowering fact, read from the serialized frontend IR.
     operations = [
@@ -737,7 +748,12 @@ def test_receiver_fast_paths_never_drop_keyword_or_expansion_effects(
         source_callbacks.extend(matches)
     outer = calls[-1]
     # Keywords and expansions bind at run time against the captured callee.
-    assert operations[outer]["kind"] in {"call_bind", "call_indirect", "call_keywords"}
+    assert operations[outer]["kind"] in {
+        "call_bind",
+        "call_indirect",
+        "call_keywords",
+        "call_loaded_method",
+    }
     callee = callable_definition(operations, operations[outer]["args"][0])
     assert callee < min(source_callbacks) <= max(source_callbacks) < outer
 
@@ -770,7 +786,8 @@ def test_replace_keyword_specialization_is_minor_and_receiver_owned(
     )
     if not specialized:
         assert any(
-            op["kind"] in {"call_bind", "call_indirect", "call_keywords"}
+            op["kind"]
+            in {"call_bind", "call_indirect", "call_keywords", "call_loaded_method"}
             for op in operations
         )
 

@@ -450,7 +450,7 @@ def test_raw_dict_increment_decline_runs_the_original_statement() -> None:
     "arguments,expected",
     [
         ("1", "CALL_LOADED_METHOD"),
-        ("value=1", "CALL_BIND"),
+        ("value=1", "CALL_LOADED_METHOD"),
         ('*(1,), **{"value": 2}', "CALL_INDIRECT"),
     ],
 )
@@ -478,7 +478,7 @@ def test_raw_generic_attr_call_uses_matching_argument_protocol(
     "arguments,expected",
     [
         ("1", "call_loaded_method"),
-        ("value=1", "call_bind"),
+        ("value=1", "call_loaded_method"),
         ('*(1,), **{"value": 2}', "call_indirect"),
     ],
 )
@@ -1266,7 +1266,7 @@ def test_frontend_semantic_token_cannot_escape_after_serializer_rewrites(monkeyp
     ("declaration", "expression", "prefix", "form"),
     [
         ("def", "obj.m(effect())", False, "stack"),
-        ("def", "obj.m(k=effect())", True, "stack"),
+        ("def", "obj.m(k=effect())", False, "stack"),
         ("async def", "obj.m(await effect())", True, "stack"),
         ("async def", "obj.m(k=await effect())", True, "stack"),
         ("def", "obj.m(*effect())", False, "expanded"),
@@ -1394,6 +1394,16 @@ def test_super_method_prefix_consumes_nullable_before_keyword_or_suspension(
         )
     ]
     (load,) = [op for op in ops if op["kind"] == load_kind and op.get("s_value") == "m"]
+    if declaration == "def":
+        # No suspension: the loaded pair and the keyword's value cross as one
+        # keyword call that consumes the nullable word once (HF-670).
+        (call,) = [op for op in ops if load["out"] in op.get("args", ())]
+        assert call["kind"] == "call_loaded_method"
+        assert call["args"][:2] == [load["var"], load["out"]]
+        assert call["keyword_names"] == ["k"]
+        assert call["argument_custody"] == ["transferred"] * 3
+        assert not any(op["kind"] == "callargs_push_method_receiver" for op in ops)
+        return
     (prefix,) = [
         op
         for op in ops
