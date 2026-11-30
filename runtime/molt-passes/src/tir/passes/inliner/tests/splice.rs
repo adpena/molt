@@ -1171,3 +1171,188 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         }
     }
 }
+
+fn framed_callee(name: &str) -> TirFunction {
+    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+        "return_abi": "value", "name": name, "execution_context": "local",
+        "params": ["p"], "param_types": ["Any"], "ops": [
+            {"kind":"trace_enter_slot","s_value":name,"value":1},
+            {"kind":"check_exception","exception_edge":"origin","value":9},
+            {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
+            {"kind":"line","value":3},
+            {"kind":"frame_set_location","value":7},
+            {"kind":"call","s_value":"inspect_caller","args":["home"],"out":"r"},
+            {"kind":"check_exception","exception_edge":"origin","value":9},
+            {"kind":"frame_set_location","value":4},
+            {"kind":"trace_exit"},{"kind":"ret","args":["r"]},
+            {"kind":"label","value":9},{"kind":"trace_exit"},{"kind":"ret_void"}
+        ]
+    }))
+    .unwrap();
+    crate::tir::lower_from_simple::lower_to_tir(&ir)
+}
+
+/// The caller of `target`: `local` gives it a frame record, `guarded` a
+/// proven call that carries the function object.
+fn framed_caller(local: bool, guarded: bool) -> TirFunction {
+    let mut caller =
+        caller_calling_obs_with_label_and_type("caller", "target", 90, TirType::DynBox);
+    if local {
+        caller.execution_context = molt_ir::ExecutionContextPolicy::Local;
+    }
+    if guarded {
+        let entry = caller.entry_block;
+        let function = caller.fresh_value();
+        caller.value_types.insert(function, TirType::DynBox);
+        let block = caller.blocks.get_mut(&entry).unwrap();
+        let mut producer = TirOp::new(OpCode::Call, vec![], vec![function]);
+        producer.attrs.insert(
+            "s_value".into(),
+            AttrValue::Str("fixture_make_function".into()),
+        );
+        block.ops.insert(0, producer);
+        let call = &mut block.ops[2];
+        call.origin = Some(molt_ir::OpKind::CallGuarded);
+        call.set_proven_target(true);
+        call.operands.insert(0, function);
+    }
+    caller
+}
+
+#[test]
+fn a_frame_entering_callee_splices_with_its_frame_observable() {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let callee = framed_callee("target");
+    let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
+    assert_eq!(sites.len(), 1);
+    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
+        .expect("a describable frame splices observably");
+    crate::tir::verify::verify_function(&caller).unwrap();
+
+    let ops: Vec<&TirOp> = caller.blocks.values().flat_map(|b| &b.ops).collect();
+    let count = |runtime: RuntimeFn| ops.iter().filter(|op| op.runtime == Some(runtime)).count();
+    // The call that may run Python is bracketed by the callee's frame state,
+    // and each of the two Origin edges links and captures it.
+    assert!(count(RuntimeFn::SplicedFrameLink) >= 3);
+    assert_eq!(count(RuntimeFn::SplicedFrameCaptureOrigin), 2);
+    assert!(count(RuntimeFn::SplicedFramePop) >= 1);
+    assert!(ops.iter().any(|op| op.opcode == OpCode::RecursionCount));
+    assert!(ops.iter().any(|op| op.opcode == OpCode::RecursionRelease));
+    assert!(ops.iter().any(|op| op.opcode == OpCode::SplicedFrameSlot));
+    // The callee owns no record: its entry, exit, homes, locations and
+    // statement markers go.
+    assert!(!ops.iter().any(|op| matches!(
+        op.origin,
+        Some(
+            molt_ir::OpKind::TraceEnterSlot
+                | molt_ir::OpKind::TraceExit
+                | molt_ir::OpKind::FrameHomeStore
+                | molt_ir::OpKind::Line
+        )
+    )));
+    assert!(!ops.iter().any(|op| op.opcode == OpCode::FrameSetLocation));
+    // The bracket binds the home at code slot 0 to the argument's view.
+    assert!(
+        ops.iter()
+            .any(|op| op.runtime == Some(RuntimeFn::SplicedFrameBindHome))
+    );
+    // An exception leaves through the caller's check as an Unwind: the
+    // spliced Origin already captured the caller at the call site.
+    let forwarded: Vec<_> = caller
+        .blocks
+        .values()
+        .filter(|block| matches!(block.terminator, Terminator::Unwind))
+        .flat_map(|block| &block.ops)
+        .filter(|op| {
+            op.opcode == OpCode::CheckException
+                && op.attrs.get("value") == Some(&AttrValue::Int(90))
+        })
+        .collect();
+    assert!(!forwarded.is_empty());
+    assert!(forwarded.iter().all(|op| op.exception_edge_kind()
+        == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind)));
+}
+
+#[test]
+fn a_frame_entering_callee_needs_its_function_object_and_a_framed_caller() {
+    let callee = framed_callee("target");
+    // A direct call carries no function object for the frame state, and a
+    // frameless caller owns no record to capture.
+    for (local, guarded) in [(true, false), (false, true)] {
+        let (mut caller, sites) = sites_in(framed_caller(local, guarded), &["target"]);
+        assert!(
+            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
+                .is_none(),
+            "local={local} guarded={guarded}"
+        );
+    }
+}
+
+#[test]
+fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    // The callee's post-call check also services pending work.
+    let mut callee = framed_callee("target");
+    let call_check = callee
+        .blocks
+        .values_mut()
+        .flat_map(|block| &mut block.ops)
+        .filter(|op| op.opcode == OpCode::CheckException)
+        .nth(1)
+        .expect("the post-call check");
+    assert!(call_check.mark_async_work_poll());
+    let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
+    let mut activations = Activations::default();
+    activations.split_polls = true;
+    splice_call_site(&mut caller, &callee, &sites[0], &mut activations)
+        .expect("a describable frame splices observably");
+    crate::tir::verify::verify_function(&caller).unwrap();
+
+    // One block tests for pending work; its taken arm links the frame state
+    // around the poll, and the other arm keeps a work-free Origin check.
+    let test = caller
+        .blocks
+        .values()
+        .find(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| op.opcode == OpCode::AsyncWorkPending)
+        })
+        .expect("the pending-work test");
+    let Terminator::CondBranch {
+        then_block,
+        else_block,
+        ..
+    } = test.terminator
+    else {
+        panic!("the test branches");
+    };
+    let service = &caller.blocks[&then_block].ops;
+    assert!(
+        service
+            .iter()
+            .any(|op| op.runtime == Some(RuntimeFn::SplicedFrameLink))
+    );
+    assert!(service.iter().any(|op| op.is_async_work_poll()));
+    assert!(
+        service
+            .last()
+            .is_some_and(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
+    );
+    let fast = &caller.blocks[&else_block].ops;
+    assert!(
+        fast.iter()
+            .all(|op| !op.is_async_work_poll() && op.runtime != Some(RuntimeFn::SplicedFrameLink))
+    );
+    assert!(fast.iter().any(|op| op.opcode == OpCode::CheckException
+        && op.exception_edge_kind()
+            == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin)));
+    // The cost test ignores the service arm's bracket; the bracket around
+    // the callee's call that may run Python remains on the hot path.
+    let first = 0;
+    assert_eq!(
+        crate::tir::passes::spliced_frame::hot_observer_bracket(&caller, first).map(|p| p.opcode),
+        Some(OpCode::Call)
+    );
+}

@@ -118,7 +118,7 @@ pub(super) fn callee_op_count(
     summaries
         .get(callee_id)
         .map(|s| s.op_count)
-        .unwrap_or_else(|| callee.blocks.values().map(|b| b.ops.len()).sum())
+        .unwrap_or_else(|| crate::tir::passes::ip_summary::spliced_op_count(callee))
 }
 
 /// The first failing **correctness** (safety) gate for inlining `callee`, or
@@ -150,17 +150,28 @@ fn inline_safety_gate(
     closures_at_proven_sites: bool,
     wrapper: Option<&PackedWrapper>,
 ) -> Option<InlineWhyNot> {
-    let observable = closures_at_proven_sites
-        && callee.execution_context == molt_ir::ExecutionContextPolicy::Local
+    // A frame-entering callee inlines where its frame stays observable: the
+    // composed wrapper's own rewrite, or the direct splice's frame states
+    // when the callee's frame is describable at every observer point
+    // (spliced_frames.md). The splice checks the site's own conditions.
+    let local = callee.execution_context == molt_ir::ExecutionContextPolicy::Local;
+    let packed = closures_at_proven_sites
+        && local
         && wrapper.is_some_and(|proof| proof.wrapper.entry.function == callee_id);
-    if callee.execution_context != molt_ir::ExecutionContextPolicy::None && !observable {
-        // Name why the frame cannot stay observable: a frame state that no
-        // splice can describe, or a describable one this site cannot keep.
-        return Some(match SyncFrame::analyze(callee) {
-            Ok(_) => InlineWhyNot::ExecutionContext,
-            Err(refusal) => InlineWhyNot::FrameState(refusal),
-        });
-    }
+    let observable = packed
+        || match callee.execution_context {
+            molt_ir::ExecutionContextPolicy::None => false,
+            _ => {
+                let state = SyncFrame::analyze(callee);
+                if let Err(refusal) = state {
+                    return Some(InlineWhyNot::FrameState(refusal));
+                }
+                if !closures_at_proven_sites {
+                    return Some(InlineWhyNot::ExecutionContext);
+                }
+                true
+            }
+        };
     if callee.is_codegen_partition() {
         return Some(InlineWhyNot::CodegenPartition);
     }

@@ -562,8 +562,10 @@ fn direct_codegen_fixture_custody_preserves_authored_body_and_required_facts() {
             ..OpIR::new(OpKind::CallFunc)
         },
     );
-    // The preserved tuple constructor has conservative callback effects: an
-    // independent non-leaf control.
+    // The preserved tuple constructor only retains its items, and an
+    // allocation schedules collection for the next poll instead of running
+    // Python (op_kinds.toml callback_free_copy_kinds): it stays a leaf, which
+    // the finalized body must keep.
     let mut allocation = pure.clone();
     allocation.name = "direct_fixture_allocation".into();
     allocation.ops.insert(
@@ -601,7 +603,10 @@ fn direct_codegen_fixture_custody_preserves_authored_body_and_required_facts() {
     );
     assert_eq!(
         tir_analysis::terminal_leaf_oracle(&fixtures),
-        BTreeSet::from(["direct_fixture_pure".into()]),
+        BTreeSet::from([
+            "direct_fixture_allocation".into(),
+            "direct_fixture_pure".into()
+        ]),
         "eligibility requires the actual full-drop marker and absence of callbacks"
     );
     for (id, body) in fixtures.into_local_functions() {
