@@ -895,3 +895,40 @@ def test_first_membership_and_edge_insertions_stay_in_their_own_tables() -> None
     assert len(status.dependency_edges) == 4
     assert finding_status.dependency_problems(status) == []
     assert "| HF-1 | changed defect | e | n |" in result.text
+
+
+def test_notes_both_sides_add_to_one_row_merge_cell_by_cell() -> None:
+    """Two lanes each record a dated note on one finding (ledger_edit note):
+    the row merges instead of conflicting, keeping both notes; a cell that
+    only one side changed takes that side (2026-11-29: HF-847 conflicted on
+    three rebases in one night)."""
+    base = (
+        _ledger(["HF-1"], ["HF-0"])
+        .replace("| HF-1 | x |", "| HF-1 | Defect. | Evidence: base. | Next. |")
+        .replace(
+            "| ID | Finding |\n|----|---------|",
+            "| ID | D | E | N |\n|---|---|---|---|",
+        )
+    )
+    ours = base.replace("Evidence: base.", "Evidence: base. Note A (lane one).")
+    theirs = base.replace(
+        "Evidence: base.", "Evidence: base. Note B (lane two)."
+    ).replace("| Next. |", "| Next, revised. |")
+
+    result = _merge(base, ours, theirs)
+
+    assert result.conflicts == ()
+    assert (
+        "| HF-1 | Defect. | Evidence: base. Note A (lane one). Note B (lane two). "
+        "| Next, revised. |"
+    ) in result.text
+
+
+def test_overlapping_edits_of_one_cell_still_conflict() -> None:
+    base = _ledger(["HF-1"], ["HF-0"]).replace(
+        "| HF-1 | x |", "| HF-1 | the old words here |"
+    )
+    ours = base.replace("the old words here", "the new words here")
+    theirs = base.replace("the old words here", "the other words here")
+
+    assert _merge(base, ours, theirs).conflicts == ("HF-1",)
