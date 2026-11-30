@@ -114,6 +114,11 @@ from development load. Add process only for a measured bottleneck.
   Work above that bar may land as progress, with its ledger row open.
   Timeouts, missing measurements and noisy observations direct admission or diagnosis work;
   they do not establish compiler slowness or its cause.
+- A benchmark cell exposes a cost; it does not choose the mechanism (owner, 2026-11-30). A
+  mechanism keyed on one program shape lands only when a census of real code (CPython's pinned
+  Lib and the program corpus) shows the shape occurs, or as a client of a general mechanism
+  whose real clients come first. Record the census counts in the owning design. Rank work by
+  how often its shape occurs in real programs, not by one cell's gap.
 - Read stage status in `docs/design/foundation/call_anatomy.md` before performance analysis,
   ordering or speed claims. Whole-program facts no code can change are compile-time constants:
   proven sites emit the instruction, fixed-offset load or direct compiled call, with no runtime
