@@ -75,6 +75,7 @@ lean_lib MoltPython where
              `MoltPython.Semantics.FuelMono,
              `MoltPython.Properties.TypeSafety, `MoltPython.Spec.IntDivMod, `MoltPython.Spec.ExpressionProtocol,
              `MoltPython.Spec.StatementExit, `MoltPython.Spec.ControlProtocol,
+             `MoltPython.Spec.ListStore, `MoltPython.Spec.ListProtocol,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
 @[default_target]

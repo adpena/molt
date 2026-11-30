@@ -2,6 +2,7 @@ import Lean.Data.Json
 import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.ControlProtocol
+import MoltPython.Spec.ListProtocol
 
 open Lean
 open MoltPython.Spec
@@ -19,6 +20,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.rich_compare" => args.getObjValAs? (List Json) "inputs" >>= richComparisonOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
+    | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"

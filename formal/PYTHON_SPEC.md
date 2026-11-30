@@ -88,7 +88,7 @@ rule do not increase surface coverage.
 | --- | --- | --- |
 | Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
 | Conditions, boolean operators, chained comparisons | Pure expressions, rich comparison value flow, and Boolean selection and truth testing | General expression effects, statements, loop and control transfers |
-| Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
+| Sequences and subscription | List and tuple values, selected concatenation and subscripts; exact-list alias, append and shallow copy | General slices, mappings and sets, equality, lifetime and more mutations |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
 | Exceptions and cleanup | Exact integer divmod class, terminal finally outcome, and selected exception identities and links | Exception propagation, finally, with, iteration and generators |
 | Imports and modules | Independent graph replay evidence | End-to-end resolver semantics, package state, version-dependent import behavior |
@@ -179,7 +179,7 @@ Start extending the existing source semantics against these admitted witnesses:
 | --- | --- |
 | [Boolean evaluation order](../tests/differential/basic/bool_short_circuit_order.py) | Lean covers operand selection and effect order through probes; run this admitted fixture on compiled native and Wasm |
 | [Exception and finally precedence](../tests/differential/basic/try_except_finally_precedence.py) | Lean covers terminal control and fresh exception links; run the fixture on compiled native and Wasm |
-| [Assignment aliasing](../tests/differential/basic/assignment_aliasing_mutability.py) | Distinguish a shared location from a copy, without assuming all immutable values have the same identity |
+| [Assignment aliasing](../tests/differential/basic/assignment_aliasing_mutability.py) | Lean covers exact-list shared locations and shallow copy; run the admitted fixture on compiled native and Wasm |
 | [Closure cell protocol](../tests/differential/basic/closure_cell_protocol.py) | Preserve empty versus None, the identity of shared bindings, and the error when an empty cell is read |
 
 These are worklist anchors, not language exclusions or claims that the
@@ -236,6 +236,24 @@ give the handled-state details. Molt's
 has an optimization obligation at that same observer edge. This rule
 does not establish compiled observer equivalence, deferred publication
 soundness for Molt, or asynchronous scheduling behavior.
+
+### Mutable exact lists and aliases
+
+`state.exact_list` separates name bindings, stable list identities, and
+container contents. Assignment aliases an existing identity; append
+updates only that location; a full shallow slice allocates a new outer
+list with the same element references. Lean proves fresh copy identity,
+preservation of copied references, visibility through aliases, and
+noninterference for a different container. The checker observes real
+Python list objects using `is`, including rebinding and a cycle.
+
+Pinned [CPython list slice and copy source](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L674-L695)
+uses a fresh outer object and retains its element references; the
+[append implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L1185-L1192)
+updates the receiver. This exact-list model does not cover subclass
+dispatch, slicing with bounds or steps, garbage collection, or native
+and Wasm compilation. The value-only source evaluator remains suitable
+for observations that ignore object identity and writes.
 
 ### Flagging a conformance difference
 

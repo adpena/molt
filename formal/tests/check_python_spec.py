@@ -31,10 +31,10 @@ def main() -> None:
         subprocess.run(["lake", "build", "python_spec"], check=True, timeout=240)
     checker = args.checker.resolve(strict=True)
     if args.build:
-        expression_test = Path(__file__).with_name("check_python_expr_spec.py")
-        subprocess.run([sys.executable, "-B", expression_test, checker], check=True, timeout=60)
-        finally_test = Path(__file__).with_name("check_python_finally_spec.py")
-        subprocess.run([sys.executable, "-B", finally_test, checker], check=True, timeout=60)
+        for filename in ("check_python_expr_spec.py", "check_python_finally_spec.py",
+                         "check_python_list_spec.py"):
+            test = Path(__file__).with_name(filename)
+            subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
 
     signed = range(-64, 65)
     large = [
