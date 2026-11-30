@@ -88,3 +88,19 @@ sha256 = "bbf4bdaccffd87330eac40ed2028aab71fca5e642ff8d1e2418a0200852367a4"
 id = "call.exact-diagnostics-and-metadata"
 description = "Match ordered and versioned diagnostics, live metadata and keyword-subclass effects."
 next = "Model diagnostic precedence and live metadata, distinct from argument-slot binding."
+
+[[fixtures]]
+path = "tests/differential/basic/call_argument_expansion_custody.py"
+sha256 = "1a98eecf89c22d1f909dd52979a4cc3140fd35b81ca990506134f942daf42b1d"
+
+[[fixtures.observations]]
+id = "call.mapping-duplicate-before-value"
+description = "Reject an overlapping keyword before fetching its value."
+model = "formal/lean/MoltPython/Spec/KeywordExpansion.lean"
+checker = "formal/tests/check_python_keyword_spec.py"
+next = "Check the full compiled mapping path, including repeated keys from one iterable."
+
+[[fixtures.observations]]
+id = "call.expansion-iterator-effects"
+description = "Preserve iterator and length-hint dispatch, order, and failure custody during expansion."
+next = "Connect the positional iterable protocol and the complete mapping key iterable to the model."

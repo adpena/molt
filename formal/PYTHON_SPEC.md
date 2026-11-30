@@ -318,6 +318,31 @@ Lean binder is value-polymorphic. It reports the exception class, not
 diagnostic text, and does not model expansion, evaluation order, live
 metadata mutation, descriptor dispatch, or compiled conformance.
 
+### Keyword mapping expansion
+
+`call.expand_keywords` observes a one-key mapping protocol before slot
+binding. For an overlapping key, a call rejects the keyword before
+reading its value, while a display reads and installs the replacement
+([PEP 448](https://peps.python.org/pep-0448/#specification)). Both
+policies share one trace model. The probe invokes actual `**` syntax
+and observes key lookup, key enumeration, value retrieval, and whether
+the target ran.
+
+For the modeled `AttributeError` path, the pinned 3.12 through 3.14
+interpreters report `TypeError`. In 3.15.2 both sites recheck `keys`:
+absence produces `TypeError`, presence preserves the original exception
+object, and a different failure during the recheck retains the original
+as context. See [3.14 display](https://github.com/python/cpython/blob/v3.14.10/Python/bytecodes.c#L1939-L1952),
+[3.15 display](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c#L2398-L2415)
+and [3.15 call error formatting](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L3224-L3253).
+
+Molt's [mapping traversal](../runtime/molt-runtime/src/object/mapping_merge.rs)
+reports failure to the caller. Its [display consumer](../runtime/molt-runtime/src/object/ops_dict.rs)
+currently uses the original merge outcome to decide conversion rather than
+running a second lookup. This is an open product conformance check, not
+an observed compiled failure. Key iteration, arbitrary equality and
+hashing, partially built destinations, and finalizer custody are separate.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to

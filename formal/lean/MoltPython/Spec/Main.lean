@@ -5,6 +5,7 @@ import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
 import MoltPython.Spec.CallBinding
+import MoltPython.Spec.KeywordExpansion
 
 open Lean
 open MoltPython.Spec
@@ -25,6 +26,7 @@ private def response (args : Json) : Except String Json := do
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
     | "state.closure_cell" => args.getObjValAs? (List (List Json)) "inputs" >>= cellStoreOutputs
     | "call.bind" => args.getObjValAs? (List Json) "inputs" >>= callBindingOutputs
+    | "call.expand_keywords" => args.getObjValAs? (List Json) "inputs" >>= keywordExpansionOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
