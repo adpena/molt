@@ -4884,7 +4884,7 @@ unsafe fn dec_ref_ptr_terminal_body(
             // by this retained physical owner throughout retirement.
             if type_id == TYPE_ID_OBJECT && object_shape_id(ptr) == ObjectShapeId::ItertoolsTeeBlock
             {
-                let block = ptr.cast::<molt_runtime_core::itertools_tee::TeeBlock>();
+                let block = ptr.cast::<molt_codegen_abi::tee_step::TeeBlock>();
                 let next = std::mem::replace(&mut (*block).next_bits, 0);
                 next_tee_link = (next != 0).then_some(next);
             }

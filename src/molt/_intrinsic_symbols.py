@@ -2360,6 +2360,24 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_itertools_batched_new_312": ("molt_itertools_batched_new_312", 3),
 }
 
+# Each intrinsic's concrete trailing positional defaults, as Python
+# values (manifest defaults; None, bool or int).
+INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {
+    "molt_math_perm": (None,),
+    "molt_glob_translate": (False, False, None),
+    "molt_glob": (None, None, False, False),
+    "molt_glob_iter": (None, None, False, False),
+    "molt_binascii_a2b_base64": (False,),
+    "molt_binascii_crc32": (0,),
+    "molt_json_scanstring_obj": (True,),
+    "molt_runpy_run_module": (False,),
+    "molt_getframe": (0,),
+    "molt_operator_length_hint": (0,),
+    "molt_itertools_tee": (2,),
+    "molt_require_intrinsic_runtime": (None,),
+    "molt_load_intrinsic_runtime": (None,),
+}
+
 # Declarations whose Python binder must run before the raw entry.
 INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
     "molt_file_reconfigure",

@@ -2989,6 +2989,7 @@ dependencies = [
 name = "molt-runtime-itertools"
 version = "0.1.0"
 dependencies = [
+ "molt-codegen-abi",
  "molt-lang-obj-model",
  "molt-runtime-core",
 ]

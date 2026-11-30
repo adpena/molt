@@ -185,7 +185,7 @@ class IntrinsicEntry:
         name: str,
         symbol: str,
         arity: int,
-        defaults: tuple[str, ...] = (),
+        defaults: tuple[IntrinsicDefault, ...] = (),
         public: PublicObjectIdentity | None = None,
         cfg: RuntimeCfg = ALWAYS_DEFINED,
         *,
@@ -309,30 +309,50 @@ def _param_default_expr(param: str) -> str | None:
     return None
 
 
-def _rust_intrinsic_default(default_expr: str, intrinsic_name: str) -> str | None:
+# A concrete intrinsic default is one of four literal forms: None, a bool or
+# an int. The manifest holds the Python value; each projection renders it.
+IntrinsicDefault = int | bool | None
+
+
+def _concrete_intrinsic_default(
+    default_expr: str, intrinsic_name: str
+) -> tuple[IntrinsicDefault] | None:
+    """The concrete default `default_expr` spells, or None for `...` (a
+    default the intrinsic's body decides)."""
     if default_expr == "...":
         return None
     if default_expr == "None":
-        return "IntrinsicDefaultValue::None"
+        return (None,)
     if default_expr == "True":
-        return "IntrinsicDefaultValue::Bool(true)"
+        return (True,)
     if default_expr == "False":
-        return "IntrinsicDefaultValue::Bool(false)"
+        return (False,)
     if re.fullmatch(r"-?\d+", default_expr):
-        return f"IntrinsicDefaultValue::Int({int(default_expr)})"
+        return (int(default_expr),)
     raise RuntimeError(
         f"unsupported concrete default for {intrinsic_name}: {default_expr!r}"
     )
 
 
-def _parse_intrinsic_defaults(name: str, params: list[str]) -> tuple[str, ...]:
-    parsed: list[str | None] = []
+def rust_intrinsic_default(value: IntrinsicDefault) -> str:
+    """The generated Rust `IntrinsicDefaultValue` of one concrete default."""
+    if value is None:
+        return "IntrinsicDefaultValue::None"
+    if isinstance(value, bool):
+        return f"IntrinsicDefaultValue::Bool({str(value).lower()})"
+    return f"IntrinsicDefaultValue::Int({value})"
+
+
+def _parse_intrinsic_defaults(
+    name: str, params: list[str]
+) -> tuple[IntrinsicDefault, ...]:
+    parsed: list[tuple[IntrinsicDefault] | None] = []
     for param in params:
         default_expr = _param_default_expr(param)
         parsed.append(
             None
             if default_expr is None
-            else _rust_intrinsic_default(default_expr, name)
+            else _concrete_intrinsic_default(default_expr, name)
         )
     concrete_positions = [idx for idx, value in enumerate(parsed) if value is not None]
     if not concrete_positions:
@@ -343,7 +363,7 @@ def _parse_intrinsic_defaults(name: str, params: list[str]) -> tuple[str, ...]:
         raise RuntimeError(
             f"concrete defaults for {name} must form a trailing positional suffix"
         )
-    return tuple(value for value in parsed[first:] if value is not None)
+    return tuple(value[0] for value in parsed[first:] if value is not None)
 
 
 def _runtime_roots(name: str, raw: str | None) -> tuple[str, ...]:

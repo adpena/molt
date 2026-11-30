@@ -9,7 +9,7 @@ use inkwell::values::IntValue;
 use molt_codegen_abi::inline_refcount::RefcountStorage;
 use molt_codegen_abi::list_item::ListLocking;
 use molt_codegen_abi::object_lifecycle::{
-    LifecycleWords, PlanSource, generate_builtin_type, generate_object_alloc,
+    LifecycleWords, PlanSource, generate_builtin_type, generate_missing, generate_object_alloc,
     generate_release_fields, generate_release_terminal, generate_type_of,
 };
 use molt_codegen_abi::thread_record::ThreadRecordWord;
@@ -129,6 +129,28 @@ impl<'ctx> LlvmBackend<'ctx> {
                 b.words
                     .builder
                     .build_execution_call(cold_fn, &[tag.into()], "builtin_type_miss")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_int_value()
+            })
+        })
+    }
+
+    /// The missing sentinel: `(context, admission) -> unowned word`; its miss
+    /// is `molt_missing()`.
+    pub(super) fn missing_helper(&self) -> FunctionValue<'ctx> {
+        let cold_fn = self.runtime_import(RuntimeFn::Missing);
+        self.site_helper("__molt_missing", 1, |b, _| {
+            let missing_slot = self.load_thread_record_word(
+                b.words.builder,
+                ThreadRecordWord::MissingSlot,
+                "missing_slot",
+            );
+            generate_missing(b, missing_slot, |b| {
+                b.words
+                    .builder
+                    .build_execution_call(cold_fn, &[], "missing_miss")
                     .unwrap()
                     .try_as_basic_value()
                     .unwrap_basic()
