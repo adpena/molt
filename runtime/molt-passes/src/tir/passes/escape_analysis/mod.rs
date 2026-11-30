@@ -11,5 +11,8 @@ mod classify;
 mod tests;
 
 pub use analysis::analyze;
-pub(crate) use analysis::{ParameterCapture, finalizer_alloc_roots, op_result_defines_del};
+pub(crate) use analysis::{
+    ParameterCapture, finalizer_alloc_roots, noncapturing_parameters, op_result_defines_del,
+    operand_binds_noncapturing,
+};
 pub use classify::EscapeState;

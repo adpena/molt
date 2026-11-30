@@ -7,7 +7,7 @@ use molt_ir::deterministic_hash::HashSet;
 /// Exception targets and explicit handler entries require conservative inputs.
 /// Ordinary labels and polls are not handler entries: the canonical edge
 /// resolver identifies the target, rather than the block containing the poll.
-pub(super) fn handler_entry_blocks(func: &TirFunction) -> HashSet<BlockId> {
+pub(crate) fn handler_entry_blocks(func: &TirFunction) -> HashSet<BlockId> {
     if !func.has_exception_handling {
         return HashSet::default();
     }

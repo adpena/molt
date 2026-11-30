@@ -123,8 +123,13 @@ pub enum FrameStateRefusal {
     FrameRuntime,
     /// The body already holds a spliced frame state.
     NestedSplice,
-    /// An observer runs where no single home set or location reaches.
-    UnknownState,
+    /// An observer runs where a home's binding is unknown: paths disagree
+    /// and no block parameter carries it, or the binding analysis did not
+    /// settle.
+    UnknownBinding,
+    /// An observer runs, after the frame published a location, where no
+    /// single location reaches.
+    UnknownLocation,
     /// A live frame leaves through a terminator or observes there.
     LiveExit,
     /// A state dispatch terminator.
@@ -154,7 +159,8 @@ impl FrameStateRefusal {
             Self::ContextSet => "FrameState(ContextSet)",
             Self::FrameRuntime => "FrameState(FrameRuntime)",
             Self::NestedSplice => "FrameState(NestedSplice)",
-            Self::UnknownState => "FrameState(UnknownState)",
+            Self::UnknownBinding => "FrameState(UnknownBinding)",
+            Self::UnknownLocation => "FrameState(UnknownLocation)",
             Self::LiveExit => "FrameState(LiveExit)",
             Self::StateDispatch => "FrameState(StateDispatch)",
             Self::Liveness => "FrameState(Liveness)",
@@ -236,8 +242,12 @@ pub struct CallFacts {
     pub leaf: FactValue,
     /// The call provably cannot raise on this edge.
     pub no_throw: FactValue,
-    /// The call performs no heap allocation. Phase 2 fills this.
+    /// The call performs no heap allocation: the resolved callee's summary
+    /// (`FunctionSummary::no_alloc`, design 79, fact 2).
     pub no_alloc: FactValue,
+    /// Per call operand, `Proven` when it binds a parameter the resolved
+    /// callee cannot retain (`FunctionSummary::noncapturing_parameters`).
+    pub args_noescape: Box<[FactValue]>,
     /// Inline eligibility plus the typed why-not reason.
     pub inlinable: InlineEligibility,
 }
@@ -251,6 +261,7 @@ impl CallFacts {
             leaf: FactValue::Unknown,
             no_throw: FactValue::Unknown,
             no_alloc: FactValue::Unknown,
+            args_noescape: Box::default(),
             inlinable: InlineEligibility::Unknown,
         }
     }

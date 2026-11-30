@@ -84,6 +84,9 @@ struct VirtualSite {
     constructor_index: usize,
     /// The region the try body closes before the transfer.
     try_end: TirOp,
+    /// The push that opens the try's level on the transfer, when the handler
+    /// owns it (the frontend's zero-cost try): the clone defers it.
+    opens_level: Option<TirOp>,
     /// The handler continuation `H2` and the arguments the transfer passes
     /// before the exception.
     continuation: BlockId,
@@ -111,11 +114,26 @@ enum OpRole {
     GuardedBox,
     /// Materialize and restart `H2` here.
     Observer,
+    /// The try's deferred level is popped here in the source: the clone,
+    /// which never opened it, only closes the region.
+    CloseRegion,
+}
+
+/// Whether the try's handler level exists in the clone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TryLevel {
+    /// The protected body pushed it: it exists at `H2`'s entry.
+    Open,
+    /// The transfer would have pushed it (the handler owns it); the clone
+    /// defers it with the handled state it would hold.
+    Deferred,
 }
 
 /// The facts that must agree wherever two paths of the clone join.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EntryFacts {
+    /// The try's handler level.
+    try_level: TryLevel,
     /// The clause body's bracket level is open in the source (not pushed).
     bracket_open: bool,
     /// The label of the bracket's try region, once its first marker is seen.
@@ -135,7 +153,8 @@ impl EntryFacts {
     /// An exit leaves the handled stack as the source leaves it: the clause
     /// bracket closed, and the try's level holding None or gone.
     fn leaves_cleanly(self) -> bool {
-        !self.bracket_open && (self.cleared || self.popped)
+        // A deferred level the source still holds has no clone to clear.
+        !self.bracket_open && (self.popped || (self.cleared && self.try_level == TryLevel::Open))
     }
 }
 
@@ -338,7 +357,15 @@ fn admit(
         return None;
     };
     let (&exception, handler_args) = args.split_last()?;
-    let [.., chain, chain_check, try_end] = block.ops.as_slice() else {
+    let (opens_level, rest) = match block.ops.as_slice() {
+        [rest @ .., push, try_end] if is_origin(push, OpKind::ExceptionPush) => {
+            (Some(push.clone()), (rest, try_end))
+        }
+        [rest @ .., try_end] => (None, (rest, try_end)),
+        [] => return None,
+    };
+    let (rest, try_end) = rest;
+    let [.., chain, chain_check] = rest else {
         return None;
     };
     if !is_runtime_call(chain, RuntimeFn::ExceptionChainContext)
@@ -463,6 +490,7 @@ fn admit(
         raise_block,
         constructor_index,
         try_end: try_end.clone(),
+        opens_level,
         continuation: *target,
         handler_args: handler_args.to_vec(),
         exception: VirtualException {
@@ -544,6 +572,11 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     entry.insert(
         site.continuation,
         EntryFacts {
+            try_level: if site.opens_level.is_some() {
+                TryLevel::Deferred
+            } else {
+                TryLevel::Open
+            },
             bracket_open: false,
             bracket_label: None,
             cleared: false,
@@ -764,11 +797,13 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 }
                 Some(seen) => {
                     if (
+                        seen.try_level,
                         seen.bracket_open,
                         seen.bracket_label,
                         seen.cleared,
                         seen.popped,
                     ) != (
+                        facts.try_level,
                         facts.bracket_open,
                         facts.bracket_label,
                         facts.cleared,
@@ -961,8 +996,11 @@ fn classify(
                 if facts.popped {
                     return OpRole::Observer;
                 }
-                // The try's own level: it exists, so pop it.
+                // The try's own level: pop it where it exists.
                 facts.popped = true;
+                if facts.try_level == TryLevel::Deferred {
+                    return OpRole::CloseRegion;
+                }
                 return OpRole::Keep;
             }
             Some(OpKind::ExceptionMatchBuiltin) if uses_virtual => {
@@ -1164,6 +1202,11 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
         for (op, role) in source.ops.iter().zip(roles) {
             match role {
                 OpRole::Delete | OpRole::Alias => {}
+                OpRole::CloseRegion => {
+                    let mut close = site.try_end.clone();
+                    close.inherit_source_from(op);
+                    current.ops.push(close);
+                }
                 OpRole::Keep => {
                     let mut copy = op.clone();
                     copy.operands = copy.operands.iter().map(|v| map(v, &value_map)).collect();
@@ -1398,10 +1441,15 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
         func.blocks.insert(block.id, block);
     }
     // The raise: close the try region and enter the clone with the operand.
+    // A region whose handler owns its level stays open through the clone:
+    // the clone closes it where the source pops the level, and a
+    // materialization opens the level and closes it before restarting `H2`.
     let clone_entry = block_map[&site.continuation];
     let raise = func.blocks.get_mut(&site.raise_block).expect("raise block");
     raise.ops.truncate(site.constructor_index);
-    raise.ops.push(site.try_end.clone());
+    if site.opens_level.is_none() {
+        raise.ops.push(site.try_end.clone());
+    }
     let mut args = site.handler_args.clone();
     args.extend(exception.operand);
     raise.terminator = Terminator::Branch {
@@ -1475,12 +1523,20 @@ fn materialize(
     chain.operands = vec![made];
     chain.results = chain.results.iter().map(|&r| fresh_like(func, r)).collect();
     new_blocks.push(pending_after(func, chain, restart, chained));
+    // The transfer the clone replaced opened the try's level and closed its
+    // region; restarting `H2` needs both, as the raise would have done.
+    let enter_handler: Vec<TirOp> = site
+        .opens_level
+        .iter()
+        .cloned()
+        .chain(site.opens_level.is_some().then(|| site.try_end.clone()))
+        .collect();
     let mut with_exception = restart_args.to_vec();
     with_exception.push(made);
     new_blocks.push(TirBlock {
         id: restart,
         args: vec![],
-        ops: vec![],
+        ops: enter_handler.clone(),
         terminator: Terminator::Branch {
             target: continuation,
             args: with_exception,
@@ -1495,7 +1551,7 @@ fn materialize(
     new_blocks.push(TirBlock {
         id: failed,
         args: vec![],
-        ops: vec![read, clear],
+        ops: enter_handler.into_iter().chain([read, clear]).collect(),
         terminator: Terminator::Branch {
             target: continuation,
             args: with_pending,

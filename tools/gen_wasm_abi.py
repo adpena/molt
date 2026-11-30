@@ -38,6 +38,7 @@ from tools.generator_io import (  # noqa: E402
     rustfmt_version,
 )
 
+from tools.intrinsic_manifest import ReleaseObserver, ReleaseObserverKind  # noqa: E402
 from tools.op_kinds.render_wire import variant as _wire_kind_variant  # noqa: E402
 from tools.wasm_abi_gen.attached_entries import (  # noqa: E402
     CALL_CENSUS_NAMES_RS,
@@ -408,6 +409,16 @@ def render_runtime_fn_rs(data: dict) -> str:
         "    /// Cannot raise or call Python; writes runtime state.\n",
         "    NothrowWrite,\n",
         "}\n\n",
+        "/// How a runtime entry can make an object's release observable (design 79,\n",
+        '/// "Facts this design needs", 1), from the manifest\'s `release-observer`.\n',
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
+        "pub enum RuntimeReleaseObserver {\n",
+        "    /// Weakly references the listed operands; none listed: its result\n",
+        "    /// weakly references any object it is later given.\n",
+        "    WeakReference(&'static [u8]),\n",
+        "    /// Observes object lifetimes program-wide.\n",
+        "    GlobalLifetimes,\n",
+        "}\n\n",
         "/// A runtime callable's typed identity and its trampoline ABI (HF-881).\n",
         "/// `key` is the callable's `molt_codegen_abi::RuntimeCallable` key; a\n",
         "/// runtime poll has no trampoline.\n",
@@ -432,6 +443,7 @@ def render_runtime_fn_rs(data: dict) -> str:
         "    pub result: RuntimeReturnContract,\n",
         "    pub form: RuntimeCallForm,\n",
         "    pub effects: RuntimeEffects,\n",
+        "    pub release_observer: Option<RuntimeReleaseObserver>,\n",
         "}\n\n",
         "/// A boxed call: a `RuntimeFn` whose form is `Boxed`, with its result binding.\n",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
@@ -523,6 +535,9 @@ def render_runtime_fn_rs(data: dict) -> str:
             "    }\n",
             "    pub const fn form(self) -> RuntimeCallForm { self.abi().form }\n",
             "    pub const fn effects(self) -> RuntimeEffects { self.abi().effects }\n",
+            "    pub const fn release_observer(self) -> Option<RuntimeReleaseObserver> {\n",
+            "        self.abi().release_observer\n",
+            "    }\n",
             "    pub const fn boxed_abi(self) -> Option<RuntimeBoxedAbi> {\n",
             "        match self.abi().form {\n",
             "            RuntimeCallForm::Boxed(result) => Some(RuntimeBoxedAbi { function: self, result }),\n",
@@ -599,7 +614,8 @@ def render_runtime_fn_rs(data: dict) -> str:
             f"result_type: {result_type}, "
             f"callable: {_callable_facts(callables, keys, polls, spec)}, "
             f"result: RuntimeReturnContract::{result}, form: {form}, "
-            f"effects: RuntimeEffects::{RUNTIME_IMPORT_EFFECTS.get(spec['effects'], 'Impure')}"
+            f"effects: RuntimeEffects::{RUNTIME_IMPORT_EFFECTS.get(spec['effects'], 'Impure')}, "
+            f"release_observer: {_release_observer_literal(spec['release_observer'])}"
             " },\n"
         )
     lines.append("];\n\n")
@@ -695,6 +711,16 @@ def _runtime_poll_imports(data: dict) -> list[str]:
         for entry in data["runtime_import"]
         if entry.get("runtime_poll") is True
     )
+
+
+def _release_observer_literal(observer: ReleaseObserver | None) -> str:
+    """The Rust literal of one entry's release observer."""
+    if observer is None:
+        return "None"
+    if observer.kind is ReleaseObserverKind.GLOBAL_LIFETIMES:
+        return "Some(RuntimeReleaseObserver::GlobalLifetimes)"
+    operands = ", ".join(str(index) for index in observer.operands)
+    return f"Some(RuntimeReleaseObserver::WeakReference(&[{operands}]))"
 
 
 def _runtime_poll_import_cfgs(data: dict) -> dict[str, str]:

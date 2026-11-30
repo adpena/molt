@@ -650,3 +650,41 @@ fn namespace_acquisition_callbacks_remain_opaque_and_prevent_leaf_proofs() {
         }
     }
 }
+
+// -- escape summaries (design 79, fact 2) ---------------------------------
+
+#[test]
+fn a_call_carries_its_callees_no_alloc_summary() {
+    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let res = res.unwrap();
+    let m = module(vec![caller, leaf_callee("b", TirType::None)]);
+    let facts = module_table_for(&m, "a");
+    let facts = facts.get(res).unwrap();
+    assert_eq!(facts.no_alloc, FactValue::Proven);
+    assert!(facts.args_noescape.is_empty(), "the call passes no operand");
+}
+
+#[test]
+fn a_call_into_an_allocating_callee_proves_nothing() {
+    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let res = res.unwrap();
+    let mut b = leaf_callee("b", TirType::None);
+    let list = b.fresh_value();
+    let entry = b.entry_block;
+    b.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
+        origin: None,
+        runtime: None,
+        callee: None,
+        dialect: Dialect::Molt,
+        opcode: OpCode::BuildList,
+        operands: vec![],
+        results: vec![list],
+        attrs: AttrDict::default(),
+        source_span: None,
+    });
+    let m = module(vec![caller, b]);
+    let table = module_table_for(&m, "a");
+    assert_eq!(table.get(res).unwrap().no_alloc, FactValue::Unknown);
+    let local = CallFactsTable::build_local(&m.functions[0]);
+    assert_eq!(local.get(res).unwrap().no_alloc, FactValue::Unknown);
+}

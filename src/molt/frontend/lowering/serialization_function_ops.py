@@ -152,6 +152,11 @@ class SerializationFunctionOpsMixin(GeneratorMixinBase):
                     "OBJECT_NEW_BOUND requires a class statement that stamps its identity"
                 )
             _onb_op["class_definition"] = _onb_definition
+            # The initializer the construction site proved, as a function
+            # reference decode resolves to the op's typed callee.
+            _onb_initializer = _onb_md.get("initializer")
+            if isinstance(_onb_initializer, str):
+                _onb_op["s_value"] = _onb_initializer
             if self._instance_class_writer() is None:
                 _onb_op["stable_instance_class"] = True
             _onb_size = _onb_md.get("class_size_bytes")

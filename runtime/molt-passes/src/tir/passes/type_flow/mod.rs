@@ -87,6 +87,10 @@ pub struct TypeFlowOutcome {
     pub results_bounded: usize,
     /// One line per function and per resolved site that stays generic.
     pub report: Vec<String>,
+    /// Per class statement, the exact type of the values each field holds
+    /// (`None`: never written), or why some field keeps no fact (design 78,
+    /// 3.3). Release observability reads it (design 79, fact 1).
+    pub class_fields: HashMap<molt_ir::ClassId, Result<Vec<Option<TirType>>, String>>,
 }
 
 /// Run the type flow over `module`.
@@ -304,7 +308,15 @@ fn optimize_bodies(
     cells.publish(module, &mut outcome.changed);
     // Every field access on an exact receiver is now a fixed-offset load or
     // store: join the stores and type the loads (design 78, 3.3).
-    fields::type_field_loads(module, members, &mut outcome.changed, &mut outcome.report);
+    let facts = fields::FieldFacts::solve(module, members);
+    outcome.class_fields = facts.class_fields();
+    fields::type_field_loads(
+        module,
+        members,
+        &facts,
+        &mut outcome.changed,
+        &mut outcome.report,
+    );
     for (func, id) in module.functions.iter_mut().zip(&module.ids) {
         if outcome.changed.contains(id) {
             let _ = super::reoptimize(func, tti);

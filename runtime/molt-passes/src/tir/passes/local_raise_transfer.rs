@@ -2,7 +2,10 @@
 //!
 //! The frontend lowers `raise v` as `RAISE v` (publish `v` as the pending
 //! exception) then a check that transfers to the try's handler block `H`.
-//! `H` reads the exception back (`EXCEPTION_LAST_PENDING`) and clears it. When
+//! `H` reads the exception back (`EXCEPTION_LAST_PENDING`) and clears it. A
+//! handler that owns its try's level (the frontend's zero-cost try) pushes it
+//! first, right after its `try_end L`; a local raise into such a handler
+//! pushes it itself, before its own `try_end L`. When
 //! the raise and its handler are in one function, that round trip through the
 //! thread record is an interpreter's: HotSpot C2 and Graal turn a throw caught
 //! in the same compilation unit into a jump, and Swift's SIL passes a thrown
@@ -74,9 +77,15 @@ fn is_copy_of(op: &TirOp, kind: OpKind) -> bool {
     op.opcode == OpCode::Copy && op.origin == Some(kind)
 }
 
-/// The handler's pending read, when `H` opens `try_end L; p = last_pending; clear`.
-fn handler_pending_read(block: &TirBlock, label: i64) -> Option<ValueId> {
-    let [try_end, read, clear, ..] = block.ops.as_slice() else {
+/// The handler's prologue, when `H` opens `try_end L; [push;] p =
+/// last_pending; clear`: the pending read and whether the handler pushes its
+/// own level (the frontend's zero-cost try: the protected body pays none).
+fn handler_pending_read(block: &TirBlock, label: i64) -> Option<HandlerPrologue> {
+    let (try_end, rest) = block.ops.split_first()?;
+    let pushes = rest
+        .first()
+        .is_some_and(|op| is_copy_of(op, OpKind::ExceptionPush) && op.operands.is_empty());
+    let [read, clear, ..] = &rest[usize::from(pushes)..] else {
         return None;
     };
     (try_end.opcode == OpCode::TryEnd
@@ -84,7 +93,19 @@ fn handler_pending_read(block: &TirBlock, label: i64) -> Option<ValueId> {
         && is_copy_of(read, OpKind::ExceptionLastPending)
         && read.results.len() == 1
         && is_copy_of(clear, OpKind::ExceptionClear))
-    .then(|| read.results[0])
+    .then(|| HandlerPrologue {
+        pending: read.results[0],
+        pushes,
+    })
+}
+
+/// A handler block's prologue facts ([`handler_pending_read`]).
+#[derive(Clone, Copy)]
+struct HandlerPrologue {
+    pending: ValueId,
+    /// The handler opens its try's level: a local raise that skips the
+    /// prologue must push it too.
+    pushes: bool,
 }
 
 fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
@@ -163,15 +184,15 @@ fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
         let continuation = continuations.entry(site.label).or_insert_with(|| {
             let handler = label_blocks.get(&site.label).copied().flatten()?;
             let block = func.blocks.get(&handler)?;
-            let pending = handler_pending_read(block, site.label)?;
+            let prologue = handler_pending_read(block, site.label)?;
             let arity = block.args.len();
             let continuation = func.fresh_block();
-            splits.push((handler, continuation, pending));
+            splits.push((handler, continuation, prologue));
             stats.ops_added += 1;
-            Some((continuation, arity))
+            Some((continuation, arity, prologue.pushes))
         });
-        if let Some((continuation, arity)) = *continuation {
-            transfer(func, &site, continuation, arity);
+        if let Some((continuation, arity, pushes)) = *continuation {
+            transfer(func, &site, continuation, arity, pushes);
             stats.ops_removed += 1;
             stats.ops_added += 2;
         }
@@ -182,8 +203,8 @@ fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
 
     let mut replacements = HashMap::default();
     let mut moved = HashMap::default();
-    for (handler, continuation, pending) in splits {
-        split_handler(func, handler, continuation, pending, &mut replacements);
+    for (handler, continuation, prologue) in splits {
+        split_handler(func, handler, continuation, prologue, &mut replacements);
         moved.insert(handler, continuation);
     }
     func.remap_loop_terminators(&moved);
@@ -207,9 +228,10 @@ fn split_handler(
     func: &mut TirFunction,
     handler: BlockId,
     continuation: BlockId,
-    pending: ValueId,
+    prologue: HandlerPrologue,
     replacements: &mut HashMap<ValueId, (BlockId, ValueId)>,
 ) {
+    let pending = prologue.pending;
     let old_args: Vec<TirValue> = func.blocks[&handler].args.clone();
     let mut new_args = Vec::with_capacity(old_args.len() + 1);
     for arg in &old_args {
@@ -235,7 +257,7 @@ fn split_handler(
     });
 
     let block = func.blocks.get_mut(&handler).expect("handler block");
-    let rest = block.ops.split_off(3);
+    let rest = block.ops.split_off(3 + usize::from(prologue.pushes));
     let terminator = std::mem::replace(
         &mut block.terminator,
         Terminator::Branch {
@@ -258,7 +280,7 @@ fn split_handler(
     );
 }
 
-fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize) {
+fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize, pushes: bool) {
     let chained = func.fresh_value();
     func.value_types.insert(chained, TirType::DynBox);
     let block = func.blocks.get_mut(&site.block).expect("raise block");
@@ -296,6 +318,13 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
         "exception_edge".into(),
         AttrValue::Int(ExceptionEdgeKind::Origin as i64),
     );
+    if pushes {
+        // The handler's prologue opens the try's level; this raise enters
+        // after it, so it opens the level itself, inside the region.
+        let mut push = TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(OpKind::ExceptionPush);
+        push.source_span = block.ops[site.raise].source_span;
+        block.ops.push(push);
+    }
     block.ops.push(try_end);
     block.terminator = Terminator::Branch {
         target: h2,

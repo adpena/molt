@@ -133,24 +133,24 @@ CALL_FACTS: list[CallFact] = [
     CallFact(
         key="noescape_args",
         label="arguments do not escape",
-        status=TRANSIENT,
-        evidence_file="runtime/molt-passes/src/tir/passes/escape_analysis/classify.rs",
-        evidence_symbol="EscapeState",
-        how_to_read="escape_analysis::analyze() yields per-ValueId EscapeState; "
-        "the call's arg-escape summary is not attached to the call",
-        missing_primitive="CallFacts.args_noescape mask — enables local identity "
-        "and borrow-not-own arg passing; placement also requires lifetime proof",
+        status=ATTACHED,
+        evidence_file="runtime/molt-passes/src/tir/call_facts/model.rs",
+        evidence_symbol="args_noescape",
+        how_to_read="CallFacts.args_noescape: per call operand, Proven when it binds "
+        "a parameter FunctionSummary::noncapturing_parameters proves the resolved "
+        "callee cannot retain (design 79, fact 2)",
+        missing_primitive="(attached) — consumer: partial escape's stack "
+        "materialization of an argument (design 79, V4)",
     ),
     CallFact(
         key="no_alloc",
         label="call performs no heap allocation",
-        status=TRANSIENT,
-        evidence_file="runtime/molt-passes/src/tir/passes/sroa/engine.rs",
-        evidence_symbol="candidate_roots",
-        how_to_read="SROA removes complete callback-free unobserved allocations; "
-        "there is no per-call 'callee allocates?' summary on the call",
-        missing_primitive="CallFacts.no_alloc proof over the callee's realized "
-        "allocations, never inferred from nonescape or placement preference",
+        status=ATTACHED,
+        evidence_file="runtime/molt-passes/src/tir/call_facts/model.rs",
+        evidence_symbol="no_alloc",
+        how_to_read="CallFacts.no_alloc: the resolved callee's FunctionSummary::no_alloc, "
+        "computed bottom-up over the call graph's strongly connected components",
+        missing_primitive="(attached) — consumer: allocation-free call lowering",
     ),
 ]
 

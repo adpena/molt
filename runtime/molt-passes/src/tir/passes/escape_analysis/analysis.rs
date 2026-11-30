@@ -129,24 +129,40 @@ impl ParameterCapture {
         let Some(callee) = body(call.callee) else {
             return false;
         };
-        let Some(bound) = call.bind(callee) else {
-            return false;
-        };
-        let Some(position) = operand.checked_sub(usize::from(call.callable.is_some())) else {
-            return false;
-        };
-        if op
-            .attrs
-            .contains_key(crate::tir::ops::ARGUMENT_CUSTODY_ATTR)
-        {
-            return false;
-        }
-        self.summaries
+        let mask = self
+            .summaries
             .entry(call.callee)
-            .or_insert_with(|| noncapturing_parameters(callee))
-            .get(bound.first_positional() + position)
-            == Some(&true)
+            .or_insert_with(|| noncapturing_parameters(callee));
+        operand_binds_noncapturing(op, operand, callee, mask)
     }
+}
+
+/// Whether call operand `operand` of `op` binds a parameter `noncapturing`
+/// (the callee's [`noncapturing_parameters`]) proves it cannot retain. Only a
+/// checked positional binding to a locally owned callee carries the proof; the
+/// callable and transferred arguments keep their own admission and release.
+pub(crate) fn operand_binds_noncapturing(
+    op: &TirOp,
+    operand: usize,
+    callee: &TirFunction,
+    noncapturing: &[bool],
+) -> bool {
+    let Some(call) = static_call(op) else {
+        return false;
+    };
+    let Some(bound) = call.bind(callee) else {
+        return false;
+    };
+    let Some(position) = operand.checked_sub(usize::from(call.callable.is_some())) else {
+        return false;
+    };
+    if op
+        .attrs
+        .contains_key(crate::tir::ops::ARGUMENT_CUSTODY_ATTR)
+    {
+        return false;
+    }
+    noncapturing.get(bound.first_positional() + position) == Some(&true)
 }
 
 /// Which physical parameters a completed callee body cannot retain. A return,
@@ -157,7 +173,7 @@ impl ParameterCapture {
 ///
 /// The inliner also requires this proof before moving a separately proven
 /// single-use reference into its existing frame-clear plan.
-fn noncapturing_parameters(func: &TirFunction) -> Vec<bool> {
+pub(crate) fn noncapturing_parameters(func: &TirFunction) -> Vec<bool> {
     use super::super::frame_elision::{op_observer, terminator_observer};
     use crate::tir::blocks::Terminator;
     let entry = &func.blocks[&func.entry_block];
