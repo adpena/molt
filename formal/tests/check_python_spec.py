@@ -21,6 +21,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checker", type=Path)
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--sccp", type=Path, help="optional native SCCP example executable")
     args = parser.parse_args()
     if sys.implementation.name != "cpython":
         raise SystemExit("the differential oracle requires CPython")
@@ -30,7 +31,8 @@ def main() -> None:
     signed = range(-64, 65)
     large = [
         -(1 << 521), -(1 << 63), -(1 << 63) - 1, -(1 << 31),
-        -3, -1, 0, 1, 3, 1 << 31, 1 << 63, (1 << 521) + 1,
+        -(1 << 46) - 1, -(1 << 46), (1 << 46) - 1, 1 << 46,
+        -3, -1, 0, 1, 3, 1 << 31, (1 << 63) - 1, 1 << 63, (1 << 521) + 1,
     ]
     inputs = list(dict.fromkeys(
         [(a, b) for a in signed for b in signed]
@@ -59,6 +61,34 @@ def main() -> None:
             if run(wrong).returncode != 2:
                 raise AssertionError("invalid request was not rejected")
     print(f"{len(inputs)} exact-int cases matched CPython {sys.version.split()[0]}; 2 invalid requests rejected")
+
+    if args.sccp:
+        def i64(number: int) -> bool:
+            return -(1 << 63) <= number < (1 << 63)
+
+        pairs_and_values = [
+            (pair, value)
+            for pair, value in zip(inputs, reply["outputs"], strict=True)
+            if all(map(i64, pair))
+        ]
+        folded = subprocess.run(
+            [args.sccp.resolve(strict=True)],
+            input=json.dumps([pair for pair, _ in pairs_and_values]),
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        n_folded = n_deferred = 0
+        for (pair, value), got in zip(pairs_and_values, json.loads(folded.stdout), strict=True):
+            # A missing fold is required when the operation raises or when
+            # its correct result cannot be represented by ConstInt.
+            wanted = [None, None]
+            if "return" in value:
+                wanted = [v if i64(v) else None for v in value["return"]]
+            if got != wanted:
+                raise AssertionError((pair, got, wanted))
+            n_folded += sum(v is not None for v in got)
+            n_deferred += got.count(None)
+        print(f"{len(pairs_and_values)} pairs checked through SCCP: {n_folded} folds, {n_deferred} deferred operations")
+
 
 
 if __name__ == "__main__":

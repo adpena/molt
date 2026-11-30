@@ -9,7 +9,7 @@ a program.
 
 | Area | Semantic authority | Executed evidence on this branch | Not established |
 | --- | --- | --- | --- |
-| Exact integer floor division and remainder | [IntDivMod.lean](lean/MoltPython/Spec/IntDivMod.lean), [Python reference](https://docs.python.org/3.15/reference/expressions.html#binary-arithmetic-operations) | Signed quotient/remainder law, explicit zero divisor, CPython differential, proof that source and TIR models agree with the specification's projections | Production Rust correspondence, exception message and timing, overloaded dispatch, floats |
+| Exact integer floor division and remainder | [IntDivMod.lean](lean/MoltPython/Spec/IntDivMod.lean), [Python reference](https://docs.python.org/3.15/reference/expressions.html#binary-arithmetic-operations) | Signed quotient/remainder law, explicit zero divisor, CPython differential, proof that source and TIR models agree with the specification's projections, production SCCP constant-fold differential | Production dynamic lowering and runtime correspondence, exception message and timing, overloaded dispatch, floats |
 | Discovery replay | [Discovery assurance](DISCOVERY_ASSURANCE.md) | Lean reachability and certificate theorem, native checker, CPython fixture graphs, Quint transition tests | Rust resolver correspondence or full Python import behavior |
 
 Source semantics own externally observable outcomes. Typed IR semantics
@@ -51,3 +51,23 @@ boundary is the real Rust constant and dynamic dispatch path, including
 arbitrary-precision integers and zero-divisor behavior. Record the exact
 Rust/backend revisions and keep proof checks separate from measured runtime
 and compile-time improvements.
+
+## Check the production constant-folding path
+
+From the repository root, with the pinned Lean and Rust toolchains:
+
+```sh
+(cd formal/lean && lake build python_spec)
+cargo build --locked -p molt-passes --example python_spec_sccp
+python3 formal/tests/check_python_spec.py formal/lean/.lake/build/bin/python_spec \
+  --sccp target/debug/examples/python_spec_sccp
+```
+
+The adapter invokes the same Rust SCCP pass the compiler uses, on a small
+typed IR function per pair. It does not reimplement division or modify the
+compiler. The differential first compares the reference executable with
+CPython, then checks the Rust pass at its narrower i64 boundary. A zero
+divisor must leave the operation in place, as must a quotient beyond i64.
+The modulo result may still fold when representable. Deferral is not proof
+that either backend raises the right exception at runtime. This additional
+differential is opt-in and adds no work to production builds.
