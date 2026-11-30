@@ -52,6 +52,10 @@ impl Machine {
         })
     }
 
+    pub(crate) fn word(&self, address: u64, offset: i32) -> u64 {
+        self.read_bytes(address, offset, 8)
+    }
+
     pub(crate) fn write_word(&mut self, address: u64, offset: i32, value: u64) {
         self.write_bytes(address, offset, value, 8);
     }

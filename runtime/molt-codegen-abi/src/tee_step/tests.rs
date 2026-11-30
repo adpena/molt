@@ -56,10 +56,6 @@ impl Machine {
         })
     }
 
-    fn word(&self, base: u64, offset: i32) -> u64 {
-        self.read_bytes(base, offset, 8)
-    }
-
     /// (reader index, block length, source index)
     fn state(&self) -> (u64, u64, u64) {
         (

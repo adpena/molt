@@ -371,10 +371,6 @@ impl Machine {
             },
         )
     }
-
-    fn word(&self, base: u64, offset: i32) -> u64 {
-        self.read_bytes(base, offset, 8)
-    }
 }
 
 /// The oracle is CPython's `list.append` on the runtime's storage: the value
