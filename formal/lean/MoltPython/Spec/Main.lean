@@ -17,6 +17,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.bool_trace" => args.getObjValAs? (List Json) "inputs" >>= booleanOutputs
     | "expression.bool_flow" => args.getObjValAs? (List Json) "inputs" >>= booleanFlowOutputs
     | "expression.rich_compare" => args.getObjValAs? (List Json) "inputs" >>= richComparisonOutputs
+    | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"

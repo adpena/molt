@@ -2,7 +2,7 @@
 A statement's control transfer at a cleanup boundary. This is not a second
 statement interpreter. It composes the body and cleanup outcomes; the
 existing expression evaluator is independent of this statement-level rule.
-Exception cause/context and resumable frames are not modeled here.
+The exception payload is abstract; resumable frames are not modeled here.
 -/
 namespace MoltPython.Spec
 
@@ -28,6 +28,26 @@ def observeFinally (pending : StatementExit V E)
       | .fallthrough => exit
       | replacement => replacement)
 
+/-- A pending exception takes precedence over a surrounding handled exception. -/
+def activeFinally (pending : StatementExit V E) (ambient : Option E) : Option E :=
+  match pending with
+  | .raiseException exception => some exception
+  | _ => ambient
+
+/-- Reuse the same exit composition, making the active exception available
+to the cleanup action. This does not run cleanup on a diverging path. -/
+def observeFinallyWithActive (pending : StatementExit V E) (ambient : Option E)
+    (cleanup : Option E → StatementExit V E) : Bool × StatementExit V E :=
+  observeFinally pending fun _ => cleanup (activeFinally pending ambient)
+
+theorem finally_pending_is_active (exception : E) (ambient : Option E)
+    (cleanup : Option E → StatementExit V E) :
+    observeFinallyWithActive (.raiseException exception) ambient cleanup =
+      observeFinally (.raiseException exception) (fun _ => cleanup (some exception)) := rfl
+
+theorem finally_context_unreached (ambient : Option E) (cleanup : Option E → StatementExit V E) :
+    observeFinallyWithActive .diverge ambient cleanup = (false, .diverge) := rfl
+
 def finishFinally (pending : StatementExit V E)
     (cleanup : Unit → StatementExit V E) : StatementExit V E :=
   (observeFinally pending cleanup).2
@@ -43,5 +63,31 @@ theorem finally_overrides (pending replacement : StatementExit V E)
 
 theorem finally_unreached (cleanup : Unit → StatementExit V E) :
     finishFinally .diverge cleanup = .diverge := rfl
+
+/-- Symbolic references stand for distinct, already allocated exception
+identities. No traceback, cycle surgery, or repeated explicit raise is modeled. -/
+structure ExceptionLinks (Identity : Type) where
+  identity : Identity
+  context : Option Identity
+  cause : Option Identity
+  suppressed : Bool
+
+inductive RaiseCause (Identity : Type) where
+  | implicit
+  | explicit (identity : Identity)
+  | suppress
+
+def ExceptionLinks.fresh {Identity : Type} (identity : Identity) (active : Option (ExceptionLinks Identity))
+    (mode : RaiseCause Identity) : ExceptionLinks Identity :=
+  let context := active.map (·.identity)
+  match mode with
+  | .implicit => ⟨identity, context, none, false⟩
+  | .explicit cause => ⟨identity, context, some cause, true⟩
+  | .suppress => ⟨identity, context, none, true⟩
+
+theorem fresh_raise_keeps_context {Identity : Type} (identity : Identity) (active : Option (ExceptionLinks Identity))
+    (mode : RaiseCause Identity) :
+    (ExceptionLinks.fresh identity active mode).context = active.map (·.identity) := by
+  cases mode <;> rfl
 
 end MoltPython.Spec

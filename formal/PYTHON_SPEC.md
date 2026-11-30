@@ -90,7 +90,7 @@ rule do not increase surface coverage.
 | Conditions, boolean operators, chained comparisons | Pure expressions, rich comparison value flow, and Boolean selection and truth testing | General expression effects, statements, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
-| Exceptions and cleanup | Exact integer divmod class and terminal finally outcome | Exception propagation, finally, with, iteration and generators |
+| Exceptions and cleanup | Exact integer divmod class, terminal finally outcome, and selected exception identities and links | Exception propagation, finally, with, iteration and generators |
 | Imports and modules | Independent graph replay evidence | End-to-end resolver semantics, package state, version-dependent import behavior |
 | Standard library, ABI and platform behavior | Not established here | Split by admitted suite, target, backend, and certificate obligation |
 | Concurrency and lifetime | Not established by the Python oracle | Explicit interleavings and runtime traces; keep language and protocol claims separate |
@@ -178,7 +178,7 @@ Start extending the existing source semantics against these admitted witnesses:
 | Fixture | Observable behavior to model |
 | --- | --- |
 | [Boolean evaluation order](../tests/differential/basic/bool_short_circuit_order.py) | Lean covers operand selection and effect order through probes; run this admitted fixture on compiled native and Wasm |
-| [Exception and finally precedence](../tests/differential/basic/try_except_finally_precedence.py) | Carry pending return, loop exit, and exception outcomes through cleanup; cleanup may replace the pending outcome |
+| [Exception and finally precedence](../tests/differential/basic/try_except_finally_precedence.py) | Lean covers terminal control and fresh exception links; run the fixture on compiled native and Wasm |
 | [Assignment aliasing](../tests/differential/basic/assignment_aliasing_mutability.py) | Distinguish a shared location from a copy, without assuming all immutable values have the same identity |
 | [Closure cell protocol](../tests/differential/basic/closure_cell_protocol.py) | Preserve empty versus None, the identity of shared bindings, and the error when an empty cell is read |
 
@@ -196,7 +196,23 @@ and non-entry after divergence. The CPython differential executes real
 try/finally blocks across all combinations of the five terminal cases.
 
 This is a reusable statement rule, not a second interpreter or a complete
-statement evaluator. Exception cause/context, diagnostic warnings, handler
-dispatch, suspending finalizers, state mutations, and compiler lowering
+statement evaluator. Diagnostic warnings, handler dispatch, suspending
+finalizers, state mutations, and compiler lowering
 are separate obligations. See the
 [Python language reference](https://docs.python.org/3.15/reference/compound_stmts.html#the-finally-clause).
+
+### Exception identity and links in cleanup
+
+`control.finally_exception` extends the same terminal cleanup rule. A
+pending exception is active in preference to an exception handled by an
+outer block. For a fresh exception raised during cleanup, Lean proves that
+implicit chaining, an explicit cause, and `from None` each retain the
+active exception as context. Cause and suppression are separate fields.
+Normal cleanup or bare re-raise can preserve the original identity.
+
+The differential checks CPython identity using `is`, not exception name
+or message, and checks active state, context, cause and suppression. The
+protocol models distinct exception identities and one-hop links, not a
+general exception heap, traceback, context cycles, or a bare raise without
+an active exception. Native/Wasm and independent compiled observer
+evidence remain separate obligations.
