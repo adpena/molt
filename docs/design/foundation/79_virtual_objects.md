@@ -1,0 +1,107 @@
+# 79. Virtual objects and lazy frame homes (HF-682)
+
+Status: design, 2026-11-29 (integrator). The V1 ledger row HF-682 owns state and order; this
+document owns the mechanism, its invariants and its targets.
+
+## Problem
+
+Short-lived objects reach the heap, and the reason is structural, not a missing peephole.
+`bench_struct.py` allocates one `Point` per iteration and never lets it leave `main`. Its final
+TIR (2026-11-29, LLVM, release) holds, per iteration:
+
+- `object_new_bound` (the allocation), with an exception check after it;
+- the inlined `__init__` as two fixed-offset field stores, each with an exception check;
+- `frame_home_store` of `p`: the frame keeps every local in a home so a traceback, `f_locals` or
+  a signal handler can read it;
+- two more field stores (`p.x = i`, `p.y = i + 1`), each with an exception check.
+
+SROA (`passes/sroa`) refuses both allocations: `nothrow=false arbitrary_heap=true
+escape_state=GlobalEscape`. The escape is the home store. The same cause keeps every object
+that a local names on the heap:
+
+| Cell (macOS arm64, release, instructions per iteration) | Molt LLVM | C | CPython 3.15 |
+|---|---:|---:|---:|
+| `bench_struct` / `struct_point` | 373 | 0 | 1,718 |
+| `gc_pressure` (after the family Z slices) | 5,266 | 474 | 3,759 |
+| `d = {"memo": None}` (a keyword call's dict) | 2,029 | - | 528 |
+| `rv = (i, None, i, None, None); a, b, c, d, e = rv` | 3.08x CPython | - | 1x |
+
+## Mechanism
+
+Four parts, each a general primitive. Together they make an object that no code outside the
+function can reach a set of SSA values, allocated only where something can observe it.
+
+1. **Allocation effects.** A planned class allocation is its own operation with allocation-only
+   effects (`ObjectAllocPlanned`, family Z slice S1): it reads no arbitrary heap and runs no Python
+   code. Its one failure is `MemoryError`, which the frame model already treats as unobservable
+   for literal materialization (`op_failure_is_unobservable`).
+2. **Field stores that cannot raise.** A fixed-offset store releases the field's previous value;
+   it can run code only if that value can finalize. A store into an object this function
+   allocated, before the object escapes, releases a value the function itself stored (or the
+   allocation's empty word), so its finalizer fact is known. Those stores carry the nothrow proof
+   and their exception checks go (HF-866's one recorded proof).
+3. **Lazy homes for owned bindings.** `frame_home_placement` today moves a home write to the paths
+   where a reader can run, but only for values that own no reference, and only in innermost loops.
+   It extends to owned bindings whose previous binding is finalizer-free and weakref-free (release
+   timing is then unobservable), in every loop and in straight-line regions. Readers are unchanged:
+   operations that may raise or run Python, truth tests through Python, returns, finalizing
+   releases, and the slot's own `frame_home_load`/`frame_home_take`. After this, a home store no
+   longer sits on the hot path, and the only escape left for `p` is the cold home write.
+   Ownership decides where this runs. A `frame_home_store` transfers one reference into the frame
+   record and binds its result as a borrowed view; the write releases the previous binding
+   (`codegen_ssa/frame.rs`, `write_home`). Today's placement runs after drop insertion, which is
+   sound only for values that own no reference. For owned bindings the placement runs before drop
+   insertion: drop insertion then sees no eager store and releases each binding at the end of its
+   SSA lifetime, and each lazy write at an observation point acquires its own reference into the
+   home. The stale home keeps at most one older object per slot alive until the next write or the
+   frame's exit, which the finalizer- and weakref-free premise makes unobservable.
+4. **Partial escape analysis with materialization** (Stadler, Wurthinger and Mossenbock, CGO 2014).
+   Per allocation, a flow-sensitive state: *virtual* (the class and one SSA value per field) or
+   *materialized* (an object value). Field loads and stores on a virtual object read and replace
+   its field values. At an escape point (a call of unproven code, a store into a heap object, a
+   return, a cold home write, an exception edge whose handler or traceback can read the slot) the
+   object is materialized once on that path: allocate, store the current field values, and use the
+   object from then on. A merge of a virtual and a materialized state materializes on the virtual
+   edge. The materialization sequence is built by the same frame-state module the inliner uses for
+   spliced frames (`spliced_frame.rs`), so a frame state lists a virtual object as its field values
+   (Graal's `VirtualObjectState`) and binds a home only when an observer runs.
+
+The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
+are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).
+
+## Invariants
+
+- **Identity.** A materialized object is one object on every later path; `is` and `id()` never
+  see two. Two materializations on different paths that later merge produce a block parameter,
+  not a second allocation.
+- **Finalizers and weakrefs.** A class whose instances can finalize, or whose instances the closed
+  program can weakly reference, is never virtual: its release time is observable.
+- **Reference counts.** A virtual object owns no reference; each field value's reference is owned
+  by its SSA value, exactly as the store would have transferred it. Materialization transfers
+  them into the object. No path releases or leaks a field value differently from the eager code.
+- **Frame observation.** Every observer sees the bindings the eager code would have shown: the
+  frame state at each observer either binds the materialized object or materializes it first.
+  `sys._getframe`, tracebacks and `f_locals` are differentials, on 3.12 and 3.15.
+- **One authority.** Escape points, readers and materialization have one implementation shared by
+  the inliner (stage 7, HF-824), frame-home placement and this pass. The tee readers' materializing
+  exits (`hotcode.design3`) are an instance, not a second mechanism.
+
+## Targets and order
+
+| Slice | Change | Measured target |
+|---|---|---|
+| V1 | parts 1 and 2 (lands with family Z S1) | `bench_struct` checks in the loop: 5 -> 1 |
+| V2 | part 3, owned lazy homes in loops | `p`'s home store off the hot path |
+| V3 | part 4 for allocations whose only escapes are cold | `bench_struct` LLVM 373 -> at most 20; `struct_point` the same |
+| V4 | part 4 for tuples and keyword dicts | the tuple-unpack cell below CPython; `d = {"memo": None}` at or below 528 |
+| V5 | retire `escape_analysis`, `sroa` and the SimpleIR escape pass | deletions; every V1-V4 cell unchanged or better |
+
+Each slice states its numbers on LLVM, Cranelift and wasm32 before it lands.
+
+## Prior art
+
+Graal's partial escape analysis and `VirtualObjectState` in frame states (Stadler et al., CGO
+2014); HotSpot's escape analysis with scalar replacement and deoptimization-time reallocation;
+LLVM SROA; PyPy's virtuals (Bolz et al., PEPM 2011); mypyc's value tuples (`RTuple`). Partial
+dead-store elimination for the homes: Knoop, Ruthing and Steffen, PLDI 1994, as
+`frame_home_placement` already applies it.
