@@ -641,12 +641,13 @@ the storage settings are streamlined, standardized and typed.
 - A farm host has no collector over its own disk. The Mac retires farm runs
   from its own records.
 - Settings are spread out:
-  - About 40 of the 815 `MOLT_*` variables cover storage, in eight units (GB,
-    MB, bytes, KB, days, hours, minutes, seconds).
+  - About 40 of the 815 registered `MOLT_*` variables cover storage, in eight
+    units (GB, MB, bytes, KB, days, hours, minutes, seconds). The count
+    includes retired names the registry keeps for its diagnostics, so the live
+    count is lower; slice 1 takes the exact live set from the registry.
   - Some are duplicate pairs (`MOLT_BACKEND_TIR_CACHE_DISK_MB` and `_BYTES`).
-  - Three booleans encode one choice (`MOLT_PREFER_`, `MOLT_REQUIRE_` and
-    `MOLT_USE_EXTERNAL_ARTIFACTS`).
-  - Some are stale (`MOLT_USE_SCCACHE` beside kache).
+  - Two booleans encode one three-way choice of artifact placement
+    (`MOLT_PREFER_EXTERNAL_ARTIFACTS` and `MOLT_REQUIRE_EXTERNAL_ARTIFACTS`).
   - Thresholds are code constants in five modules: the 50 GiB hot reserve, the
     140 GiB hot budget, 25 GiB build admission, the 20 GiB external floor, the
     25 GB high-water and 40 GB target marks, and the 40 GiB kache budget.
