@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Spec.IntDivMod
+import MoltPython.Spec.ExpressionProtocol
 
 open Lean
 open MoltPython.Spec
@@ -8,12 +9,16 @@ private def response (args : Json) : Except String Json := do
   let version ← args.getObjValAs? Nat "version"
   if version != 1 then throw "unsupported spec version"
   let operation ← args.getObjValAs? String "operation"
-  if operation != "int.divmod" then throw "operation is not covered by this spec"
-  let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
-  let outputs := inputs.map fun (a, b) =>
-    match intDivMod a b with
-    | .ok qr => Json.mkObj [("return", toJson qr)]
-    | .error .zeroDivision => Json.mkObj [("raise", toJson "ZeroDivisionError")]
+  let outputs ←
+    match operation with
+    | "expression.eval" => args.getObjValAs? (List Json) "inputs" >>= expressionOutputs
+    | "int.divmod" => do
+      let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
+      pure (inputs.map fun (a, b) =>
+        match intDivMod a b with
+        | .ok qr => Json.mkObj [("return", toJson qr)]
+        | .error .zeroDivision => Json.mkObj [("raise", toJson "ZeroDivisionError")])
+    | _ => throw "operation is not covered by this spec"
   return Json.mkObj [("version", toJson version), ("outputs", toJson outputs)]
 
 def main (args : List String) : IO UInt32 := do

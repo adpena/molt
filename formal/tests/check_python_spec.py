@@ -28,6 +28,10 @@ def main() -> None:
     if args.build:
         subprocess.run(["lake", "build", "python_spec"], check=True, timeout=240)
     checker = args.checker.resolve(strict=True)
+    if args.build:
+        expression_test = Path(__file__).with_name("check_python_expr_spec.py")
+        subprocess.run([sys.executable, "-B", expression_test, checker], check=True, timeout=60)
+
     signed = range(-64, 65)
     large = [
         -(1 << 521), -(1 << 63), -(1 << 63) - 1, -(1 << 31),

@@ -3,13 +3,14 @@
 The [verified subset contract](../docs/spec/areas/compat/contracts/verified_subset_contract.md)
 defines scope. This is an executable, growing specification of that contract,
 not a new scope policy and not an implementation of unsupported Python. The
-initial protocol exposes one exact-built-in-integer operation. Unmodeled
+protocol exposes exact-integer divmod and a pure expression evaluator. Unmodeled
 behavior remains a spec or engineering obligation, not permission to reject
 a program.
 
 | Area | Semantic authority | Executed evidence on this branch | Not established |
 | --- | --- | --- | --- |
 | Exact integer floor division and remainder | [IntDivMod.lean](lean/MoltPython/Spec/IntDivMod.lean), [Python reference](https://docs.python.org/3.15/reference/expressions.html#binary-arithmetic-operations) | Signed quotient/remainder law, explicit zero divisor, CPython differential, proof that source and TIR models agree with the specification's projections, production SCCP constant-fold differential | Production dynamic lowering and runtime correspondence, exception message and timing, overloaded dispatch, floats |
+| Pure expressions | Existing [source evaluator](lean/MoltPython/Semantics/EvalExpr.lean) exposed through a JSON adapter | CPython fixtures separated into behavior families; source-level only | Effects, actual exception classes for general expressions, production lowering |
 | Discovery replay | [Discovery assurance](DISCOVERY_ASSURANCE.md) | Lean reachability and certificate theorem, native checker, CPython fixture graphs, Quint transition tests | Rust resolver correspondence or full Python import behavior |
 
 Source semantics own externally observable outcomes. Typed IR semantics
@@ -71,3 +72,33 @@ divisor must leave the operation in place, as must a quotient beyond i64.
 The modulo result may still fold when representable. Deferral is not proof
 that either backend raises the right exception at runtime. This additional
 differential is opt-in and adds no work to production builds.
+
+## Full-surface tracking
+
+The scope and required release coordinates come from contract 0215 and
+`config/verified_subset.toml`, not this status page. Its basic and stdlib
+differential suites are the starting inventory of executable requirements;
+a missing case is a test gap, not a scope exclusion. Map each admitted
+behavior and version delta to a semantic rule and evidence. Keep these levels
+separate: specified, executable, CPython-observed, checked through an actual
+compiler stage, and verified on a built target. Multiple inputs against one
+rule do not increase surface coverage.
+
+| Family | Implemented here | Next assurance boundary |
+| --- | --- | --- |
+| Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
+| Conditions, boolean operators, chained comparisons | Pure expressions and short-circuit examples | Statements, evaluation order with effects, loop and control transfers |
+| Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
+| Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
+| Exceptions and cleanup | Exact integer divmod class only | Exception propagation, finally, with, iteration and generators |
+| Imports and modules | Independent graph replay evidence | End-to-end resolver semantics, package state, version-dependent import behavior |
+| Standard library, ABI and platform behavior | Not established here | Split by admitted suite, target, backend, and certificate obligation |
+| Concurrency and lifetime | Not established by the Python oracle | Explicit interleavings and runtime traces; keep language and protocol claims separate |
+
+`expression.eval` accepts tagged AST values rather than raw Python source,
+and reuses the same Lean source evaluator used by the lowering proofs.
+Use `formal/tests/check_python_expr_spec.py` with the native spec executable
+for reproducible tests by family. Unmodeled syntax is rejected as a protocol
+request; legacy evaluation failures are reported as `unclassified` and
+must not be counted as typed exception coverage. The existing formal
+proof-plan invocation with `--build` runs both expression and divmod tests.
