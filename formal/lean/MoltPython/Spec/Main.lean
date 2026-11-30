@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
+import MoltPython.Spec.ControlProtocol
 
 open Lean
 open MoltPython.Spec
@@ -12,6 +13,7 @@ private def response (args : Json) : Except String Json := do
   let outputs ←
     match operation with
     | "expression.eval" => args.getObjValAs? (List Json) "inputs" >>= expressionOutputs
+    | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
       pure (inputs.map fun (a, b) =>

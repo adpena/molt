@@ -3,7 +3,7 @@
 The [verified subset contract](../docs/spec/areas/compat/contracts/verified_subset_contract.md)
 defines scope. This is an executable, growing specification of that contract,
 not a new scope policy and not an implementation of unsupported Python. The
-protocol exposes exact-integer divmod and a pure expression evaluator. Unmodeled
+protocol exposes exact-integer divmod, pure expressions, and one typed cleanup rule. Unmodeled
 behavior remains a spec or engineering obligation, not permission to reject
 a program.
 
@@ -90,7 +90,7 @@ rule do not increase surface coverage.
 | Conditions, boolean operators, chained comparisons | Pure expressions and short-circuit examples | Statements, evaluation order with effects, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
-| Exceptions and cleanup | Exact integer divmod class only | Exception propagation, finally, with, iteration and generators |
+| Exceptions and cleanup | Exact integer divmod class and terminal finally outcome | Exception propagation, finally, with, iteration and generators |
 | Imports and modules | Independent graph replay evidence | End-to-end resolver semantics, package state, version-dependent import behavior |
 | Standard library, ABI and platform behavior | Not established here | Split by admitted suite, target, backend, and certificate obligation |
 | Concurrency and lifetime | Not established by the Python oracle | Explicit interleavings and runtime traces; keep language and protocol claims separate |
@@ -101,7 +101,7 @@ Use `formal/tests/check_python_expr_spec.py` with the native spec executable
 for reproducible tests by family. Unmodeled syntax is rejected as a protocol
 request; legacy evaluation failures are reported as `unclassified` and
 must not be counted as typed exception coverage. The existing formal
-proof-plan invocation with `--build` runs both expression and divmod tests.
+proof-plan invocation with `--build` runs the expression, divmod, and cleanup tests.
 
 
 ### Inventory and next effect witnesses
@@ -127,3 +127,18 @@ Start extending the existing source semantics against these admitted witnesses:
 These are worklist anchors, not language exclusions or claims that the
 effectful behavior has been formalized. Use one typed outcome and state
 model for the source evaluator instead of adding a second interpreter.
+
+### Terminal cleanup rule
+
+`control.finally` accepts a pair of typed exit tokens for each case and
+returns whether cleanup was entered and the resulting exit. It gives normal
+cleanup and abrupt cleanup different semantics, preserving or replacing
+return, raise, break, and continue. Lean proves preservation, replacement,
+and non-entry after divergence. The CPython differential executes real
+try/finally blocks across all combinations of the five terminal cases.
+
+This is a reusable statement rule, not a second interpreter or a complete
+statement evaluator. Exception cause/context, diagnostic warnings, handler
+dispatch, suspending finalizers, state mutations, and compiler lowering
+are separate obligations. See the
+[Python language reference](https://docs.python.org/3.15/reference/compound_stmts.html#the-finally-clause).

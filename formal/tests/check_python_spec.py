@@ -31,6 +31,8 @@ def main() -> None:
     if args.build:
         expression_test = Path(__file__).with_name("check_python_expr_spec.py")
         subprocess.run([sys.executable, "-B", expression_test, checker], check=True, timeout=60)
+        finally_test = Path(__file__).with_name("check_python_finally_spec.py")
+        subprocess.run([sys.executable, "-B", finally_test, checker], check=True, timeout=60)
 
     signed = range(-64, 65)
     large = [
