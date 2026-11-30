@@ -60,6 +60,7 @@ impl CodeSlotBindings {
     /// (HF-220), for targets that resolve bindings at compile time.
     pub fn resolve_class_definition(&self, op: &crate::OpIR) -> Result<u64, String> {
         let symbol = op
+            .cold()
             .class_definition
             .as_deref()
             .ok_or_else(|| format!("`{}` names no class statement", op.kind))?;
@@ -89,6 +90,7 @@ impl CodeSlotBindings {
         for function in functions {
             for (op_index, op) in function.ops.iter().enumerate() {
                 let unbound_class_definition = op
+                    .cold()
                     .class_definition
                     .as_deref()
                     .is_some_and(|symbol| !self.0.contains_key(symbol));
@@ -283,17 +285,21 @@ mod tests {
         ] {
             let mut function = FunctionIR {
                 name: "owner".into(),
-                ops: vec![crate::OpIR {
-                    kind,
-                    class_definition: Some("owner".into()),
-                    ..crate::OpIR::new(kind)
-                }],
+                ops: vec![
+                    crate::OpIR {
+                        kind,
+                        ..crate::OpIR::new(kind)
+                    }
+                    .with_cold(|cold| {
+                        cold.class_definition = Some("owner".into());
+                    }),
+                ],
                 ..Default::default()
             };
             bindings
                 .validate_functions(std::slice::from_ref(&function))
                 .unwrap();
-            function.ops[0].class_definition = Some("class:absent:P".into());
+            function.ops[0].cold_mut().class_definition = Some("class:absent:P".into());
             let error = bindings.validate_functions(&[function]).unwrap_err();
             assert_eq!(error.shape.family, "class_layout");
             assert_eq!(error.shape.kind, kind.as_str());

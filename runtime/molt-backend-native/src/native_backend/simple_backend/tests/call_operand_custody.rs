@@ -68,11 +68,13 @@ fn fixture(name: &str, kind: OpKind) -> FunctionIR {
             },
             OpIR {
                 args: Some(arguments.into_iter().map(str::to_owned).collect()),
-                argument_custody: Some(custody),
                 s_value: symbol.map(str::to_owned),
                 out: Some("result".into()),
                 ..OpIR::new(kind)
-            },
+            }
+            .with_cold(|cold| {
+                cold.argument_custody = Some(custody);
+            }),
             OpIR {
                 args: Some(vec!["result".into()]),
                 ..OpIR::new(OpKind::Ret)
@@ -99,7 +101,7 @@ fn builder_fixture(name: &str, borrowed_callable: bool) -> FunctionIR {
         OpKind::CallBind
     };
     call.args = Some(vec!["wide".into(), "builder".into()]);
-    call.argument_custody = Some(vec![
+    call.cold_mut().argument_custody = Some(vec![
         if borrowed_callable {
             Borrowed
         } else {
@@ -128,16 +130,18 @@ fn loop_fixture() -> FunctionIR {
                     .map(str::to_owned)
                     .to_vec(),
             ),
-            argument_custody: Some(vec![
-                Borrowed,
-                Transferred,
-                Transferred,
-                Transferred,
-                Borrowed,
-            ]),
             out: Some("result".into()),
             ..OpIR::new(OpKind::Call)
-        },
+        }
+        .with_cold(|cold| {
+            cold.argument_custody = Some(vec![
+                Borrowed,
+                Transferred,
+                Transferred,
+                Transferred,
+                Borrowed,
+            ]);
+        }),
         OpIR {
             args: Some(vec!["result".into()]),
             ..OpIR::new(OpKind::Release)
@@ -220,9 +224,12 @@ fn home_store_fixture() -> FunctionIR {
         OpIR {
             s_value: Some("custody_home_failure".into()),
             args: Some(vec![]),
-            exception_source: Some(molt_ir::tir::op_kinds_generated::ExceptionEdgeKind::Unwind),
             ..OpIR::new(OpKind::Call)
-        },
+        }
+        .with_cold(|cold| {
+            cold.exception_source =
+                Some(molt_ir::tir::op_kinds_generated::ExceptionEdgeKind::Unwind);
+        }),
         OpIR {
             value: Some(0),
             ..OpIR::new(OpKind::FrameHomeClear)

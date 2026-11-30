@@ -46,6 +46,7 @@ authoritative when a design claim drifts.
 
 ## Compiler Foundation Design Routing
 - Op-kind registry source: [runtime/molt-ir/src/tir/op_kinds.toml](../../runtime/molt-ir/src/tir/op_kinds.toml)
+- SimpleIR operation fields: [runtime/molt-ir/op_fields.toml](../../runtime/molt-ir/op_fields.toml) names each `OpIR` field, its type, its transport rule and its placement; `tools/gen_op_fields.py` generates the struct, its cold `OpCold` part (boxed only while a rare field is set; 856 to 272 bytes per operation) and byte-identical serde ([HF-887](../agent/V1_HANDOFF_FINDINGS.md))
 - Backend generated op-kind table: [runtime/molt-ir/src/tir/op_kinds_generated.rs](../../runtime/molt-ir/src/tir/op_kinds_generated.rs)
 - Frontend generated op-kind table: [src/molt/frontend/lowering/op_kinds_generated.py](../../src/molt/frontend/lowering/op_kinds_generated.py)
 - TIR effect oracle: `may_throw`, `side_effecting`, and `purity` in [runtime/molt-ir/src/tir/op_kinds.toml](../../runtime/molt-ir/src/tir/op_kinds.toml), generating `ALL_OPCODES` and `opcode_effects_table` for [runtime/molt-passes/src/tir/passes/effects.rs](../../runtime/molt-passes/src/tir/passes/effects.rs)

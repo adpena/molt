@@ -364,15 +364,20 @@ fn archive_key_binds_every_ordered_constituent_input() {
 fn constituent_key_preserves_float_bits_and_function_order() {
     let cache = cache();
     let mut first = job();
-    source_mut(&mut first).functions[0].ops.push(OpIR {
-        f_value: Some(0.0),
-        ..OpIR::new(molt_ir::OpKind::ConstFloat)
-    });
+    source_mut(&mut first).functions[0].ops.push(
+        OpIR {
+            ..OpIR::new(molt_ir::OpKind::ConstFloat)
+        }
+        .with_cold(|cold| {
+            cold.f_value = Some(0.0);
+        }),
+    );
     let mut second = roundtrip(&first);
     source_mut(&mut second).functions[0]
         .ops
         .last_mut()
         .unwrap()
+        .cold_mut()
         .f_value = Some(-0.0);
     assert_ne!(
         cache.input_key(&first).unwrap(),

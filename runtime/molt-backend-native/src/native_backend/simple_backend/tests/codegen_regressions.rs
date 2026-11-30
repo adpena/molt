@@ -1291,10 +1291,13 @@ fn statement_output_metadata_never_defines_or_overwrites_a_value() {
                 out: output.map(str::to_owned),
                 s_value: Some("field".into()),
                 value: Some(0),
-                class_definition: (kind == OpKind::GuardedFieldSet).then(|| "class:m:Owner".into()),
                 source_op_idx: Some(7),
                 ..OpIR::new(kind)
-            };
+            }
+            .with_cold(|cold| {
+                cold.class_definition =
+                    (kind == OpKind::GuardedFieldSet).then(|| "class:m:Owner".into());
+            });
             let mut ops = vec![OpIR {
                 ..OpIR::new(OpKind::DropInserted)
             }];
