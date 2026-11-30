@@ -11,6 +11,7 @@ use crate::tir::types::TirType;
 use super::super::ip_summary::ModuleSummaries;
 use super::activation::releases_unowned_parameter;
 use super::packed_wrapper::PackedWrapper;
+use super::sync_frame::SyncFrame;
 
 /// inlining this arc (and likely permanently - these are never simple leaves).
 fn is_generator_or_async_op(opcode: OpCode) -> bool {
@@ -153,7 +154,12 @@ fn inline_safety_gate(
         && callee.execution_context == molt_ir::ExecutionContextPolicy::Local
         && wrapper.is_some_and(|proof| proof.wrapper.entry.function == callee_id);
     if callee.execution_context != molt_ir::ExecutionContextPolicy::None && !observable {
-        return Some(InlineWhyNot::ExecutionContext);
+        // Name why the frame cannot stay observable: a frame state that no
+        // splice can describe, or a describable one this site cannot keep.
+        return Some(match SyncFrame::analyze(callee) {
+            Ok(_) => InlineWhyNot::ExecutionContext,
+            Err(refusal) => InlineWhyNot::FrameState(refusal),
+        });
     }
     if callee.is_codegen_partition() {
         return Some(InlineWhyNot::CodegenPartition);

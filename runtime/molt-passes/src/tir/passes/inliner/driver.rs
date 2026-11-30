@@ -92,7 +92,8 @@ use crate::tir::target_info::TargetInfo;
 use super::activation::Activations;
 use super::call_sites::InlineSiteUses;
 use super::eligibility::{
-    callee_op_count, classify_with_wrapper, is_inline_safe, is_numeric_raw_lane_return_type,
+    callee_op_count, classify_inline_eligibility, classify_with_wrapper, is_inline_safe,
+    is_numeric_raw_lane_return_type,
 };
 use super::splice::splice_call_site;
 
@@ -110,6 +111,47 @@ pub struct InlinerStats {
     /// back-converts ONLY these functions' TIR to SimpleIR, leaving every
     /// unchanged function byte-identical (no second TIR roundtrip).
     pub changed_functions: Vec<molt_ir::FunctionId>,
+}
+
+/// The `MOLT_INLINE_STATS` refusal census: every static direct call site of
+/// `module`, counted by its callee's typed eligibility before any splice, so
+/// the gate that refuses the most sites is the next one to widen. A site whose
+/// callee has no body here is `External`; a shared-partition callee is
+/// `SharedPartition`.
+fn report_inline_census(
+    module: &TirModule,
+    call_graph: &CallGraph,
+    summaries: &ModuleSummaries,
+    tti: &TargetInfo,
+    non_inlinable: &HashSet<String>,
+) {
+    let index_of = module.body_index();
+    let mut verdicts: HashMap<molt_ir::FunctionId, &'static str> = HashMap::default();
+    let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
+    for &caller in &module.ids {
+        for site in call_graph.static_call_sites(caller) {
+            let verdict = *verdicts.entry(site.callee).or_insert_with(|| {
+                let Some(body) = index_of
+                    .get(site.callee.index())
+                    .copied()
+                    .flatten()
+                    .map(|index| &module.functions[index])
+                else {
+                    return "External";
+                };
+                if non_inlinable.contains(&body.name) {
+                    return "SharedPartition";
+                }
+                match classify_inline_eligibility(site.callee, body, call_graph, summaries, tti) {
+                    InlineEligibility::Eligible => "Eligible",
+                    InlineEligibility::WhyNot(reason) => reason.as_str(),
+                    InlineEligibility::Unknown => "Unknown",
+                }
+            });
+            *counts.entry(verdict).or_default() += 1;
+        }
+    }
+    eprintln!("[E1] module '{}': inline census {counts:?}", module.name);
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +181,9 @@ pub fn run_inliner(
     let hot_cap = tti.hot_inline_op_limit();
     let mut diagnostics =
         (backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")).then(Vec::new);
+    if diagnostics.is_some() {
+        report_inline_census(module, call_graph, summaries, tti, non_inlinable);
+    }
     let final_tir = tti.lowering.final_lowering == crate::tir::target_info::FinalLowering::FinalTir;
     let mut wrappers = HashMap::default();
     let mut pending_wrappers = HashSet::default();
