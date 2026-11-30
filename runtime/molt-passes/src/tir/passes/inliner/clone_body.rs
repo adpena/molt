@@ -24,6 +24,13 @@ pub(super) struct ClonedCallee {
     pub(super) entry: BlockId,
     /// Every fresh block id introduced by the clone, in deterministic order.
     pub(super) cloned_blocks: Vec<BlockId>,
+    /// Callee block -> its clone.
+    pub(super) block_map: HashMap<BlockId, BlockId>,
+    /// Callee value -> its clone (a parameter maps to its bound argument).
+    pub(super) value_map: HashMap<ValueId, ValueId>,
+    /// Per cloned block, the callee op index each cloned op copies. The clone
+    /// drops dead initial `missing` stores, so indices do not line up.
+    pub(super) sources: HashMap<BlockId, Vec<usize>>,
 }
 
 fn clone_attrs_for_inlined_body(
@@ -277,6 +284,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
     };
 
     // Build the cloned blocks.
+    let mut sources: HashMap<BlockId, Vec<usize>> = HashMap::default();
     for &bid in &callee_block_ids {
         let src = &callee.blocks[&bid];
         let new_bid = remap_block(bid);
@@ -307,6 +315,12 @@ pub(super) fn clone_function_body_with_fresh_ids(
         // cloned exception edge resolves to the cloned exit block, not a caller
         // block that happens to share the callee's original (per-function) label.
         let dead_missing_stores = dead_initial_missing_store_indices(src);
+        sources.insert(
+            new_bid,
+            (0..src.ops.len())
+                .filter(|op_index| !dead_missing_stores.contains(op_index))
+                .collect(),
+        );
         let new_ops: Vec<TirOp> = src
             .ops
             .iter()
@@ -367,9 +381,14 @@ pub(super) fn clone_function_body_with_fresh_ids(
     // cloned blocks carry collision-free labels.
     transfer_loop_metadata(callee, caller, &block_map, &label_remap);
 
+    let entry = remap_block(callee.entry_block);
+    let cloned_blocks = callee_block_ids.iter().map(|b| remap_block(*b)).collect();
     ClonedCallee {
-        entry: remap_block(callee.entry_block),
-        cloned_blocks: callee_block_ids.iter().map(|b| remap_block(*b)).collect(),
+        entry,
+        cloned_blocks,
+        block_map,
+        value_map,
+        sources,
     }
 }
 

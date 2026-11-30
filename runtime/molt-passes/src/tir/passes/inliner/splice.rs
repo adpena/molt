@@ -10,6 +10,7 @@ use crate::tir::values::{TirValue, ValueId};
 use super::activation::{Activations, Binding};
 use super::call_sites::call_site_has_arg_incref;
 use super::clone_body::clone_function_body_with_fresh_ids;
+use super::observable_splice::ObservableSite;
 use crate::tir::call_graph::StaticCallSite;
 
 /// Splice the call site `(block, op_index)` in `caller`: replace the `Call` to
@@ -56,6 +57,7 @@ pub(super) fn splice_call_site(
 ) -> Option<BlockId> {
     let block_id = site.block;
     let op_index = site.op_index;
+    let split_polls = activations.split_polls;
 
     let (mut call_args, call_result, call_span, captured_callable, first_parameter) = {
         let block = &caller.blocks[&block_id];
@@ -102,24 +104,50 @@ pub(super) fn splice_call_site(
     let needs_callable_owner =
         captured_callable.is_some_and(|value| !activations.caller_keeps_alive(site, value));
     let callee = activations.prepare(site.callee, callee, &bindings)?;
+    // A frame-entering callee stays observable: frame states at its observer
+    // points, its entry charged and its exits retired (spliced_frames.md).
+    let observable =
+        (callee.execution_context == molt_ir::ExecutionContextPolicy::Local).then(|| {
+            ObservableSite::prepare(
+                caller,
+                callee,
+                caller.blocks[&block_id]
+                    .ops
+                    .get(op_index + 1)
+                    .filter(|_| success_only && captured_callable.is_some()),
+            )
+        });
+    let observable = match observable {
+        Some(None) => return None,
+        Some(Some(site)) => Some(site),
+        None => None,
+    };
 
     // A value call requires one result from a reachable ordinary return.
     // An unwind requires a caller observer that can run without a result.
     let reachable = std::cell::OnceCell::new();
-    let check = callee
-        .blocks
-        .values()
-        .any(|block| matches!(block.terminator, Terminator::Unwind))
-        .then(|| {
-            checked_unwind_observer(
-                caller,
-                caller.blocks[&block_id].ops.get(op_index + 1),
-                success_only,
-            )
-        })
-        .flatten();
+    let check = (observable.is_some()
+        || callee
+            .blocks
+            .values()
+            .any(|block| matches!(block.terminator, Terminator::Unwind)))
+    .then(|| {
+        checked_unwind_observer(
+            caller,
+            caller.blocks[&block_id].ops.get(op_index + 1),
+            success_only,
+        )
+    })
+    .flatten();
+    if observable.is_some() && check.is_none() {
+        return None;
+    }
     for block in callee.blocks.values() {
+        let exceptional = observable
+            .as_ref()
+            .is_some_and(|site| site.exits_exceptionally(block.id));
         let incompatible = match &block.terminator {
+            Terminator::Return { .. } if exceptional => check.is_none(),
             Terminator::Return { values } => call_result.is_some() && values.is_empty(),
             Terminator::Unwind => check.is_none(),
             Terminator::Branch { .. }
@@ -147,7 +175,7 @@ pub(super) fn splice_call_site(
     let callee_entry = &callee.blocks[&callee.entry_block];
     let mut binding_ops = Vec::new();
     let held_callable = captured_callable
-        .filter(|_| needs_callable_owner)
+        .filter(|_| needs_callable_owner || observable.is_some())
         .map(|callable| {
             // A temporary callable must survive the invocation, including callee
             // cleanup. Its last release can run weakref callbacks or destroy an
@@ -207,6 +235,10 @@ pub(super) fn splice_call_site(
 
     // Clone the prepared body into the caller (params -> bindings).
     let cloned = clone_function_body_with_fresh_ids(callee, caller, &parameter_values);
+    let observed = observable.as_ref().map(|site| {
+        let function = held_callable.expect("an observable activation holds its function");
+        site.rewrite(caller, callee, &cloned, function, split_polls)
+    });
 
     // Split the caller block. Take the original block out, partition its ops.
     let original = caller
@@ -251,11 +283,49 @@ pub(super) fn splice_call_site(
     let cont_arity = cont_args.len();
     debug_assert!(cont_arity <= 1);
     for &cloned_bid in &cloned.cloned_blocks {
-        let unwind = matches!(caller.blocks[&cloned_bid].terminator, Terminator::Unwind);
         let Some(values) = caller.blocks[&cloned_bid].terminator.exit_values() else {
             continue;
         };
         let branch_args = values.first().copied().filter(|_| cont_arity == 1);
+        if let Some(exits) = observed.as_ref() {
+            // The callee's Origin already captured the caller at the call
+            // site, so an exception leaves through the caller's check as an
+            // Unwind: the handler receives it without a second entry.
+            let exceptional = exits.exceptional.contains(&cloned_bid);
+            let (ops, terminator) = if exceptional {
+                let mut forward = check.clone().expect("an observable site has its check");
+                forward.set_exception_edge_kind(
+                    crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
+                );
+                (vec![forward], Terminator::Unwind)
+            } else if cont_arity == 1 && branch_args.is_none() {
+                (Vec::new(), Terminator::Unreachable)
+            } else {
+                (
+                    Vec::new(),
+                    Terminator::Branch {
+                        target: cont_block_id,
+                        args: branch_args.into_iter().collect(),
+                    },
+                )
+            };
+            let next = super::activation_frame::insert(caller, ops, terminator);
+            let retire = super::activation_frame::retire(
+                caller,
+                exits.identity,
+                exits.ordinary.get(&cloned_bid).filter(|_| !exceptional),
+                &[],
+                held_callable.expect("an observable activation holds its function"),
+                next,
+            );
+            caller
+                .blocks
+                .get_mut(&cloned_bid)
+                .expect("cloned activation exit")
+                .terminator = super::activation_frame::jump(retire);
+            continue;
+        }
+        let unwind = matches!(caller.blocks[&cloned_bid].terminator, Terminator::Unwind);
         let block = caller
             .blocks
             .get_mut(&cloned_bid)
@@ -311,6 +381,9 @@ pub(super) fn splice_call_site(
     );
 
     caller.move_loop_terminator(block_id, cont_block_id);
+    if let Some(exits) = observed {
+        exits.split_polls(caller);
+    }
     Some(cont_block_id)
 }
 

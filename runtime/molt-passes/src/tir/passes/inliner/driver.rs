@@ -248,6 +248,7 @@ pub fn run_inliner(
     // Prepared activations serve every caller: a callee is final before any
     // caller splices it.
     let mut activations = Activations::default();
+    activations.split_polls = tti.supports_pending_call_eval_breaker_poll();
 
     // Walk bottom-up over the SCC condensation: callees before callers.
     for scc in call_graph.bottom_up_order() {
@@ -344,7 +345,12 @@ pub fn run_inliner(
                 .map(|site| {
                     let budget = inlinable.get(&site.callee).map(|(_, budget)| *budget);
                     let op = &caller.blocks[&site.block].ops[site.op_index];
-                    let admitted = match budget {
+                    // A recognized packed read is the leaf a composed wrapper
+                    // projects; splicing its body would erase the call the
+                    // wrapper's proof names.
+                    let packed_leaf = packed_writes.contains_key(&site.callee)
+                        && !wrappers.contains_key(&site.callee);
+                    let admitted = !packed_leaf && match budget {
                         Some(InlineBudget::Ordinary) => true,
                         // The benefit is a committed store in the caller, even
                         // when the call's Python result has no numeric use.
@@ -361,7 +367,10 @@ pub fn run_inliner(
                             let body = |id| inlinable.get(&id).map(|&(idx, _)| &module.functions[idx]);
                             uses.receives_split_field(op)
                                 || (within_hot_cap && (numeric && uses.numeric_consumer(op).is_some()
-                                    || uses.receives_noncaptured_allocation(op, caller, &mut activations.capture, body)))
+                                    || uses.receives_noncaptured_allocation(op, caller, &mut activations.capture, body)
+                                    || body(site.callee).is_some_and(|callee| {
+                                        super::call_sites::raises_into_caller_handler(caller, site.block, site.op_index, callee)
+                                    })))
                         }
                         None => false,
                     };
@@ -408,91 +417,157 @@ pub fn run_inliner(
                     }
                 })
                 .collect();
-            let mut changed_this_fn = false;
-            activations.enter_caller(sites.iter().zip(&admitted).filter_map(
-                |(site, &admitted)| (admitted && site.callee != caller_id).then_some(site),
-            ));
-            let mut inlined_call_polls = Vec::new();
-            for ((site, poll), admitted) in
-                sites.iter().copied().zip(site_polls).zip(admitted).rev()
-            {
-                if !admitted || site.callee == caller_id {
-                    continue; // self-call (recursive) - never inline.
-                }
-                let Some(&(callee_idx, _)) = inlinable.get(&site.callee) else {
-                    continue;
-                };
-                if callee_idx == caller_idx {
-                    continue;
-                }
-                let (caller, callee) = if caller_idx < callee_idx {
-                    let (left, right) = module.functions.split_at_mut(callee_idx);
-                    (&mut left[caller_idx], &right[0])
-                } else {
-                    let (left, right) = module.functions.split_at_mut(caller_idx);
-                    (&mut right[0], &left[callee_idx])
-                };
-                let callee_has_exception_handling = callee.has_exception_handling;
-                let splice = if let Some(proof) = scalars.get(&site.callee) {
-                    proof
-                        .splice(caller, callee, &site, &mut activations)
-                        .map(|block| (block, true))
-                } else if let Some(summary) = wrappers.get(&site.callee) {
-                    let continuation = super::packed_wrapper_resume::splice(
-                        caller,
-                        callee,
-                        &site,
-                        summary,
-                        &mut activations,
-                    );
-                    if continuation.is_some() && diagnostics.is_some() {
-                        eprintln!("[packed-wrapper splice] {} -> {}", caller.name, callee.name);
+            // A site whose callee enters a frame splices observably (its
+            // frame states sit on cold edges and brackets). The splice pays
+            // only if the re-optimized caller keeps no bracket, which would
+            // link a record on every pass (spliced_frames.md I3); otherwise
+            // the caller is spliced again without those sites.
+            let observable_sites: Vec<bool> = sites
+                .iter()
+                .map(|site| {
+                    !scalars.contains_key(&site.callee)
+                        && !wrappers.contains_key(&site.callee)
+                        && inlinable.get(&site.callee).is_some_and(|&(idx, _)| {
+                            module.functions[idx].execution_context
+                                == molt_ir::ExecutionContextPolicy::Local
+                        })
+                })
+                .collect();
+            let unspliced = observable_sites
+                .iter()
+                .zip(&admitted)
+                .any(|(&observable, &admitted)| observable && admitted)
+                .then(|| (module.functions[caller_idx].clone(), stats.clone()));
+            let mut admitted = admitted;
+            let mut site_polls = site_polls;
+            loop {
+                let mut changed_this_fn = false;
+                activations.enter_caller(sites.iter().zip(&admitted).filter_map(
+                    |(site, &admitted)| (admitted && site.callee != caller_id).then_some(site),
+                ));
+                let mut inlined_call_polls = Vec::new();
+                for ((site, &poll), &admitted) in
+                    sites.iter().copied().zip(&site_polls).zip(&admitted).rev()
+                {
+                    if !admitted || site.callee == caller_id {
+                        continue; // self-call (recursive) - never inline.
                     }
-                    continuation.map(|block| (block, true))
-                } else {
-                    splice_call_site(caller, callee, &site, &mut activations)
-                        .map(|block| (block, false))
-                };
-                if let Some((continuation, preserve_poll)) = splice {
-                    stats.sites_inlined += 1;
-                    if !preserve_poll && let Some((poll_block, poll_index)) = poll {
-                        inlined_call_polls.push(
-                            if poll_block == site.block && poll_index > site.op_index {
-                                (continuation, poll_index - site.op_index - 1)
-                            } else {
-                                (poll_block, poll_index)
-                            },
+                    let Some(&(callee_idx, _)) = inlinable.get(&site.callee) else {
+                        continue;
+                    };
+                    if callee_idx == caller_idx {
+                        continue;
+                    }
+                    let (caller, callee) = if caller_idx < callee_idx {
+                        let (left, right) = module.functions.split_at_mut(callee_idx);
+                        (&mut left[caller_idx], &right[0])
+                    } else {
+                        let (left, right) = module.functions.split_at_mut(caller_idx);
+                        (&mut right[0], &left[callee_idx])
+                    };
+                    let callee_has_exception_handling = callee.has_exception_handling;
+                    let splice = if let Some(proof) = scalars.get(&site.callee) {
+                        proof
+                            .splice(caller, callee, &site, &mut activations)
+                            .map(|block| (block, true))
+                    } else if let Some(summary) = wrappers.get(&site.callee) {
+                        let continuation = super::packed_wrapper_resume::splice(
+                            caller,
+                            callee,
+                            &site,
+                            summary,
+                            &mut activations,
+                        );
+                        if continuation.is_some() && diagnostics.is_some() {
+                            eprintln!("[packed-wrapper splice] {} -> {}", caller.name, callee.name);
+                        }
+                        continuation.map(|block| (block, true))
+                    } else {
+                        splice_call_site(caller, callee, &site, &mut activations)
+                            .map(|block| (block, false))
+                    };
+                    if let Some((continuation, preserve_poll)) = splice {
+                        stats.sites_inlined += 1;
+                        if !preserve_poll && let Some((poll_block, poll_index)) = poll {
+                            inlined_call_polls.push(
+                                if poll_block == site.block && poll_index > site.op_index {
+                                    (continuation, poll_index - site.op_index - 1)
+                                } else {
+                                    (poll_block, poll_index)
+                                },
+                            );
+                        }
+                        changed_this_fn = true;
+                        // Propagate the callee's exception-handling flag. An
+                        // OBSERVATION-only callee carries `has_exception_handling`
+                        // (its `CheckException` ops set it); inlining its body imports
+                        // those ops, so the merged caller must be flagged too - the
+                        // conservative downstream passes (SCCP try-region, DCE) read
+                        // this flag. (The caller is usually already flagged, since it
+                        // has its own post-call `CheckException`, but a caller with no
+                        // exception ops of its own would otherwise be left unflagged.)
+                        if callee_has_exception_handling {
+                            caller.has_exception_handling = true;
+                        }
+                    }
+                }
+
+                if changed_this_fn {
+                    async_work_poll::retire_inlined_call_polls(
+                        &mut module.functions[caller_idx],
+                        &inlined_call_polls,
+                    );
+                    stats.functions_changed += 1;
+                    stats.changed_functions.push(caller_id);
+                    // Re-optimize the merged caller so the inlined body is
+                    // optimized jointly, through the module phase's one re-entry
+                    // contract (refine -> re-entry pipeline -> refine): the
+                    // lowerers and the post-inline representation-fact rebuild
+                    // need every changed body fully refined, and the caller's
+                    // async-work polls were placed on its first entry.
+                    let caller = &mut module.functions[caller_idx];
+                    let _ = super::super::reoptimize(caller, tti);
+                    // The re-optimized caller's facts can prove a bracketed
+                    // operation of a spliced frame callback-free; its frame state
+                    // goes, and the caller is optimized again (spliced_frames.md 4.4).
+                    if super::super::spliced_frame::prune_brackets(caller) != 0 {
+                        let _ = super::super::reoptimize(caller, tti);
+                    }
+                }
+                if let Some((original, original_stats)) = unspliced.as_ref()
+                    && let Some(point) = super::super::spliced_frame::hot_observer_bracket(
+                        &module.functions[caller_idx],
+                        original.next_value,
+                    )
+                {
+                    if diagnostics.is_some() {
+                        eprintln!(
+                            "[E1] caller '{}': observable splice refused: a frame state stays on a callback point at {point:?}",
+                            original.name
                         );
                     }
-                    changed_this_fn = true;
-                    // Propagate the callee's exception-handling flag. An
-                    // OBSERVATION-only callee carries `has_exception_handling`
-                    // (its `CheckException` ops set it); inlining its body imports
-                    // those ops, so the merged caller must be flagged too - the
-                    // conservative downstream passes (SCCP try-region, DCE) read
-                    // this flag. (The caller is usually already flagged, since it
-                    // has its own post-call `CheckException`, but a caller with no
-                    // exception ops of its own would otherwise be left unflagged.)
-                    if callee_has_exception_handling {
-                        caller.has_exception_handling = true;
+                    if crate::tir::pass_manager::trace_func_enabled(&original.name) {
+                        eprintln!(
+                            "[observable-splice] refused body of {}:\n{}",
+                            original.name,
+                            crate::tir::printer::print_function(&module.functions[caller_idx])
+                        );
+                    }
+                    module.functions[caller_idx] = original.clone();
+                    stats = original_stats.clone();
+                    for (admitted, &observable) in admitted.iter_mut().zip(&observable_sites) {
+                        *admitted &= !observable;
+                    }
+                    for (poll, &admitted) in site_polls.iter_mut().zip(&admitted) {
+                        if !admitted {
+                            *poll = None;
+                        }
+                    }
+                    if admitted.iter().any(|&admitted| admitted) {
+                        continue;
                     }
                 }
-            }
-
-            if changed_this_fn {
-                async_work_poll::retire_inlined_call_polls(
-                    &mut module.functions[caller_idx],
-                    &inlined_call_polls,
-                );
-                stats.functions_changed += 1;
-                stats.changed_functions.push(caller_id);
-                // Re-optimize the merged caller so the inlined body is
-                // optimized jointly, through the module phase's one re-entry
-                // contract (refine -> re-entry pipeline -> refine): the
-                // lowerers and the post-inline representation-fact rebuild
-                // need every changed body fully refined, and the caller's
-                // async-work polls were placed on its first entry.
-                let _ = super::super::reoptimize(&mut module.functions[caller_idx], tti);
+                break;
             }
         }
     }

@@ -46,6 +46,15 @@ enum FrameOp {
     Home,
 }
 
+/// Whether `op` is a frame record's own bookkeeping: its link, its pop, or a
+/// source-location publication (a `frame_set_location` or a `line` marker).
+/// A transform that removes a record (frame elision) or moves a body out of
+/// it (the observable splice) drops exactly these; a body's spliced size
+/// excludes them.
+pub(crate) fn is_record_bookkeeping(op: &TirOp) -> bool {
+    matches!(frame_op(op), Some(FrameOp::Drop))
+}
+
 fn frame_op(op: &TirOp) -> Option<FrameOp> {
     if op.opcode == OpCode::FrameSetLocation {
         return Some(FrameOp::Drop);

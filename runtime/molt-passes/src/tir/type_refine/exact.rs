@@ -27,11 +27,23 @@ use crate::tir::types::TirType;
 use crate::tir::value_edges::ValueEdges;
 use crate::tir::values::ValueId;
 
-use super::cfg_edges::{collect_branch_edges, handler_entry_blocks};
+use super::cfg_edges::{
+    collect_branch_edges, collect_exception_edges, handler_entry_blocks, resumed_entry_blocks,
+};
 use super::checked_results::CheckedResults;
 use super::result_inference::infer_result_facts_with_attrs;
 
 fn exact_or_bottom(ty: TirType) -> TirType {
+    // A machine-word int and a heap int are one Python type: their join is
+    // an exact `int` of any size (a counter that starts at `operator_index`'s
+    // result and steps by a small constant, for example).
+    if let TirType::Union(members) = &ty
+        && members
+            .iter()
+            .all(|member| matches!(member, TirType::I64 | TirType::BigInt))
+    {
+        return TirType::BigInt;
+    }
     if ty == TirType::Never
         || comparison_scalar_domain(&ty).is_some()
         || matches!(ty, TirType::Class(_))
@@ -241,7 +253,12 @@ pub fn solve_exact_scalars(func: &TirFunction, seeds: ExactSeeds<'_>) -> HashMap
 pub(crate) struct ExactScalarPlan<'a> {
     func: &'a TirFunction,
     order: Cow<'a, [BlockId]>,
+    /// Blocks entered by an exception transfer or a resume. Their arguments
+    /// have no ordinary incoming edge.
     handlers: HashSet<BlockId>,
+    /// Blocks a suspended activation resumes into: their arguments hold no
+    /// fact. A handler's arguments join its binding exception payloads.
+    resumed: HashSet<BlockId>,
     incoming: HashMap<BlockId, Vec<Vec<ValueId>>>,
     initial: HashMap<ValueId, TirType>,
     has_feedback: bool,
@@ -370,6 +387,8 @@ impl<'a> ExactScalarPlan<'a> {
         checked: Cow<'a, CheckedResults>,
     ) -> Self {
         let handlers = handler_entry_blocks(func);
+        let resumed = resumed_entry_blocks(func);
+        let labels = crate::tir::dominators::exception_label_to_block(func);
         let mut initial = HashMap::default();
         let mut incoming: HashMap<BlockId, Vec<Vec<ValueId>>> = HashMap::default();
         let mut returns = Vec::new();
@@ -398,7 +417,10 @@ impl<'a> ExactScalarPlan<'a> {
                     initial.insert(result, TirType::Never);
                 }
             }
-            for (target, args) in collect_branch_edges(block) {
+            let edges = collect_branch_edges(block)
+                .into_iter()
+                .chain(collect_exception_edges(block, &labels));
+            for (target, args) in edges {
                 // Ordinary SSA operands are dominated by their definitions.
                 // Only a payload on a backward edge can make an earlier
                 // block's input depend on a later definition.
@@ -425,6 +447,7 @@ impl<'a> ExactScalarPlan<'a> {
             projected_calls,
             order,
             handlers,
+            resumed,
             incoming,
             initial,
             spill_sources,
@@ -562,7 +585,7 @@ impl<'a> ExactScalarPlan<'a> {
         let mut users = ValueEdges::default();
         for (rank, id) in self.order.iter().enumerate() {
             let block = &self.func.blocks[id];
-            if !self.handlers.contains(id)
+            if !self.resumed.contains(id)
                 && let Some(edges) = self.incoming.get(id)
             {
                 for edge in edges {
@@ -603,7 +626,7 @@ impl<'a> ExactScalarPlan<'a> {
             // to the entry block joins its own arguments to that seed.
             let entry_seed = (block_id == self.func.entry_block)
                 .then(|| seeds.params.get(index).cloned().unwrap_or(TirType::DynBox));
-            let ty = if self.handlers.contains(&block_id) {
+            let ty = if self.resumed.contains(&block_id) {
                 TirType::DynBox
             } else if let Some(edges) = self.incoming.get(&block_id) {
                 edges
@@ -745,6 +768,96 @@ mod builtin_join_tests {
     use super::*;
     use crate::tir::ops::AttrValue;
     use crate::tir::values::TirValue;
+
+    /// entry: one = 1; check (payload one) -> handler h(x); return. The
+    /// handler's argument holds what the binding exception transfer carried.
+    #[test]
+    fn a_handler_argument_joins_its_exception_payloads() {
+        let mut func = TirFunction::new(
+            "handled".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        func.has_exception_handling = true;
+        let one = func.fresh_value();
+        let caught = func.fresh_value();
+        let handler = func.fresh_block();
+        func.label_id_map.insert(handler.0, 5);
+        let entry = func.entry_block;
+        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
+        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        let mut check = TirOp::new(OpCode::CheckException, vec![one], vec![]);
+        check.attrs.insert("value".into(), AttrValue::Int(5));
+        check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![one_op, check];
+        block.terminator = Terminator::Return { values: vec![] };
+        func.blocks.insert(
+            handler,
+            TirBlock {
+                id: handler,
+                args: vec![TirValue {
+                    id: caught,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            },
+        );
+        let exact = extract_exact_scalar_map(&func);
+        assert_eq!(exact.get(&caught), Some(&TirType::I64));
+    }
+
+    /// entry: s = operator_index(p); br h(s); h(i): n = i + 1; br h(n). The
+    /// counter joins a heap int with machine-word sums: an exact int.
+    #[test]
+    fn a_counter_joining_heap_and_machine_ints_is_an_exact_int() {
+        let mut func = TirFunction::new(
+            "counter".into(),
+            vec![TirType::DynBox],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let param = func.blocks[&func.entry_block].args[0].id;
+        let start = func.fresh_value();
+        let counter = func.fresh_value();
+        let one = func.fresh_value();
+        let next = func.fresh_value();
+        let header = func.fresh_block();
+        let entry = func.entry_block;
+        let mut index = TirOp::new(OpCode::Copy, vec![param], vec![start]);
+        index.origin = Some(molt_ir::OpKind::OperatorIndex);
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![index];
+        block.terminator = Terminator::Branch {
+            target: header,
+            args: vec![start],
+        };
+        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
+        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        func.blocks.insert(
+            header,
+            TirBlock {
+                id: header,
+                args: vec![TirValue {
+                    id: counter,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![
+                    one_op,
+                    TirOp::new(OpCode::Add, vec![counter, one], vec![next]),
+                ],
+                terminator: Terminator::Branch {
+                    target: header,
+                    args: vec![next],
+                },
+            },
+        );
+        let exact = extract_exact_scalar_map(&func);
+        assert_eq!(exact.get(&start), Some(&TirType::BigInt));
+        assert_eq!(exact.get(&counter), Some(&TirType::BigInt));
+    }
 
     /// entry: br h(None); h(slot): v = iter item; br h(v) ... the slot joins
     /// None with an exact int; a second join also takes an opaque parameter.

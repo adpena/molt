@@ -275,10 +275,71 @@ pub(crate) fn finish_op(identity: ValueId) -> TirOp {
     ops.pop().unwrap()
 }
 
-/// Whether a callback or poll may first expose a frame from the current splice.
-pub(crate) fn has_observer_bracket(func: &TirFunction, first_new_value: u32) -> bool {
+/// An operation a splice's frame state still brackets: a callback or poll
+/// there may first expose the spliced frame. A refused splice names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ObserverPoint {
+    pub(crate) opcode: OpCode,
+    pub(crate) origin: Option<molt_ir::OpKind>,
+    pub(crate) runtime: Option<RuntimeFn>,
+}
+
+/// The first operation, in block order, at which a callback or poll may first
+/// expose a frame from the current splice (values from `first_new_value` on).
+/// An observer there may also write the exposed frame, so a transform whose
+/// frame must stay immutable refuses on any such point.
+pub(crate) fn observer_bracket(func: &TirFunction, first_new_value: u32) -> Option<ObserverPoint> {
+    first_observer(func, first_new_value, |_| true)
+}
+
+/// [`observer_bracket`] outside the cold arms that service pending work: the
+/// cost test of a splice whose frame no observer can write. Such an arm runs
+/// only when a signal or another thread's request is pending, so its bracket
+/// does not tax the ordinary path (spliced_frames.md I3). A bracket on a path
+/// bound to a raise still counts: measured on raise_in_loop, a spliced raise
+/// (link, bind, capture, finish) costs more than the call it replaces.
+pub(crate) fn hot_observer_bracket(
+    func: &TirFunction,
+    first_new_value: u32,
+) -> Option<ObserverPoint> {
+    let service = pending_work_arms(func);
+    first_observer(func, first_new_value, |block| !service.contains(&block))
+}
+
+/// The blocks entered only when asynchronous work is pending: the taken arm
+/// of a branch on an `AsyncWorkPending` test.
+fn pending_work_arms(func: &TirFunction) -> HashSet<BlockId> {
+    func.blocks
+        .values()
+        .filter_map(|block| {
+            let Terminator::CondBranch {
+                cond, then_block, ..
+            } = block.terminator
+            else {
+                return None;
+            };
+            block
+                .ops
+                .iter()
+                .any(|op| op.opcode == OpCode::AsyncWorkPending && op.results == [cond])
+                .then_some(then_block)
+        })
+        .collect()
+}
+
+fn first_observer(
+    func: &TirFunction,
+    first_new_value: u32,
+    considered: impl Fn(BlockId) -> bool,
+) -> Option<ObserverPoint> {
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-    func.blocks.values().any(|block| {
+    let mut blocks: Vec<&TirBlock> = func
+        .blocks
+        .values()
+        .filter(|block| considered(block.id))
+        .collect();
+    blocks.sort_unstable_by_key(|block| block.id);
+    blocks.into_iter().find_map(|block| {
         let mut linked = false;
         for op in &block.ops {
             match op.runtime {
@@ -288,11 +349,17 @@ pub(crate) fn has_observer_bracket(func: &TirFunction, first_new_value: u32) -> 
                 Some(RuntimeFn::SplicedFramePop | RuntimeFn::SplicedFrameCaptureOrigin) => {
                     linked = false;
                 }
-                _ if linked && may_observe_frames(op, &exact) => return true,
+                _ if linked && may_observe_frames(op, &exact) => {
+                    return Some(ObserverPoint {
+                        opcode: op.opcode,
+                        origin: op.origin,
+                        runtime: op.runtime,
+                    });
+                }
                 _ => {}
             }
         }
-        false
+        None
     })
 }
 

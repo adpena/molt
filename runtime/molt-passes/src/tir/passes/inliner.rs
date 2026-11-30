@@ -11,6 +11,7 @@ mod checked_scalar;
 mod clone_body;
 mod driver;
 mod eligibility;
+mod observable_splice;
 mod packed_read;
 mod packed_splice;
 pub(crate) mod packed_wrapper;

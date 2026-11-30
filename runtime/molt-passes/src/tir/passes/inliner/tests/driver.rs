@@ -769,3 +769,73 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         }
     }
 }
+
+/// `caller(x)` calls `callee(x)` inside a `try` whose handler opens with its
+/// `try_end` (label 5), or outside it, where the call's check reaches the
+/// exceptional exit (label 9).
+fn try_caller(callee: &str, in_try: bool) -> TirFunction {
+    let label = if in_try { 5 } else { 9 };
+    let program = molt_ir::ir::SimpleIR::from_json_str(&format!(
+        r#"{{"functions":[{{
+        "name":"caller", "execution_context":"inherited", "params":["x"], "return_abi":"value", "ops":[
+        {{"kind":"try_start","value":5}},
+        {{"kind":"call","s_value":"{callee}","args":["x"],"out":"r"}},
+        {{"kind":"check_exception","exception_edge":"origin","value":{label}}},
+        {{"kind":"try_end","value":5}},
+        {{"kind":"ret","args":["r"]}},
+        {{"kind":"label","value":5}},{{"kind":"try_end","value":5}},
+        {{"kind":"exception_clear"}},{{"kind":"ret","args":["x"]}},
+        {{"kind":"label","value":9}},{{"kind":"ret_void","unwind":true}}
+    ]}}]}}"#
+    ))
+    .unwrap();
+    crate::tir::lower_from_simple::lower_to_tir(&program.functions[0])
+}
+
+fn simple_callee(name: &str, raises: bool) -> TirFunction {
+    let tail = if raises {
+        r#"{"kind":"raise","args":["p"]},{"kind":"check_exception","exception_edge":"unwind","value":3},{"kind":"ret","args":["p"]},
+           {"kind":"label","value":3},{"kind":"ret_void","unwind":true}"#
+    } else {
+        r#"{"kind":"ret","args":["p"]}"#
+    };
+    let program = molt_ir::ir::SimpleIR::from_json_str(&format!(
+        r#"{{"functions":[{{"name":"{name}", "execution_context":"inherited", "params":["p"], "return_abi":"value", "ops":[{tail}]}}]}}"#
+    ))
+    .unwrap();
+    crate::tir::lower_from_simple::lower_to_tir(&program.functions[0])
+}
+
+#[test]
+fn a_raise_into_the_callers_handler_is_an_inline_benefit() {
+    let site = |caller: &TirFunction| {
+        caller
+            .blocks
+            .values()
+            .find_map(|block| {
+                block
+                    .ops
+                    .iter()
+                    .position(|op| op.opcode == OpCode::Call)
+                    .map(|index| (block.id, index))
+            })
+            .expect("the call")
+    };
+    let raiser = simple_callee("raiser", true);
+    let quiet = simple_callee("quiet", false);
+    let handled = try_caller("raiser", true);
+    let (block, index) = site(&handled);
+    assert!(super::call_sites::raises_into_caller_handler(
+        &handled, block, index, &raiser
+    ));
+    // A callee that never raises explicitly gains no local transfer.
+    assert!(!super::call_sites::raises_into_caller_handler(
+        &handled, block, index, &quiet
+    ));
+    // A check that leaves the caller reaches no handler of its own.
+    let escaping = try_caller("raiser", false);
+    let (block, index) = site(&escaping);
+    assert!(!super::call_sites::raises_into_caller_handler(
+        &escaping, block, index, &raiser
+    ));
+}

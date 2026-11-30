@@ -792,3 +792,41 @@ fn a_strip_mined_loop_writes_its_home_at_the_boundary_poll() {
         }
     }
 }
+
+/// The binding query: the loop's header joins `%1` from the entry and the
+/// body's `%5` through its parameter `%2`, so home 0 holds `%2` there; the
+/// body rebinds it; home 1 is bound in the body and emptied by a `del` before
+/// the latch, so the header finds it empty on every path.
+#[test]
+fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
+    let mut clear = copy(OpKind::FrameHomeClear, vec![], vec![]);
+    clear.attrs.insert("value".into(), AttrValue::Int(1));
+    let func = loop_function(
+        ValueId(1),
+        vec![
+            const_int(1, ValueId(4)),
+            op(OpCode::Add, vec![ValueId(2), ValueId(4)], vec![ValueId(5)]),
+            store(ValueId(5), None, 0),
+            call(ValueId(6)),
+            store(ValueId(5), None, 1),
+            call(ValueId(7)),
+            clear,
+        ],
+        ValueId(5),
+    );
+    let bindings = HomeBindings::analyze(&func).expect("the solve settles");
+    let homes =
+        |block: u32, index: usize| bindings.before(BlockId(block), index).map(<[_]>::to_vec);
+    use HomeBinding::{Bound, Unbound};
+    // The entry before its store: every home is empty.
+    assert_eq!(homes(0, 3), Some(vec![Unbound, Unbound]));
+    assert_eq!(homes(1, 0), Some(vec![Bound(ValueId(2)), Unbound]));
+    assert_eq!(homes(2, 3), Some(vec![Bound(ValueId(5)), Unbound]));
+    assert_eq!(
+        homes(2, 6),
+        Some(vec![Bound(ValueId(5)), Bound(ValueId(5))])
+    );
+    assert_eq!(homes(2, 7), Some(vec![Bound(ValueId(5)), Unbound]));
+    // The exit sees the header's binding.
+    assert_eq!(homes(4, 0), Some(vec![Bound(ValueId(2)), Unbound]));
+}
