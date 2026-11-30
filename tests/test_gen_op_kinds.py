@@ -5692,6 +5692,8 @@ def test_defined_function_reference_authority_is_distinct_and_generated() -> Non
         "alloc_task": "Optional",
         "call_async": "Optional",
         "stateful_locals_register": "Optional",
+        # A planned construction names its proven initializer (design 79).
+        "object_new_bound": "Optional",
     }
     expected = set(roles)
     assert {
