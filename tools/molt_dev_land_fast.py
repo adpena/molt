@@ -436,7 +436,8 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_queue import main_health_report, queue_paths
+    from tools.molt_dev_policy import uncovered_red_tests
+    from tools.molt_dev_queue import main_health_report, main_red_failures, queue_paths
 
     health = main_health_report(queue_paths(repo))
     if health is not None:
@@ -499,6 +500,22 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed"
                 )
                 return EXIT_FAIL
+            # Stop the line: on a red main only a landing that runs and passes
+            # every red test (a fix, a revert, or work on a since-repaired
+            # main) is pushed.
+            red = main_red_failures(queue_paths(repo))
+            missing = uncovered_red_tests(red, precheck.passed)
+            if missing:
+                shown = ", ".join(missing[:3])
+                more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+                _fail(
+                    f"main's post-submit is red and this landing's precheck did not run "
+                    f"{len(missing)} of its failing test(s): {shown}{more}. Land a fix "
+                    "or a revert that runs them, then land this."
+                )
+                return EXIT_FAIL
+            if red:
+                _ok(f"main was red; this landing passed all {len(red)} failing test(s)")
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,

@@ -31,6 +31,7 @@ from tools.proof_plan import CargoTargetAccess
 from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noqa: E402
 
 if TYPE_CHECKING:
+    from tools.test_result_cache import PresubmitResultCache
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
         DependencyGraph,
@@ -308,6 +309,9 @@ class GateConfig:
     # The graph that selects tests by what they read. Without one (a driver
     # test's synthetic policy), rules alone select.
     dependency_graph: Callable[[], DependencyGraph] | None = None
+    # Presubmit only: reuse of content-keyed whole-file passes
+    # (tools/test_result_cache.py). Postsubmit never sets it.
+    result_cache: "PresubmitResultCache | None" = None
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
@@ -992,6 +996,16 @@ class GateConfig:
                 if target not in seen_pytest:
                     seen_pytest.add(target)
                     pytest_targets.append(target)
+        # A graph file whose content key holds a recorded pass is not run again;
+        # changed files and a red main's failing files are never reused.
+        if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
+            graph_runs = [
+                (target, envelope)
+                for target, envelope in graph_runs
+                if not self.result_cache.reusable(
+                    target, cohort_options(envelope.select, envelope.skip_slow)
+                )
+            ]
         # Graph commands keep their failure-first order and fail-fast policy.
         # Rule-owned pytest commands retain their exact declared invocation.
         filtered: dict[
@@ -1024,18 +1038,26 @@ class GateConfig:
                 case LandingMode.PRESUBMIT:
                     # tests/conftest.py skips `slow` tests under --skip-slow; a
                     # skip, unlike -m "not slow", never empties the session.
-                    options = (
-                        *select,
-                        "--maxfail=1",
-                        *(("--skip-slow",) if skip_slow else ()),
-                    )
+                    options = cohort_options(select, skip_slow)
                 case LandingMode.POSTSUBMIT:
                     options = select
                 case _:
                     assert_never(mode)
             for shard in pytest_shards(targets):
+                recorded = options
+                if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
+                    key_file = self.result_cache.key_file(
+                        shard, cohort_options(select, skip_slow)
+                    )
+                    if key_file is not None:
+                        recorded = (
+                            *options,
+                            "-p",
+                            "tests.result_cache",
+                            f"--molt-result-keys={key_file}",
+                        )
                 command = local_pytest_argv(
-                    shard, options, memory_units=self.pytest_memory_units
+                    shard, recorded, memory_units=self.pytest_memory_units
                 )
                 pytest_commands.add(command_key(command))
                 graph_commands.add(command_key(command))
@@ -1314,6 +1336,72 @@ def left_to_postsubmit(
     )
 
 
+# The toolchains a differential program's build and its CPython oracle need.
+DIFFERENTIAL_TOOLCHAINS: Final = ("python", "uv", "rustc", "cargo")
+
+
+def cohort_options(select: Sequence[str], skip_slow: bool) -> tuple[str, ...]:
+    """The pytest options a presubmit graph cohort runs with: its result-cache key part."""
+    return (*select, "--maxfail=1", *(("--skip-slow",) if skip_slow else ()))
+
+
+def changed_differential_programs(
+    touched: Collection[str], present: Callable[[str], bool]
+) -> tuple[str, ...]:
+    """The added or changed differential programs a presubmit runs itself.
+
+    No rule runs a changed differential program before the push; named lanes
+    run fixed lists. On 2026-11-30 a lane landed a new differential that
+    failed on every backend, and post-submit found it hours later.
+    ``present`` says whether the path exists in the tested commit.
+    """
+    return tuple(
+        sorted(
+            path
+            for path in touched
+            if path.startswith("tests/differential/")
+            and path.endswith(".py")
+            and present(path)
+        )
+    )
+
+
+def changed_differential_gate(programs: Sequence[str]) -> SelectedGate:
+    """One try-run gate that compares ``programs`` with CPython on native and LLVM."""
+    return SelectedGate(
+        command=(
+            "python",
+            "tests/molt_diff.py",
+            "--target",
+            "native,llvm",
+            "--jobs",
+            "4",
+            *programs,
+        ),
+        toolchains=DIFFERENTIAL_TOOLCHAINS,
+        try_run=True,
+    )
+
+
+def uncovered_red_tests(
+    red: Sequence[str], gates: Sequence[SelectedGate]
+) -> tuple[str, ...]:
+    """The tests a red main failed that none of ``gates`` ran.
+
+    A gate covers a test when its command names the test's node or its file.
+    """
+    ran = {
+        argument
+        for gate in gates
+        if isinstance(gate.command, tuple)
+        for argument in gate.command
+        if isinstance(argument, str) and argument.startswith("tests/")
+    }
+    return tuple(
+        test for test in red if test not in ran and test.partition("::")[0] not in ran
+    )
+
+
 def select_landing_gates(
     git: Git,
     repo: Path,
@@ -1369,6 +1457,17 @@ def select_landing_gates(
 
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
+        from tools.test_result_cache import PresubmitResultCache
+
+        config.result_cache = PresubmitResultCache(
+            config.dependency_graph(),
+            always_run=frozenset(
+                path
+                for path in (*touched, *(t.partition("::")[0] for t in recent_failures))
+                if path.startswith("tests/")
+            ),
+        )
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 
@@ -1384,6 +1483,25 @@ def select_landing_gates(
         mode=mode,
         recent_failures=recent_failures,
     )
+    if config.result_cache is not None and config.result_cache.reused:
+        reused = config.result_cache.reused
+        print(
+            f"    reused {len(reused)} passing test file(s) from the result cache "
+            "(tools/test_result_cache.py):",
+            *(f"      {test} {key[:12]}" for test, key in sorted(reused.items())),
+            sep="\n",
+            flush=True,
+        )
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
+        programs = changed_differential_programs(
+            touched,
+            lambda path: (
+                git._run(["cat-file", "-e", f"{commit}:{path}"], check=False).returncode
+                == 0
+            ),
+        )
+        if programs:
+            gates.append(changed_differential_gate(programs))
 
     try:
         gates = [
