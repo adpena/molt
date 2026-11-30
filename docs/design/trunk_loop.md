@@ -176,10 +176,13 @@ supports shrinking, so no used-bytes-only substitute is needed.
 
 ## Remote landing gates
 
-Remote execution is the default (Bazel's execution platforms): `tools/trunk_landing.gate_host`
-routes precheck, postsubmit and the consumer gate's importer run to the inventory's
-`default_gate` host when it answers an SSH probe, and `MOLT_LANDING_GATE_HOST` names another
-host or `local`. The consumer gate sends its importer session to the farm when the checkout's
+`tools/trunk_landing.gate_host` routes precheck, postsubmit and the consumer gate's importer
+run to the inventory's `default_gate` host when one is declared and answers an SSH probe;
+`MOLT_LANDING_GATE_HOST` names a host or `local`. No host is the default today: on
+2026-11-30 local landings took 68-254 s while five landings waited 2+ hours behind
+molt-gate's two worker slots, each farm run also paying about 30 minutes of
+provisioning. The farm serves heavy or Linux-only cohorts by name until warm
+persistent workers remove that provisioning cost. The consumer gate sends its importer session to the farm when the checkout's
 HEAD is exactly the gated tree, then reruns only the failures here (alone, then on base) to
 separate flakes and main's own defects. With the farm, the Mac landing runner executes
 its selected gate cohorts on the admitted Linux host. The default remains Mac

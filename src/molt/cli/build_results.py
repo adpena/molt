@@ -16,16 +16,7 @@ import platform
 import subprocess
 import sys
 import time
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from molt.build_record import (
-        NativeBuildResult,
-        NativeResultInputs,
-        RecordedArtifact,
-        WasmApplicationMerge,
-        WasmBuildResult,
-    )
+from typing import Any
 
 from molt.toolchain_identity import (
     StableRegularFileObservation,
@@ -337,241 +328,6 @@ def _build_native_link_success_data(
     return data
 
 
-def _recorded_toolchain_artifact(
-    artifact: RecordedArtifact,
-    *,
-    executable: bool,
-    runtime_features: tuple[str, ...] | None = None,
-) -> dict[str, object]:
-    def filename(path: Path) -> str:
-        return path.name.casefold() if os.name == "nt" else path.name
-
-    identity: dict[str, str | int] = {
-        "size": artifact.token.size,
-        "sha256": artifact.sha256,
-    }
-    if executable:
-        identity.update(
-            {
-                "entrypoint": filename(artifact.path),
-                "content_filename": filename(artifact.resolved_path),
-            }
-        )
-    else:
-        identity["filename"] = filename(artifact.path)
-    facts: dict[str, object] = {"path": str(artifact.path), "identity": identity}
-    if runtime_features is not None:
-        facts["runtime_features"] = list(runtime_features)
-    return facts
-
-
-def _recorded_compiler_and_output(
-    observed: Mapping[str, Any],
-    output: Path,
-    backend_binary_observation: StableRegularFileObservation | None,
-) -> tuple[RecordedArtifact, RecordedArtifact]:
-    from molt.build_record import RecordedArtifact
-
-    compiler_path = Path(observed["compiler"]["path"])
-    if backend_binary_observation is None:
-        compiler = RecordedArtifact.capture(compiler_path)
-    else:
-        backend_binary_observation.verify(label="build record compiler")
-        compiler = RecordedArtifact.from_identity(
-            compiler_path, backend_binary_observation.identity
-        )
-    artifact = RecordedArtifact.capture(output)
-    for name, captured in (("compiler", compiler), ("artifact", artifact)):
-        if observed[name] != _recorded_toolchain_artifact(
-            captured, executable=name == "compiler"
-        ):
-            raise ValueError(f"{name} observation changed before recording")
-    return compiler, artifact
-
-
-def _record_native_build_result(
-    *,
-    data: Mapping[str, Any],
-    result_inputs: NativeResultInputs | None,
-    warnings: Sequence[str],
-    diagnostics_error: str | None,
-    backend_binary_observation: StableRegularFileObservation | None = None,
-) -> None:
-    """Retain producer identities after finalization, never recapture link inputs."""
-    from molt import input_report
-
-    if not input_report.result_active():
-        return
-    from dataclasses import fields
-    from molt.build_record import BuildResultFacts, NativeBuildResult
-    from molt.backend_protocol import BackendEmissionOrigin
-    from molt.cli.lockfiles import replayable_lock_notices
-    from molt.cli.runtime_identity_schema import validate_runtime_features
-
-    notices = replayable_lock_notices(warnings)
-    if (
-        notices is None
-        or diagnostics_error is not None
-        or any(
-            data.get(key)
-            for key in (
-                "stdout",
-                "stderr",
-                "compile_diagnostics",
-                "pgo_profile",
-                "runtime_feedback",
-                "emit_ir",
-                "external_native_artifacts",
-            )
-        )
-    ):
-        input_report.refuse(
-            "native JSON contains invocation-specific or additional results"
-        )
-        return
-    if result_inputs is None:
-        input_report.refuse("native JSON lacks pre-link artifact identities")
-        return
-    supported_fields = {field.name for field in fields(BuildResultFacts)} | {
-        "target",
-        "output",
-        "consumer_output",
-        "sysroot",
-        "emit",
-        "cache",
-        "link",
-        "messages",
-        "artifacts",
-        "observed_toolchain",
-    }
-    if set(data) - supported_fields:
-        input_report.refuse("native JSON contains unclassified result fields")
-        return
-    try:
-        runtime = result_inputs.runtime
-        artifacts = result_inputs.artifacts()
-        for artifact in artifacts.values():
-            artifact.verify()
-        observed = data["observed_toolchain"]
-        if (
-            not isinstance(observed, dict)
-            or set(observed)
-            - {
-                "kind",
-                "compiled_with_verified",
-                "compiler",
-                "runtime",
-                "artifact",
-                "selected_profiles",
-                "emission_origin",
-            }
-            or observed.get("kind") != "molt-build-observation-v1"
-            or observed.get("compiled_with_verified") is not False
-        ):
-            raise ValueError("unsupported native toolchain observation")
-        compiler, binary = _recorded_compiler_and_output(
-            observed, Path(data["output"]), backend_binary_observation
-        )
-        runtime_features = validate_runtime_features(
-            observed["runtime"]["runtime_features"]
-        )
-        if observed["runtime"] != _recorded_toolchain_artifact(
-            runtime, executable=False, runtime_features=runtime_features
-        ):
-            raise ValueError("native runtime observation changed before recording")
-        if (
-            data["artifacts"]
-            != {
-                "binary": str(binary.path),
-                **{name: str(artifact.path) for name, artifact in artifacts.items()},
-            }
-            or Path(data["consumer_output"]).absolute() != binary.path
-        ):
-            raise ValueError(
-                "native JSON artifacts differ from their producer selections"
-            )
-        if (
-            data["target"] != "native"
-            or data["emit"] != "bin"
-            or data["sysroot"] is not None
-        ):
-            raise ValueError("unsupported native JSON result")
-        facts = BuildResultFacts.from_payload(
-            {field.name: data[field.name] for field in fields(BuildResultFacts)}
-        )
-        profiles = observed.get("selected_profiles", {})
-        if not isinstance(profiles, dict) or any(
-            not isinstance(key, str) or not isinstance(value, str)
-            for key, value in profiles.items()
-        ):
-            raise ValueError("invalid selected profiles")
-        origin = observed.get("emission_origin")
-        result = NativeBuildResult(
-            facts,
-            binary,
-            result_inputs,
-            compiler,
-            tuple(sorted(profiles.items())),
-            None if origin is None else BackendEmissionOrigin.from_payload(origin),
-            runtime_features,
-            notices,
-        )
-        result.verify()
-        input_report.report_build_result(result.payload())
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        input_report.refuse(f"native JSON result cannot be retained: {exc}")
-
-
-def _emit_reused_native_build_result(result: NativeBuildResult) -> int:
-    """Project this invocation's reuse and the original artifact's provenance."""
-    data = result.facts.payload()
-    output = str(result.binary.path)
-    data.update(
-        {
-            "target": "native",
-            "output": output,
-            "consumer_output": output,
-            "sysroot": None,
-            "emit": "bin",
-            "cache": {"enabled": True, "hit": True, "hit_tier": "build-record"},
-            "link": {"skipped": True},
-            "messages": [f"Successfully built {output} (inputs unchanged)"],
-            "artifacts": {
-                "binary": output,
-                **{
-                    name: str(artifact.path)
-                    for name, artifact in result.inputs.artifacts().items()
-                },
-            },
-        }
-    )
-    observed: dict[str, Any] = {
-        "kind": "molt-build-observation-v1",
-        "compiled_with_verified": False,
-        "selected_profiles": dict(result.selected_profiles),
-    }
-    for name, artifact in (
-        ("compiler", result.compiler),
-        ("runtime", result.inputs.runtime),
-        ("artifact", result.binary),
-    ):
-        observed[name] = _recorded_toolchain_artifact(
-            artifact,
-            executable=name == "compiler",
-            runtime_features=result.runtime_features if name == "runtime" else None,
-        )
-    if result.emission_origin is not None:
-        observed["emission_origin"] = result.emission_origin.payload()
-    data["observed_toolchain"] = observed
-    return _emit_build_result_json(
-        data=data,
-        warnings=result.notices,
-        json_output=True,
-        returncode=0,
-        diagnostics_error=None,
-    )
-
-
 def _build_native_link_error_data(
     *,
     target: Target,
@@ -862,7 +618,6 @@ def _emit_native_link_result(
     validate_inputs: Callable[[], None] | None = None,
     emission_origin: BackendEmissionOrigin | None = None,
     link_input_observation: CompilationInputRecord | None = None,
-    result_inputs: NativeResultInputs | None = None,
     shared_images: tuple[Path, ...] = (),
 ) -> int:
     def emit_finalization_failure(message: str) -> int:
@@ -1007,13 +762,6 @@ def _emit_native_link_result(
                 emit_ir_path=emit_ir_path,
             )
             _attach_process_output(data, link_process)
-            _record_native_build_result(
-                data=data,
-                result_inputs=result_inputs,
-                warnings=warnings,
-                diagnostics_error=diagnostics_error,
-                backend_binary_observation=backend_binary_observation,
-            )
             return _emit_build_result_json(
                 data=data,
                 warnings=warnings,
@@ -1110,156 +858,6 @@ def _report_non_native_products(
     input_report.report_build_products(os.fspath(consumer_output or output), products)
 
 
-def _record_wasm_build_result(
-    data: Mapping[str, Any],
-    products: Mapping[str, Path],
-    warnings: Sequence[str],
-    backend_binary_observation: StableRegularFileObservation | None = None,
-    application_merge: WasmApplicationMerge | None = None,
-) -> None:
-    from dataclasses import fields
-    from molt import input_report
-    from molt.build_record import BuildResultFacts, RecordedArtifact, WasmBuildResult
-    from molt.link_outputs import wasm_artifact_paths
-    from molt.cli.lockfiles import replayable_lock_notices
-
-    fact_fields = {field.name for field in fields(BuildResultFacts)}
-    notices = replayable_lock_notices(warnings)
-    if (
-        notices is None
-        or data.get("target") != "wasm"
-        or data.get("emit") != "wasm"
-        or data.get("sysroot") is not None
-        or set(data)
-        - fact_fields
-        - {
-            "target",
-            "emit",
-            "sysroot",
-            "output",
-            "consumer_output",
-            "bundle_root",
-            "artifacts",
-            "linked",
-            "require_linked",
-            "linked_output",
-            "observed_toolchain",
-            "cache",
-            "messages",
-        }
-    ):
-        input_report.refuse(
-            "Wasm JSON contains invocation-specific or additional results"
-        )
-        return
-    try:
-        app = products.get("app")
-        linked = products.get("linked")
-        if data.get("artifacts") != wasm_artifact_paths(products) or (
-            data.get("bundle_root") != (str(app.parent) if app is not None else None)
-            or data.get("linked_output")
-            != (str(linked) if linked is not None else None)
-        ):
-            raise ValueError("Wasm JSON artifacts differ from the publication plan")
-        observed = data["observed_toolchain"]
-        if (
-            not isinstance(observed, dict)
-            or set(observed)
-            - {
-                "kind",
-                "compiled_with_verified",
-                "compiler",
-                "artifact",
-                "runtime",
-                "selected_profiles",
-                "emission_origin",
-            }
-            or observed.get("kind") != "molt-build-observation-v1"
-            or observed.get("compiled_with_verified") is not False
-            or "runtime" not in observed
-            or observed["runtime"] is not None
-        ):
-            raise ValueError("unsupported Wasm toolchain observation")
-        compiler, primary = _recorded_compiler_and_output(
-            observed, Path(data["output"]), backend_binary_observation
-        )
-        raw = products["wasm"]
-        require_linked = data["require_linked"]
-        if data["linked"] is not (linked is not None) or require_linked is not (
-            primary.path != raw
-        ):
-            raise ValueError(
-                "Wasm JSON link selection differs from the publication plan"
-            )
-        module = RecordedArtifact.capture(raw) if require_linked else primary
-        result = WasmBuildResult.from_payload(
-            {
-                "kind": WasmBuildResult.kind,
-                "facts": {name: data[name] for name in fact_fields},
-                "module": module.payload(),
-                "linked_primary": primary.payload() if require_linked else None,
-                "compiler": compiler.payload(),
-                "selected_profiles": observed["selected_profiles"],
-                "emission_origin": observed.get("emission_origin"),
-                **(
-                    {"application_merge": application_merge.payload()}
-                    if application_merge is not None
-                    else {}
-                ),
-                "messages": data["messages"],
-                "notices": list(notices),
-            }
-        )
-        result.verify_publication(raw, Path(data["consumer_output"]), products)
-        input_report.report_build_result(result.payload())
-    except (OSError, TypeError, KeyError, ValueError) as exc:
-        input_report.refuse(f"Wasm JSON result cannot be retained: {exc}")
-
-
-def _emit_reused_wasm_build_result(
-    result: WasmBuildResult, consumer: Path, products: Mapping[str, Path]
-) -> int:
-    from molt.link_outputs import wasm_artifact_paths
-
-    data = result.facts.payload()
-    observed: dict[str, object] = {
-        "kind": "molt-build-observation-v1",
-        "compiled_with_verified": False,
-        "compiler": _recorded_toolchain_artifact(result.compiler, executable=True),
-        "artifact": _recorded_toolchain_artifact(result.primary, executable=False),
-        "runtime": None,
-        "selected_profiles": dict(result.selected_profiles),
-    }
-    if result.emission_origin is not None:
-        observed["emission_origin"] = result.emission_origin.payload()
-    data.update(
-        {
-            "target": "wasm",
-            "emit": "wasm",
-            "sysroot": None,
-            "output": str(result.primary.path),
-            "consumer_output": str(consumer),
-            "artifacts": wasm_artifact_paths(products),
-            "linked": "linked" in products,
-            "require_linked": result.linked_primary is not None,
-            "observed_toolchain": observed,
-            "cache": {"enabled": True, "hit": True, "hit_tier": "build-record"},
-            "messages": list(result.messages),
-        }
-    )
-    if "app" in products:
-        data["bundle_root"] = str(products["app"].parent)
-    if "linked" in products:
-        data["linked_output"] = str(products["linked"])
-    return _emit_build_result_json(
-        data=data,
-        warnings=result.notices,
-        json_output=True,
-        returncode=0,
-        diagnostics_error=None,
-    )
-
-
 def _emit_non_native_build_result(
     *,
     output: Path,
@@ -1297,13 +895,10 @@ def _emit_non_native_build_result(
     artifacts: Mapping[str, Any] | None = None,
     published_products: Mapping[str, Path] | None = None,
     publication_tokens: Mapping[Path, StatToken] | None = None,
-    application_merge: WasmApplicationMerge | None = None,
-    backend_binary_observation: StableRegularFileObservation | None = None,
     extra_fields: Mapping[str, Any] | None = None,
     success_messages: Sequence[str] = (),
     finalize_inputs: Callable[[], None] | None = None,
 ) -> int:
-    from molt import input_report
 
     custody_error = _finish_build_input_custody(finalize_inputs)
     diagnostics_payload, diagnostics_error = _emit_build_diagnostics_if_present(
@@ -1371,20 +966,6 @@ def _emit_non_native_build_result(
             runtime_feedback_payload=runtime_feedback_payload,
             emit_ir_path=emit_ir_path,
         )
-        if (
-            custody_error is None
-            and diagnostics_error is None
-            and published_products is not None
-            and publication_tokens is not None
-            and input_report.result_active()
-        ):
-            _record_wasm_build_result(
-                data,
-                published_products,
-                warnings,
-                backend_binary_observation,
-                application_merge,
-            )
         return _emit_build_result_json(
             data=data,
             warnings=warnings,

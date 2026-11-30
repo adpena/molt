@@ -216,6 +216,11 @@ def _capture_python_execution(
 
 
 def _absent_probe(python: Path, *, env: ProcessEnvironment, cwd: Path) -> None:
+    """Neither the `molt` package nor the environment's native `molt` command
+    (installed beside the interpreter) remains."""
+    launcher = python.with_name("molt.exe" if os.name == "nt" else "molt")
+    if os.path.lexists(launcher):
+        raise ValueError(f"the molt command remained after uninstall: {launcher}")
     with PythonIdentityVerifier() as verifier:
         verifier.run(
             [

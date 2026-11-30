@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from molt.backend_protocol import BackendEmissionOrigin
-from molt.build_record import WasmApplicationMerge
 from molt._wasm_runtime_exports import (
     wasm_runtime_lifetime_export_names,
     wasm_output_runtime_export_names,
@@ -795,7 +794,7 @@ def _merge_wasm_application_archive(
     validation: BackendArtifactValidation,
     emission_origin: BackendEmissionOrigin | None,
     linker: tuple[wasm_toolchain.WasmLinkerIdentity, StableRegularFileObservation],
-) -> tuple[BackendArtifactValidation, WasmApplicationMerge | None]:
+) -> BackendArtifactValidation:
     """Project an admitted private archive into the public relocatable module."""
     from molt.file_publication import durable_replace
     from molt.temporary_artifacts import OwnedTemporaryDirectory
@@ -848,15 +847,7 @@ def _merge_wasm_application_archive(
             raise ValueError(error)
         merged_observation.verify(label="merged WASM application")
         durable_replace(merged, path)
-    merged_identity = merged_observation.identity
-    merge = (
-        WasmApplicationMerge(
-            archive_content, (merged_identity.sha256, merged_identity.size)
-        )
-        if emission_origin is not None
-        else None
-    )
-    return BackendArtifactValidation(contract, merged_identity), merge
+    return BackendArtifactValidation(contract, merged_observation.identity)
 
 
 def _prepare_non_native_build_result(

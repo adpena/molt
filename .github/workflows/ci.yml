@@ -381,6 +381,8 @@ jobs:
       - name: Setup Python static toolchain
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           sync: "true"
           sync-frozen: "true"
           sync-groups: dev

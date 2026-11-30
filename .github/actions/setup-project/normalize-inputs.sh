@@ -148,6 +148,12 @@ if [[ "$sync_project_groups" == "true" && ( "$sync_dev" == "true" || -n "$sync_g
   echo "sync-project-groups cannot be combined with sync-dev or sync-groups" >&2
   exit 2
 fi
+if [[ "$sync" == "true" && -z "$toolchain" ]]; then
+  # Syncing installs the project, whose native `molt` launcher Cargo builds
+  # (setuptools-rust); Molt never lets the runner's ambient rustup choose it.
+  echo "sync requires rust-toolchain" >&2
+  exit 2
+fi
 if [[ "$cache_cargo" == "true" && -z "$toolchain" ]]; then
   echo "cache-cargo requires rust-toolchain" >&2
   exit 2

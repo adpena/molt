@@ -98,9 +98,12 @@ schema = "molt-perf-methodology-v1"
 # v182: module namespace declarations come from molt-discovery in the backend
 # process (HF-938 R2a; the Python producers are deleted), so compile-latency
 # axes can move; scan outputs are unchanged (recorded-vector equality).
+# v183: an unchanged build checks a v19 MessagePack record of plain rows
+# (listings instead of import-topology replay; HF-250 S2), so no-change
+# rebuild axes can move. JSON requests are no longer recorded.
 # Earlier records keep their identity.
-version = 182
-content_sha256 = "bba71a43473db27da5476503600c11402e4ae3138b688a57bce436f8cc033f4f"
+version = 183
+content_sha256 = "a64bd70924afa6640f4ebbc8305b58d3cb7e52b33af376a22660b96ae2a2c4b8"
 
 [[methodology]]
 path = "tools/safe_run.py"

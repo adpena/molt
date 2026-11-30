@@ -342,122 +342,35 @@ def test_input_custody_failure_prevents_success_result(
         assert "Successfully built" not in captured.err
 
 
-def _native_record_fixture(tmp_path: Path):
-    from dataclasses import replace
-    from molt.build_record import (
-        BuildResultFacts,
-        NativeBuildResult,
-        NativeResultInputs,
-        RecordedArtifact,
-    )
-    from molt.capability_policy import CapabilityPolicy, resolve_capability_policy
-    from molt.backend_protocol import (
-        BackendEmissionOrigin,
-        BackendEmissionProducer,
-        BackendAddressedProgramInput,
-        BackendCodegenOrigin,
-    )
-
-    paths = {
-        name: tmp_path / name
-        for name in (
-            "binary",
-            "archive",
-            "stub",
-            "runtime",
-            "compiler",
-            "runtime_image",
-            "stdlib_image",
-        )
-    }
-    for name, path in paths.items():
-        path.write_text(f"owned {name}", encoding="utf-8")
-    result = NativeBuildResult(
-        BuildResultFacts(
-            None,
-            str(tmp_path / "app.py"),
-            False,
-            False,
-            (),
-            (),
-            resolve_capability_policy(CapabilityPolicy()).digest(),
-            None,
-            "dev",
-            False,
-            "generic",
-            "default",
-        ),
-        RecordedArtifact.capture(paths["binary"]),
-        NativeResultInputs(
-            *(
-                RecordedArtifact.capture(paths[name])
-                for name in (
-                    "archive",
-                    "stub",
-                    "runtime",
-                    "runtime_image",
-                    "stdlib_image",
-                )
-            )
-        ),
-        RecordedArtifact.capture(paths["compiler"]),
-        (),
-        None,
-        ("no-default-features", "stdlib_micro"),
-    )
-    origin = BackendEmissionOrigin(
-        BackendEmissionProducer("daemon", 12345, None),
-        BackendAddressedProgramInput("b" * 64, 17, ""),
-        result.inputs.archive.sha256,
-        result.inputs.archive.token.size,
-        BackendCodegenOrigin(12345, ()),
-    )
-    result = replace(result, emission_origin=origin)
-    data = result.facts.payload()
-    data.update(
-        {
-            "target": "native",
-            "emit": "bin",
-            "sysroot": None,
-            "output": str(result.binary.path),
-            "consumer_output": str(result.binary.path),
-            "artifacts": {
-                name: str(paths[name])
-                for name in (
-                    "binary",
-                    "archive",
-                    "stub",
-                    "runtime",
-                    "runtime_image",
-                    "stdlib_image",
-                )
-            },
-            "observed_toolchain": build_results._observed_build_toolchain(
-                backend_bin=paths["compiler"],
-                runtime_lib=paths["runtime"],
-                runtime_features=result.runtime_features,
-                output=paths["binary"],
-                emission_origin=origin,
-            ),
-        }
-    )
-    return result, data
-
-
 def test_cached_object_origin_preserves_its_condition_without_claiming_codegen(
     tmp_path: Path,
 ) -> None:
-    from molt.backend_protocol import BackendEmissionOrigin
+    import hashlib
 
-    result, _ = _native_record_fixture(tmp_path)
-    assert result.emission_origin is not None
-    payload = result.emission_origin.payload()
+    from molt.backend_protocol import (
+        BackendAddressedProgramInput,
+        BackendCodegenOrigin,
+        BackendEmissionOrigin,
+        BackendEmissionProducer,
+    )
+
+    archive = tmp_path / "archive"
+    archive.write_text("owned archive", encoding="utf-8")
+    content = archive.read_bytes()
+    origin = BackendEmissionOrigin(
+        BackendEmissionProducer("daemon", 12345, None),
+        BackendAddressedProgramInput("b" * 64, 17, ""),
+        hashlib.sha256(content).hexdigest(),
+        len(content),
+        BackendCodegenOrigin(12345, ()),
+    )
+    payload = origin.payload()
     payload["codegen"] = {"kind": "cached-object", "cache_key": "a" * 64}
     restored = BackendEmissionOrigin.from_payload(payload)
     assert restored.codegen.cached_object_key == "a" * 64
     assert restored.codegen.process_id is None
     assert restored.payload() == payload
-    restored.verify_output(result.inputs.archive.path)
+    restored.verify_output(archive)
 
     payload["codegen"] = {"kind": "cached-object", "cache_key": "A" * 64}
     with pytest.raises(ValueError, match="codegen origin schema"):
@@ -466,112 +379,3 @@ def test_cached_object_origin_preserves_its_condition_without_claiming_codegen(
     payload["producer"] = {"kind": "daemon", "process_id": 12345, "scope": "b" * 64}
     with pytest.raises(ValueError, match="supervised emission requires fresh"):
         BackendEmissionOrigin.from_payload(payload)
-
-
-def test_native_reuse_projects_current_facts_through_actual_consumers(
-    tmp_path: Path, capsys
-) -> None:
-    from molt.cli.wrapper_build import _parse_wrapper_build_contract_payload
-    from tools.dx_build_timer import _molt_build_artifact, MoltMeasurement
-
-    result, original = _native_record_fixture(tmp_path)
-    assert build_results._emit_reused_native_build_result(result) == 0
-    stdout = capsys.readouterr().out
-    payload = json.loads(stdout)
-    contract, error = _parse_wrapper_build_contract_payload(
-        payload, json_output=True, command="run"
-    )
-    assert error is None and contract is not None
-    assert contract.consumer_output == result.binary.path
-    assert contract.artifacts == {
-        name: Path(path) for name, path in original["artifacts"].items()
-    }
-    measured = _molt_build_artifact(
-        stdout, result.binary.path, MoltMeasurement.ATTRIBUTION
-    )
-    assert measured["identity"]["sha256"] == result.binary.sha256
-    data = payload["data"]
-    assert data["cache"] == {"enabled": True, "hit": True, "hit_tier": "build-record"}
-    assert data["link"] == {"skipped": True}
-    assert payload["warnings"] == []
-    assert not {"stdout", "stderr", "compile_diagnostics"} & data.keys()
-    assert data["observed_toolchain"]["compiled_with_verified"] is False
-    assert (
-        data["observed_toolchain"]["runtime"]
-        == original["observed_toolchain"]["runtime"]
-    )
-    assert data["observed_toolchain"]["runtime"]["runtime_features"] == [
-        "no-default-features",
-        "stdlib_micro",
-    ]
-    assert result.emission_origin is not None
-    assert (
-        data["observed_toolchain"]["emission_origin"]
-        == result.emission_origin.payload()
-    )
-    assert (
-        data["observed_toolchain"]["emission_origin"]["producer"]["process_id"] == 12345
-    )
-
-
-@pytest.mark.parametrize(
-    "mutation", [None, "archive", "stub", "runtime", "runtime_image", "stdlib_image"]
-)
-def test_native_result_reporting_keeps_pre_link_expected_generation(
-    tmp_path: Path, monkeypatch, mutation: str | None
-) -> None:
-    import time
-    from molt import build_record, input_report
-
-    result, data = _native_record_fixture(tmp_path)
-    if mutation is not None:
-        result.inputs.artifacts()[mutation].path.write_text(
-            "replacement after link", encoding="utf-8"
-        )
-    ledger = build_record.InputLedger(time.time_ns())
-    monkeypatch.setattr(input_report, "_SINK", ledger)
-    monkeypatch.setattr(input_report, "_CAPTURE_RESULT", True)
-    build_results._record_native_build_result(
-        data=data,
-        result_inputs=result.inputs,
-        warnings=(),
-        diagnostics_error=None,
-    )
-    if mutation is None:
-        assert ledger.result == result and not ledger.refusals
-    else:
-        assert ledger.result is None
-        assert any("changed" in reason for reason in ledger.refusals)
-
-
-@pytest.mark.parametrize(
-    "field",
-    [
-        "warning",
-        "stdout",
-        "stderr",
-        "compile_diagnostics",
-        "external_native_artifacts",
-        "unclassified_new_result",
-    ],
-)
-def test_invocation_specific_native_results_are_not_recorded(
-    tmp_path: Path, monkeypatch, field: str
-) -> None:
-    import time
-    from molt import build_record, input_report
-
-    result, data = _native_record_fixture(tmp_path)
-    warnings = ["original warning"] if field == "warning" else []
-    if field != "warning":
-        data[field] = "original invocation detail"
-    ledger = build_record.InputLedger(time.time_ns())
-    monkeypatch.setattr(input_report, "_SINK", ledger)
-    monkeypatch.setattr(input_report, "_CAPTURE_RESULT", True)
-    build_results._record_native_build_result(
-        data=data,
-        result_inputs=result.inputs,
-        warnings=warnings,
-        diagnostics_error=None,
-    )
-    assert ledger.result is None and ledger.refusals

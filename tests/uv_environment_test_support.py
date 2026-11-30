@@ -29,6 +29,10 @@ dev = ["pytest"]
 [tool.ruff]
 line-length = 88
 
+[tool.uv]
+managed = true
+cache-keys = [{ file = "pyproject.toml" }]
+
 [tool.molt.dx]
 dependency_groups = ["dev"]
 """

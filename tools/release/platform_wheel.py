@@ -3,13 +3,15 @@
 Ordinary ``pip install molt`` on a released platform receives the same ready
 distribution as a bundle/package-manager install: the production compiler,
 launcher, standalone WASM facts tool, declared runtime cells and signed source manifest. The wheel carries
-the exact bundle tree in its data scheme at ``share/molt/distribution`` and the
-unchanged ``molt`` package from the canonical pure wheel. At run time the CLI
-selects that packaged distribution (``molt.source_root``), admits it through
+the exact bundle tree in its data scheme at ``share/molt/distribution``, the
+unchanged ``molt`` package from the canonical package wheel, and the bundle's
+native launcher as the ``molt`` script. The package wheel is the release's
+Python payload, built without the launcher and never published on its own: the
+``molt`` command is the native launcher on every install (HF-250). At run time
+the launcher runs the environment's interpreter on ``molt.cli``, which selects
+the packaged distribution (``molt.source_root``), admits it through
 ``molt.compiler_distribution`` and binds its executing package to the signed
-source inventory. There is no build step and no source fallback: on platforms
-without a platform wheel, pip selects the pure wheel, whose CLI requires an
-explicit ``MOLT_SOURCE_ROOT`` source checkout.
+source inventory. There is no build step and no source fallback.
 """
 
 from __future__ import annotations
@@ -58,6 +60,11 @@ def write_platform_wheel(
     distribution = f"molt-{version}"
     dist_info = f"{distribution}.dist-info"
     data = PurePosixPath(f"{distribution}.data", "data", *PACKAGED_DISTRIBUTION_PATH)
+    launcher_name = "molt.exe" if platform == "windows" else "molt"
+    launcher = bundle_root / "bin" / launcher_name
+    if not launcher.is_file():
+        raise ValueError(f"the bundle has no native launcher: {launcher}")
+    script = PurePosixPath(f"{distribution}.data", "scripts", launcher_name)
     filename = f"{distribution}-py3-none-{platform_tag}.whl"
     with OwnedTemporaryDirectory(prefix="molt-platform-wheel-") as temporary:
         stage = Path(temporary) / "wheel"
@@ -73,6 +80,14 @@ def write_platform_wheel(
                     )
                 if member.parts[0] == dist_info and member.name in {"RECORD", "WHEEL"}:
                     continue
+                if member.parts[0] == dist_info and member.name == "entry_points.txt":
+                    # The package declares no entry points: the native
+                    # launcher below is the one `molt` command, never a
+                    # console script.
+                    raise ValueError(
+                        "the Molt package wheel declares entry points; its `molt` "
+                        "command must be the native launcher, not a console script"
+                    )
                 destination = stage.joinpath(*member.parts)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(source.read(info))
@@ -87,6 +102,8 @@ def write_platform_wheel(
             ).encode("utf-8")
         )
         shutil.copytree(bundle_root, stage.joinpath(*data.parts))
+        stage.joinpath(*script.parent.parts).mkdir(parents=True)
+        shutil.copyfile(launcher, stage.joinpath(*script.parts))
 
         def record_entries() -> Iterator[tuple[str, bytes, int]]:
             for path in sorted(p for p in stage.rglob("*") if p.is_file()):
@@ -111,6 +128,8 @@ def write_platform_wheel(
                 relative.parts
             ) > len(data.parts):
                 return bundle_mode(PurePosixPath(*relative.parts[len(data.parts) :]))
+            if relative == script:
+                return 0o755
             return 0o755 if (stage / relative).is_dir() else 0o644
 
         output_dir.mkdir(parents=True, exist_ok=True)

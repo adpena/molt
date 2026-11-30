@@ -192,6 +192,8 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                     ("compile-cache", "toolchain-facts/v[123].json"),
                     ("compile-cache", "source_hash_cache/[0-9a-f][0-9a-f]"),
                     ("compile-cache", "source_hash_cache/v2"),
+                    # JSON build records, replaced by v19 MessagePack (HF-250).
+                    ("compile-cache", "build_records/v18"),
                     ("compile-cache", "*.sync.json"),
                     ("compile-cache", "*.sync.v4.json"),
                     ("run-control", "gs/pending/" + "[0-9a-f]" * 32),
