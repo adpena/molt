@@ -367,11 +367,9 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
     )
     for version in sorted(snapshots, key=_version_key):
         names = tuple(sorted(c_modules(snapshots[version])))
-        rows.append(
-            f"        {json.dumps(version)}: frozenset("
-            + _format_tuple(names, indent=12)
-            + "),"
-        )
+        rows.append(f"        {json.dumps(version)}: frozenset(")
+        rows.append("            " + _format_tuple(names, indent=16))
+        rows.append("        ),")
     rows.extend(("    }", ")", ""))
     return "\n".join(rows)
 
