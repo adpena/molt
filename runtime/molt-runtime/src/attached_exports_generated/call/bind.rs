@@ -20,3 +20,24 @@ pub unsafe extern "C" fn molt_call_vector_owned(
     let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_call_vector_owned_attached_body(_py, callable_bits, words_ptr_bits, npos, nkw)
 }
+#[unsafe(export_name = "molt_call_loaded_method_vector_owned__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_call_loaded_method_vector_owned(
+    __context: u64,
+    callable_bits: u64,
+    words_ptr_bits: u64,
+    npos: u64,
+    nkw: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_call_loaded_method_vector_owned,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_call_loaded_method_vector_owned_attached_body(
+        _py,
+        callable_bits,
+        words_ptr_bits,
+        npos,
+        nkw,
+    )
+}

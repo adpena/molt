@@ -907,8 +907,16 @@ fn direct_and_preserved_boxed_calls_share_result_custody() {
                     .print_to_string()
                     .to_string();
                 let call_abi = if shape == "void" { "void" } else { "i64" };
+                // List append lowers through the codegen-abi inline helper
+                // (family Z L4), which keeps the runtime entry as its cold
+                // growth path; the result custody below is the same.
+                let callee = if kind == OpKind::ListAppend {
+                    "__molt_list_append"
+                } else {
+                    symbol
+                };
                 assert!(
-                    ir.contains_execution(&format!("call {call_abi} @{symbol}(")),
+                    ir.contains_execution(&format!("call {call_abi} @{callee}(")),
                     "{ir}"
                 );
                 assert_eq!(

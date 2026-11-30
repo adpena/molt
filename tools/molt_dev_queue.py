@@ -169,6 +169,28 @@ def postsubmit_results(
     )
 
 
+def main_health_report(paths: QueuePaths) -> str | None:
+    """A warning when main's newest completed post-submit is red, else None.
+
+    ``land --fast`` runs part of its selected gates and leaves the rest to
+    post-submit; on 2026-11-30 post-submit stayed red about 12 hours (40
+    failing tests) because nothing showed it to the person landing.
+    """
+    newest = postsubmit_results(paths, limit=1)
+    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+        return None
+    record = newest[0]
+    failing = [str(test) for test in record["failing_tests"]]
+    shown = ", ".join(failing[:3]) + (
+        f" and {len(failing) - 3} more" if len(failing) > 3 else ""
+    )
+    return (
+        f"main's post-submit is RED at {str(record['commit'])[:10]} "
+        f"(finished {record['finished_at']}): {len(failing)} failing test(s): "
+        f"{shown or 'see its receipt'}. Repair or revert before landing more."
+    )
+
+
 def recent_postsubmit_failures(
     paths: QueuePaths, *, now: float | None = None
 ) -> tuple[str, ...]:

@@ -726,12 +726,9 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
                     or any(isinstance(argument, ast.Starred) for argument in node.args)
                 ):
                     callee = load_attr_callee()
-                    callargs = self._emit_call_args_builder(node)
-                    res = MoltValue(self.next_var(), type_hint="None")
-                    self.emit(
-                        MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res)
+                    return self._emit_runtime_bound_call(
+                        node, callee, result_hint="None"
                     )
-                    return res
                 res = MoltValue(self.next_var(), type_hint="None")
                 if node.args:
                     other = self.visit(node.args[0])

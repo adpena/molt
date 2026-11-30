@@ -12080,10 +12080,13 @@ def test_frontend_native_callable_callargs_export_uses_live_child_module_attr() 
         op.get("kind") == "invoke_ffi" and op.get("native_callable_export")
         for op in ops
     )
-    assert any(op.get("kind") == "callargs_new" for op in ops)
-    assert any(op.get("kind") == "callargs_push_pos" for op in ops)
-    assert any(op.get("kind") == "callargs_push_kw" for op in ops)
-    assert any(op.get("kind") in {"call_bind", "call_indirect"} for op in ops)
+    # The live attribute is called as a loaded method carrying its keyword
+    # names; no call-arguments builder remains (HF-670).
+    assert any(
+        op.get("kind") == "call_loaded_method" and op.get("keyword_names") == ["sigma"]
+        for op in ops
+    )
+    assert not any(str(op.get("kind", "")).startswith("callargs_") for op in ops)
 
 
 @pytest.mark.parametrize(
@@ -12138,10 +12141,9 @@ def test_frontend_pact_ndimage_operation_closure_calls_published_callable(
         op.get("kind") == "invoke_ffi" and op.get("native_callable_export")
         for op in ops
     )
-    assert sum(op.get("kind") == "callargs_new" for op in ops) == int(
-        keyword is not None
-    )
-    assert sum(op.get("kind") == "callargs_push_kw" for op in ops) == int(
+    # A keyword call carries its names on the call itself (HF-670).
+    assert not any(str(op.get("kind", "")).startswith("callargs_") for op in ops)
+    assert sum(keyword in (op.get("keyword_names") or ()) for op in ops) == int(
         keyword is not None
     )
     assert any(

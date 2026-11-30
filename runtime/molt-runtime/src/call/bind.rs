@@ -754,33 +754,117 @@ pub(crate) fn molt_call_vector_owned_attached_body(
             );
         };
         let (values, names) = words.as_slice().split_at((npos + nkw) as usize);
-        let (positional, keyword_values) = values.split_at(npos as usize);
-        unsafe {
-            if exception_pending(_py) {
-                // A pending error means argument preparation failed: the
-                // operands end as the ended instruction's inputs, the callable
-                // last.
-                release_stack_arguments(_py, None, values);
-                dec_ref_bits(_py, callable_bits);
-                return MoltObject::none().bits();
-            }
-            let arguments = match CallArguments::adopted_with_keywords(
+        unsafe { call_keywords_adopted(_py, callable_bits, values, names) }
+    })
+}
+
+/// A source CALL with named keywords after a method load (CPython's CALL
+/// with `self_or_null` beneath the arguments, HF-670): `words_ptr_bits`
+/// addresses `self_or_null`, `npos` positional values, `nkw` keyword values,
+/// then the `nkw` keyword names. A loaded receiver is the call's first
+/// positional value; a null slot is skipped. Custody as in
+/// `molt_call_vector_owned`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub(crate) fn molt_call_loaded_method_vector_owned_attached_body(
+    _py: &PyToken<'_>,
+    callable_bits: u64,
+    words_ptr_bits: u64,
+    npos: u64,
+    nkw: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let total = npos
+            .checked_add(nkw.saturating_mul(2))
+            .and_then(|total| total.checked_add(1));
+        let words = total.and_then(|total| unsafe { EntryArguments::copy(words_ptr_bits, total) });
+        let Some(words) = words else {
+            // The arguments are unreachable; the callable still ends here.
+            dec_ref_bits(_py, callable_bits);
+            return raise_exception::<u64>(
                 _py,
+                BuiltinExc::RuntimeError,
+                "call argument range is invalid for the active target",
+            );
+        };
+        let (values, names) = words.as_slice().split_at((1 + npos + nkw) as usize);
+        let values = if values[0] == LoadedMethod::NULL {
+            &values[1..]
+        } else {
+            values
+        };
+        unsafe { call_keywords_adopted(_py, callable_bits, values, names) }
+    })
+}
+
+/// Bind and run a keyword CALL that adopted `callable_bits` and every value
+/// (`values`: the positional values, then one value per keyword); `names`
+/// are the keyword literals, borrowed. A plain function, or a bound
+/// method of one, binds straight into its adopting entry's argument vector
+/// (the method ends before its function runs, as in `call_owned_arguments`);
+/// every other callable and every error takes the full binder. Every
+/// adopted input ends once on every path.
+unsafe fn call_keywords_adopted(
+    _py: &PyToken<'_>,
+    callable_bits: u64,
+    values: &[u64],
+    names: &[u64],
+) -> u64 {
+    let (positional, keyword_values) = values.split_at(values.len() - names.len());
+    unsafe {
+        if exception_pending(_py) {
+            // A pending error means argument preparation failed: the
+            // operands end as the ended instruction's inputs, the callable
+            // last.
+            release_stack_arguments(_py, None, values);
+            dec_ref_bits(_py, callable_bits);
+            return MoltObject::none().bits();
+        }
+        // A plain function, or a bound method of one, binds straight into
+        // its adopting entry's argument vector; the method ends before
+        // its function runs, as in `call_owned_arguments`.
+        if let Some((argv, arity)) = frame_binding::bind_keywords_direct(
+            _py,
+            callable_bits,
+            None,
+            positional,
+            names,
+            keyword_values,
+        ) {
+            let result = call_function_obj_moved(_py, callable_bits, &argv[..arity]);
+            dec_ref_bits(_py, callable_bits);
+            return result;
+        }
+        if let Some(method_ptr) = obj_from_bits(callable_bits).as_ptr()
+            && object_type_id(method_ptr) == TYPE_ID_BOUND_METHOD
+        {
+            let func_bits = bound_method_func_bits(method_ptr);
+            if let Some((argv, arity)) = frame_binding::bind_keywords_direct(
+                _py,
+                func_bits,
+                Some(bound_method_self_bits(method_ptr)),
                 positional,
                 names,
                 keyword_values,
             ) {
+                inc_ref_bits(_py, func_bits);
+                dec_ref_bits(_py, callable_bits);
+                let result = call_function_obj_moved(_py, func_bits, &argv[..arity]);
+                dec_ref_bits(_py, func_bits);
+                return result;
+            }
+        }
+        let arguments =
+            match CallArguments::adopted_with_keywords(_py, positional, names, keyword_values) {
                 Ok(arguments) => arguments,
                 Err(err) => {
                     dec_ref_bits(_py, callable_bits);
                     return err;
                 }
             };
-            call_with_adopted_callable(_py, callable_bits, arguments, |callable, arguments| {
-                call_bind_with_arguments(_py, callable, arguments)
-            })
-        }
-    })
+        call_with_adopted_callable(_py, callable_bits, arguments, |callable, arguments| {
+            call_bind_with_arguments(_py, callable, arguments)
+        })
+    }
 }
 
 include!("../attached_exports_generated/call/bind.rs");

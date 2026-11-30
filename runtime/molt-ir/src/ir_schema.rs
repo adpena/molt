@@ -736,19 +736,23 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             return Err(format!("invalid python_signature on op `{}`", op.kind));
         }
     }
-    match (
-        &op.cold().keyword_names,
-        op.kind == crate::OpKind::CallKeywords,
-    ) {
-        (None, false) => {}
+    // The callee words before a keyword CALL's values: the callable, or a
+    // method load's callable and self_or_null.
+    let callee_words = match op.kind {
+        crate::OpKind::CallKeywords => Some(1),
+        crate::OpKind::CallLoadedMethod => Some(2),
+        _ => None,
+    };
+    match (&op.cold().keyword_names, callee_words) {
+        (None, _) if op.kind != crate::OpKind::CallKeywords => {}
         // A keyword CALL adopts its whole value stack: the callable and
         // every value (the vector entry's custody contract, HF-670).
-        (Some(names), true)
+        (Some(names), Some(callee_words))
             if names.is_well_formed()
                 && op
                     .args
                     .as_ref()
-                    .is_some_and(|args| args.len() > names.len())
+                    .is_some_and(|args| args.len() >= callee_words + names.len())
                 && op.cold().argument_custody.as_ref().is_some_and(|custody| {
                     custody
                         .iter()
@@ -756,7 +760,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
                 }) => {}
         _ => {
             return Err(format!(
-                "op `{}` needs keyword_names exactly when it is call_keywords, one distinct name per keyword value, adopting every operand",
+                "op `{}` needs keyword_names exactly when it is call_keywords (a call_loaded_method may carry them), one distinct name per keyword value, adopting every operand",
                 op.kind
             ));
         }

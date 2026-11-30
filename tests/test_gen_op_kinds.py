@@ -585,7 +585,11 @@ def test_generated_opcode_canonical_kind_matches_table() -> None:
         if opcode is not None and opcode not in expected:
             expected[opcode] = row["canonical"]
     for row in data["opcode"]:
-        expected.setdefault(row["name"], _opcode_default_canonical_kind(row["name"]))
+        # A lifted opcode lowers to the wire kind it names (S1).
+        expected.setdefault(
+            row["name"],
+            row.get("wire_kind") or _opcode_default_canonical_kind(row["name"]),
+        )
 
     from tools.op_kinds.registration import registered_simpleir_kinds
 
@@ -819,6 +823,8 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
         "SplicedFrameObserved",
         "FunctionDefaultsVersion",
         "StackAlloc",
+        # A planned class allocation runs no Python and reads no heap (S1).
+        "ObjectAllocPlanned",
     }
     assert {
         name
@@ -1039,6 +1045,7 @@ def test_call_sites_share_effect_authority() -> None:
     assert data["callback_free_copy_kinds"] == [
         "binding_alias",
         "call_async",
+        "exception_new_builtin_one",
         "guard_bool",
         "guard_float",
         "guard_int",
@@ -1050,6 +1057,7 @@ def test_call_sites_share_effect_authority() -> None:
         "missing",
         "nop",
         "print_newline",
+        "tuple_new",
     ]
     for kind in ("trace_enter_slot", "trace_exit"):
         assert kind not in data["classifier_inert_marker"]
@@ -1602,6 +1610,7 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
 
     expected_attr_rows = {
         "ObjectNewBound": "object_class_definition",
+        "ObjectAllocPlanned": "object_class_definition",
         "Call": "call_return_type",
         "CallMethod": "call_return_type",
         "CallLoadedMethod": "call_return_type",
@@ -3599,10 +3608,15 @@ def test_boxed_allocation_layout_is_one_exhaustive_generated_authority() -> None
     assert data["boxed_allocation_layout_rules"] == [
         {"opcode": "Alloc", "rule": "raw_zeroed"},
         {"opcode": "ObjectNewBound", "rule": "class_missing"},
+        {"opcode": "ObjectAllocPlanned", "rule": "class_missing"},
     ]
     table_name = "opcode_boxed_allocation_layout_rule_table"
     body = gen.render_rs(data).split(f"fn {table_name}", 1)[1].split("\n}", 1)[0]
-    expected = {"Alloc": "RawZeroed", "ObjectNewBound": "ClassMissing"}
+    expected = {
+        "Alloc": "RawZeroed",
+        "ObjectNewBound": "ClassMissing",
+        "ObjectAllocPlanned": "ClassMissing",
+    }
     for row in data["opcode"]:
         name = row["name"]
         assert (
@@ -3650,6 +3664,7 @@ def test_escape_alloc_sites_delegate_to_generated_table() -> None:
         "Alloc",
         "StackAlloc",
         "ObjectNewBound",
+        "ObjectAllocPlanned",
         "BuildList",
         "BuildDict",
         "BuildTuple",

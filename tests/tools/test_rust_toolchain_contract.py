@@ -49,7 +49,9 @@ def test_workspace_clippy_configuration_stops_at_tracked_default_root() -> None:
     assert all(manifest.resolve().is_relative_to(ROOT) for manifest in members)
 
 
-def test_cargo_version_probe_normalizes_config_wrapper(monkeypatch) -> None:
+def test_cargo_version_probe_keeps_a_foreign_wrapper_when_the_cache_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     tool = check_rust_toolchain
     captured: dict[str, object] = {}
 
@@ -59,12 +61,13 @@ def test_cargo_version_probe_normalizes_config_wrapper(monkeypatch) -> None:
 
     monkeypatch.setenv("CARGO_BUILD_RUSTC_WRAPPER", "sccache")
     monkeypatch.setenv("CARGO_INCREMENTAL", "1")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     install_module_view(monkeypatch, "subprocess", subprocess, tool, run=fake_run)
 
     tool._run(["cargo", "--version"])
 
-    # sccache refuses an explicit nonzero value; the Cargo profile decides.
-    assert "CARGO_INCREMENTAL" not in captured["env"]  # type: ignore[operator]
+    # With Molt's compiler cache off, the caller's settings pass unchanged.
+    assert captured["env"]["CARGO_INCREMENTAL"] == "1"  # type: ignore[index]
     assert captured["env"]["RUSTUP_AUTO_INSTALL"] == "0"
 
 
