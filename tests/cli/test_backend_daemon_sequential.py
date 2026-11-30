@@ -275,19 +275,31 @@ class TestDaemonSequentialRequests:
         assert isinstance(health.get("requests_total"), int)
 
     def test_invalid_version_returns_error(self, daemon_socket: Path) -> None:
-        """A request with an invalid protocol version must get an error, not hang."""
-        payload = {"version": 999, "ping": True}
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(_REQUEST_TIMEOUT_S)
-                sock.connect(str(daemon_socket))
-                resp = _send_request(sock, payload)
-        except OSError as exc:
-            pytest.fail(f"Version-mismatch request raised OSError: {exc}")
+        """A work request of another protocol version gets an error, not a hang;
+        a ping of any version gets this daemon's health, which names its own
+        protocol version (invariant I6, HF-998: a client of another compiler
+        generation must be able to see and retire the daemon)."""
+        responses = []
+        for payload in (
+            {"version": 999, "include_health": True},
+            {"version": 999, "ping": True},
+        ):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(_REQUEST_TIMEOUT_S)
+                    sock.connect(str(daemon_socket))
+                    responses.append(_send_request(sock, payload))
+            except OSError as exc:
+                pytest.fail(f"Version-mismatch request raised OSError: {exc}")
+        work, ping = responses
 
-        assert resp is not None
-        assert not resp.get("ok")
-        assert resp.get("error"), "Expected an error message for version mismatch"
+        assert work is not None
+        assert not work.get("ok")
+        assert "unsupported protocol version 999" in work.get("error", "")
+        assert ping is not None
+        assert ping.get("ok") and ping.get("pong")
+        assert ping["health"]["protocol_version"] == BACKEND_DAEMON_PROTOCOL_VERSION
+        assert ping["health"]["protocol_version"] != 999
 
     def test_daemon_processes_after_closed_probe_connection(
         self, daemon_socket: Path

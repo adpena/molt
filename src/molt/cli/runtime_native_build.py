@@ -3,9 +3,7 @@ from __future__ import annotations
 from molt.native_target import resolve_native_target_spec
 from molt.cli import progress as _progress
 
-import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -39,7 +37,9 @@ from molt.cli.cargo_execution import (
 from molt.cli.config_resolution import (
     DEFAULT_RUNTIME_STDLIB_PROFILE,
 )
-from molt.cli.diagnostic_text import strip_terminal_decoration
+from molt.cli.diagnostic_text import (
+    cargo_failure_summary,
+)
 from molt.cli.installed_runtime import (
     InstalledRuntimeCell,
     admit_installed_native_runtime,
@@ -140,82 +140,6 @@ def _bounded_native_runtime_evidence_text(text: str) -> str:
         + f"\n... <{omitted} chars omitted from durable evidence> ...\n"
         + text[-half:]
     )
-
-
-def _native_runtime_first_error(
-    *,
-    cargo_stdout: str,
-    cargo_stderr: str,
-    fallback: str,
-) -> str:
-    """Extract one bounded actionable diagnostic from Cargo's machine output."""
-    for raw in cargo_stdout.split("\n"):
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict) or payload.get("reason") != "compiler-message":
-            continue
-        diagnostic = payload.get("message")
-        if not isinstance(diagnostic, dict) or diagnostic.get("level") != "error":
-            continue
-        rendered = diagnostic.get("rendered")
-        message = diagnostic.get("message")
-        selected = (
-            rendered if isinstance(rendered, str) and rendered.strip() else message
-        )
-        if isinstance(selected, str) and selected.strip():
-            return strip_terminal_decoration(selected.strip())[
-                :_NATIVE_RUNTIME_SUMMARY_LIMIT
-            ]
-
-    clean_stderr = strip_terminal_decoration(cargo_stderr)
-    lines = [line.rstrip() for line in clean_stderr.splitlines() if line.strip()]
-    error_line = next(
-        (
-            line.strip()
-            for line in lines
-            if re.match(r"^\s*(?:error(?:\[[A-Z0-9]+\])?|fatal error):", line)
-        ),
-        None,
-    )
-    terminal_line = next(
-        (
-            line.strip()
-            for line in reversed(lines)
-            if re.search(
-                r"(?:process didn't exit successfully|signal:\s*(?:\d+\s*,\s*)?SIG|"
-                r"out of memory|memory allocation|LLVM ERROR|killed)",
-                line,
-                flags=re.IGNORECASE,
-            )
-        ),
-        None,
-    )
-    compact_terminal: str | None = None
-    if terminal_line is not None:
-        termination = re.search(
-            r"\((?:exit status|signal):[^)]*\)\s*$",
-            terminal_line,
-            flags=re.IGNORECASE,
-        )
-        if termination is not None:
-            compact_terminal = f"process termination: {termination.group(0)}"
-        elif len(terminal_line) > _NATIVE_RUNTIME_SUMMARY_LIMIT // 2:
-            compact_terminal = (
-                "terminal diagnostic tail: "
-                + terminal_line[-(_NATIVE_RUNTIME_SUMMARY_LIMIT // 2) :]
-            )
-        else:
-            compact_terminal = terminal_line
-    selected = "\n".join(
-        dict.fromkeys(
-            part
-            for part in (error_line, compact_terminal, fallback)
-            if isinstance(part, str) and part.strip()
-        )
-    )
-    return selected[:_NATIVE_RUNTIME_SUMMARY_LIMIT]
 
 
 def _record_native_runtime_failure(
@@ -767,7 +691,8 @@ class _NativeRuntimeBuildPlan:
         """Retain partial output from the exact-plan Cargo build."""
         stdout = _text_output(error.stdout)
         stderr = _text_output(error.stderr)
-        summary = _native_runtime_first_error(
+        summary = cargo_failure_summary(
+            limit=_NATIVE_RUNTIME_SUMMARY_LIMIT,
             cargo_stdout=stdout,
             cargo_stderr=stderr,
             fallback=f"{label} timed out after {error.timeout}s.",
@@ -1248,7 +1173,8 @@ def _build_native_runtime_under_lock(plan: _NativeRuntimeBuildPlan) -> bool:
     except (OSError, ValueError) as exc:
         return plan.record_execution_failure(exc, stage="cargo")
     if build.returncode != 0:
-        summary = _native_runtime_first_error(
+        summary = cargo_failure_summary(
+            limit=_NATIVE_RUNTIME_SUMMARY_LIMIT,
             cargo_stdout=build.stdout,
             cargo_stderr=build.stderr,
             fallback=f"Cargo exited with code {build.returncode}",
