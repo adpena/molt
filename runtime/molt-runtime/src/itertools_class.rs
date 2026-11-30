@@ -230,12 +230,12 @@ pub(crate) fn alloc_itertools_class(
     }
     let is_tee_block = shape == ObjectShapeId::ItertoolsTeeBlock;
     let declared_extent = match shape {
-        ObjectShapeId::ItertoolsTee => Some(std::mem::size_of::<
-            molt_runtime_core::itertools_tee::TeeCursor,
-        >()),
-        ObjectShapeId::ItertoolsTeeBlock => Some(std::mem::size_of::<
-            molt_runtime_core::itertools_tee::TeeBlock,
-        >()),
+        ObjectShapeId::ItertoolsTee => {
+            Some(std::mem::size_of::<molt_codegen_abi::tee_step::TeeCursor>())
+        }
+        ObjectShapeId::ItertoolsTeeBlock => {
+            Some(std::mem::size_of::<molt_codegen_abi::tee_step::TeeBlock>())
+        }
         _ => None,
     };
     if declared_extent.is_some_and(|extent| layout_size != extent as i64)
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     fn tee_terminal_links_retire_iteratively_through_native_and_abi_ownership() {
-        use molt_runtime_core::itertools_tee::{TeeBlock, TeeCursor};
+        use molt_codegen_abi::tee_step::{TeeBlock, TeeCursor};
         let _guard = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(py, {
             // Get the block class from the public producer, then construct a

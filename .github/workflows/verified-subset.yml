@@ -29,6 +29,8 @@ jobs:
       - name: Setup verified-subset planner
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           sync: "true"
           sync-frozen: "true"
 
@@ -146,6 +148,8 @@ jobs:
       - name: Setup verified-subset receipt verifier
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           sync: "true"
           sync-frozen: "true"
 

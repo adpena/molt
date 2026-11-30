@@ -180,6 +180,15 @@ pub fn run_module_pipeline(
         eprint!("{text}");
         let _ = crate::debug_artifacts::append_debug_artifact("tir/type_flow.txt", text);
     }
+    // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
+    // "Tee readers"); the proof reads the whole program's static cells.
+    let tee_steps = super::passes::tee_readers::mark(module);
+    if report_type_flow && tee_steps > 0 {
+        eprintln!(
+            "[tee_readers] module '{}': {tee_steps} next site(s) step inline",
+            module.name
+        );
+    }
     // A clone links exactly as its origin: the drop phase reads the
     // signature of every row a guarded call names.
     let extended_linkage = (!flow.clones.is_empty()).then(|| {

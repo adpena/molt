@@ -1,4 +1,6 @@
-"""The ``molt`` process: the script, ``python -m molt.cli`` and the bootstrap."""
+"""The ``molt`` compiler process: ``python -m molt.cli``, which the native
+launcher runs in an environment (``-P -m molt.cli``) and the bundle bootstrap
+runs through ``runpy``."""
 
 import sys
 

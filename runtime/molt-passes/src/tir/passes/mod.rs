@@ -59,6 +59,7 @@ pub mod slice_reverse;
 pub(crate) mod spliced_frame;
 pub mod sroa;
 pub mod strength_reduction;
+pub mod tee_readers;
 pub mod tuple_unroll;
 pub mod type_flow;
 pub mod typed_slot_access;

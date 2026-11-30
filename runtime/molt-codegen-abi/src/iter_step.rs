@@ -112,66 +112,7 @@ pub fn generate_iter_step<B: FrameBuilder>(
     let done = b.local();
     b.attempt(
         |b| {
-            let (pointer, target, index) = admit_sequence_iterator(b, iterator);
-            let kind = b.load_header_u32(target, HEADER_TYPE_ID_OFFSET);
-            let kind_is = |b: &mut B, type_id: u32| {
-                compare_immediate(b, WordComparison::Equal, kind, u64::from(type_id))
-            };
-            let [item, admitted] = [(); 2].map(|()| b.local());
-            let zero = b.constant(0);
-            b.set(admitted, zero);
-            // Admit the kind before any storage load: only a list's payload
-            // word is a MoltVec pointer, and only a tuple keeps items inline.
-            let is_list = kind_is(b, TYPE_ID_LIST);
-            let is_list_int = kind_is(b, TYPE_ID_LIST_INT);
-            let is_tuple = kind_is(b, TYPE_ID_TUPLE);
-            let is_range = kind_is(b, TYPE_ID_RANGE);
-            let element = |b: &mut B, len: B::Word, data: B::Word, boxed: bool| {
-                let in_bounds = b.compare(WordComparison::UnsignedLessThan, index, len);
-                b.if_then(in_bounds, |b| {
-                    let offset = b.shift_left(index, 3);
-                    let slot = b.add(data, offset);
-                    let word = b.load_word(slot, 0);
-                    let value = if boxed {
-                        b.retain(word);
-                        word
-                    } else {
-                        // A compact int list holds only inline ints.
-                        generate_box_inline_int(b, word)
-                    };
-                    b.set(item, value);
-                    set_one(b, admitted);
-                });
-            };
-            for (is_kind, boxed) in [(is_list, true), (is_list_int, false)] {
-                b.if_then(is_kind, |b| {
-                    let storage = b.load_word(target, 0);
-                    let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
-                    let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
-                    element(b, len, data, boxed);
-                });
-            }
-            b.if_then(is_tuple, |b| {
-                let len = b.load_word(target, TUPLE_STORAGE_LEN_OFFSET);
-                let data = b.add_immediate(target, i64::from(TUPLE_STORAGE_ITEMS_OFFSET));
-                element(b, len, data, true);
-            });
-            b.if_then(is_range, |b| {
-                let value = b.local();
-                let admit = unit_range_item(b, target, index, value);
-                b.if_then(admit, |b| {
-                    let raw = b.get(value);
-                    let word = generate_box_inline_int(b, raw);
-                    b.set(item, word);
-                    set_one(b, admitted);
-                });
-            });
-            let admitted = b.get(admitted);
-            let admitted = compare_immediate(b, WordComparison::NotEqual, admitted, 0);
-            b.require(admitted);
-            let next = b.add_immediate(index, 1);
-            b.store_word(pointer, ITER_INDEX_OFFSET, next);
-            let item = b.get(item);
+            let item = step_sequence_item(b, iterator);
             b.store_word(out, 0, item);
             let not_done = b.constant(NOT_DONE);
             b.set(done, not_done);
@@ -182,6 +123,74 @@ pub fn generate_iter_step<B: FrameBuilder>(
         },
     );
     b.get(done)
+}
+
+/// Inside `attempt`: one inline step of a sequence iterator. Requires an
+/// admitted kind with an item at the iterator's index (else it has branched
+/// to the attempt's miss with nothing stored), advances the index and answers
+/// the owned item (G2, G3, G6, G7). The tee reader's leading pull shares it
+/// (`tee_step`).
+pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) -> B::Word {
+    let (pointer, target, index) = admit_sequence_iterator(b, iterator);
+    let kind = b.load_header_u32(target, HEADER_TYPE_ID_OFFSET);
+    let kind_is = |b: &mut B, type_id: u32| {
+        compare_immediate(b, WordComparison::Equal, kind, u64::from(type_id))
+    };
+    let [item, admitted] = [(); 2].map(|()| b.local());
+    let zero = b.constant(0);
+    b.set(admitted, zero);
+    // Admit the kind before any storage load: only a list's payload
+    // word is a MoltVec pointer, and only a tuple keeps items inline.
+    let is_list = kind_is(b, TYPE_ID_LIST);
+    let is_list_int = kind_is(b, TYPE_ID_LIST_INT);
+    let is_tuple = kind_is(b, TYPE_ID_TUPLE);
+    let is_range = kind_is(b, TYPE_ID_RANGE);
+    let element = |b: &mut B, len: B::Word, data: B::Word, boxed: bool| {
+        let in_bounds = b.compare(WordComparison::UnsignedLessThan, index, len);
+        b.if_then(in_bounds, |b| {
+            let offset = b.shift_left(index, 3);
+            let slot = b.add(data, offset);
+            let word = b.load_word(slot, 0);
+            let value = if boxed {
+                b.retain(word);
+                word
+            } else {
+                // A compact int list holds only inline ints.
+                generate_box_inline_int(b, word)
+            };
+            b.set(item, value);
+            set_one(b, admitted);
+        });
+    };
+    for (is_kind, boxed) in [(is_list, true), (is_list_int, false)] {
+        b.if_then(is_kind, |b| {
+            let storage = b.load_word(target, 0);
+            let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
+            let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
+            element(b, len, data, boxed);
+        });
+    }
+    b.if_then(is_tuple, |b| {
+        let len = b.load_word(target, TUPLE_STORAGE_LEN_OFFSET);
+        let data = b.add_immediate(target, i64::from(TUPLE_STORAGE_ITEMS_OFFSET));
+        element(b, len, data, true);
+    });
+    b.if_then(is_range, |b| {
+        let value = b.local();
+        let admit = unit_range_item(b, target, index, value);
+        b.if_then(admit, |b| {
+            let raw = b.get(value);
+            let word = generate_box_inline_int(b, raw);
+            b.set(item, word);
+            set_one(b, admitted);
+        });
+    });
+    let admitted = b.get(admitted);
+    let admitted = compare_immediate(b, WordComparison::NotEqual, admitted, 0);
+    b.require(admitted);
+    let next = b.add_immediate(index, 1);
+    b.store_word(pointer, ITER_INDEX_OFFSET, next);
+    b.get(item)
 }
 
 /// Inside `attempt`: require a `TYPE_ID_ITER` whose target is a heap object,

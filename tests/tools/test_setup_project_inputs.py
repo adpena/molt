@@ -453,7 +453,7 @@ def test_control_characters_and_empty_atoms_fail_closed(tmp_path: Path) -> None:
 def test_sync_argv_is_typed_normalized_and_requires_sync(tmp_path: Path) -> None:
     normalized = _normalize(
         tmp_path / "valid",
-        toolchain="",
+        toolchain="pinned",
         sync="true",
         sync_frozen="true",
         sync_groups=" dev,bench,dev ",
@@ -500,7 +500,7 @@ def test_sync_argv_is_typed_normalized_and_requires_sync(tmp_path: Path) -> None
 def test_target_pythons_install_only_after_sync(tmp_path: Path) -> None:
     # Keep target-line provisioning after repository environment synchronization.
     normalized = _normalize(
-        tmp_path / "valid", toolchain="", sync="true", target_pythons="true"
+        tmp_path / "valid", toolchain="pinned", sync="true", target_pythons="true"
     )
     assert normalized["target-pythons"] == "true"
     returncode, stderr, outputs = _run_normalizer(
@@ -508,6 +508,15 @@ def test_target_pythons_install_only_after_sync(tmp_path: Path) -> None:
     )
     assert returncode == 2
     assert "target-pythons requires sync" in stderr
+    assert outputs == {}
+
+
+def test_sync_requires_the_pinned_rust_toolchain(tmp_path: Path) -> None:
+    # Syncing installs the project, and its native `molt` launcher builds with
+    # Cargo: the job provisions the pinned toolchain, never the runner's.
+    returncode, stderr, outputs = _run_normalizer(tmp_path, toolchain="", sync="true")
+    assert returncode == 2
+    assert "sync requires rust-toolchain" in stderr
     assert outputs == {}
 
 
@@ -712,7 +721,7 @@ def test_uv_normalization_reads_exact_manifest_coordinate(
 @pytest.mark.parametrize("value", ["TRUE", "1", ""])
 def test_project_group_selector_is_a_strict_boolean(tmp_path: Path, value: str):
     code, error, outputs = _run_normalizer(
-        tmp_path, toolchain="", sync="true", sync_project_groups=value
+        tmp_path, toolchain="pinned", sync="true", sync_project_groups=value
     )
     assert code != 0
     assert outputs == {}
@@ -735,7 +744,7 @@ def test_project_group_selector_refuses_ambiguous_or_disabled_sync(tmp_path, opt
 
 def test_project_group_selector_normalizes_without_resolving_before_bootstrap(tmp_path):
     normalized = _normalize(
-        tmp_path, toolchain="", sync="true", sync_project_groups="true"
+        tmp_path, toolchain="pinned", sync="true", sync_project_groups="true"
     )
     assert normalized["sync-project-groups"] == "true"
     assert normalized["sync-groups"] == ""

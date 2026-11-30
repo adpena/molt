@@ -141,6 +141,10 @@ pub(crate) enum SiteBody {
     /// word and writing one owned item to `out`; words `[iterator, out]`; the
     /// miss is `molt_iter_next_unboxed(iterator, out)`.
     IterStep,
+    /// `next(reader)` on a proven tee reader, owned
+    /// (`molt_codegen_abi::tee_step::generate_tee_next`); words `[reader,
+    /// default]`; the miss is `molt_next_builtin(reader, default)`.
+    TeeNext,
     /// A module global's slot `index`, owned (`generate_global_slot_read`);
     /// words `[base, module, name]`; the miss is `molt_module_get_global`.
     GlobalSlotRead { index: u32 },
@@ -191,6 +195,10 @@ pub(crate) enum SiteBody {
     /// `BUILTIN_TYPE(tag)`, owned (`object_lifecycle::generate_builtin_type`);
     /// words `[tag]`; the miss is `molt_builtin_type`.
     BuiltinType,
+    /// The missing sentinel, unowned (`object_lifecycle::generate_missing`):
+    /// the immortal singleton the thread record's `MissingSlot` lends; words
+    /// `[]`; the miss is `molt_missing`.
+    Missing,
 }
 
 /// One step of the inline recursion charge of a direct call.
