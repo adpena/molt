@@ -4205,6 +4205,45 @@ argv = ["lake", "build"]
 toolchains = ["python", "lean"]
 
 [[command]]
+id = "formal.lean.receipt-build"
+family = "formal"
+cell = "linux-x86_64-formal-verification"
+tiers = ["pr", "main", "scheduled"]
+resource_class = "formal-tools"
+timeout_seconds = 300
+cache_domain = "lean"
+dependencies = ["formal.lean.build"]
+cwd = "formal/lean"
+argv = ["lake", "build", "discovery_receipt"]
+toolchains = ["python", "lean"]
+
+[[command]]
+id = "formal.lean.receipt-cli"
+family = "formal"
+cell = "linux-x86_64-formal-verification"
+tiers = ["pr", "main", "scheduled"]
+resource_class = "formal-tools"
+timeout_seconds = 120
+cache_domain = "none"
+dependencies = ["formal.lean.receipt-build"]
+cwd = "formal/lean"
+argv = ["python3", "-B", "../tests/check_discovery_receipt_cli.py", ".lake/build/bin/discovery_receipt"]
+toolchains = ["python", "lean"]
+
+[[command]]
+id = "formal.lean.receipt-cpython"
+family = "formal"
+cell = "linux-x86_64-formal-verification"
+tiers = ["pr", "main", "scheduled"]
+resource_class = "formal-tools"
+timeout_seconds = 120
+cache_domain = "none"
+dependencies = ["formal.lean.receipt-build"]
+cwd = "formal/lean"
+argv = ["python3", "-B", "../tests/check_discovery_receipt_cpython.py", ".lake/build/bin/discovery_receipt"]
+toolchains = ["python", "lean"]
+
+[[command]]
 id = "formal.lean.sorry-baseline"
 family = "formal"
 cell = "linux-x86_64-formal-verification"
@@ -4212,7 +4251,7 @@ tiers = ["pr", "main", "scheduled"]
 resource_class = "formal-tools"
 timeout_seconds = 300
 cache_domain = "none"
-dependencies = ["formal.lean.build"]
+dependencies = ["formal.lean.build", "formal.lean.receipt-cli", "formal.lean.receipt-cpython"]
 argv = ["python3", "tools/check_lean_sorry_count.py"]
 toolchains = ["python", "lean"]
 

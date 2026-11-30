@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 snapshot, entry = map(Path, sys.argv[1:3])
-sys.path[:0] = [str(snapshot / part) for part in ('early', 'late')]
+sys.path[:0] = [str(snapshot / part) for part in sys.argv[3:]]
 real_import = builtins.__import__
 edges = set()
 misses = set()
@@ -92,19 +92,35 @@ def main():
                                                 "late/pkg/child.py"), start=1)}
         pkg_import = "try:\n    import pkg.child\nexcept ModuleNotFoundError:\n    pass\n"
 
-        def check(label, imports, expected_edges, expected_misses, good, stale=None):
+        def check(
+            label, imports, expected_edges, expected_misses, good, stale=None,
+            *, search_roots=("early", "late"), dropped_edge=None,
+        ):
             entry.write_text(imports, encoding="utf-8")
             fingerprint = manifest(root)
-            actual = run([sys.executable, "-I", "-B", "-c", ORACLE, root, entry], check=True)
+            request = hashlib.sha256(json.dumps({
+                "version": 1,
+                "entry": entry.relative_to(root).as_posix(),
+                "source": fingerprint,
+                "search_roots": search_roots,
+            }, sort_keys=True).encode()).hexdigest()
+            actual = run(
+                [sys.executable, "-I", "-B", "-c", ORACLE, root, entry, *search_roots],
+                check=True,
+            )
             evidence = json.loads(actual.stdout)
             assert fingerprint == manifest(root), "fixture changed during the oracle"
             assert evidence["edges"] == sorted(expected_edges), (label, evidence)
             assert evidence["misses"] == sorted(expected_misses), (label, evidence)
-            graph.write_text(json.dumps({
-                "version": 1,
-                "roots": [ids["entry.py"]],
-                "edges": [(ids[u], ids[v]) for u, v in evidence["edges"]],
-            }), encoding="utf-8")
+            def write_graph(edges):
+                graph.write_text(json.dumps({
+                    "version": 1,
+                    "roots": [ids["entry.py"]],
+                    "edges": [(ids[u], ids[v]) for u, v in edges],
+                }), encoding="utf-8")
+
+            observed_edges = {tuple(edge) for edge in evidence["edges"]}
+            write_graph(sorted(observed_edges))
 
             def verify(rows, expected):
                 receipt.write_text(json.dumps({
@@ -118,7 +134,17 @@ def main():
             verify(good, 0)
             if stale is not None:
                 verify(stale, 1)
-            print(f"PASS {label} source={fingerprint}")
+            if dropped_edge is not None:
+                producer_edges = observed_edges - {dropped_edge}
+                write_graph(sorted(producer_edges))
+                # Both graphs have the same rooted result. Only comparison
+                # of the observed edges can catch this producer omission.
+                verify(good, 0)
+                assert observed_edges - producer_edges == {dropped_edge}
+                assert not producer_edges - observed_edges
+                print(f"PASS {label}: independent edge comparison rejects {dropped_edge}")
+            print(f"PASS {label} source={fingerprint} request={request}")
+            return fingerprint, request
 
         base = [("entry.py", None)]
         cycle = [("early/a.py", "entry.py"), ("early/b.py", "early/a.py")]
@@ -155,6 +181,46 @@ def main():
             [],
             base + [("late/pkg/__init__.py", "entry.py"), ("late/pkg/child.py", "entry.py")],
             child,
+        )
+
+        # Change configuration only: same paths and source bytes on both runs.
+        pkg_init.unlink()
+        ordered_sources = {
+            "early/pkg/plugin.py": "import left_dep\n",
+            "late/pkg/plugin.py": "import right_dep\n",
+            "early/left_dep.py": "",
+            "late/right_dep.py": "",
+        }
+        for name, body in ordered_sources.items():
+            (root / name).write_text(body, encoding="utf-8")
+            ids[name] = len(ids) + 1
+        early = [("early/pkg/plugin.py", "entry.py"), ("early/left_dep.py", "early/pkg/plugin.py")]
+        late = [("late/pkg/plugin.py", "entry.py"), ("late/right_dep.py", "late/pkg/plugin.py")]
+        early_source, early_request = check(
+            "early namespace root first", "import pkg.plugin\n",
+            [[p, n] for n, p in early], [], base + early, base + late,
+        )
+        late_source, late_request = check(
+            "later namespace root first", "import pkg.plugin\n",
+            [[p, n] for n, p in late], [], base + late, base + early,
+            search_roots=("late", "early"),
+        )
+        assert early_source == late_source and early_request != late_request
+
+        # Same source, same module set, same receipt; one lost dependency.
+        ids["early/c.py"] = len(ids) + 1
+        (root / "early/a.py").write_text("import c\n", encoding="utf-8")
+        (root / "early/b.py").write_text("import c\n", encoding="utf-8")
+        (root / "early/c.py").touch()
+        diamond = [
+            ["entry.py", "early/a.py"], ["entry.py", "early/b.py"],
+            ["early/a.py", "early/c.py"], ["early/b.py", "early/c.py"],
+        ]
+        check(
+            "diamond with one missing producer edge", "import a\nimport b\n", diamond,
+            [], base + [("early/a.py", "entry.py"), ("early/b.py", "entry.py"),
+                        ("early/c.py", "early/b.py")],
+            dropped_edge=("early/a.py", "early/c.py"),
         )
 
 

@@ -40,11 +40,18 @@ python3 ../tests/check_discovery_receipt_cpython.py .lake/build/bin/discovery_re
 ```
 
 The second command runs the checker against edges observed in fresh CPython
-processes for eight controlled fixture snapshots. It records the exact fixture
+processes for eleven controlled fixture runs. It records the exact fixture
 source before and after execution and checks positive and negative observations
 separately, including the regular package initializer loaded when child
 resolution fails. The traces are fixture oracles, not a static import oracle
-for arbitrary Python or a run of Molt's Rust discovery.
+for arbitrary Python or a run of Molt's Rust discovery. The order-only
+control requires different request digests for identical source bytes and
+cross-rejects old receipts in both directions. The diamond control shows why
+the independent edge comparison is necessary: removing an edge that is not
+used by a parent witness can leave the reachable set unchanged.
+
+The formal proof plan builds the native checker explicitly and runs both
+fixture scripts before completing the existing Lean baseline gate.
 
 The graph is separate, trusted input. The checker does not authenticate the
 graph or receipt, prove the producer found every import, or implement a
