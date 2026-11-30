@@ -13,6 +13,11 @@ private def binOperator : String → Except String BinOp
   | "%" => .ok .mod
   | other => .error s!"unmodeled expression operator: {other}"
 
+private def booleanOperator : String → Except String BoolOp
+  | "and" => .ok .and
+  | "or" => .ok .or
+  | _ => .error "invalid observed Boolean operator"
+
 private def cmpOperator : String → Except String CompareOp
   | "==" => .ok .eq
   | "!=" => .ok .notEq
@@ -127,11 +132,7 @@ def comparisonOutputs (inputs : List Json) : Except String (List Json) := do
 truth testing. A returned label witnesses selection, not general object identity. -/
 def booleanOutputs (inputs : List Json) : Except String (List Json) := do
   inputs.mapM fun input => do
-    let op ← input.getObjValAs? String "op"
-    let op ← match op with
-      | "and" => pure BoolOp.and
-      | "or" => pure BoolOp.or
-      | _ => throw "invalid observed Boolean operator"
+    let op ← input.getObjValAs? String "op" >>= booleanOperator
     let probes ← input.getObjValAs? (Array Json) "operands" >>= decodeOperands
     let some first := probes[0]? | throw "invalid observed Boolean chain"
     if probes.size < 2 then throw "invalid observed Boolean chain"
@@ -143,6 +144,62 @@ def booleanOutputs (inputs : List Json) : Except String (List Json) := do
         (first, .noneVal) probes.size (List.range probes.size)).run.run []
     let outcome := result.bind fun (probe, value) =>
       (encodeValue 128 value).map fun j => Json.mkObj [("selected", toJson probe.label), ("return", j)]
+    return traceResult outcome effects
+
+private def decodeBooleanFlow : Nat → Nat → Json → Except String (BoolFlow Nat)
+  | 0, _, _ => .error "Boolean flow nesting limit exceeded"
+  | depth + 1, capacity, j => do
+    match ← j.getObjValAs? String "tag" with
+    | "probe" =>
+      let index ← j.getObjValAs? Nat "index"
+      if index < capacity then pure (.leaf index) else throw "unknown Boolean probe index"
+    | "and" | "or" =>
+      let op ← j.getObjValAs? String "tag" >>= booleanOperator
+      let raw ← j.getObjValAs? (List Json) "items"
+      if raw.length < 2 then throw "invalid Boolean flow arity"
+      return .branch op (← raw.mapM (decodeBooleanFlow depth capacity))
+    | _ => throw "unsupported Boolean flow node"
+
+private def leafIndices : BoolFlow Nat → List Nat
+  | .leaf i => [i]
+  | .branch _ opts => opts.flatMap leafIndices
+
+/-- Observable nested Boolean composition, explicitly pinned to an admitted
+Python minor. Scripted truth is a probe, not Python class execution. -/
+def booleanFlowOutputs (inputs : List Json) : Except String (List Json) := do
+  inputs.mapM fun input => do
+    let minor ← input.getObjValAs? Nat "python_minor"
+    if minor < 12 || minor > 15 then throw "unsupported Boolean flow Python minor"
+    let mode ← input.getObjValAs? String "mode"
+    let demand ← match mode with
+      | "value" => pure BoolDemand.value
+      | "condition" => pure BoolDemand.condition
+      | _ => throw "unsupported Boolean flow mode"
+    let raw ← input.getObjValAs? (Array Json) "operands"
+    let probes ← decodeOperands raw
+    let scores ← raw.mapM fun j => j.getObjValAs? (Array (Option Bool)) "truth_script"
+    let labels := probes.toList.map (·.label)
+    let tree ← input.getObjVal? "tree" >>= decodeBooleanFlow 128 probes.size
+    let indices := leafIndices tree
+    if labels.eraseDups.length != labels.length || indices.eraseDups.length != indices.length then
+      throw "Boolean flow probes must be unique"
+    let eval (index : Nat) : TraceM (Nat × OperandProbe × PyValue) := do
+      let (probe, v) ← inspectOperand "eval:" probes index
+      pure (index, probe, v)
+    let truth (entry : Nat × OperandProbe × PyValue) : TraceM Bool := do
+      let event := "truth:" ++ entry.2.1.label
+      let earlier ← OptionT.lift (get : StateM (List String) (List String))
+      record event
+      let ordinal := earlier.count event
+      match scores[entry.1]? >>= (·[ordinal]?) with
+      | some (some b) => pure b
+      | _ => failure
+    let (result, effects) := (boolFlowM eval truth (minor < 14) 1000 demand tree).run.run []
+    let outcome := result.bind fun ((_, probe, v), observed) =>
+      match demand with
+      | .condition => observed.map fun b => Json.mkObj [("return", toJson b)]
+      | .value | .tested => (encodeValue 128 v).map fun j =>
+          Json.mkObj [("selected", toJson probe.label), ("return", j)]
     return traceResult outcome effects
 
 end MoltPython.Spec

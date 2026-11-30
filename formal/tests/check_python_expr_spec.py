@@ -157,6 +157,63 @@ def cpython_boolean(op, operands, labels):
     return {"outcome": outcome, "effects": effects}
 
 
+def nested_boolean_cases():
+    yield ("or", ("and", 0, 1), 2), [(False, True), (True,), (False,)]
+    yield ("and", ("or", 0, 1), 2), [(True, False), (False,), (True,)]
+    yield ("and", ("and", 0, 1), 2), [(False, True), (True,), (True,)]
+    yield ("or", ("or", 0, 1), 2), [(True, False), (False,), (False,)]
+    yield ("and", 0, ("or", 1, 2)), [(True,), (False,), (True,)]
+    yield ("or", 0, ("and", 1, 2)), [(False,), (True,), (False,)]
+    yield ("or", ("and", 0, 1), 2), [(False, None), (True,), (False,)]
+    yield ("or", ("and", 0, 1), 2), [(None,), (True,), (False,)]
+    yield ("and", 0, 1, ("or", 2, 3)), [(True,), (True,), (False,), (True,)]
+
+
+def flow_expression(tree):
+    if isinstance(tree, int):
+        return node("probe", index=tree), f"operand({tree})"
+    tag, *children = tree
+    items, operands = zip(*(flow_expression(child) for child in children), strict=True)
+    return node(tag, items=items), "(" + f" {tag} ".join(operands) + ")"
+
+
+def cpython_boolean_flow(syntax, mode, scripts, labels):
+    effects = []
+    seen = {}
+
+    class Probe:
+        def __init__(self, index):
+            self.index = index
+            self.remaining = iter(scripts[index])
+
+        def __bool__(self):
+            effects.append(f"truth:{labels[self.index]}")
+            verdict = next(self.remaining, None)
+            if verdict is None:
+                raise RuntimeError("scripted truth did not return")
+            return verdict
+
+    def operand(index):
+        effects.append(f"eval:{labels[index]}")
+        seen[index] = Probe(index)
+        return seen[index]
+
+    if mode == "condition":
+        syntax = f"True if {syntax} else False"
+    try:
+        selected = eval(syntax, {"__builtins__": {}, "operand": operand})
+    except RuntimeError:
+        outcome = {"status": "unclassified"}
+    else:
+        if mode == "condition":
+            outcome = {"return": selected}
+        else:
+            if selected is not seen[selected.index]:
+                raise AssertionError("CPython did not return the selected object")
+            outcome = {"selected": labels[selected.index], "return": literal(selected.index)}
+    return {"outcome": outcome, "effects": effects}
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_expr_spec.py /path/to/python_spec")
@@ -218,6 +275,31 @@ def main():
             raise AssertionError((reply, bool_expected))
         if run([{"op": "and", "operands": []}], "expression.bool_trace").returncode != 2:
             raise AssertionError("malformed Boolean chain did not fail closed")
+        flow_inputs, flow_expected = [], []
+        for tree, scripts in nested_boolean_cases():
+            control, syntax = flow_expression(tree)
+            labels = [f"operand-{i}" for i in range(len(scripts))]
+            for mode in ("value", "condition"):
+                flow_inputs.append({
+                    "tree": control, "python_minor": sys.version_info.minor, "mode": mode,
+                    "operands": [
+                        {"label": label, "value": literal(i), "truth_script": script}
+                        for i, (label, script) in enumerate(zip(labels, scripts, strict=True))
+                    ],
+                })
+                flow_expected.append(cpython_boolean_flow(syntax, mode, scripts, labels))
+        observed = run(flow_inputs, "expression.bool_flow")
+        observed.check_returncode()
+        reply = json.loads(observed.stdout)
+        if reply["version"] != 1:
+            raise AssertionError("wrong Boolean flow protocol version")
+        for request, actual, expected in zip(flow_inputs, reply["outputs"], flow_expected, strict=True):
+            if actual != expected:
+                raise AssertionError((request, actual, expected))
+        unknown_minor = dict(flow_inputs[0], python_minor=16)
+        if run([unknown_minor], "expression.bool_flow").returncode != 2:
+            raise AssertionError("unsupported Python minor did not fail closed")
+    print(f"CPython {sys.version.split()[0]}: {len(flow_expected)} nested Boolean traces")
     print(f"CPython {sys.version.split()[0]}: {len(bool_expected)} Boolean evaluation and truth traces")
     print(f"CPython {sys.version.split()[0]}: {len(trace_expected)} comparison operand traces")
     print(f"CPython {sys.version.split()[0]}: {len(records)} modeled observations across {len(counts)} families")

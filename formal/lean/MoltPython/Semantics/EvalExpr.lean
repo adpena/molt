@@ -147,19 +147,27 @@ def compareChainM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
       let lv ← evaluate left
       compareChainFromM evaluate (fuel + 1) lv ops comps
 
-/-- Return the selected operand, and only truth-test operands with a successor.
-The truth test is itself a caller action: it can have effects or fail. -/
+/-- One short-circuit selection rule. Non-final operands provide their
+observed truth; only the final operand runs the caller's final action. -/
+def boolSelectM {operand result : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (test : operand → m (result × Bool)) (last : operand → m result)
+    (continueOn : Bool) (empty : m result) : Nat → List operand → m result
+  | _, [] => empty
+  | 0, _ :: _ => failure
+  | _ + 1, [e] => last e
+  | fuel + 1, e :: next :: rest => do
+      let (value, observed) ← test e
+      if observed == continueOn then
+        boolSelectM test last continueOn empty fuel (next :: rest)
+      else pure value
+
+/-- Return the selected operand, and only truth-test operands with a successor. -/
 def boolChainM {operand value : Type} {m : Type → Type} [Monad m] [Alternative m]
     (evaluate : operand → m value) (truth : value → m Bool)
-    (continueOn : Bool) (empty : value) : Nat → List operand → m value
-  | _, [] => pure empty
-  | 0, _ :: _ => failure
-  | _ + 1, [e] => evaluate e
-  | fuel + 1, e :: next :: rest => do
-      let value ← evaluate e
-      if (← truth value) == continueOn then
-        boolChainM evaluate truth continueOn empty fuel (next :: rest)
-      else pure value
+    (continueOn : Bool) (empty : value) : Nat → List operand → m value :=
+  boolSelectM (fun e => do
+    let v ← evaluate e
+    return (v, ← truth v)) evaluate continueOn (pure empty)
 
 theorem boolChainM_last_not_tested {operand value : Type} {m : Type → Type}
     [Monad m] [Alternative m] (evaluate : operand → m value) (truth : value → m Bool)
@@ -169,6 +177,58 @@ theorem boolChainM_last_not_tested {operand value : Type} {m : Type → Type}
 def boolContinuesOn : BoolOp → Bool
   | .and => true
   | .or => false
+
+/-- Only the Boolean composition layer; leaves use the caller's evaluator. -/
+inductive BoolFlow (operand : Type) where
+  | leaf : operand → BoolFlow operand
+  | branch : BoolOp → List (BoolFlow operand) → BoolFlow operand
+
+/-- An expression can return a value or supply truth to its consumer. A
+syntactic condition can propagate truth even on versions that retest nested
+Boolean values. -/
+inductive BoolDemand where
+  | value
+  | tested
+  | condition
+  deriving DecidableEq
+
+/-- Nested value truth could be observed twice before Python 3.14. Both
+contexts and both version families share the same short-circuit selector. -/
+def boolFlowM {operand value : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m value) (truth : value → m Bool) (legacy : Bool) :
+    Nat → BoolDemand → BoolFlow operand → m (value × Option Bool)
+  | 0, _, _ => failure
+  | _ + 1, demand, .leaf e => do
+      let v ← evaluate e
+      if demand = .value then pure (v, none) else pure (v, some (← truth v))
+  | fuel + 1, demand, tree@(.branch op operands) => do
+      if legacy && decide (demand = .tested) then
+        let (v, _) ← boolFlowM evaluate truth legacy fuel .value tree
+        pure (v, some (← truth v))
+      else
+        let observe e := do
+          let (v, t) ← boolFlowM evaluate truth legacy fuel
+            (if demand = .condition then .condition else .tested) e
+          let some b := t | failure
+          pure ((v, if demand = .value then none else some b), b)
+        boolSelectM observe (boolFlowM evaluate truth legacy fuel demand)
+          (boolContinuesOn op) failure (fuel + 1) operands
+
+/-- The nested version split belongs to value-to-truth conversion, not
+syntactic conditions. The same condition computation is obtained for either
+version family, including any caller-observable truth effects. -/
+theorem boolFlowM_condition_version_independent {operand value : Type} {m : Type → Type}
+    [Monad m] [Alternative m] (evaluate : operand → m value) (truth : value → m Bool)
+    (fuel : Nat) (tree : BoolFlow operand) :
+    boolFlowM evaluate truth true fuel .condition tree =
+      boolFlowM evaluate truth false fuel .condition tree := by
+  induction fuel generalizing tree with
+  | zero => rfl
+  | succ fuel ih =>
+    cases tree with
+    | leaf => rfl
+    | branch op operands =>
+      simp [boolFlowM, ih, funext ih]
 
 mutual
 

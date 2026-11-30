@@ -132,6 +132,20 @@ was returned; the Lean probe represents that selection by the operand label.
 It does not model arbitrary callbacks, Python object identity, or typed
 exceptions.
 
+### Nested Boolean flow by Python version
+
+`expression.bool_flow` tests nested Boolean expressions in value position
+and as syntactic conditions for Python 3.12 through 3.15. It shares the flat
+rule's selector and distinguishes returning a value from passing truth to
+an enclosing condition. A nested Boolean value tested by its parent can
+trigger an extra truth callback before Python 3.14. Lean proves that the
+version rule does not change the Boolean-only syntactic-condition
+computation, including its callback effects. Direct CPython witnesses
+exercise both modes and both sides of the version boundary.
+
+The probes do not model general call semantics, explicit comparison or
+conditional-expression boundaries, or compiled product conformance.
+
 ### Inventory and next effect witnesses
 
 Run `python3 formal/tests/python_spec_inventory.py --json` from the root.

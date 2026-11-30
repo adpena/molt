@@ -75,25 +75,25 @@ private theorem boolChain_fuel_mono
   induction f generalizing g es with
   | zero =>
     cases es with
-    | nil => cases g <;> simp_all [boolChainM]
-    | cons => simp [boolChainM] at h
+    | nil => cases g <;> simp_all [boolChainM, boolSelectM]
+    | cons => simp [boolChainM, boolSelectM] at h
   | succ f ih =>
     obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
     cases es with
-    | nil => simpa [boolChainM] using h
+    | nil => simpa [boolChainM, boolSelectM] using h
     | cons e rest =>
       cases rest with
-      | nil => exact hEval e v (by simpa [boolChainM] using h)
+      | nil => exact hEval e v (by simpa [boolChainM, boolSelectM] using h)
       | cons next tail =>
         cases he : a e with
-        | none => simp [boolChainM, he] at h
+        | none => simp [boolChainM, boolSelectM, he] at h
         | some ve =>
           have he' := hEval e ve he
           by_cases hc : ve.truthy = c
-          · simpa [boolChainM, he', hc] using
-              ih (next :: tail) (by simpa [boolChainM, he, hc] using h) g (by omega)
-          · simpa [boolChainM, he', hc] using
-              (show some ve = some v by simpa [boolChainM, he, hc] using h)
+          · simpa [boolChainM, boolSelectM, he', hc] using
+              ih (next :: tail) (by simpa [boolChainM, boolSelectM, he, hc] using h) g (by omega)
+          · simpa [boolChainM, boolSelectM, he', hc] using
+              (show some ve = some v by simpa [boolChainM, boolSelectM, he, hc] using h)
 
 /-- Mutual fuel monotonicity: all four evaluation functions are monotone in fuel. -/
 private theorem fuel_mono_quad (f : Nat) :
@@ -124,8 +124,8 @@ private theorem fuel_mono_quad (f : Nat) :
         | cons => simp [evalCompareChain, compareChainM] at h
     · intro env op vals v h f' hle
       cases vals with
-      | nil => cases op <;> cases f' <;> simp_all [evalBoolOp, boolChainM]
-      | cons => simp [evalBoolOp, boolChainM] at h
+      | nil => cases op <;> cases f' <;> simp_all [evalBoolOp, boolChainM, boolSelectM]
+      | cons => simp [evalBoolOp, boolChainM, boolSelectM] at h
   | succ m ih =>
     obtain ⟨ih_e, ih_l, ih_c, ih_b⟩ := ih
     refine ⟨?_, ?_, ?_, ?_⟩
