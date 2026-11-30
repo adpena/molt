@@ -496,10 +496,13 @@ always = [
 # the lane before its precheck and commits what they change as its own commit;
 # `fix` applies them to a checkout. Generators run only where the change since
 # the merge base reaches their inputs or outputs (tools/generators.py).
-repair_toolchains = ["python", "generators"]
+repair_toolchains = ["python", "rustfmt", "generators"]
 repair = [
   "python tools/encoding_gate.py --fix",
   "python -m ruff format .",
+  # A merge can join Rust lines rustfmt then refuses (2026-11-30: the
+  # allocation landing halted on a joined import list).
+  "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write",
   "python tools/generators.py write --changed-since {integration_upstream_commit}",
 ]
 

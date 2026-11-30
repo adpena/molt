@@ -6,7 +6,7 @@ use super::*;
 use molt_codegen_abi::inline_refcount::RefcountStorage;
 use molt_codegen_abi::list_item::ListLocking;
 use molt_codegen_abi::object_lifecycle::{
-    LifecycleWords, PlanSource, generate_builtin_type, generate_object_alloc,
+    LifecycleWords, PlanSource, generate_builtin_type, generate_missing, generate_object_alloc,
     generate_release_fields, generate_release_terminal, generate_type_of,
 };
 
@@ -71,6 +71,18 @@ pub(crate) fn emit_builtin_type(
 ) -> Value {
     let mut b = lifecycle_builder(builder, sites);
     generate_builtin_type(&mut b, tag, object_class, |b| cold(&mut *b.words.builder))
+}
+
+/// The missing sentinel, unowned; `missing_slot` is the thread record's
+/// `MissingSlot` word and `cold(builder)` is `molt_missing()`.
+pub(crate) fn emit_missing(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    missing_slot: Value,
+    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    let mut b = lifecycle_builder(builder, sites);
+    generate_missing(&mut b, missing_slot, |b| cold(&mut *b.words.builder))
 }
 
 /// The release of `bits` after its count read 1. `free` is

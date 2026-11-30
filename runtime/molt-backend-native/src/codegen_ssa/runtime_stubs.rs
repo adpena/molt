@@ -396,6 +396,9 @@ extern "C" fn object_new(_: u64) -> u64 {
 extern "C" fn builtin_type(_: u64, a: u64) -> u64 {
     runtime(RuntimeFn::BuiltinType, &[a])
 }
+extern "C" fn missing(_: u64) -> u64 {
+    runtime(RuntimeFn::Missing, &[])
+}
 // The model has no allocator: a lifecycle allocation takes its miss, the
 // runtime constructor.
 extern "C" fn heap_alloc(_: u64, _bytes: u64) -> u64 {
@@ -581,6 +584,7 @@ pub(crate) fn lookup(name: &str) -> Option<*const u8> {
         RuntimeFn::ObjectNewBound => object_new_bound as *const u8,
         RuntimeFn::ObjectNew => object_new as *const u8,
         RuntimeFn::BuiltinType => builtin_type as *const u8,
+        RuntimeFn::Missing => missing as *const u8,
         RuntimeFn::HeapAlloc => heap_alloc as *const u8,
         RuntimeFn::HeapFree => heap_free as *const u8,
         RuntimeFn::ModuleGetAttr => module_get_attr as *const u8,

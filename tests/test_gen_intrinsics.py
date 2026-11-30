@@ -214,17 +214,15 @@ def test_manifest_literal_defaults_feed_generated_intrinsic_metadata() -> None:
     length_hint = by_name["molt_operator_length_hint"]
 
     assert length_hint.arity == 2
-    assert length_hint.defaults == ("IntrinsicDefaultValue::Int(0)",)
+    assert length_hint.defaults == (0,)
     assert by_name["molt_getframe"].arity == 1
-    assert by_name["molt_getframe"].defaults == ("IntrinsicDefaultValue::Int(0)",)
+    assert by_name["molt_getframe"].defaults == (0,)
     # CPython Modules/_json.c uses On|p with strict initialized to 1.
     assert by_name["molt_json_scanstring_obj"].arity == 3
-    assert by_name["molt_json_scanstring_obj"].defaults == (
-        "IntrinsicDefaultValue::Bool(true)",
-    )
+    assert by_name["molt_json_scanstring_obj"].defaults == (True,)
     for name in ("molt_require_intrinsic_runtime", "molt_load_intrinsic_runtime"):
         assert by_name[name].arity == 2
-        assert by_name[name].defaults == ("IntrinsicDefaultValue::None",)
+        assert by_name[name].defaults == (None,)
     assert by_name["molt_runtime_active_runtime"].arity == 0
     assert by_name["molt_runtime_active_runtime"].defaults == ()
 

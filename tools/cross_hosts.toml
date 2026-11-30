@@ -152,9 +152,9 @@ wsl_disk_gb = 200
 wsl_memory_gb = 24
 # Two concurrent trunk workers fit its memory (each run has its own worktree).
 max_workers = 2
-# Landing and consumer gates run here unless MOLT_LANDING_GATE_HOST says
-# otherwise; a gate whose toolchain this host refuses defers to the caller.
-default_gate = true
+# Not a default gate host: presubmit runs on the Mac (local landings take 1-5
+# minutes; this host's 2-slot queue held five landings 2+ hours on 2026-11-30).
+# MOLT_LANDING_GATE_HOST=molt-gate sends a heavy or Linux-only cohort here.
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
