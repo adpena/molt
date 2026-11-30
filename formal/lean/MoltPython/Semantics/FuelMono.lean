@@ -18,27 +18,35 @@ private theorem compareChainFrom_fuel_mono
     compareChainFromM b g lv ops es = some r := by
   induction f generalizing g lv ops es with
   | zero =>
-    cases g <;> cases ops <;> cases es <;> simp_all [compareChainFromM]
+    cases g <;> cases ops <;> cases es <;> simp_all [compareChainFromM, richCompareFromM]
   | succ f ih =>
     obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
     cases ops with
-    | nil => simpa [compareChainFromM] using h
+    | nil => simpa [compareChainFromM, richCompareFromM, builtinComparisonM] using h
     | cons op ops =>
       cases es with
-      | nil => simpa [compareChainFromM] using h
+      | nil => simpa [compareChainFromM, richCompareFromM, builtinComparisonM] using h
       | cons e es =>
         cases hRight : a e with
-        | none => simp [compareChainFromM, hRight] at h
+        | none => simp [compareChainFromM, richCompareFromM, builtinComparisonM, hRight] at h
         | some rv =>
           have hRight' := hEval e rv hRight
           cases hc : evalCompareOp op lv rv with
-          | none => simp [compareChainFromM, hRight, hc] at h
+          | none =>
+            by_cases ht : (ops.isEmpty || es.isEmpty) = true <;>
+              simp [compareChainFromM, richCompareFromM, builtinComparisonM, hRight, hc, ht, failure] at h
           | some x =>
             cases x
-            · simpa [compareChainFromM, hRight', hc] using
-                (show some false = some r by simpa [compareChainFromM, hRight, hc] using h)
-            · simpa [compareChainFromM, hRight', hc] using
-                ih rv ops es (by simpa [compareChainFromM, hRight, hc] using h) g (by omega)
+            · simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight', hc] using
+                (show some false = some r by simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight, hc] using h)
+            · by_cases ht : (ops.isEmpty || es.isEmpty) = true
+              · simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight', hc, ht] using
+                  (show some true = some r by
+                    simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight, hc, ht] using h)
+              · simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight', hc, ht] using
+                  ih rv ops es (by
+                    simpa [compareChainFromM, richCompareFromM, builtinComparisonM, hRight, hc, ht] using h)
+                    g (by omega)
 
 private theorem compareChain_fuel_mono
     (a b : PyExpr → Option PyValue)
@@ -48,22 +56,22 @@ private theorem compareChain_fuel_mono
     (h : compareChainM a f left ops es = some r) :
     compareChainM b g left ops es = some r := by
   cases f with
-  | zero => cases g <;> cases ops <;> cases es <;> simp_all [compareChainM]
+  | zero => cases g <;> cases ops <;> cases es <;> simp_all [compareChainM, richCompareM]
   | succ f =>
     obtain ⟨g, rfl⟩ : ∃ n, g = n + 1 := ⟨g - 1, by omega⟩
     cases ops with
-    | nil => simpa [compareChainM] using h
+    | nil => simpa [compareChainM, richCompareM] using h
     | cons op ops =>
       cases es with
-      | nil => simpa [compareChainM] using h
+      | nil => simpa [compareChainM, richCompareM] using h
       | cons e es =>
         cases hl : a left with
-        | none => simp [compareChainM, hl] at h
+        | none => simp [compareChainM, richCompareM, hl] at h
         | some lv =>
           have hl' := hEval left lv hl
-          simp only [compareChainM, hl] at h
-          simpa [compareChainM, hl'] using
-            compareChainFrom_fuel_mono a b hEval (f + 1) lv (op :: ops) (e :: es) r h (g + 1) hle
+          simp only [compareChainM, richCompareM, hl] at h
+          simpa [compareChainM, richCompareM, compareChainFromM, hl'] using
+            compareChainFrom_fuel_mono a b hEval (f + 1) lv (op :: ops) (e :: es) r (by simpa [compareChainFromM] using h) (g + 1) hle
 
 private theorem boolChain_fuel_mono
     (a b : PyExpr → Option PyValue)
@@ -117,11 +125,11 @@ private theorem fuel_mono_quad (f : Nat) :
       | cons => simp [evalExprList] at h
     · intro env left ops comps v h f' hle
       cases ops with
-      | nil => cases f' <;> simp_all [evalCompareChain, compareChainM]
+      | nil => cases f' <;> simp_all [evalCompareChain, compareChainM, richCompareM]
       | cons op ops' =>
         cases comps with
-        | nil => cases f' <;> simp_all [evalCompareChain, compareChainM]
-        | cons => simp [evalCompareChain, compareChainM] at h
+        | nil => cases f' <;> simp_all [evalCompareChain, compareChainM, richCompareM]
+        | cons => simp [evalCompareChain, compareChainM, richCompareM] at h
     · intro env op vals v h f' hle
       cases vals with
       | nil => cases op <;> cases f' <;> simp_all [evalBoolOp, boolChainM, boolSelectM]

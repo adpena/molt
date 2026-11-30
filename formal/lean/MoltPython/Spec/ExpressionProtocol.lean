@@ -128,6 +128,47 @@ def comparisonOutputs (inputs : List Json) : Except String (List Json) := do
     let (result, effects) := (compareChainM probe ops.length 0 ops rights).run.run []
     return traceResult (result.map fun b => Json.mkObj [("return", toJson b)]) effects
 
+private structure RichResultProbe where
+  label : String
+  truth : Option Bool
+  compareFails : Bool
+
+/-- Compare scripted result objects. This probes the comparison and truth
+boundaries without claiming to implement Python's special-method dispatch. -/
+def richComparisonOutputs (inputs : List Json) : Except String (List Json) := do
+  inputs.mapM fun input => do
+    let ops ← (← input.getObjValAs? (List String) "ops").mapM cmpOperator
+    let probes ← input.getObjValAs? (Array Json) "operands" >>= decodeOperands
+    let raw ← input.getObjValAs? (Array Json) "results"
+    if ops.isEmpty || probes.size != ops.length + 1 || raw.size != ops.length then
+      throw "invalid rich comparison arity"
+    let results ← raw.mapM fun j => do
+      let label ← j.getObjValAs? String "label"
+      let truth ← j.getObjValAs? (Option Bool) "truth"
+      let compareFails ← j.getObjValAs? Bool "compare_fails"
+      pure (RichResultProbe.mk label truth compareFails)
+    let eval (index : Nat) : TraceM (Nat × OperandProbe) := do
+      let (probe, _) ← inspectOperand "eval:" probes index
+      pure (index, probe)
+    let compare (_ : CompareOp) (lv rv : Nat × OperandProbe) :
+        TraceM (Option RichResultProbe) := do
+      record ("compare:" ++ lv.2.label ++ ":" ++ rv.2.label)
+      if lv.1 + 1 != rv.1 then failure else
+        match results[lv.1]? with
+        | some result => if result.compareFails then failure else pure (some result)
+        | none => failure
+    let truth (result : Option RichResultProbe) : TraceM Bool := do
+      let some r := result | failure
+      record ("truth:" ++ r.label)
+      match r.truth with
+      | some b => pure b
+      | none => failure
+    let rights := (List.range ops.length).map (· + 1)
+    let (result, effects) :=
+      (richCompareM eval compare truth none ops.length 0 ops rights).run.run []
+    let outcome := (result.join).map fun r => Json.mkObj [("selected", toJson r.label)]
+    return traceResult outcome effects
+
 /-- Exercise the same Boolean rule with observable operand evaluation and
 truth testing. A returned label witnesses selection, not general object identity. -/
 def booleanOutputs (inputs : List Json) : Except String (List Json) := do

@@ -122,30 +122,59 @@ def evalSubscript (container index : PyValue) : Option PyValue :=
   | .dictVal entries, key => dictLookup entries key
   | _, _ => none
 
-/-- Continue a comparison chain with the value already observed on its left.
-The operand action is called only for a reached right operand. -/
-def compareChainFromM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
-    (evaluate : operand → m PyValue) :
-    Nat → PyValue → List CompareOp → List operand → m Bool
-  | _, _, [], _ | _, _, _, [] => pure true
+/-- Carry each evaluated right operand forward. Intermediate comparison
+results may be truth-tested; the stopping false-y result and the final
+result are returned as produced. -/
+def richCompareFromM {operand value result : Type} {m : Type → Type}
+    [Monad m] [Alternative m] (evaluate : operand → m value)
+    (compare : CompareOp → value → value → m result) (truth : result → m Bool)
+    (empty : result) : Nat → value → List CompareOp → List operand → m result
+  | _, _, [], _ | _, _, _, [] => pure empty
   | 0, _, _ :: _, _ :: _ => failure
   | fuel + 1, lv, op :: ops, expr :: rest => do
       let rv ← evaluate expr
-      match evalCompareOp op lv rv with
-      | some true => compareChainFromM evaluate fuel rv ops rest
-      | some false => pure false
-      | none => failure
+      let compareResult := compare op lv rv
+      if ops.isEmpty || rest.isEmpty then compareResult
+      else
+        let verdict ← compareResult
+        if ← truth verdict then
+          richCompareFromM evaluate compare truth empty fuel rv ops rest
+        else pure verdict
 
-/-- Run the shared rule. Operand evaluation and its effects are supplied by
-the caller. Each comparison consumes one unit of chain fuel. -/
-def compareChainM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
-    (evaluate : operand → m PyValue) :
-    Nat → operand → List CompareOp → List operand → m Bool
-  | _, _, [], _ | _, _, _, [] => pure true
+/-- Evaluate a comparison chain in value position using caller effects. -/
+def richCompareM {operand value result : Type} {m : Type → Type}
+    [Monad m] [Alternative m] (evaluate : operand → m value)
+    (compare : CompareOp → value → value → m result) (truth : result → m Bool)
+    (empty : result) : Nat → operand → List CompareOp → List operand → m result
+  | _, _, [], _ | _, _, _, [] => pure empty
   | 0, _, _ :: _, _ :: _ => failure
   | fuel + 1, left, ops@(_ :: _), comps@(_ :: _) => do
       let lv ← evaluate left
-      compareChainFromM evaluate (fuel + 1) lv ops comps
+      richCompareFromM evaluate compare truth empty (fuel + 1) lv ops comps
+
+theorem richCompareFromM_last_not_tested {operand value result : Type} {m : Type → Type}
+    [Monad m] [Alternative m] (evaluate : operand → m value)
+    (compare : CompareOp → value → value → m result) (truth : result → m Bool)
+    (empty : result) (fuel : Nat) (lv : value) (op : CompareOp) (last : operand) :
+    richCompareFromM evaluate compare truth empty (fuel + 1) lv [op] [last] =
+      (do compare op lv (← evaluate last)) := rfl
+
+def builtinComparisonM {m : Type → Type} [Monad m] [Alternative m]
+    (op : CompareOp) (lv rv : PyValue) : m Bool :=
+  match evalCompareOp op lv rv with
+  | some b => pure b
+  | none => failure
+
+def compareChainFromM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m PyValue) :
+    Nat → PyValue → List CompareOp → List operand → m Bool :=
+  richCompareFromM evaluate builtinComparisonM pure true
+
+/-- Exact built-in comparison is a specialization of the rich value rule. -/
+def compareChainM {operand : Type} {m : Type → Type} [Monad m] [Alternative m]
+    (evaluate : operand → m PyValue) :
+    Nat → operand → List CompareOp → List operand → m Bool :=
+  richCompareM evaluate builtinComparisonM pure true
 
 /-- One short-circuit selection rule. Non-final operands provide their
 observed truth; only the final operand runs the caller's final action. -/

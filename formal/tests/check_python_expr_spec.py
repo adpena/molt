@@ -214,6 +214,88 @@ def cpython_boolean_flow(syntax, mode, scripts, labels):
     return {"outcome": outcome, "effects": effects}
 
 
+def rich_comparison_cases():
+    # Each pair describes whether __bool__ returns, and whether comparison fails.
+    yield ["<"], [(None, False)], None
+    yield ["<", "<="], [(True, False), (None, False)], None
+    yield ["<", "<="], [(False, False), (None, True)], 2
+    yield ["<", "<="], [(None, False), (True, False)], None
+    yield ["<", "<="], [(True, False), (True, True)], None
+    yield ["<", "<="], [(True, True), (True, False)], 2
+    yield ["<", "<="], [(True, False), (True, False)], 0
+    yield ["<", "<="], [(True, False), (True, False)], 2
+    yield ["==", "!=", ">"], [(True, False), (False, False), (None, True)], None
+    yield ["==", "!=", ">="], [(True, False), (True, False), (False, False)], None
+
+
+def cpython_rich_comparison(ops, results, fail_operand):
+    effects = []
+    produced = {}
+
+    class Result:
+        def __init__(self, label, truth):
+            self.label = label
+            self.truth = truth
+
+        def __bool__(self):
+            effects.append(f"truth:{self.label}")
+            if self.truth is None:
+                raise RuntimeError("comparison result truth failed")
+            return self.truth
+
+    class Operand:
+        def __init__(self, i):
+            self.i = i
+
+        def compare(self, other, op):
+            effects.append(f"compare:operand-{self.i}:operand-{other.i}")
+            if self.i + 1 != other.i or ops[self.i] != op:
+                raise AssertionError("comparison used the wrong operand or operator")
+            truth, failed = results[self.i]
+            if failed:
+                raise RuntimeError("comparison failed")
+            label = f"result-{self.i}"
+            produced[label] = Result(label, truth)
+            return produced[label]
+
+        def __lt__(self, other):
+            return self.compare(other, "<")
+
+        def __le__(self, other):
+            return self.compare(other, "<=")
+
+        def __gt__(self, other):
+            return self.compare(other, ">")
+
+        def __ge__(self, other):
+            return self.compare(other, ">=")
+
+        def __eq__(self, other):
+            return self.compare(other, "==")
+
+        def __ne__(self, other):
+            return self.compare(other, "!=")
+
+    def operand(i):
+        effects.append(f"eval:operand-{i}")
+        if i == fail_operand:
+            raise ZeroDivisionError
+        return Operand(i)
+
+    syntax = "operand(0)" + "".join(
+        f" {op} operand({i})" for i, op in enumerate(ops, 1)
+    )
+    try:
+        selected = eval(syntax, {"__builtins__": {}, "operand": operand})
+    except (RuntimeError, ZeroDivisionError):
+        outcome = {"status": "unclassified"}
+    else:
+        if selected is not produced[selected.label]:
+            raise AssertionError("CPython did not return the original comparison object")
+        outcome = {"selected": selected.label}
+    return {"outcome": outcome, "effects": effects}
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_expr_spec.py /path/to/python_spec")
@@ -299,6 +381,33 @@ def main():
         unknown_minor = dict(flow_inputs[0], python_minor=16)
         if run([unknown_minor], "expression.bool_flow").returncode != 2:
             raise AssertionError("unsupported Python minor did not fail closed")
+        rich_inputs, rich_expected = [], []
+        for ops, results, fail_operand in rich_comparison_cases():
+            rich_inputs.append({
+                "ops": ops,
+                "operands": [
+                    {"label": f"operand-{i}", "value": (
+                        binary("//", 1, 0) if i == fail_operand else literal(i)
+                    )}
+                    for i in range(len(ops) + 1)
+                ],
+                "results": [
+                    {"label": f"result-{i}", "truth": truth, "compare_fails": failed}
+                    for i, (truth, failed) in enumerate(results)
+                ],
+            })
+            rich_expected.append(cpython_rich_comparison(ops, results, fail_operand))
+        observed = run(rich_inputs, "expression.rich_compare")
+        observed.check_returncode()
+        reply = json.loads(observed.stdout)
+        if reply["version"] != 1:
+            raise AssertionError("wrong rich comparison protocol version")
+        for request, actual, expected in zip(rich_inputs, reply["outputs"], rich_expected, strict=True):
+            if actual != expected:
+                raise AssertionError((request, actual, expected))
+        if run([dict(rich_inputs[0], results=[])], "expression.rich_compare").returncode != 2:
+            raise AssertionError("malformed rich comparison did not fail closed")
+    print(f"CPython {sys.version.split()[0]}: {len(rich_expected)} rich comparison traces")
     print(f"CPython {sys.version.split()[0]}: {len(flow_expected)} nested Boolean traces")
     print(f"CPython {sys.version.split()[0]}: {len(bool_expected)} Boolean evaluation and truth traces")
     print(f"CPython {sys.version.split()[0]}: {len(trace_expected)} comparison operand traces")

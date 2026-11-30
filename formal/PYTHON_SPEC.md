@@ -87,7 +87,7 @@ rule do not increase surface coverage.
 | Family | Implemented here | Next assurance boundary |
 | --- | --- | --- |
 | Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
-| Conditions, boolean operators, chained comparisons | Pure expressions, comparison operand entry, and Boolean operand selection and truth testing | General expression effects, statements, loop and control transfers |
+| Conditions, boolean operators, chained comparisons | Pure expressions, rich comparison value flow, and Boolean selection and truth testing | General expression effects, statements, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation, string repeat, negative indices | Slices, mappings and sets, equality, mutation and aliasing |
 | Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
 | Exceptions and cleanup | Exact integer divmod class and terminal finally outcome | Exception propagation, finally, with, iteration and generators |
@@ -119,6 +119,22 @@ This models operand entry and Boolean results for admitted built-in
 comparisons. It does not interpret arbitrary callbacks, rich comparison
 objects, or dispatch exceptions. No native or Wasm product claim follows.
 See the [Python language reference](https://docs.python.org/3.15/reference/expressions.html#comparisons).
+
+### Rich comparison value flow
+
+`expression.rich_compare` uses the same chain as built-in comparisons.
+It observes the order of operand evaluation, the comparison actions, and
+the truth tests on intermediate results. The chain returns a false-y
+intermediate result that stops it or the last result without coercing either
+to a Boolean. Lean proves that the last result needs no chain-internal
+truth test. Actual CPython rich comparison methods confirm selected object
+identity; the model represents the returned object by its probe label.
+
+The probe does not implement rich dispatch, reflected methods,
+`NotImplemented`, typed exceptions, or an enclosing condition's truth
+conversion. The existing corpus test
+[`compare_rich_result_passthrough.py`](../tests/differential/basic/compare_rich_result_passthrough.py)
+is the separate native and Wasm witness.
 
 ### Boolean operand selection
 
