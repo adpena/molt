@@ -58,13 +58,22 @@ function can reach a set of SSA values, allocated only where something can obser
 4. **Partial escape analysis with materialization** (Stadler, Wurthinger and Mossenbock, CGO 2014).
    Per allocation, a flow-sensitive state: *virtual* (the class and one SSA value per field) or
    *materialized* (an object value). Field loads and stores on a virtual object read and replace
-   its field values. At an escape point (a call of unproven code, a store into a heap object, a
-   return, a cold home write, an exception edge whose handler or traceback can read the slot) the
-   object is materialized once on that path: allocate, store the current field values, and use the
-   object from then on. A merge of a virtual and a materialized state materializes on the virtual
-   edge. The materialization sequence is built by the same frame-state module the inliner uses for
-   spliced frames (`spliced_frame.rs`), so a frame state lists a virtual object as its field values
-   (Graal's `VirtualObjectState`) and binds a home only when an observer runs.
+   its field values. At an escape point the object is materialized once on that path: allocate,
+   store the current field values, and use the object from then on.
+   As built (V3, `passes/partial_escape`, 2026-11-30), the pass runs in the drop phase after owned
+   placement (part 3) and before drop insertion, so placement stays the one reader model: each
+   home write placement left (at a reader, on a poll's cold path, on a loop exit, on an
+   allocation's failure edge) is a materialization point, and V3 owns the web of the object
+   (copies, and block parameters every edge of which passes the web or `None`), the field
+   dataflow, the scalarization of a carrying header's parameter into one parameter per field,
+   and the materialization builder. Every other use (a call, a return, a store into another
+   object, a check's payload, an eager home store with a view) keeps the object on the heap. A
+   materialization repeats the allocation's check, retargeted through placement's failure block
+   to the handler it continues to; on a path an exception edge enters it takes no check, as the
+   pending exception is the one that unwinds. A body with handlers is refused until a
+   materialization knows each point's region (the next slice). Spliced frames
+   (`spliced_frame.rs`) and `local_raise_transfer::virtualize` use the object as an escape until
+   they list a virtual object as its field values (Graal's `VirtualObjectState`).
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).

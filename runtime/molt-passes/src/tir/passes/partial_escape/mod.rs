@@ -639,7 +639,11 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         }
     }
 
-    // 2. Rewrite the web's operations.
+    // 2. Rewrite the web's operations. A block an exception edge enters, and
+    // every block only such blocks reach, runs with an exception pending:
+    // its materializations take no check of their own (the pending exception
+    // is the one that unwinds).
+    let unwinding = unwinding_blocks(func);
     for bid in block_ids {
         let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
         if !has_work {
@@ -666,7 +670,14 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                         // A missing or unrecorded word keeps its runtime path
                         // on a materialized object.
                         _ => {
-                            let object = materialize(func, &plan, &fields, &mut ops, stats);
+                            let object = materialize(
+                                func,
+                                &plan,
+                                &fields,
+                                unwinding.contains(&bid),
+                                &mut ops,
+                                stats,
+                            );
                             let mut load = op;
                             load.operands[0] = object;
                             ops.push(load);
@@ -675,7 +686,14 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                 }
                 Some(Use::Materialize) => {
                     let fields = resolve(&plan.fields_at[&(bid, index)], &replacement);
-                    let object = materialize(func, &plan, &fields, &mut ops, stats);
+                    let object = materialize(
+                        func,
+                        &plan,
+                        &fields,
+                        unwinding.contains(&bid),
+                        &mut ops,
+                        stats,
+                    );
                     let mut write = op;
                     write.operands[0] = object;
                     ops.push(write);
@@ -686,12 +704,50 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     }
 }
 
+/// The blocks that run with an exception pending: each exception target,
+/// and each block every predecessor of which is such a block.
+fn unwinding_blocks(func: &TirFunction) -> HashSet<BlockId> {
+    let labels = crate::tir::dominators::exception_label_to_block(func);
+    let mut normal_preds: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
+    let mut targets: HashSet<BlockId> = HashSet::default();
+    for (&bid, block) in &func.blocks {
+        for op in &block.ops {
+            if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, &labels) {
+                targets.insert(handler);
+            }
+        }
+        block.terminator.for_each_edge(|target, _| {
+            normal_preds.entry(target).or_default().push(bid);
+        });
+    }
+    // An exception target may also have normal predecessors: it then runs
+    // without one on those paths.
+    let mut unwinding: HashSet<BlockId> = targets
+        .into_iter()
+        .filter(|target| !normal_preds.contains_key(target))
+        .collect();
+    loop {
+        let grown: Vec<BlockId> = normal_preds
+            .iter()
+            .filter(|(block, preds)| {
+                !unwinding.contains(*block) && preds.iter().all(|pred| unwinding.contains(pred))
+            })
+            .map(|(&block, _)| block)
+            .collect();
+        if grown.is_empty() {
+            return unwinding;
+        }
+        unwinding.extend(grown);
+    }
+}
+
 /// Emit the allocation and its field stores, in layout order; returns the
 /// object.
 fn materialize(
     func: &mut TirFunction,
     plan: &Plan,
     fields: &Fields,
+    unwinding: bool,
     ops: &mut Vec<TirOp>,
     stats: &mut PassStats,
 ) -> ValueId {
@@ -701,7 +757,9 @@ fn materialize(
     allocation.attrs = plan.attrs.clone();
     allocation.source_span = plan.span;
     ops.push(allocation);
-    ops.push(plan.check.clone());
+    if !unwinding {
+        ops.push(plan.check.clone());
+    }
     for (&offset, &field) in fields {
         let Field::Value(value) = field else {
             continue;

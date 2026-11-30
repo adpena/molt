@@ -189,33 +189,39 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
     );
     // Every allocation left sits right before the home write it feeds, with
     // its field stored first.
-    let mut materialized = 0;
+    let unwinding = unwinding_blocks(&func);
+    let (mut normal, mut unwound) = (0, 0);
     for block in func.blocks.values() {
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::ObjectAllocPlanned {
                 continue;
             }
-            materialized += 1;
             let object = op.results[0];
-            // Its failure raises to the handler, as the original allocation's
-            // did, not through the failure block placement built.
-            assert_eq!(block.ops[index + 1].opcode, OpCode::CheckException);
-            assert_eq!(
-                block.ops[index + 1].attrs.get("value"),
-                Some(&AttrValue::Int(HANDLER_LABEL))
-            );
-            let store = &block.ops[index + 2];
+            let mut next = index + 1;
+            if unwinding.contains(&block.id) {
+                // An exception is already unwinding here: no check of its own.
+                unwound += 1;
+            } else {
+                // Its failure raises to the handler, as the original
+                // allocation's did, not through placement's failure block.
+                normal += 1;
+                assert_eq!(block.ops[next].opcode, OpCode::CheckException);
+                assert_eq!(
+                    block.ops[next].attrs.get("value"),
+                    Some(&AttrValue::Int(HANDLER_LABEL))
+                );
+                next += 1;
+            }
+            let store = &block.ops[next];
             assert_eq!(store.plain_typed_slot_store(), Some((object, 0)));
             assert!(store.has_nothrow_proof() && store.has_callback_free_proof());
-            let write = &block.ops[index + 3];
+            let write = &block.ops[next + 1];
             assert!(frame_home_placement::is_home_store(write));
             assert_eq!(write.operands, vec![object]);
         }
     }
-    assert!(
-        materialized > 0,
-        "the poll's cold path materializes the object"
-    );
+    assert!(normal > 0, "the poll's cold path materializes the object");
+    assert!(unwound > 0, "the failure path shows the previous binding");
     // The header carries the field, not the object.
     let header = &func.blocks[&BlockId(1)];
     assert!(
