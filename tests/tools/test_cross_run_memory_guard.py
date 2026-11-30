@@ -2624,8 +2624,21 @@ def test_wsl_runs_retry_only_when_the_wsl_service_does_not_answer(
     assert (code, len(calls)) == (2, 1)
     assert "command failed" in stderr
 
+    # Over SSH, wsl.exe's own message arrives on stdout: retried the same way.
+    replies[:] = [(1, timed_out, ""), (0, "ok\n", "")]
+    calls.clear()
+    assert transport.shell_command("true") == "ok"
+    assert len(calls) == 2
+
+    # A command that prints the code in UTF-8 failed on its own: never rerun.
+    replies[:] = [(1, timeout, "")]
+    calls.clear()
+    with pytest.raises(RuntimeError, match="Wsl/Service/WSAETIMEDOUT"):
+        transport.shell_command("cat wsl.log; false")
+    assert len(calls) == 1
+
     # A service that never answers fails after the bounded retries, readably.
-    replies[:] = [(1, "", timed_out)] * 3
+    replies[:] = [(1, timed_out, "")] * 3
     calls.clear()
     with pytest.raises(RuntimeError, match="Wsl/Service/WSAETIMEDOUT"):
         transport.shell_command("true")
