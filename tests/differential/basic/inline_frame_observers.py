@@ -95,7 +95,8 @@ def escaping_divide():
         outer(-2, 3)
     except ZeroDivisionError as exc:
         tb = exc.__traceback__.tb_next
-        return entries(tb), sorted(tb.tb_next.tb_frame.f_locals.items())
+        frame = tb.tb_next.tb_frame
+        return entries(tb), sorted(frame.f_locals.items()), frame.f_back.f_code.co_name
 
 
 def nested(seq):

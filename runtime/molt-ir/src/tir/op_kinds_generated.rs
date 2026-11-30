@@ -25802,7 +25802,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNew
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewBuiltinOne
         | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
@@ -26086,7 +26085,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::TupleCount
         | OpKind::TupleFromList
         | OpKind::TupleIndex
-        | OpKind::TupleNew
         | OpKind::TypeOf
         | OpKind::UnaryInvert
         | OpKind::UnaryNeg
@@ -26107,6 +26105,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::Zip => false,
         OpKind::BindingAlias
         | OpKind::CallAsync
+        | OpKind::ExceptionNewBuiltinOne
         | OpKind::GuardBool
         | OpKind::GuardFloat
         | OpKind::GuardInt
@@ -26117,7 +26116,8 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::ListReverseSlice
         | OpKind::Missing
         | OpKind::Nop
-        | OpKind::PrintNewline => true,
+        | OpKind::PrintNewline
+        | OpKind::TupleNew => true,
     }
 }
 

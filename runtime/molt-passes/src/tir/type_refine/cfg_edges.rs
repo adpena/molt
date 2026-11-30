@@ -34,3 +34,37 @@ pub(super) fn collect_branch_edges(block: &TirBlock) -> Vec<(BlockId, Vec<ValueI
         .for_each_edge(|target, args| edges.push((target, args.to_vec())));
     edges
 }
+
+/// Blocks a suspended activation resumes into (`StateBlockStart`): their
+/// arguments come from the resume, not from an edge of this body.
+pub(super) fn resumed_entry_blocks(func: &TirFunction) -> HashSet<BlockId> {
+    func.blocks
+        .values()
+        .filter(|block| {
+            block
+                .ops
+                .first()
+                .is_some_and(|op| op.opcode == OpCode::StateBlockStart)
+        })
+        .map(|block| block.id)
+        .collect()
+}
+
+/// Collect (handler_block, payload) edges from the exception transfers of a
+/// block that bind their handler's arguments: the verifier requires each
+/// payload to match the handler's arity, so the payload is exactly what the
+/// handler's arguments hold when that transfer is taken.
+pub(super) fn collect_exception_edges(
+    block: &TirBlock,
+    labels: &molt_ir::deterministic_hash::HashMap<i64, BlockId>,
+) -> Vec<(BlockId, Vec<ValueId>)> {
+    block
+        .ops
+        .iter()
+        .filter(|op| crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode))
+        .filter_map(|op| {
+            let target = crate::tir::dominators::exception_transfer_target(op, labels)?;
+            Some((target, op.exception_payload().to_vec()))
+        })
+        .collect()
+}
