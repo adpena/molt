@@ -1584,8 +1584,14 @@ def test_sync_try_except_uses_explicit_exit_when_body_enters_with() -> None:
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
 
-    # Each exit calls the `__exit__` loaded at entry.
-    assert _context_exit_calls(func_ops)
+    # Each exit calls the `__exit__` loaded at entry. A dynamic call adopts
+    # every operand (molt-ir validate_argument_custody), the exception triple
+    # of the exceptional exit included.
+    exits = _context_exit_calls(func_ops)
+    assert exits
+    for index in exits:
+        call = func_ops[index]
+        assert call["argument_custody"] == ["transferred"] * len(call["args"])
 
 
 def test_break_inside_try_except_keeps_enclosing_with_until_loop_end() -> None:

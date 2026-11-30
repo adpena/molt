@@ -654,8 +654,8 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                     )
                 if isinstance(action, LoadedContextExit):
                     # The `__exit__` pair loaded at entry (HF-1025). The call
-                    # consumes the pair; the exception stays the caller's,
-                    # which re-raises it unless `__exit__` suppresses it.
+                    # adopts its operands; the caller still re-raises the
+                    # exception unless `__exit__` suppresses it.
                     arguments = self._context_exit_arguments(error, exception)
                     result = MoltValue(self.next_var(), type_hint="Any")
                     if action.receiver_builder is None:
@@ -666,11 +666,11 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                                 result=result,
                                 metadata={
                                     "self_or_null": action.self_or_null,
-                                    "argument_custody": [
-                                        "transferred",
-                                        "transferred",
-                                        *(["borrowed"] * len(arguments)),
-                                    ],
+                                    # A dynamic call adopts every operand,
+                                    # as CPython's CALL does; ownership
+                                    # retains what an exit still reads.
+                                    "argument_custody": ["transferred"]
+                                    * (2 + len(arguments)),
                                 },
                             )
                         )
