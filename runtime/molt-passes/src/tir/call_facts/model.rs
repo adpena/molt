@@ -123,8 +123,13 @@ pub enum FrameStateRefusal {
     FrameRuntime,
     /// The body already holds a spliced frame state.
     NestedSplice,
-    /// An observer runs where no single home set or location reaches.
-    UnknownState,
+    /// An observer runs where a home's binding is unknown: paths disagree
+    /// and no block parameter carries it, or the binding analysis did not
+    /// settle.
+    UnknownBinding,
+    /// An observer runs, after the frame published a location, where no
+    /// single location reaches.
+    UnknownLocation,
     /// A live frame leaves through a terminator or observes there.
     LiveExit,
     /// A state dispatch terminator.
@@ -154,7 +159,8 @@ impl FrameStateRefusal {
             Self::ContextSet => "FrameState(ContextSet)",
             Self::FrameRuntime => "FrameState(FrameRuntime)",
             Self::NestedSplice => "FrameState(NestedSplice)",
-            Self::UnknownState => "FrameState(UnknownState)",
+            Self::UnknownBinding => "FrameState(UnknownBinding)",
+            Self::UnknownLocation => "FrameState(UnknownLocation)",
             Self::LiveExit => "FrameState(LiveExit)",
             Self::StateDispatch => "FrameState(StateDispatch)",
             Self::Liveness => "FrameState(Liveness)",
