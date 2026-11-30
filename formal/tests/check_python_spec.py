@@ -35,6 +35,8 @@ def main() -> None:
                          "check_python_list_spec.py", "check_python_cell_spec.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
+        inventory_test = Path(__file__).with_name("test_python_spec_inventory.py")
+        subprocess.run([sys.executable, "-B", inventory_test], check=True, timeout=60)
 
     signed = range(-64, 65)
     large = [

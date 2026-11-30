@@ -1,0 +1,68 @@
+# Source-authored associations, not execution or conformance receipts.
+schema = 1
+
+[[fixtures]]
+path = "tests/differential/basic/closure_cell_protocol.py"
+sha256 = "485947acc772b0d5aedfda888d2b80495aca122a7213ab0d5330ec4e443d3e2f"
+
+[[fixtures.observations]]
+id = "cell.empty-and-shared-write"
+description = "Distinguish empty from None; observe writes through shared cell bindings."
+model = "formal/lean/MoltPython/Spec/CellStore.lean"
+checker = "formal/tests/check_python_cell_spec.py"
+next = "Close compiled native and Wasm correspondence by coordinate."
+
+[[fixtures.observations]]
+id = "cell.supplied-closure-and-code-replacement"
+description = "Validate supplied closure tuples and preserve bindings on code replacement."
+next = "Define executable observations for tuple validation and code replacement."
+
+[[fixtures.observations]]
+id = "cell.reentrant-publication"
+description = "Publish new contents before releasing an old value whose finalizer re-enters."
+next = "Model publication and finalizer observation as separate effects."
+
+[[fixtures]]
+path = "tests/differential/basic/assignment_aliasing_mutability.py"
+sha256 = "bf0987f0b64dea5bfb760512aca1f48f4fc9c8f59580b32ab072424db713f093"
+
+[[fixtures.observations]]
+id = "list.alias-and-full-copy"
+description = "Observe append through an alias and isolate mutations of a full-slice copy."
+model = "formal/lean/MoltPython/Spec/ListStore.lean"
+checker = "formal/tests/check_python_list_spec.py"
+next = "Run the exact product fixture; nested element sharing is a separate probe."
+
+[[fixtures.observations]]
+id = "tuple.assignment-identity"
+description = "Keep tuple identity through assignment."
+next = "Add immutable-object identity without conflating equality and identity."
+
+[[fixtures]]
+path = "tests/differential/basic/try_except_finally_precedence.py"
+sha256 = "06318faa2d84fe2bde4b67a897191bee6e11a46b7d41c5bf2b3e9a6caf3fbb80"
+
+[[fixtures.observations]]
+id = "finally.terminal-transfer"
+description = "Preserve a pending transfer after normal cleanup and replace it after abrupt cleanup."
+model = "formal/lean/MoltPython/Spec/StatementExit.lean"
+checker = "formal/tests/check_python_finally_spec.py"
+next = "Verify compiled cleanup effects separately from terminal transfer tokens."
+
+[[fixtures.observations]]
+id = "finally.fresh-exception-context"
+description = "Attach the pending exception to a fresh replacement exception as context."
+model = "formal/lean/MoltPython/Spec/StatementExit.lean"
+checker = "formal/tests/check_python_finally_spec.py"
+next = "Verify actual compiled exception identity using the observer fixture."
+
+[[fixtures]]
+path = "tests/differential/basic/bool_short_circuit_order.py"
+sha256 = "36f12a3a48c161261970f54c09c009e7bccd679e60f343179f7ee484df5974c5"
+
+[[fixtures.observations]]
+id = "bool.operand-selection"
+description = "Return the selected operand and skip unreached operand effects."
+model = "formal/lean/MoltPython/Semantics/EvalExpr.lean"
+checker = "formal/tests/check_python_expr_spec.py"
+next = "Run the guarded product pilot on admitted targets."

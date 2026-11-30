@@ -173,6 +173,17 @@ may exercise many behaviors, and neither presence nor an expected failure
 establishes a proof. Keep individual spec observations linked to exact
 fixture bytes when promoting them in the coverage map.
 
+The current inventory also reads `formal/python_spec_observations.toml`.
+It attaches known coverage-index lanes without excluding unindexed files.
+Named obligations within a fixture are independent: the lexical-cell
+fixture's read/write rule is linked to a checker, while supplied closure
+tuples, code replacement and finalizer re-entry remain open. Changed
+fixture bytes mark those associations stale. The source links are not
+proof, CPython or product receipts; the projection cannot establish
+completion. Use `unclassified_equivalence_programs` to find admitted
+programs that still need named observations. Do not interpret that count
+as the number of uncovered language behaviors.
+
 Start extending the existing source semantics against these admitted witnesses:
 
 | Fixture | Observable behavior to model |

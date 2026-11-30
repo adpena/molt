@@ -7,6 +7,7 @@ This is an inventory, not a coverage or conformance receipt.
 import argparse
 import json
 import sys
+import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -14,7 +15,68 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.gen_diff_lanes import _parse_coverage_lists  # noqa: E402
 from tools.verified_subset import validate_manifest  # noqa: E402
+
+
+def associate_observations(records, spec, lanes, repo_root):
+    """Left join the contract records; labels never decide admission."""
+    if spec.get("schema") != 1:
+        raise ValueError("unsupported observation worklist schema")
+    by_path = {row["path"]: row for row in records}
+    seen_ids = set()
+    seen_paths = set()
+    counts = Counter()
+    for fixture in spec["fixtures"]:
+        path = fixture["path"]
+        if path in seen_paths or path not in by_path or by_path[path]["role"] != "program":
+            raise ValueError(f"invalid or duplicate observation fixture: {path}")
+        seen_paths.add(path)
+        record = by_path[path]
+        current = fixture["sha256"] == record["source_sha256"]
+        if not fixture["observations"]:
+            raise ValueError(f"no observations for {path}")
+        for observation in fixture["observations"]:
+            identity = observation["id"]
+            if not identity or identity in seen_ids:
+                raise ValueError(f"invalid or duplicate observation ID: {identity}")
+            seen_ids.add(identity)
+            refs = [observation.get(key) for key in ("model", "checker")]
+            if any(refs) != all(refs):
+                raise ValueError(f"model and checker must be paired: {identity}")
+            for ref in filter(None, refs):
+                if (not ref.startswith("formal/") or ".." in Path(ref).parts
+                        or not (repo_root / ref).is_file()):
+                    raise ValueError(f"missing formal reference: {ref}")
+            state = "fixture_changed" if not current else (
+                "modeled_reference" if all(refs) else "open"
+            )
+            record.setdefault("observations", []).append({
+                **observation,
+                "expected_fixture_sha256": fixture["sha256"],
+                "source_association": state,
+                "proof_receipt": None,
+                "cpython_receipts": [],
+                "product_receipts": [],
+            })
+            counts[state] += 1
+    for record in records:
+        path = record["path"]
+        record["coverage_index_lanes"] = sorted(k for k, paths in lanes.items() if path in paths)
+        record.setdefault("observations", [])
+    return {
+        "observations_by_source_association": dict(counts),
+        "unclassified_equivalence_programs": sum(
+            row["role"] == "program" and row["scope"] == "cpython_equivalence"
+            and not row["observations"]
+            for row in records
+        ),
+        "not_indexed_equivalence_programs": sum(
+            row["role"] == "program" and row["scope"] == "cpython_equivalence"
+            and not row["coverage_index_lanes"]
+            for row in records
+        ),
+    }
 
 
 def project() -> dict:
@@ -55,9 +117,15 @@ def project() -> dict:
             "applicable_coordinates": sorted(coordinates_by_path[path]),
             "expected_failure_coordinates": sorted(expected_failures_by_path[path]),
         })
+    core, stdlib, pyperformance = _parse_coverage_lists()
+    with (ROOT / "formal/python_spec_observations.toml").open("rb") as handle:
+        spec = tomllib.load(handle)
+    coverage = associate_observations(records, spec, {
+        "core": core, "stdlib": stdlib, "pyperformance": pyperformance,
+    }, ROOT)
     validation.verify_unchanged()
     return {
-        "schema": "molt.python-spec.inventory.v1",
+        "schema": "molt.python-spec.inventory.v2",
         "evidence": "inventory_only",
         "required_build_profiles": sorted(validation.policy.build_profiles),
         "summary": {
@@ -67,6 +135,7 @@ def project() -> dict:
             "coordinate_count": len(coordinates),
             "roles": dict(roles),
             "scopes": dict(scopes),
+            **coverage,
         },
         "coordinates": coordinates,
         "sources": sorted(records, key=lambda row: row["path"]),
