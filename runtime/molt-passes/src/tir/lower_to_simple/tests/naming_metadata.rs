@@ -1324,14 +1324,18 @@ fn tir_round_trip_preserves_guarded_field_set_offset() {
         return_abi: molt_ir::FunctionReturnAbi::Void,
         name: "guarded_store".into(),
         params: vec!["obj".into(), "expected".into(), "value".into()],
-        ops: vec![OpIR {
-            kind: molt_ir::OpKind::GuardedFieldSet,
-            args: Some(vec!["obj".into(), "expected".into(), "value".into()]),
-            s_value: Some("x".into()),
-            value: Some(24),
-            class_definition: Some("class:m:Point".into()),
-            ..OpIR::new(molt_ir::OpKind::GuardedFieldSet)
-        }],
+        ops: vec![
+            OpIR {
+                kind: molt_ir::OpKind::GuardedFieldSet,
+                args: Some(vec!["obj".into(), "expected".into(), "value".into()]),
+                s_value: Some("x".into()),
+                value: Some(24),
+                ..OpIR::new(molt_ir::OpKind::GuardedFieldSet)
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:Point".into());
+            }),
+        ],
         param_types: None,
         source_file: None,
         is_extern: false,
@@ -1352,7 +1356,10 @@ fn tir_round_trip_preserves_guarded_field_set_offset() {
 
     assert_eq!(store_op.s_value.as_deref(), Some("x"));
     assert_eq!(store_op.value, Some(24));
-    assert_eq!(store_op.class_definition.as_deref(), Some("class:m:Point"));
+    assert_eq!(
+        store_op.cold().class_definition.as_deref(),
+        Some("class:m:Point")
+    );
     assert_eq!(store_op.args.as_ref().map(Vec::len), Some(3));
 }
 
@@ -1366,15 +1373,19 @@ fn tir_round_trip_preserves_guarded_field_get_offset() {
         return_abi: molt_ir::FunctionReturnAbi::Void,
         name: "guarded_load".into(),
         params: vec!["obj".into(), "expected".into()],
-        ops: vec![OpIR {
-            kind: molt_ir::OpKind::GuardedFieldGet,
-            args: Some(vec!["obj".into(), "expected".into()]),
-            s_value: Some("x".into()),
-            value: Some(24),
-            class_definition: Some("class:m:Point".into()),
-            out: Some("loaded".into()),
-            ..OpIR::new(molt_ir::OpKind::GuardedFieldGet)
-        }],
+        ops: vec![
+            OpIR {
+                kind: molt_ir::OpKind::GuardedFieldGet,
+                args: Some(vec!["obj".into(), "expected".into()]),
+                s_value: Some("x".into()),
+                value: Some(24),
+                out: Some("loaded".into()),
+                ..OpIR::new(molt_ir::OpKind::GuardedFieldGet)
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:Point".into());
+            }),
+        ],
         param_types: None,
         source_file: None,
         is_extern: false,
@@ -1395,7 +1406,10 @@ fn tir_round_trip_preserves_guarded_field_get_offset() {
 
     assert_eq!(load_op.s_value.as_deref(), Some("x"));
     assert_eq!(load_op.value, Some(24));
-    assert_eq!(load_op.class_definition.as_deref(), Some("class:m:Point"));
+    assert_eq!(
+        load_op.cold().class_definition.as_deref(),
+        Some("class:m:Point")
+    );
     assert_eq!(load_op.args.as_ref().map(Vec::len), Some(2));
     assert!(
         load_op.out.is_some(),
@@ -1621,10 +1635,12 @@ fn tir_round_trip_preserves_method_guarded_field_set_sequence() {
                 args: Some(vec!["self".into(), "v95".into(), "v90".into()]),
                 s_value: Some("x".into()),
                 value: Some(0),
-                class_definition: Some("class:method_trace:C".into()),
                 out: Some("none".into()),
                 ..OpIR::new(molt_ir::OpKind::GuardedFieldSet)
-            },
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:method_trace:C".into());
+            }),
             OpIR {
                 kind: molt_ir::OpKind::CheckException,
                 value: Some(1),
@@ -1715,7 +1731,7 @@ fn tir_round_trip_preserves_method_guarded_field_set_sequence() {
     assert_eq!(field_set.s_value.as_deref(), Some("x"));
     assert_eq!(field_set.value, Some(0));
     assert_eq!(
-        field_set.class_definition.as_deref(),
+        field_set.cold().class_definition.as_deref(),
         Some("class:method_trace:C")
     );
 

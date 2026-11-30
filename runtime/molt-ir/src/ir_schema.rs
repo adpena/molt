@@ -327,12 +327,13 @@ fn validate_simple_op_shape(op: &OpIR) -> Result<(), OpShapeDiagnostic> {
     validate_program_slot_symbol(op.kind, op.s_value.as_deref())?;
     validate_class_definition_symbol(
         op.kind,
-        op.class_definition.as_deref(),
-        op.global_slot
+        op.cold().class_definition.as_deref(),
+        op.cold()
+            .global_slot
             .as_ref()
             .is_some_and(|slot| slot.cell && slot.init_once),
     )?;
-    validate_exact_field_slots(op.kind, op.exact_field_slots.as_deref())?;
+    validate_exact_field_slots(op.kind, op.cold().exact_field_slots.as_deref())?;
     if op.stable_instance_class && op.kind != crate::OpKind::ObjectNewBound {
         return Err(OpShapeDiagnostic {
             family: "class_layout",
@@ -472,7 +473,7 @@ pub fn validate_state_dispatch(ops: &[OpIR]) -> Result<(), String> {
                 return Err(format!("op#{index}: multiple state_switch dispatch sites"));
             }
         }
-        if let Some(slot) = op.await_slot {
+        if let Some(slot) = op.cold().await_slot {
             let end = i64::from(slot) + 8;
             if !layout.is_some_and(|size| end <= size) {
                 return Err(format!(
@@ -480,7 +481,7 @@ pub fn validate_state_dispatch(ops: &[OpIR]) -> Result<(), String> {
                 ));
             }
         }
-        let Some(targets) = &op.state_targets else {
+        let Some(targets) = &op.cold().state_targets else {
             continue;
         };
         if op.kind != crate::OpKind::StateSwitch {
@@ -518,9 +519,9 @@ pub(crate) fn validate_required_fields(op: &OpIR) -> Result<(), String> {
     .flatten();
     for symbol in [
         direct_symbol,
-        op.runtime_symbol.as_deref(),
-        op.builtin_name.as_deref(),
-        op.native_callable_symbol.as_deref(),
+        op.cold().runtime_symbol.as_deref(),
+        op.cold().builtin_name.as_deref(),
+        op.cold().native_callable_symbol.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -533,7 +534,7 @@ pub(crate) fn validate_required_fields(op: &OpIR) -> Result<(), String> {
         }
     }
     validate_simple_op_shape(op).map_err(|error| error.to_string())?;
-    match (op.kind, op.await_slot) {
+    match (op.kind, op.cold().await_slot) {
         (crate::OpKind::StateTransition, Some(slot)) if slot % 8 == 0 => {}
         (crate::OpKind::StateTransition, _) => {
             return Err("state_transition requires an aligned await slot".into());
@@ -631,7 +632,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
         }
         _ => {}
     }
-    if let Some(container_type) = op.container_type.as_deref() {
+    if let Some(container_type) = op.cold().container_type.as_deref() {
         validate_clean_symbol(container_type, &format!("op `{}` container_type", op.kind))?;
         if !CONTAINER_TYPES.contains(&container_type) {
             return Err(format!(
@@ -644,7 +645,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
         op.kind,
         crate::OpKind::FuncNew | crate::OpKind::FuncNewClosure
     ) {
-        match (op.task_kind.as_deref(), op.task_closure_size) {
+        match (op.cold().task_kind.as_deref(), op.cold().task_closure_size) {
             (None, None) => {}
             (Some(kind), Some(_))
                 if !crate::task_kind::TaskKind::parse(kind)
@@ -672,7 +673,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     } else if op.kind == crate::OpKind::StateSwitch {
         // A split dispatch carries its frame's byte size; the spill area
         // begins at the frontend layout's size (`value`), never past the end.
-        if let Some(size) = op.task_closure_size
+        if let Some(size) = op.cold().task_closure_size
             && (size < 0 || op.value.is_some_and(|base| size < base))
         {
             return Err(format!(
@@ -680,14 +681,14 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
                 op.kind
             ));
         }
-    } else if op.task_closure_size.is_some() {
+    } else if op.cold().task_closure_size.is_some() {
         return Err(format!("op `{}` cannot carry task_closure_size", op.kind));
     }
-    if op.global_slot.is_some() && !GLOBAL_SLOT_KINDS.contains(&op.kind) {
+    if op.cold().global_slot.is_some() && !GLOBAL_SLOT_KINDS.contains(&op.kind) {
         return Err(format!("op `{}` cannot carry global_slot", op.kind));
     }
     // A static cell can certify its one initialization store or a dominated read.
-    if let Some(slot) = &op.global_slot
+    if let Some(slot) = &op.cold().global_slot
         && (slot.init_once || op.kind == crate::OpKind::StaticCellLoad)
         && !(slot.cell
             && slot.init_once
@@ -703,12 +704,12 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             op.kind
         ));
     }
-    if op.runtime_candidate.is_some()
-        && (op.kind != crate::OpKind::CallFunc || op.argument_custody.is_none())
+    if op.cold().runtime_candidate.is_some()
+        && (op.kind != crate::OpKind::CallFunc || op.cold().argument_custody.is_none())
     {
         return Err("runtime_candidate requires an owned call_func".into());
     }
-    if op.method_site.is_some() && !METHOD_SITE_KINDS.contains(&op.kind) {
+    if op.cold().method_site.is_some() && !METHOD_SITE_KINDS.contains(&op.kind) {
         return Err(format!("op `{}` cannot carry method_site", op.kind));
     }
     if op.proven_target
@@ -722,20 +723,23 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     {
         return Err(format!("op `{}` cannot carry proven_target", op.kind));
     }
-    if let Some(signature) = &op.python_signature {
+    if let Some(signature) = &op.cold().python_signature {
         // A def's shape on the op that creates its function, or on a keyword
         // call integration proved enters that function (HF-670).
         let creation = matches!(
             op.kind,
             crate::OpKind::FuncNew | crate::OpKind::FuncNewClosure
-        ) && op.task_kind.is_none()
+        ) && op.cold().task_kind.is_none()
             && op.value == i64::try_from(signature.parameter_count()).ok();
         let proven_call = op.kind == crate::OpKind::CallKeywords && op.proven_target;
         if !signature.is_well_formed() || !(creation || proven_call) {
             return Err(format!("invalid python_signature on op `{}`", op.kind));
         }
     }
-    match (&op.keyword_names, op.kind == crate::OpKind::CallKeywords) {
+    match (
+        &op.cold().keyword_names,
+        op.kind == crate::OpKind::CallKeywords,
+    ) {
         (None, false) => {}
         // A keyword CALL adopts its whole value stack: the callable and
         // every value (the vector entry's custody contract, HF-670).
@@ -745,7 +749,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
                     .args
                     .as_ref()
                     .is_some_and(|args| args.len() > names.len())
-                && op.argument_custody.as_ref().is_some_and(|custody| {
+                && op.cold().argument_custody.as_ref().is_some_and(|custody| {
                     custody
                         .iter()
                         .all(|&operand| operand == crate::ParameterCustody::Transferred)
@@ -757,9 +761,9 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             ));
         }
     }
-    if let Some(slot) = op.task_vararg_slot
+    if let Some(slot) = op.cold().task_vararg_slot
         && (op.kind != crate::OpKind::FuncNew
-            || op.task_kind.is_none()
+            || op.cold().task_kind.is_none()
             || op.direct_shape
             || op.value != Some(i64::from(slot) + 1))
     {
@@ -768,16 +772,16 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     if op.direct_shape && op.kind != crate::OpKind::FuncNew {
         return Err(format!("op `{}` cannot carry direct_shape", op.kind));
     }
-    if let Some(method) = &op.exact_method {
+    if let Some(method) = &op.cold().exact_method {
         method.validate(Some(op.kind), op.value)?;
-        if op.task_kind.is_some() {
+        if op.cold().task_kind.is_some() {
             return Err("a task factory cannot publish an exact method".into());
         }
     }
-    if let Some(owners) = &op.super_owners {
+    if let Some(owners) = &op.cold().super_owners {
         owners.validate(Some(op.kind))?;
     }
-    if op.release_plan.is_some() && op.kind != crate::OpKind::ObjectNewBound {
+    if op.cold().release_plan.is_some() && op.kind != crate::OpKind::ObjectNewBound {
         return Err(format!("op `{}` cannot carry release_plan", op.kind));
     }
     // A typed callee belongs only to a function reference and replaces its
@@ -817,7 +821,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     }
     if op.kind == crate::OpKind::BuiltinFunc {
         let name_arg_count = op.args.as_ref().map_or(0, Vec::len);
-        match op.builtin_name.as_deref() {
+        match op.cold().builtin_name.as_deref() {
             Some(builtin_name) => {
                 validate_clean_symbol(builtin_name, "builtin_func builtin_name")?;
                 match name_arg_count {
@@ -842,10 +846,10 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
                 ));
             }
         }
-    } else if op.builtin_name.is_some() {
+    } else if op.cold().builtin_name.is_some() {
         return Err(format!("op `{}` cannot carry builtin_name", op.kind));
     }
-    if let Some(runtime_symbol) = op.runtime_symbol.as_deref() {
+    if let Some(runtime_symbol) = op.cold().runtime_symbol.as_deref() {
         validate_clean_symbol(runtime_symbol, &format!("op `{}` runtime_symbol", op.kind))?;
         if !op.kind.may_carry_runtime_symbol() {
             return Err(format!("op `{}` cannot carry runtime_symbol", op.kind));
@@ -874,10 +878,10 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             op.kind
         ));
     }
-    if op.kind.is_exception_check() && op.exception_source.is_some() {
+    if op.kind.is_exception_check() && op.cold().exception_source.is_some() {
         return Err("exceptional checks carry an edge kind, not a producer source kind".into());
     }
-    if let Some(location) = op.frame_location
+    if let Some(location) = op.cold().frame_location
         && (location < 0
             || op.exception_edge != Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin))
     {
@@ -898,10 +902,10 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
 }
 
 fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
-    let has_native_callable = op.native_callable_export.is_some()
-        || op.native_callable_binding.is_some()
-        || op.native_callable_symbol.is_some()
-        || op.native_callable_abi.is_some();
+    let has_native_callable = op.cold().native_callable_export.is_some()
+        || op.cold().native_callable_binding.is_some()
+        || op.cold().native_callable_symbol.is_some()
+        || op.cold().native_callable_abi.is_some();
     if !has_native_callable {
         return Ok(());
     }
@@ -911,13 +915,13 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             op.kind
         ));
     }
-    let Some(export_name) = op.native_callable_export.as_deref() else {
+    let Some(export_name) = op.cold().native_callable_export.as_deref() else {
         return Err(
             "invoke_ffi native callable export requires native_callable_export".to_string(),
         );
     };
     validate_clean_symbol(export_name, "invoke_ffi native_callable_export")?;
-    let Some(binding) = op.native_callable_binding.as_deref() else {
+    let Some(binding) = op.cold().native_callable_binding.as_deref() else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` requires native_callable_binding"
         ));
@@ -927,7 +931,7 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             "invoke_ffi native callable export `{export_name}` has unsupported binding `{binding}`"
         ));
     }
-    let Some(abi) = op.native_callable_abi.as_deref() else {
+    let Some(abi) = op.cold().native_callable_abi.as_deref() else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` requires native_callable_abi"
         ));
@@ -944,7 +948,7 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
         ));
     }
     if binding == "direct_symbol" {
-        let Some(symbol) = op.native_callable_symbol.as_deref() else {
+        let Some(symbol) = op.cold().native_callable_symbol.as_deref() else {
             return Err(format!(
                 "invoke_ffi native callable export `{export_name}` direct_symbol requires native_callable_symbol"
             ));
@@ -997,7 +1001,7 @@ pub(crate) fn validate_custody_projection(
 /// builder's, checked against the builder's `callargs_new`, and every other
 /// callable belongs to an ordinary call, which adopts it.
 fn validate_argument_custody(op: &OpIR) -> Result<(), String> {
-    let Some(custody) = op.argument_custody.as_deref() else {
+    let Some(custody) = op.cold().argument_custody.as_deref() else {
         return Ok(());
     };
     if !kind_is_source_call(op.kind) {
@@ -1082,9 +1086,11 @@ mod op_shape_tests {
             args: Some(vec!["future".into(), "pending".into()]),
             value: Some(1),
             out: Some("ready".into()),
-            await_slot: Some(0),
             ..OpIR::new(crate::OpKind::StateTransition)
-        };
+        }
+        .with_cold(|cold| {
+            cold.await_slot = Some(0);
+        });
         validate_simple_op_shape(&op).unwrap();
         op.args.as_mut().unwrap().insert(1, "result_slot".into());
         assert_eq!(
@@ -1197,7 +1203,7 @@ mod op_shape_tests {
             validate_simple_op_shape(&guard).unwrap_err().violation,
             OpShapeViolation::ClassDefinitionSymbol
         );
-        guard.class_definition = Some("class:m:P".into());
+        guard.cold_mut().class_definition = Some("class:m:P".into());
         assert!(validate_simple_op_shape(&guard).is_ok());
         // The retired class-handle operand is a shape error, not a fallback.
         guard.args = Some(vec!["obj".into(), "class".into(), "version".into()]);

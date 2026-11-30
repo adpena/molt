@@ -67,7 +67,7 @@ impl CallableMetadata {
                             (arity, op.kind == molt_ir::OpKind::FuncNewClosure),
                             "callable trampoline specification",
                         );
-                        match (op.task_kind.as_deref(), op.task_closure_size) {
+                        match (op.cold().task_kind.as_deref(), op.cold().task_closure_size) {
                             (None, None) => {
                                 insert_consistent(
                                     &mut metadata.task_kinds,
@@ -152,10 +152,12 @@ mod tests {
             s_value: Some("worker_poll".into()),
             value: Some(0),
             out: Some("callable".into()),
-            task_kind: Some(kind.into()),
-            task_closure_size: Some(size),
             ..OpIR::new(molt_ir::OpKind::FuncNewClosure)
         }
+        .with_cold(|cold| {
+            cold.task_kind = Some(kind.into());
+            cold.task_closure_size = Some(size);
+        })
     }
 
     fn fixture() -> FunctionIR {
@@ -235,7 +237,7 @@ mod tests {
         let mut declaration = source.clone();
         declaration.name = "external".into();
         declaration.is_extern = true;
-        declaration.ops[0].task_closure_size = Some(99);
+        declaration.ops[0].cold_mut().task_closure_size = Some(99);
         for functions in [
             vec![source.clone(), declaration.clone()],
             vec![declaration, source],
@@ -252,7 +254,7 @@ mod tests {
     fn metadata_merge_rejects_conflicting_sizes() {
         let source = fixture();
         let mut changed = source.clone();
-        changed.ops[0].task_closure_size = Some(4);
+        changed.ops[0].cold_mut().task_closure_size = Some(4);
         let mut facts = CallableMetadata::from_functions(&[source]);
         facts.merge(CallableMetadata::from_functions(&[changed]));
     }
@@ -262,8 +264,8 @@ mod tests {
     fn direct_and_task_constructors_cannot_disagree_across_partitions() {
         let source = fixture();
         let mut direct = source.clone();
-        direct.ops[0].task_kind = None;
-        direct.ops[0].task_closure_size = None;
+        direct.ops[0].cold_mut().task_kind = None;
+        direct.ops[0].cold_mut().task_closure_size = None;
         let mut facts = CallableMetadata::from_functions(&[source]);
         facts.merge(CallableMetadata::from_functions(&[direct]));
     }
@@ -272,7 +274,7 @@ mod tests {
     #[should_panic(expected = "partial callable task metadata")]
     fn partial_constructor_task_metadata_is_rejected() {
         let mut source = fixture();
-        source.ops[0].task_closure_size = None;
+        source.ops[0].cold_mut().task_closure_size = None;
         CallableMetadata::from_functions(&[source]);
     }
 
@@ -280,7 +282,7 @@ mod tests {
     #[should_panic(expected = "unknown callable task_kind")]
     fn unknown_constructor_task_kind_is_rejected() {
         let mut source = fixture();
-        source.ops[0].task_kind = Some("future".into());
+        source.ops[0].cold_mut().task_kind = Some("future".into());
         CallableMetadata::from_functions(&[source]);
     }
 
@@ -288,7 +290,7 @@ mod tests {
     #[should_panic(expected = "negative callable task_closure_size")]
     fn negative_constructor_task_closure_size_is_rejected() {
         let mut source = fixture();
-        source.ops[0].task_closure_size = Some(-1);
+        source.ops[0].cold_mut().task_closure_size = Some(-1);
         CallableMetadata::from_functions(&[source]);
     }
 }

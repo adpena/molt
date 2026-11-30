@@ -123,8 +123,8 @@ pub(super) fn split_stateful_frame(
         base >= 0 && base % FRAME_WORD == 0,
         "{function_name}: frame size {base} is not a nonnegative word multiple"
     );
-    if ops[switch].state_targets.is_some() {
-        let frame_size = ops[switch].task_closure_size.unwrap_or_else(|| {
+    if ops[switch].cold().state_targets.is_some() {
+        let frame_size = ops[switch].cold().task_closure_size.unwrap_or_else(|| {
             panic!("{function_name}: a split state_switch must carry its frame size")
         });
         return FrameSplit {
@@ -159,8 +159,8 @@ pub(super) fn split_stateful_frame(
         );
     }
     if suspensions.is_empty() {
-        ops[switch].state_targets = Some(Vec::new());
-        ops[switch].task_closure_size = Some(base);
+        ops[switch].cold_mut().state_targets = Some(Vec::new());
+        ops[switch].cold_mut().task_closure_size = Some(base);
         return FrameSplit {
             ops,
             layout: Some(FrameLayout {
@@ -367,8 +367,8 @@ pub(super) fn split_stateful_frame(
             .or_default()
             .extend(hoisted.iter().map(|&index| ops[index].clone()));
     }
-    ops[switch].task_closure_size = Some(frame_size);
-    ops[switch].state_targets = Some(
+    ops[switch].cold_mut().task_closure_size = Some(frame_size);
+    ops[switch].cold_mut().state_targets = Some(
         suspensions
             .iter()
             .map(|suspension| {
@@ -700,7 +700,7 @@ fn store_name(
 /// A frame slot transfer: it cannot raise, and it carries the suspension's
 /// source site.
 fn frame_op(site: &OpIR, mut op: OpIR) -> OpIR {
-    op.exception_source = Some(ExceptionEdgeKind::Unwind);
+    op.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
     op.inherit_source_site_from(site);
     op
 }
@@ -883,9 +883,9 @@ mod tests {
             ret("a"),
         ]);
         let dispatch = &out.ops[0];
-        assert_eq!(dispatch.state_targets, Some(vec![(1, 1)]));
+        assert_eq!(dispatch.cold().state_targets, Some(vec![(1, 1)]));
         assert_eq!(
-            (dispatch.value, dispatch.task_closure_size),
+            (dispatch.value, dispatch.cold().task_closure_size),
             (Some(16), Some(24))
         );
         assert_eq!(
@@ -1252,11 +1252,10 @@ mod tests {
     #[test]
     fn a_lowered_dispatch_is_already_split() {
         let ops = vec![
-            OpIR {
-                state_targets: Some(vec![(1, 1)]),
-                task_closure_size: Some(48),
-                ..switch(40)
-            },
+            OpIR { ..switch(40) }.with_cold(|cold| {
+                cold.state_targets = Some(vec![(1, 1)]);
+                cold.task_closure_size = Some(48);
+            }),
             konst("a", 1),
             yield_("a", 1),
             label(1),

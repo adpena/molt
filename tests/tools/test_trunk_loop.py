@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from tests.process_guard_common import (
+    check_output_guarded_test_process,
+    close_owned_test_process,
+    run_custody_subject_process,
+    start_owned_test_process,
+)
 from tools import trunk_loop
 
 CELLS = ("portability.queue.linux",)
@@ -183,3 +197,214 @@ def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     credited = measure(drive) - _default_measure_free_bytes(drive)
     assert abs(credited - slack) < (1 << 30)
     assert measure(tmp_path) == _default_measure_free_bytes(tmp_path)
+
+
+def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launched run whose collector lease is free is cancelled at once; a
+    held lease is left alone. A run whose collector predates the lease is
+    collected once without waiting after ORPHANED_RUN_AGE, and left alone
+    before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
+    2026-11-30: an orphan held a farm worker slot for 90 minutes)."""
+    from datetime import UTC, datetime, timedelta
+
+    from molt import dx
+    from tools import trunk_loop
+
+    now = datetime(2026, 11, 30, tzinfo=UTC)
+    runs = tmp_path / "evidence" / "trunk-loop" / "c0ffee" / "farm" / "runs"
+    states = {
+        "old": ("launched", now - timedelta(hours=13)),
+        "young": ("launched", now - timedelta(hours=1)),
+        "done": ("collected", now - timedelta(hours=30)),
+        "leased": ("launched", now - timedelta(minutes=5)),
+        "orphan": ("launched", now - timedelta(minutes=5)),
+    }
+    for run_id, (state, created) in states.items():
+        (runs / run_id).mkdir(parents=True)
+        (runs / run_id / "run.json").write_text(
+            json.dumps(
+                {
+                    "schema": trunk_loop.SCHEMA,
+                    "run_id": run_id,
+                    "state": state,
+                    "created_at": created.isoformat(),
+                }
+            ),
+            encoding="utf-8",
+        )
+    collected: list[str] = []
+    cancelled: list[str] = []
+    retired: list[str] = []
+    leases = {"leased": True, "orphan": False}
+
+    def cancel(record_path: Path, *, reason: str) -> str:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        cancelled.append(record["run_id"])
+        record["state"] = "cancelled"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        return "cancelled"
+
+    def collect(record_path: Path, *, wait: bool) -> int:
+        assert wait is False
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        collected.append(record["run_id"])
+        record["state"] = "vanished"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        raise trunk_loop.WorkerVanished("gone")
+
+    def retire(record_path: Path, record: dict) -> str:
+        retired.append(record["run_id"])
+        return "retired"
+
+    monkeypatch.setattr(dx, "artifact_root", lambda repo: tmp_path)
+    monkeypatch.setattr(trunk_loop, "collect", collect)
+    monkeypatch.setattr(trunk_loop, "cancel", cancel)
+    monkeypatch.setattr(
+        trunk_loop,
+        "collector_alive",
+        lambda record_path: leases.get(record_path.parent.name),
+    )
+    monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
+    trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
+
+    assert collected == ["old"]
+    assert cancelled == ["orphan"]
+    assert sorted(retired) == ["done", "old", "orphan"]
+
+
+def _local_host() -> SimpleNamespace:
+    cross = trunk_loop.authorities()
+    os_name = cross.HostOS.MACOS if sys.platform == "darwin" else cross.HostOS.LINUX
+    return SimpleNamespace(os=os_name)
+
+
+def _probe(host: SimpleNamespace, pid: int) -> trunk_loop.ProcessProbe:
+    out = check_output_guarded_test_process(
+        ["/bin/sh", "-c", trunk_loop.posix_probe(host) + f"molt_probe {pid}"]
+    )
+    return trunk_loop.ProcessProbe.parse(str(out))
+
+
+def _stop(host: SimpleNamespace, worker: trunk_loop.ProcessProbe) -> dict:
+    out = check_output_guarded_test_process(
+        ["/bin/sh", "-c", trunk_loop.posix_stop_tree_script(host, worker)],
+        timeout=120,
+    )
+    return json.loads(str(out).strip().splitlines()[-1])
+
+
+def _tree(script: str) -> tuple[subprocess.Popen[Any], list[int]]:
+    """A worker whose shell has two sleeping children, as a farm worker has gates."""
+    worker = start_owned_test_process(["/bin/sh", "-c", script])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        children = run_custody_subject_process(
+            ["pgrep", "-P", str(worker.pid)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        ).stdout.split()
+        if len(children) == 2:
+            return worker, [int(pid) for pid in children]
+        time.sleep(0.05)
+    close_owned_test_process(worker)
+    raise AssertionError("the test tree did not start")
+
+
+def _gone(pid: int) -> bool:
+    state = run_custody_subject_process(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    ).stdout.strip()
+    return not state or state.startswith("Z")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
+def test_cancel_stops_the_recorded_worker_and_every_descendant() -> None:
+    """The stop script signals the worker matched by its start stamp and the
+    descendants it started; nothing else (2026-11-30: a stopped landing's farm
+    run held a worker slot for 90 minutes)."""
+    host = _local_host()
+    worker, children = _tree("sleep 300 & sleep 300 & wait")
+    bystander, _ = _tree("sleep 300 & sleep 300 & wait")
+    try:
+        summary = _stop(host, _probe(host, worker.pid))
+        worker.wait(timeout=30)
+        assert summary["root"] == "stopped"
+        assert summary["signalled"] == 3
+        assert all(_gone(pid) for pid in children)
+        assert bystander.poll() is None
+    finally:
+        for process in (worker, bystander):
+            close_owned_test_process(process)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
+def test_cancel_kills_a_tree_that_ignores_sigterm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _local_host()
+    monkeypatch.setattr(trunk_loop, "CANCEL_GRACE_S", 1)
+    worker, children = _tree("trap '' TERM; sleep 300 & sleep 300 & wait")
+    try:
+        summary = _stop(host, _probe(host, worker.pid))
+        worker.wait(timeout=30)
+        assert summary["killed"] >= 1
+        assert all(_gone(pid) for pid in children)
+    finally:
+        close_owned_test_process(worker)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
+def test_cancel_signals_nothing_when_the_pid_names_another_process() -> None:
+    host = _local_host()
+    worker, _ = _tree("sleep 300 & sleep 300 & wait")
+    try:
+        stale = dataclasses.replace(_probe(host, worker.pid), started="1")
+        assert _stop(host, stale) == {"root": "changed", "signalled": 0, "killed": 0}
+        assert worker.poll() is None
+    finally:
+        close_owned_test_process(worker)
+
+
+def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
+    """The OS frees the lease when the collector exits by any path, SIGKILL
+    included, so a free lease proves the collector is gone; a held lease
+    refuses a second collector."""
+    record = tmp_path / "run.json"
+    record.write_text("{}", encoding="utf-8")
+    assert trunk_loop.collector_alive(record) is None
+    root = Path(trunk_loop.__file__).resolve().parents[1]
+    holder = start_owned_test_process(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; sys.path.insert(0, sys.argv[1]); "
+            "from pathlib import Path; from tools import trunk_loop; "
+            "lease = trunk_loop.collector_lease(Path(sys.argv[2])); lease.__enter__(); "
+            "print('held', flush=True); time.sleep(300)",
+            str(root),
+            str(record),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert trunk_loop.collector_alive(record) is True
+        with pytest.raises(RuntimeError, match="another collector"):
+            with trunk_loop.collector_lease(record):
+                pass
+        close_owned_test_process(holder)
+        assert trunk_loop.collector_alive(record) is False
+        with trunk_loop.collector_lease(record):
+            pass
+    finally:
+        close_owned_test_process(holder)
