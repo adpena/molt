@@ -517,6 +517,17 @@ pub(crate) fn alloc_dict_from_items(
         if !dict_table(ptr).is_empty() && !unicode {
             dict_storage(ptr).kind = DictKeyKind::General;
         }
+        // A string-keyed literal fills its fresh table in one batch.
+        if unicode && dict_storage(ptr).usable >= items.len() {
+            if !crate::object::ops::dict_fill_fresh_string_keys(py, ptr, items.len(), |index| {
+                items.pair(index)
+            }) {
+                dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
+                return std::ptr::null_mut();
+            }
+            crate::object::gc::gc_publish_initialized(py, ptr);
+            return ptr;
+        }
         for index in 0..items.len() {
             let (key, value) = items.pair(index);
             if !dict_set_in_place(py, ptr, key, value) {
