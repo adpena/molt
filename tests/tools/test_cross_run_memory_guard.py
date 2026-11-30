@@ -2581,3 +2581,52 @@ def test_sweep_retires_only_terminal_unretired_runs_of_its_host(tmp_path, monkey
     )
     outcomes = trunk_loop.retire_terminal_runs("farm", repo=tmp_path)
     assert done == ["vanished-run"] and list(outcomes) == ["vanished-run"]
+
+
+def test_wsl_runs_retry_only_when_the_wsl_service_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """wsl.exe reaches the Windows WSL service before it starts the command;
+    a service connect timeout means the command never ran, so it is retried
+    (2026-11-29: farm runs failed on it under concurrent sessions). A
+    command's own failure is returned at once, never rerun."""
+    host = cross_run.Host(
+        name="farm",
+        target="x86_64-unknown-linux-gnu",
+        transport="ssh",
+        hostname="example.test",
+        user="molt",
+        wsl_distribution="guest",
+    )
+    transport = cross_run.SSHTransport(host)
+    # wsl.exe writes its own messages as UTF-16.
+    timeout = "A connection attempt failed.\r\nError code: Wsl/Service/WSAETIMEDOUT\r\n"
+    timed_out = "".join(f"{char}\x00" for char in timeout)
+    replies = [(1, "", timed_out), (0, "ok\n", "")]
+    calls: list[list[str]] = []
+
+    def fake(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        code, stdout, stderr = replies.pop(0)
+        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(
+        cross_run.harness_memory_guard, "guarded_completed_process", fake
+    )
+    monkeypatch.setattr(cross_run, "WSL_SERVICE_RETRY_DELAYS_S", (0.0, 0.0))
+    assert transport.shell_command("true") == "ok"
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert "wsl.exe" in calls[0]
+
+    replies[:] = [(2, "", "bash: false: command failed\n")]
+    calls.clear()
+    code, _, stderr = transport.run(["false"], timeout=5)
+    assert (code, len(calls)) == (2, 1)
+    assert "command failed" in stderr
+
+    # A service that never answers fails after the bounded retries, readably.
+    replies[:] = [(1, "", timed_out)] * 3
+    calls.clear()
+    with pytest.raises(RuntimeError, match="Wsl/Service/WSAETIMEDOUT"):
+        transport.shell_command("true")
+    assert len(calls) == 3

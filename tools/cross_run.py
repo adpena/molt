@@ -118,6 +118,26 @@ VALID_SHELLS = ("bash", "sh", "powershell")
 VALID_TRANSPORTS = ("ssh", "docker")
 
 
+# Backoff before each retry when the Windows WSL service does not answer
+# wsl.exe's connection (`SSHTransport._wsl_run`).
+WSL_SERVICE_RETRY_DELAYS_S: tuple[float, ...] = (5.0, 15.0, 45.0)
+# The WSL service errors that wsl.exe reports before it starts the command.
+_WSL_SERVICE_CONNECT_ERRORS = ("Wsl/Service/WSAETIMEDOUT",)
+
+
+def wsl_text(output: str | bytes) -> str:
+    """wsl.exe's own messages are UTF-16; drop the NUL bytes to read them."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    return output.replace("\x00", "")
+
+
+def wsl_service_unreachable(stderr: str | bytes) -> bool:
+    """Whether wsl.exe failed to reach the WSL service, before the command ran."""
+    text = wsl_text(stderr)
+    return any(code in text for code in _WSL_SERVICE_CONNECT_ERRORS)
+
+
 def _guarded_run(
     cmd: list[str],
     *,
@@ -737,6 +757,40 @@ class SSHTransport(Transport):
             )
         return result.stdout.strip()
 
+    def _wsl_run(
+        self,
+        *argv: str,
+        root: bool = False,
+        input: str | bytes | None = None,
+        text: bool = True,
+        timeout: float,
+    ) -> subprocess.CompletedProcess:
+        """Run ``argv`` in the host's WSL distribution.
+
+        ``wsl.exe`` reaches the Windows WSL service before it starts the
+        command. Under many concurrent sessions the service can time out that
+        connection (``Wsl/Service/WSAETIMEDOUT``, 2026-11-29: farm runs
+        reported infrastructure failures); the command has not started, so
+        the run is retried after a bounded backoff. Every other failure,
+        including the command's own, returns at once.
+        """
+        argv_full = self._wsl_argv(*argv, root=root)
+        for delay in (*WSL_SERVICE_RETRY_DELAYS_S, None):
+            result = _guarded_run(argv_full, input=input, text=text, timeout=timeout)
+            if (
+                result.returncode == 0
+                or delay is None
+                or not wsl_service_unreachable(result.stderr)
+            ):
+                return result
+            print(
+                f"{self.host.name}: the WSL service did not answer "
+                f"({wsl_text(result.stderr).strip()[:200]}); retrying in {delay} s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+        raise AssertionError("the retry loop returns on its last attempt")
+
     def _wsl_argv(self, *argv: str, root: bool = False) -> list[str]:
         distribution = self.host.wsl_distribution
         if distribution is None:
@@ -752,14 +806,12 @@ class SSHTransport(Transport):
 
     def wsl_root_command(self, script: str, *, timeout: int = 60) -> str:
         """Apply declared guest provisioning through the existing stdin boundary."""
-        result = _guarded_run(
-            self._wsl_argv("bash", "-s", root=True),
-            input=script + "\n",
-            timeout=timeout,
+        result = self._wsl_run(
+            "bash", "-s", root=True, input=script + "\n", timeout=timeout
         )
         if result.returncode:
             raise RuntimeError(
-                f"{self.host.name}: WSL root command failed: {result.stderr} {result.stdout}"
+                f"{self.host.name}: WSL root command failed: {wsl_text(result.stderr)} {result.stdout}"
             )
         return result.stdout.strip()
 
@@ -771,12 +823,10 @@ class SSHTransport(Transport):
         """
         if self.host.wsl_distribution:
             # Windows command-line quoting must never carry a POSIX script.
-            result = _guarded_run(
-                self._wsl_argv("bash", "-s"), input=script + "\n", timeout=timeout
-            )
+            result = self._wsl_run("bash", "-s", input=script + "\n", timeout=timeout)
             if result.returncode:
                 raise RuntimeError(
-                    f"{self.host.name}: WSL command failed: {result.stderr} {result.stdout}"
+                    f"{self.host.name}: WSL command failed: {wsl_text(result.stderr)} {result.stdout}"
                 )
             return result.stdout.strip()
         if self.host.shell == "powershell":
@@ -797,13 +847,11 @@ class SSHTransport(Transport):
         }:
             raise ValueError("collection requires one literal stage filename")
         if self.host.wsl_distribution:
-            result = _guarded_run(
-                self._wsl_argv("cat", self.remote_path(remote_name)),
-                text=False,
-                timeout=180,
+            result = self._wsl_run(
+                "cat", self.remote_path(remote_name), text=False, timeout=180
             )
             if result.returncode:
-                raise RuntimeError(f"WSL collection failed: {result.stderr!r}")
+                raise RuntimeError(f"WSL collection failed: {wsl_text(result.stderr)}")
             destination.write_bytes(result.stdout)
             return
         source = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.remote_path(remote_name))}"
@@ -882,14 +930,18 @@ class SSHTransport(Transport):
                     fileobj=payload, mode="w", dereference=True
                 ) as archive:
                     archive.add(src, arcname=src.name, recursive=False)
-                result = _guarded_run(
-                    self._wsl_argv("tar", "-xC", self.execution_dir),
+                result = self._wsl_run(
+                    "tar",
+                    "-xC",
+                    self.execution_dir,
                     input=payload.getvalue(),
                     text=False,
                     timeout=180,
                 )
                 if result.returncode:
-                    raise RuntimeError(f"WSL transfer failed: {result.stderr!r}")
+                    raise RuntimeError(
+                        f"WSL transfer failed: {wsl_text(result.stderr)}"
+                    )
                 continue
             dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
             cmd = self._scp_base() + [str(src), dest]
@@ -902,10 +954,8 @@ class SSHTransport(Transport):
 
     def run(self, remote_argv: list[str], *, timeout: int) -> tuple[int, str, str]:
         if self.host.wsl_distribution:
-            result = _guarded_run(
-                self._wsl_argv("bash", "-s"),
-                input=shlex.join(remote_argv) + "\n",
-                timeout=timeout,
+            result = self._wsl_run(
+                "bash", "-s", input=shlex.join(remote_argv) + "\n", timeout=timeout
             )
             return result.returncode, result.stdout, result.stderr
         if self.host.shell == "powershell":
