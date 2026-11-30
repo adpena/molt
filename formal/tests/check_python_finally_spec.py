@@ -139,6 +139,93 @@ def cpython_exception(request):
     return {"cleanup_entered": True, "active": observed[0], "exception": links}
 
 
+def activation_events(first, second, nested):
+    events = [
+        {"event": "resume", "caller": first},
+        {"event": "observe"},
+        {"event": "enter", "identity": "local"},
+        {"event": "observe"},
+    ]
+    if nested:
+        events.extend([{"event": "enter", "identity": "inner"}, {"event": "observe"}])
+    events.extend([
+        {"event": "suspend"},
+        {"event": "resume", "caller": second},
+        {"event": "observe"},
+    ])
+    if nested:
+        events.extend([{"event": "leave"}, {"event": "observe"}])
+    events.extend([{"event": "leave"}, {"event": "observe"}, {"event": "finish"}])
+    return events
+
+
+def cpython_handled_activation(first, second, nested):
+    # All exceptions have the same class. Only identity can distinguish them.
+    objects = {n: ValueError(n) for n in ("caller1", "caller2", "local", "inner")}
+    trace = []
+
+    def label(error):
+        if error is None:
+            return None
+        for name, obj in objects.items():
+            if obj is error:
+                return name
+        raise AssertionError("unexpected exception identity")
+
+    def observer():
+        # An ordinary callback is an observer, not part of the generator frame.
+        exc = sys.exception()
+        trace.append(None if exc is None else {
+            "identity": label(exc), "context": label(exc.__context__),
+            "cause": label(exc.__cause__), "suppressed": exc.__suppress_context__,
+        })
+
+    def generator():
+        observer()
+        try:
+            raise objects["local"]
+        except ValueError:
+            observer()
+            if nested:
+                try:
+                    raise objects["inner"]
+                except ValueError:
+                    observer()
+                    yield
+                    observer()
+                observer()
+            else:
+                yield
+                observer()
+        observer()
+
+    activation = generator()
+
+    def run(exhausted):
+        try:
+            next(activation)
+        except StopIteration:
+            if not exhausted:
+                raise AssertionError("generator finished before suspension") from None
+        else:
+            if exhausted:
+                raise AssertionError("generator failed to finish")
+        observer()
+
+    def invoke(caller, exhausted):
+        if caller is None:
+            run(exhausted)
+        else:
+            try:
+                raise objects[caller]
+            except ValueError:
+                run(exhausted)
+
+    invoke(first, False)
+    invoke(second, True)
+    return trace
+
+
 def main() -> None:
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_finally_spec.py /path/to/python_spec")
@@ -180,6 +267,23 @@ def main() -> None:
         rejected = subprocess.run([checker, request], capture_output=True, timeout=20)
         require_equal(checker, "control.finally_exception", invalid, 2,
                       rejected.returncode, kind="protocol_error")
+        activation_cases = list(itertools.product([None, "caller1"], [None, "caller2"], [False, True]))
+        activation_inputs = [activation_events(*case) for case in activation_cases]
+        request.write_text(json.dumps({
+            "version": 1, "operation": "control.handled_activation", "inputs": activation_inputs,
+        }), encoding="utf-8")
+        result = subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
+        outcomes = read_reply(checker, "control.handled_activation", result, len(activation_inputs))
+        compare_rows(checker, "control.handled_activation", activation_inputs,
+                     [cpython_handled_activation(*case) for case in activation_cases], outcomes)
+        invalid_activation = [{"event": "leave"}]
+        request.write_text(json.dumps({
+            "version": 1, "operation": "control.handled_activation", "inputs": [invalid_activation],
+        }), encoding="utf-8")
+        rejected = subprocess.run([checker, request], capture_output=True, timeout=20)
+        require_equal(checker, "control.handled_activation", invalid_activation, 2,
+                      rejected.returncode, kind="protocol_error")
+    print(f"{len(activation_cases)} handled activation traces matched CPython {sys.version.split()[0]}")
     print(f"{len(link_inputs)} finally exception identity and link observations matched "
           f"CPython {sys.version.split()[0]}")
     print(f"{count_cpython} terminal finally combinations matched CPython {sys.version.split()[0]}; "

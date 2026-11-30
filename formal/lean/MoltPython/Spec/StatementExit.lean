@@ -90,4 +90,40 @@ theorem fresh_raise_keeps_context {Identity : Type} (identity : Identity) (activ
     (ExceptionLinks.fresh identity active mode).context = active.map (·.identity) := by
   cases mode <;> rfl
 
+/-- Running handled state owns its local levels and borrows the current
+caller. Only the owned part is stored while suspended. -/
+structure RunningHandlers (E : Type) where
+  caller : Option E
+  owned : List E
+
+namespace RunningHandlers
+
+def observe (state : RunningHandlers E) : Option E :=
+  state.owned.head?.orElse (fun _ => state.caller)
+
+def resume (saved : List E) (caller : Option E) : RunningHandlers E :=
+  ⟨caller, saved⟩
+
+def suspend (state : RunningHandlers E) : List E × Option E :=
+  (state.owned, state.caller)
+
+def enter (state : RunningHandlers E) (exception : E) : RunningHandlers E :=
+  { state with owned := exception :: state.owned }
+
+def leave (state : RunningHandlers E) : Option (RunningHandlers E) :=
+  match state.owned with
+  | [] => none
+  | _ :: rest => some { state with owned := rest }
+
+theorem resumed_local_takes_priority (exception : E) (rest : List E) (caller : Option E) :
+    (resume (exception :: rest) caller).observe = some exception := rfl
+
+theorem last_handler_restores_current_caller (exception : E) (caller : Option E) :
+    ((resume [exception] caller).leave.bind observe) = caller := rfl
+
+theorem suspend_returns_current_caller (state : RunningHandlers E) :
+    state.suspend.2 = state.caller := rfl
+
+end RunningHandlers
+
 end MoltPython.Spec

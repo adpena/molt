@@ -217,6 +217,26 @@ general exception heap, traceback, context cycles, or a bare raise without
 an active exception. Native/Wasm and independent compiled observer
 evidence remain separate obligations.
 
+### Handled exception state across generator resumption
+
+`control.handled_activation` distinguishes handlers the activation owns
+from the current caller's handled exception. A suspension saves only the
+owned levels. Resumption supplies a new caller, but does not rewrite the
+exception's original context. Lean proves resumed local priority and that
+exiting the last local handler restores the current caller. CPython
+witnesses use distinct exceptions of one class, ordinary callback
+observers, and both one and two local handler levels.
+
+[PEP 255](https://peps.python.org/pep-0255/) and
+[PEP 342](https://peps.python.org/pep-0342/) specify the generator
+suspension interface. Pinned CPython [generator entry](https://github.com/python/cpython/blob/v3.15.2/Objects/genobject.c#L238-L265)
+and [topmost exception lookup](https://github.com/python/cpython/blob/v3.15.2/Python/errors.c#L108-L122)
+give the handled-state details. Molt's
+[Local Exception Execution design](../docs/design/foundation/exception_execution/design.md)
+has an optimization obligation at that same observer edge. This rule
+does not establish compiled observer equivalence, deferred publication
+soundness for Molt, or asynchronous scheduling behavior.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to

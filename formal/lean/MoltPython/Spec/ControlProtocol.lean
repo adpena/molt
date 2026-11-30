@@ -82,4 +82,47 @@ def finallyExceptionOutputs (inputs : List Json) : Except String (List Json) := 
     return Json.mkObj [("cleanup_entered", toJson entered),
       ("active", toJson (active.map (·.identity))), ("exception", toJson raised)]
 
+private inductive ActivationPhase where
+  | suspended (owned : List LinkedException)
+  | running (handlers : RunningHandlers LinkedException)
+  | finished
+
+/-- A single activation trace. Exception identities are fresh symbolic names;
+only the local handled stack survives a suspend event. -/
+def handledActivationOutputs (inputs : List (List Json)) : Except String (List Json) :=
+  inputs.mapM fun actions => do
+    let mut phase := ActivationPhase.suspended []
+    let mut identities : List String := []
+    let mut observations : Array (Option Json) := #[]
+    for action in actions do
+      let event ← action.getObjValAs? String "event"
+      match phase, event with
+      | .suspended owned, "resume" =>
+        let caller ← action.getObjValAs? (Option String) "caller"
+        if let some identity := caller then
+          if identities.contains identity then throw "caller probe identity must be fresh"
+          identities := identity :: identities
+        phase := .running (RunningHandlers.resume owned
+          (caller.map fun id => ExceptionLinks.fresh id none .implicit))
+      | .running state, "enter" =>
+        let id ← action.getObjValAs? String "identity"
+        if identities.contains id then throw "handler probe identity must be fresh"
+        identities := id :: identities
+        phase := .running (state.enter (ExceptionLinks.fresh id state.observe .implicit))
+      | .running state, "observe" =>
+        observations := observations.push (state.observe.map encodeException)
+      | .running state, "leave" =>
+        let some next := state.leave | throw "no local handled exception to leave"
+        phase := .running next
+      | .running state, "suspend" =>
+        let (owned, caller) := state.suspend
+        observations := observations.push (caller.map encodeException)
+        phase := .suspended owned
+      | .running state, "finish" =>
+        if !state.owned.isEmpty then throw "activation finished within an owned handler"
+        observations := observations.push (state.caller.map encodeException)
+        phase := .finished
+      | _, _ => throw "invalid handled activation transition"
+    return toJson observations
+
 end MoltPython.Spec
