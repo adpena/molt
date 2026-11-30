@@ -35480,7 +35480,17 @@ def _real_frontend_fake_backend(
     backend_bin = project / "fixture-backend"
     if not backend_bin.exists():
         backend_bin.write_bytes(b"one unchanged backend image")
+    # Syntax facts are a frontend input the Rust producer writes (HF-938):
+    # the real producer describes the sources, admitted before the patches
+    # below redirect the backend binary and the Cargo target, so no test
+    # cold-builds a backend (`real_syntax_facts_producer`).
+    producer = cli_syntax_facts._default_producer()
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            cli_frontend_pipeline,
+            "build_syntax_facts_table",
+            lambda **_kwargs: cli_syntax_facts.SyntaxFactsTable(lambda: producer),
+        )
         patch.setenv("MOLT_PROJECT_ROOT", str(ROOT))
         patch.setenv("MOLT_CACHE", str(cache_root))
         patch.setenv("CARGO_TARGET_DIR", str(cache_root / "cargo-target"))

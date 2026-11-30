@@ -64,6 +64,43 @@ Prior art: Rust's typestate pattern and exhaustive enums; Erlang/OTP
 distributed protocols; CPython 3.11+ frame states (`FRAME_CREATED`,
 `FRAME_SUSPENDED`, `FRAME_EXECUTING`, `FRAME_COMPLETED`, `FRAME_CLEARED`).
 
+### Implicit state machines (owner direction, 2026-11-30, HF-1030)
+
+Owner direction: "address all implicit state machines." An implicit state
+machine is a lifecycle encoded as booleans, options, tuples, string literals
+or the location of a file instead of one closed state type.
+
+Each of these on 2026-11-30 caused a defect:
+
+| Lifecycle | Encoded as | Defect |
+| --- | --- | --- |
+| Selected kache daemon | No record; daemons come and go | Compiles fail mid-flight (HF-1028) |
+| Build artifact | The location of its record | A root rebind hid the farm-run records, and the farm filled |
+| Hot-state binding | Record replaced in place; no draining state | A rebind broke a running landing |
+| Lane | Status plus "landed but kept" | Manual retirement |
+| Closed-read analysis | A `(set, bool)` tuple | Should be a `Fresh` / `Observable` lattice |
+
+Census, 2026-11-30:
+
+- 71 Python files write lifecycle states as string literals (`"status"`,
+  `"state"`, `"phase"`, `"stage"`), led by `temporary_artifacts` (`blocked`,
+  `reclaimed`, `retained`, `indeterminate`) and the cargo cache custody
+  (`sealed`, `unsealed`). 21 more encode them as bool fields.
+- 38 Rust fields encode a lifecycle as a `bool` (`done`, `closed`, `finished`,
+  `published`, `alive`, ...). The asyncio `Future` holds `done` and
+  `cancelled` as two bools. CPython's `Lib/asyncio/futures.py` keeps one
+  `_state` (`PENDING`, `CANCELLED`, `FINISHED`), so two bools can represent a
+  fourth, invalid state.
+
+Rule: every lifecycle is one closed enum with exhaustive transitions. A
+lifecycle that several crates or both languages read is generated from one
+table, as op kinds are. A record names its state with that enum, never with a
+free string. A Python-visible lifecycle maps its states onto CPython's
+(previous section). The migration takes the census in order of defect risk:
+runtime semantics first (asyncio futures and tasks, file and socket close,
+regex iteration), then build and landing custody (artifacts, hot state,
+daemons, lanes, farm runs), then reports.
+
 ## Formalization
 
 A semantics-bearing transformation states its preconditions as checked facts
@@ -81,6 +118,52 @@ and proves itself against the formal model, not by example alone.
 
 Prior art: CompCert's verified compiler passes, Alive2's translation validation
 for LLVM, CakeML, seL4, and Csmith and YARPGen for differential fuzzing.
+
+### Self-checking proofs (owner direction, 2026-11-30, HF-1029)
+
+Owner direction: "make every proof self checking." A proof is a fact a pass
+records on an op so that a later pass or codegen may remove work: a check, a
+guard, a refcount or a call. On 2026-11-30, one slice shipped two unsound
+closed-field proofs. Differential tests found both, three calls after the
+fact and with no name.
+
+Two checkers cover every proof kind:
+
+1. **Static checker (HF-204).** An independent checker in the IR verifier
+   derives the fact again, wherever the fact is local to a function (`bce_safe`
+   position, guard-free rewrite rules). The producer is never its own checker.
+2. **Runtime witness.** In the checked build profile, a late-TIR expansion
+   inserts, beside each op that carries a proof, the op's witness: a cheap
+   assertion of exactly what the proof claims. One `molt_codegen_abi`
+   generator per witness gives every backend the same check. A failed witness
+   aborts with the proof kind, the op's source site and the producing pass, so
+   an unsound fact fails at its own site. The checked profile runs the full
+   differential corpus, the CPython regression modules and the application set.
+
+Proof kinds today, with their witnesses:
+
+| Proof | Claim | Witness |
+| --- | --- | --- |
+| `nothrow_proof` | The op cannot raise | No exception pending after the op |
+| `callback_free_proof` | The op runs no Python code | The thread's Python-entry count does not change across the op |
+| `exact_result_proof`, `exact_result_range` | The result's exact type or range | The result's type tag, class word or range |
+| `inline_int_proof` | The result fits int47 | The result fits |
+| `i64_exact_proof` | The machine op cannot wrap | The overflow flag is clear |
+| `closed_field_proof` | The field read cannot miss | Not the missing word, and the receiver has no instance dictionary |
+| `release_unobservable` | Releasing the instance runs no finalizer | The class has no finalizer and the instance has no weak reference |
+| `bce_safe` | The index is in bounds | A bounds check before the unchecked access |
+| `stable_instance_class` | The instance's class never changes | The class word matches the allocation's class at each use |
+
+Typed identity: the kinds become one closed `ProofKind` enum generated from
+one table (`runtime/molt-ir/proof_kinds.toml`), which names each kind's claim,
+producers, consumers, static checker and witness. Generation refuses a kind
+with no witness. The spelled attribute keys (`"bce_safe"` and the `*_PROOF_ATTR`
+strings) retire with the migration. A new pass that records a fact cannot
+compile until the fact has a witness.
+
+Prior art: proof-carrying code (Necula); Alive2 and CompCert translation
+validation; TScert's producer/checker split; sanitizer builds (ASan, UBSan),
+which check at runtime what the optimizer assumed.
 
 ## How a design applies this
 
