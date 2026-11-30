@@ -388,9 +388,13 @@ mod tests {
                 .env(CHILD, &output)
                 .output()
                 .unwrap();
+            // A failed child names its status: a signal (such as a kill
+            // during the operating system's first check of the copied
+            // executable) leaves no output to explain it.
             assert!(
                 child.status.success(),
-                "{}{}",
+                "probe child {}: {}{}",
+                child.status,
                 String::from_utf8_lossy(&child.stdout),
                 String::from_utf8_lossy(&child.stderr)
             );
