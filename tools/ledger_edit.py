@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -493,12 +494,62 @@ def recut_families(text: str, args: argparse.Namespace) -> str:
     return text
 
 
-def next_key(text: str) -> str:
-    numbers = [
-        int(key.removeprefix("HF-"))
-        for key in (row.key for row in finding_status.project(text).rows)
-        if key.startswith("HF-") and key.removeprefix("HF-").isdigit()
-    ]
+_ROW_KEY = re.compile(r"^\| HF-(\d+) \|", re.MULTILINE)
+# Branches older than this cannot hold an unlanded key a lane still uses.
+_KEY_BRANCH_DAYS = 14
+
+
+def _key_numbers(text: str) -> set[int]:
+    return {int(number) for number in _ROW_KEY.findall(text)}
+
+
+def branch_key_numbers(
+    root: Path,
+    run_git: Callable[[list[str]], str] | None = None,
+    *,
+    now: float | None = None,
+) -> set[int]:
+    """Row keys the ledger holds on every recently updated branch of this repository.
+
+    Every lane is a worktree of one repository, so a key one lane opened is
+    visible here before it lands. On 2026-11-30 lanes that each read only their
+    own tree opened HF-1010, HF-1011 and HF-1014 twice.
+    """
+    import time
+
+    if run_git is None:
+        from molt.process_guard import run_completed_command
+
+        def run_git(arguments: list[str]) -> str:
+            result = run_completed_command(
+                ["git", "-C", str(root), *arguments],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result.stdout if result.returncode == 0 else ""
+
+    cutoff = (time.time() if now is None else now) - _KEY_BRANCH_DAYS * 86400
+    numbers: set[int] = set()
+    refs = run_git(
+        [
+            "for-each-ref",
+            "--format=%(committerdate:unix) %(refname)",
+            "refs/heads",
+            "refs/remotes/origin/main",
+        ]
+    )
+    for line in refs.splitlines():
+        stamp, _, ref = line.partition(" ")
+        if not ref or not stamp.isdigit() or int(stamp) < cutoff:
+            continue
+        numbers |= _key_numbers(run_git(["show", f"{ref}:{LEDGER}"]))
+    return numbers
+
+
+def next_key(text: str, taken: set[int] = frozenset()) -> str:
+    """One more than every key this tree or a recent branch holds."""
+    numbers = _key_numbers(text) | set(taken)
     return f"HF-{max(numbers, default=0) + 1}"
 
 
@@ -606,7 +657,7 @@ def main(argv: list[str] | None = None, *, root: Path = _REPO_ROOT) -> int:
     path = root / LEDGER
     text = path.read_text(encoding="utf-8")
     if args.command == "next-key":
-        print(next_key(text))
+        print(next_key(text, branch_key_numbers(root)))
         return 0
     if args.command == "family":
         edit = {
@@ -636,6 +687,19 @@ def main(argv: list[str] | None = None, *, root: Path = _REPO_ROOT) -> int:
             "class": classify_row,
         }[args.command]
         subject = args.key
+    if args.command == "open":
+        number = args.key.removeprefix("HF-")
+        if (
+            number.isdigit()
+            and int(number) not in _key_numbers(text)
+            and int(number) in branch_key_numbers(root)
+        ):
+            print(
+                f"ledger_edit: {args.key} is already open on another branch; "
+                f"take {next_key(text, branch_key_numbers(root))} (next-key)",
+                file=sys.stderr,
+            )
+            return 2
     try:
         updated = edit(text, args)
     except LedgerEditError as exc:

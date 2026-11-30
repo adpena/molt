@@ -169,6 +169,14 @@ def postsubmit_results(
     )
 
 
+def main_red_failures(paths: QueuePaths) -> tuple[str, ...]:
+    """The failing tests of main's newest completed post-submit when it is red."""
+    newest = postsubmit_results(paths, limit=1)
+    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+        return ()
+    return tuple(str(test) for test in newest[0]["failing_tests"])
+
+
 def main_health_report(paths: QueuePaths) -> str | None:
     """A warning when main's newest completed post-submit is red, else None.
 
