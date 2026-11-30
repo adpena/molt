@@ -372,6 +372,7 @@ mod tests {
     /// location 8 both reach the exceptional exit, whose reaching location is
     /// therefore unknown.
     fn raiser() -> TirFunction {
+        let prepend = RuntimeFn::ExceptionTracePrepend.symbol();
         let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
             "return_abi": "value", "name": "raiser", "execution_context": "local",
             "params": ["p"], "param_types": ["Any"], "ops": [
@@ -382,7 +383,7 @@ mod tests {
                 {"kind":"call","s_value":"step","args":["home"],"out":"r"},
                 {"kind":"check_exception","exception_edge":"unwind","value":9},
                 {"kind":"frame_set_location","value":8},
-                {"kind":"call","s_value":"molt_exception_trace_prepend","args":["home"],"out":"t"},
+                {"kind":"call","s_value":prepend,"args":["home"],"out":"t"},
                 {"kind":"raise","args":["home"]},
                 {"kind":"label","value":9},{"kind":"trace_exit"},
                 {"kind":"ret_void","unwind":true}
@@ -391,9 +392,7 @@ mod tests {
         .unwrap();
         let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
         for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
-            if op.attrs.get("s_value")
-                == Some(&AttrValue::Str("molt_exception_trace_prepend".into()))
-            {
+            if op.attrs.get("s_value") == Some(&AttrValue::Str(prepend.into())) {
                 op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
             }
         }
