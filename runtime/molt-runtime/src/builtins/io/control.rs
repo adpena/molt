@@ -908,7 +908,12 @@ pub(crate) fn molt_file_fileno_attached_body(_py: &crate::PyToken<'_>, handle_bi
                         raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "fileno")
                     }
                 }
-                #[cfg(not(any(unix, windows)))]
+                #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+                MoltFileBackend::File(file) => {
+                    use std::os::wasi::io::AsRawFd;
+                    MoltObject::from_int(i64::from(file.as_raw_fd())).bits()
+                }
+                #[cfg(not(any(unix, windows, all(target_arch = "wasm32", target_os = "wasi"))))]
                 MoltFileBackend::File(_) => raise_exception::<_>(
                     _py,
                     BuiltinExc::OSError,
