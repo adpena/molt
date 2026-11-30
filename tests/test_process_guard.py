@@ -305,7 +305,7 @@ def test_bounded_unguarded_probe_preserves_subprocess_contract(monkeypatch) -> N
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     ],
 )
-def test_cargo_metadata_probe_normalizes_wrapper_incremental_conflict(
+def test_cargo_metadata_probe_keeps_a_foreign_wrapper_when_the_cache_is_off(
     monkeypatch,
     wrapper_env: str,
 ) -> None:
@@ -324,14 +324,21 @@ def test_cargo_metadata_probe_normalizes_wrapper_incremental_conflict(
     )
     process_guard.run_completed_command(
         ["cargo", "metadata", "--locked", "--format-version", "1"],
-        env=ProcessEnvironment({wrapper_env: "sccache", "CARGO_INCREMENTAL": "1"}),
+        env=ProcessEnvironment(
+            {
+                wrapper_env: "sccache",
+                "CARGO_INCREMENTAL": "1",
+                "MOLT_RUST_COMPILER_CACHE": "off",
+            }
+        ),
         memory_guard_prefix=None,
         capture_output=True,
     )
 
     assert calls[0]["env"][wrapper_env] == "sccache"  # type: ignore[index]
-    # sccache refuses an explicit nonzero value; the Cargo profile decides.
-    assert "CARGO_INCREMENTAL" not in calls[0]["env"]  # type: ignore[operator]
+    # With Molt's compiler cache off, the caller's settings pass unchanged
+    # (e63b3b6d67 retired sccache's incremental rewrite).
+    assert calls[0]["env"]["CARGO_INCREMENTAL"] == "1"  # type: ignore[index]
 
 
 def test_guarded_boundary_rejects_false_stderr_interleaving_contract() -> None:

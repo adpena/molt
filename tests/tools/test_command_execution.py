@@ -744,7 +744,7 @@ def test_git_version_report_is_a_probe_and_git_help_is_not() -> None:
     )
 
 
-def test_owned_cargo_process_normalizes_wrapper_incremental_conflict(
+def test_owned_cargo_process_keeps_a_foreign_wrapper_when_the_cache_is_off(
     monkeypatch,
 ) -> None:
     captured: dict[str, object] = {}
@@ -761,12 +761,17 @@ def test_owned_cargo_process_normalizes_wrapper_incremental_conflict(
 
     executor.start_owned(
         ["cargo", "metadata", "--no-deps"],
-        env={"RUSTC_WORKSPACE_WRAPPER": "sccache", "CARGO_INCREMENTAL": "1"},
+        env={
+            "RUSTC_WORKSPACE_WRAPPER": "sccache",
+            "CARGO_INCREMENTAL": "1",
+            "MOLT_RUST_COMPILER_CACHE": "off",
+        },
     )
 
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
-    assert "CARGO_INCREMENTAL" not in kwargs["env"]
+    assert kwargs["env"]["RUSTC_WORKSPACE_WRAPPER"] == "sccache"
+    assert kwargs["env"]["CARGO_INCREMENTAL"] == "1"
 
 
 @pytest.mark.parametrize("exact_child_file", [True, False])
@@ -788,14 +793,16 @@ def test_owned_cargo_epoch_admission_uses_child_cwd(
         monkeypatch, "subprocess", subprocess, command_execution, Popen=FakePopen
     )
     executor = command_execution.CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
-    env = {"CC": "sccache gcc", "SOURCE_DATE_EPOCH": "1"}
-    if exact_child_file:
-        executor.start_owned(["cargo", "metadata"], cwd=child, env=env)
-        assert calls[0]["cwd"] == child and calls[0]["env"] == env
-    else:
-        with pytest.raises(ValueError, match="SOURCE_DATE_EPOCH"):
-            executor.start_owned(["cargo", "metadata"], cwd=child, env=env)
-        assert calls == []
+    env = {
+        "CC": "sccache gcc",
+        "SOURCE_DATE_EPOCH": "1",
+        "MOLT_RUST_COMPILER_CACHE": "off",
+    }
+    # kache keys a requested SOURCE_DATE_EPOCH, so no epoch is refused
+    # (e63b3b6d67); the child starts in its own directory with the
+    # caller's environment unchanged, wherever the compiler file is.
+    executor.start_owned(["cargo", "metadata"], cwd=child, env=env)
+    assert calls[0]["cwd"] == child and calls[0]["env"] == env
 
 
 def test_executor_loads_process_guard_without_repo_package_importable(
@@ -822,9 +829,10 @@ def test_executor_loads_process_guard_without_repo_package_importable(
         "authority = _process_guard_authority(str(bootstrap_actionlint._COMMANDS.repo_root))\n"
         "normalized, applied = authority.cargo_subprocess_environment("
         "['cargo', '--version'], "
-        "{'RUSTC_WORKSPACE_WRAPPER': 'sccache', 'CARGO_INCREMENTAL': '1'}, cwd=None)\n"
-        "assert 'CARGO_INCREMENTAL' not in normalized\n"
-        "assert applied == ('sccache-profile-incremental',)\n"
+        "{'RUSTC_WORKSPACE_WRAPPER': 'sccache', 'CARGO_INCREMENTAL': '1', "
+        "'MOLT_RUST_COMPILER_CACHE': 'off'}, cwd=None)\n"
+        "assert normalized['CARGO_INCREMENTAL'] == '1'\n"
+        "assert applied == ()\n"
         "assert authority.cargo_subprocess_environment.__module__.startswith("
         "authority.__package__)\n",
         encoding="utf-8",

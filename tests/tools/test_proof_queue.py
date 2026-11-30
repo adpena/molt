@@ -869,7 +869,8 @@ def test_canonical_cargo_envelope_declares_actual_python_and_rust_toolchains() -
         "uv",
         "cargo",
         "rustc",
-        "git",
+        "git",  # kache is a dependency of the cargo policy (e63b3b6d67).
+        "kache",
     ]
     assert envelope["python"]["prefix"] == command[: command.index("python")]
     assert envelope["delegated"]["argv"][:2] == ["cargo", "test"]
@@ -2723,7 +2724,8 @@ def test_proof_command_envelope_detects_nested_guarded_cargo() -> None:
         "uv",
         "cargo",
         "rustc",
-        "git",
+        "git",  # kache is a dependency of the cargo policy (e63b3b6d67).
+        "kache",
     ]
 
 
@@ -3282,6 +3284,8 @@ def test_execution_environment_authority_covers_path_rust_and_wrapper_family() -
         "UV_INDEX_URL": "https://user:credential@example.invalid/simple",
         "UV_CACHE_DIR": "C:\\uv-cache",
         "UNRELATED_SECRET_TOKEN": "must-not-appear",
+        # Foreign wrappers run only with Molt's compiler cache off.
+        "MOLT_RUST_COMPILER_CACHE": "off",
     }
     normalized, policies = normalize_cargo_environment(base, cwd=None)
     execution_env, contract = (
@@ -3299,7 +3303,7 @@ def test_execution_environment_authority_covers_path_rust_and_wrapper_family() -
     variables = authority["variables"]
     assert variables["PATH"]["redacted"] is True
     assert "value" not in variables["PATH"]
-    # Under sccache the Cargo profile decides incremental; nothing is injected.
+    # No default incremental was requested, so nothing is injected.
     assert "CARGO_INCREMENTAL" not in variables
     for name in (
         "RUSTC_WRAPPER",
@@ -4383,42 +4387,6 @@ def test_real_queue_output_root_is_declared_not_created(tmp_path, monkeypatch):
         "cargo_output_root": str(owned.resolve())
     }
     assert list(owned.iterdir()) == []
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Unix socket paths have SUN_LEN")
-def test_supervisor_build_environment_bounds_posix_sccache_startup_socket_path(
-    tmp_path: Path,
-) -> None:
-    deep_root = tmp_path.joinpath(*(["deep-proof-result-custody"] * 8))
-    target = deep_root / "proof-supervisor-target"
-    target.mkdir(parents=True)
-    inherited_tmp = deep_root / "tmp"
-    wrappers = {
-        "RUSTC_WRAPPER": "/opt/cache/sccache",
-        "RUSTC_WORKSPACE_WRAPPER": "/opt/cache/workspace-wrapper",
-        "CARGO_BUILD_RUSTC_WRAPPER": "/opt/cache/build-wrapper",
-    }
-    execution_env = {
-        **wrappers,
-        "SCCACHE_DIR": str(deep_root / "shared-sccache"),
-        "TMPDIR": str(inherited_tmp),
-        "TMP": str(inherited_tmp),
-        "TEMP": str(inherited_tmp),
-    }
-
-    build_env = guarded_execution._supervisor_build_environment(
-        execution_env, target=target
-    )
-
-    assert build_env["CARGO_TARGET_DIR"] == str(target.resolve(strict=True))
-    assert {name: build_env[name] for name in wrappers} == wrappers
-    assert build_env["SCCACHE_DIR"] == execution_env["SCCACHE_DIR"]
-    assert execution_env["TMPDIR"] == str(inherited_tmp)
-    socket_root = Path("/tmp").resolve(strict=True)
-    assert {build_env[name] for name in ("TMPDIR", "TMP", "TEMP")} == {str(socket_root)}
-    startup_suffix = Path("sccache12345678") / "sock"
-    assert len(os.fsencode(inherited_tmp / startup_suffix)) > 120
-    assert len(os.fsencode(socket_root / startup_suffix)) < 100
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows environment contract")
@@ -12515,6 +12483,7 @@ def test_proof_queue_cargo_lane_records_guarded_uv_envelope(
         "cargo",
         "rustc",
         "git",
+        "kache",
     )
     assert terminal_payload["proof_receipt"]["status"] == "success"
     assert terminal_payload["proof_receipt"]["environment"]["python"] == "3.12"

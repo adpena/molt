@@ -159,8 +159,11 @@ def test_wasi_variables_appear_only_when_the_selection_needs_the_wasi_sdk(
     wasm = _delta(commands=["wasm.build.backend"])
     assert wasm["WASI_SDK_PATH"] == "/wasi/sdk"
     assert wasm["CC_wasm32_wasip1"] == "/wasi/bin/clang"
-    # A command that declares only host tools projects nothing.
-    assert _delta(commands=["rust.check.fuzz"]) == {}
+    # A Cargo command projects only the pinned kache, a dependency of the
+    # cargo policy (e63b3b6d67), and no WASI variable.
+    assert _delta(commands=["rust.check.fuzz"]) == {
+        "PATH": os.pathsep.join([str(Path("/tools/kache/bin")), str(Path("/usr/bin"))])
+    }
     # uv is a pinned tool release (a9f61e4f3): a command that runs it puts the
     # pinned uv first, and nothing else.
     assert _delta(commands=["nightly.determinism.ir-hashseed"]) == {

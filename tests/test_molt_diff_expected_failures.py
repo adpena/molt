@@ -1250,7 +1250,6 @@ def test_run_molt_preserves_selected_batch_failure_without_subprocess_fallback(
         module, "_diff_cargo_target_root", lambda: tmp_path / "target-root"
     )
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1352,7 +1351,6 @@ def test_run_molt_build_only_uses_build_profile_flag(
     monkeypatch.setattr(module, "_diff_root", lambda: diff_root)
     monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1461,7 +1459,6 @@ def test_run_molt_preserves_explicit_runtime_environment(
         module, "_diff_cargo_target_root", lambda: tmp_path / "target-root"
     )
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1515,7 +1512,6 @@ def test_run_molt_build_only_uses_diff_stdlib_profile_flag(
     monkeypatch.setattr(module, "_diff_root", lambda: diff_root)
     monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1560,7 +1556,6 @@ def test_run_molt_build_only_uses_metadata_stdlib_profile_flag(
     monkeypatch.setattr(module, "_diff_root", lambda: diff_root)
     monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1604,7 +1599,6 @@ def test_run_molt_build_only_rejects_conflicting_metadata_stdlib_profile(
     monkeypatch.setattr(module, "_diff_tmp_root", lambda _environment=None: tmp_path)
     monkeypatch.setattr(module, "_diff_root", lambda: diff_root)
     monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_collect_env_overrides", lambda file_path: {})
     monkeypatch.setattr(
         module.test_policy,
@@ -1657,7 +1651,6 @@ def test_run_molt_build_only_uses_persistent_diff_cache_by_default(
     monkeypatch.setattr(module, "_run_with_optional_time", fake_run_with_optional_time)
     monkeypatch.setattr(module, "_diff_tmp_root", lambda _environment=None: tmp_path)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -1708,7 +1701,6 @@ def test_run_molt_build_only_preserves_explicit_molt_cache(
     monkeypatch.setattr(module, "_diff_cache_root", fail_diff_cache_root)
     monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
     monkeypatch.setattr(module, "_diff_measure_rss", lambda: False)
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)
@@ -2308,7 +2300,6 @@ def test_run_diff_warm_cache_defaults_molt_cache_from_ext_root(
         lambda *_args, **_kwargs: (target_file,),
     )
     monkeypatch.setattr(module, "_diff_run_id", lambda: "run-id")
-    monkeypatch.setattr(module, "_diff_allow_rustc_wrapper", lambda: False)
     monkeypatch.setattr(module, "_diff_backend_daemon_default", lambda: False)
     monkeypatch.setattr(module, "_diff_force_no_cache", lambda: False)
     monkeypatch.setattr(module, "_diff_force_rebuild", lambda: False)

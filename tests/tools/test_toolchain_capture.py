@@ -2966,7 +2966,8 @@ def test_native_c_armed_capture_covers_membership_and_reads_each_input_once(
         command_identity, "_python_identity", lambda *args, **kwargs: None
     )
     envelope = command_admission.envelope_for_command(command)
-    assert envelope["toolchains"] == ["rustc", "cargo", "git"]
+    # kache is a dependency of the cargo policy (e63b3b6d67).
+    assert envelope["toolchains"] == ["rustc", "cargo", "git", "kache"]
     assert envelope["cargo_native_units"] == {"target": ["c"]}
     env["CARGO"] = str(tools["cargo"])
     # Git is admitted for source custody in addition to the build's Rust tools.
@@ -2974,12 +2975,17 @@ def test_native_c_armed_capture_covers_membership_and_reads_each_input_once(
     tools["git"] = tools["as"].with_name("git.exe" if os.name == "nt" else "git")
     tools["git"].write_bytes(b"fixture git executable")
     tools["git"].chmod(0o755)
+    # kache, the cargo policy's compiler cache, is admitted the same way.
+    tools["kache"] = tools["as"].with_name("kache.exe" if os.name == "nt" else "kache")
+    tools["kache"].write_bytes(b"fixture kache executable")
+    tools["kache"].chmod(0o755)
     version_calls = []
     # Rust version probes use the resolved component; Git uses its selected
     # custody entrypoint. Product/native-C configuration coordinates stay raw.
     versions = {
         str(tools["cargo"].resolve(strict=True)): "cargo 1.99.0\n",
         process_image_capture._image_path_key(tools["git"]): "git version 2.49.0\n",
+        process_image_capture._image_path_key(tools["kache"]): "kache 2.3.0\n",
     }
 
     def tool_version(argv, **kwargs):
@@ -3000,8 +3006,10 @@ def test_native_c_armed_capture_covers_membership_and_reads_each_input_once(
     assert version_calls == [
         [str(tools["cargo"].resolve(strict=True)), "--version"],
         [process_image_capture._image_path_key(tools["git"]), "--version"],
+        [process_image_capture._image_path_key(tools["kache"]), "--version"],
     ]
-    assert set(located) == {"rustc", "cargo", "git"}
+    assert set(located) == {"rustc", "cargo", "git", "kache"}
+    assert located["kache"]["version"] == "kache 2.3.0"
     assert located["git"]["path"] == process_image_capture._image_path_key(tools["git"])
     assert located["git"]["version"] == "git version 2.49.0"
     # Git's canonical selector currently has no configuration-file inputs;
@@ -3030,7 +3038,7 @@ def test_native_c_armed_capture_covers_membership_and_reads_each_input_once(
     with monkeypatch.context() as scope:
         scope.setattr(Path, "open", counted_open)
         _, captured = capture()
-    assert set(captured) == {"rustc", "cargo", "git"}
+    assert set(captured) == {"rustc", "cargo", "git", "kache"}
     assert captured["git"]["process_images"] == located["git"]["process_images"]
     for name in located:
         assert (
