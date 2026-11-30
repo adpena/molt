@@ -397,17 +397,11 @@ All 369 unique `molt_*` functions imported via `Linkage::Import`, organized by c
 | `molt_module_set_attr` | 1 | Low | |
 | `molt_missing` | 2 | Low | Sentinel for missing values |
 
-#### Context Managers (6 functions)
+#### Context Managers
 
-| Function | Decl count | Hot? | Notes |
-|----------|-----------|------|-------|
-| `molt_context_null` | 1 | Low | |
-| `molt_context_enter` | 1 | Moderate | |
-| `molt_context_exit` | 1 | Moderate | |
-| `molt_context_closing` | 1 | Low | |
-| `molt_context_unwind` | 1 | Low | |
-| `molt_context_depth` | 1 | Low | |
-| `molt_context_unwind_to` | 1 | Low | |
+None. A `with` statement calls its manager's `__enter__` and `__exit__`
+through special method sites (`LoadSpecialMethod`); no runtime entry
+records active managers (HF-1025).
 
 #### Async/Concurrency (26 functions)
 

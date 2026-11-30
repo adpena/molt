@@ -39,11 +39,11 @@ use crate::object::utf8_cache::{
     clear_utf8_count_tls,
 };
 use crate::{
-    ACTIVE_EXCEPTION_FALLBACK, ACTIVE_EXCEPTION_STACK, BLOCK_ON_TASK, CONTEXT_STACK, CURRENT_TASK,
-    CURRENT_TOKEN, EXCEPTION_HANDLER_DEPTH, GENERATOR_RAISE, GilGuard, GilReleaseGuard, MoltObject,
-    PARSE_ARENA, TASK_RAISE_ACTIVE, TYPE_ID_DICT, TYPE_ID_FILE_HANDLE, TYPE_ID_MODULE,
-    alloc_string, builtin_classes_retire_identities, builtin_classes_shutdown, call_callable0,
-    clear_exception, clear_exception_type_cache, clear_thread_exception_for_teardown, dec_ref_bits,
+    ACTIVE_EXCEPTION_FALLBACK, ACTIVE_EXCEPTION_STACK, BLOCK_ON_TASK, CURRENT_TASK, CURRENT_TOKEN,
+    EXCEPTION_HANDLER_DEPTH, GENERATOR_RAISE, GilGuard, GilReleaseGuard, MoltObject, PARSE_ARENA,
+    TASK_RAISE_ACTIVE, TYPE_ID_DICT, TYPE_ID_FILE_HANDLE, TYPE_ID_MODULE, alloc_string,
+    builtin_classes_retire_identities, builtin_classes_shutdown, call_callable0, clear_exception,
+    clear_exception_type_cache, clear_thread_exception_for_teardown, dec_ref_bits,
     default_cancel_tokens, dict_clear_in_place_shutdown, dict_get_in_place, exception_pending,
     exceptions_clear_runtime_state, inc_ref_bits, module_dict_bits, molt_file_flush_attached_body,
     obj_from_bits, object_type_id, reset_ptr_registry, runtime_state,
@@ -702,9 +702,6 @@ fn clear_thread_local_state_without_ref_owning_ic(_py: &PyToken<'_>) -> bool {
     let mut changed =
         exception.is_some() | clear_thread_asyncgen_hooks(_py) | clear_thread_context(_py);
     crate::builtins::exceptions::exception_pending_flag().set(false);
-    let contexts = CONTEXT_STACK
-        .try_with(|stack| std::mem::take(&mut *stack.borrow_mut()))
-        .unwrap_or_default();
     // Copy the abandoned frames out and unlink them; nothing reads a record
     // of this thread again.
     let frames = crate::builtins::frames::records::abandon_all();
@@ -724,9 +721,8 @@ fn clear_thread_local_state_without_ref_owning_ic(_py: &PyToken<'_>) -> bool {
     let _ = CURRENT_TOKEN.try_with(|cell| cell.set(1));
     // Every TLS owner and execution marker is detached before Python can run.
     // In particular no RefCell borrow survives a decref that can repopulate the
-    // same context/exception stack from a finalizer.
-    changed |=
-        !contexts.is_empty() || !frames.is_empty() || !active.is_empty() || !fallback.is_empty();
+    // same exception stack from a finalizer.
+    changed |= !frames.is_empty() || !active.is_empty() || !fallback.is_empty();
     if let Some(bits) = exception {
         dec_ref_bits(_py, bits);
     }
@@ -734,7 +730,7 @@ fn clear_thread_local_state_without_ref_owning_ic(_py: &PyToken<'_>) -> bool {
     if let Some(completion) = test_completion {
         completion.send(()).unwrap();
     }
-    for bits in contexts.into_iter().chain(active) {
+    for bits in active {
         dec_ref_bits(_py, bits);
     }
     for entry in fallback {
@@ -1862,7 +1858,6 @@ pub(crate) mod tests {
                     assert_eq!(REENTRANT_CONTEXT_RELEASES.load(Ordering::SeqCst), 2);
                     assert_eq!(REENTRANT_CONTEXT_C_PUBLICATIONS.load(Ordering::SeqCst), usize::from(publish_c));
                     assert!(!molt_cpython_abi::api::object::current_thread_has_retained_runtime_state());
-                    assert!(crate::CONTEXT_STACK.with(|stack| stack.borrow().is_empty()));
                     let entry = crate::concurrency::RuntimeExecutionGuard::enter_with_worker_cleanup();
                     let py = entry.token();
                     assert!(!crate::builtins::contextvars::clear_thread_context(py));

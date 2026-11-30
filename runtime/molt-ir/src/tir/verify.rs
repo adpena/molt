@@ -864,8 +864,10 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
     let mut origins: [HashMap<ValueId, PairOrigin>; 2] = [HashMap::default(), HashMap::default()];
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod)
-                && let [callable, self_or_null] = op.results[..]
+            if matches!(
+                op.opcode,
+                OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod
+            ) && let [callable, self_or_null] = op.results[..]
             {
                 origins[0].insert(callable, PairOrigin::Load(*bid, op_idx));
                 origins[1].insert(self_or_null, PairOrigin::Load(*bid, op_idx));
@@ -946,7 +948,8 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
             && !matches!(origins[1].get(value),
             Some(PairOrigin::Load(block, i)) if {
                 let load = &func.blocks[block].ops[*i];
-                load.opcode == OpCode::LoadMethod && load.proven_target()
+                matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+                    && load.proven_target()
             })
     };
     for (bid, block) in &func.blocks {

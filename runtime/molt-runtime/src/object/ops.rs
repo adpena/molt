@@ -2044,9 +2044,6 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
             if type_id == TYPE_ID_SLICE {
                 return Ok(true);
             }
-            if type_id == TYPE_ID_CONTEXT_MANAGER {
-                return Ok(true);
-            }
             if type_id == TYPE_ID_FILE_HANDLE {
                 return Ok(true);
             }
@@ -2108,7 +2105,6 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_EXCEPTION => Cow::Borrowed("Exception"),
 
                 TYPE_ID_BUFFER2D => Cow::Borrowed("buffer2d"),
-                TYPE_ID_CONTEXT_MANAGER => Cow::Borrowed("context_manager"),
                 TYPE_ID_FILE_HANDLE => {
                     Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits())))
                 }

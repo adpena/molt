@@ -420,10 +420,16 @@ fn a_call_the_record_does_not_describe_takes_the_runtime_untouched() {
 }
 
 #[test]
-fn the_record_image_is_empty_and_carries_its_name() {
-    for name in [&b""[..], b"m", b"method_x", b"a_longer_name"] {
+fn the_record_image_is_empty_and_carries_its_name_and_lookup() {
+    for (name, lookup) in [
+        (&b""[..], MethodSiteLookup::Ordinary),
+        (b"m", MethodSiteLookup::Ordinary),
+        (b"method_x", MethodSiteLookup::Ordinary),
+        (b"__enter__", MethodSiteLookup::Special(SpecialMethod::Enter)),
+        (b"__exit__", MethodSiteLookup::Special(SpecialMethod::Exit)),
+    ] {
         let mut image = vec![0xAA; method_site_record_size(name.len())];
-        write_method_site_record_image(name, &mut image);
+        write_method_site_record_image(name, lookup, &mut image);
         let word = |offset: i32| {
             u64::from_le_bytes(
                 image[offset as usize..offset as usize + 8]
@@ -433,6 +439,10 @@ fn the_record_image_is_empty_and_carries_its_name() {
         };
         assert_eq!(word(METHOD_SITE_CLASS_OFFSET), METHOD_SITE_EMPTY_CLASS);
         assert_eq!(word(METHOD_SITE_NAME_LEN_OFFSET), name.len() as u64);
+        assert_eq!(
+            MethodSiteLookup::from_word(word(METHOD_SITE_LOOKUP_OFFSET)),
+            Some(lookup)
+        );
         let at = METHOD_SITE_NAME_BYTES_OFFSET as usize;
         assert_eq!(&image[at..at + name.len()], name);
         assert!(

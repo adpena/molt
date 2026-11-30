@@ -300,7 +300,9 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                     self.call_method_op(b, op);
                 }
             }
-            OpCode::LoadMethod | OpCode::LoadSuperMethod => self.load_method_op(b, op),
+            OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod => {
+                self.load_method_op(b, op)
+            }
             OpCode::CallLoadedMethod => self.call_loaded_method_op(b, op),
             OpCode::CallargsPushMethodReceiver => self.push_method_receiver_op(b, op),
             OpCode::CallBuiltin => self.call_builtin_op(b, op),

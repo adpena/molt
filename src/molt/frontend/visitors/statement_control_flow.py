@@ -19,7 +19,6 @@ from molt.frontend._types import (
     MoltOp,
     MoltValue,
     ScratchCell,
-    SyncContextExit,
     HandlerLevel,
     TryScope,
 )
@@ -193,10 +192,8 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
                 "context expression did not lower",
             )
 
-        ctx_cell = self._new_scratch_cell(ctx_val, type_hint=ctx_val.type_hint)
-        action = SyncContextExit(ctx_cell)
-        enter_val = self._emit_context_entry(action, ctx_val)
-        self._emit_context_body(node, enter_val, action)
+        loaded, enter_val = self._emit_loaded_context_entry(ctx_val)
+        self._emit_context_body(node, enter_val, loaded)
         return None
 
     def visit_For(self, node: ast.For) -> None:

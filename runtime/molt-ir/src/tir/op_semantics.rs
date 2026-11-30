@@ -418,7 +418,11 @@ pub fn op_instance_effects_for_op(
     effects.nothrow |= op.has_nothrow_proof();
     // Its only callback was a release that runs no code (design 79, part 3).
     effects.may_call_python &= !op.has_callback_free_proof();
-    if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod) && op.proven_target() {
+    if matches!(
+        op.opcode,
+        OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod
+    ) && op.proven_target()
+    {
         // The frontend proved the selection (design 78, 3.8; `super()`: 5.9 B):
         // the exact receiver's namespace-closed class resolves the name to a
         // plain function no code rebinds or shadows. Resolving it runs no Python

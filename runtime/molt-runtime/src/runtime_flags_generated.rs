@@ -18,7 +18,6 @@ pub(crate) enum RuntimeFlag {
     MOLT_DEBUG_BOUND_METHOD,
     MOLT_DEBUG_CLASS_DEF,
     MOLT_DEBUG_COLLECTIONS_ABC_TYPES,
-    MOLT_DEBUG_CONTEXT_STACK,
     MOLT_DEBUG_CURRENT_TASK,
     MOLT_DEBUG_DECREF_ZERO,
     MOLT_DEBUG_EXCEPTIONS,
@@ -137,7 +136,7 @@ pub(crate) enum RuntimeFlag {
 
 impl RuntimeFlag {
     /// Every flag in declaration order: `ALL[flag as usize] == flag`.
-    pub(crate) const ALL: [RuntimeFlag; 127] = [
+    pub(crate) const ALL: [RuntimeFlag; 126] = [
         Self::MOLT_ASSERT_CHILD,
         Self::MOLT_ASSERT_NO_LEAK,
         Self::MOLT_ASSERT_NO_PENDING_ON_SUCCESS,
@@ -150,7 +149,6 @@ impl RuntimeFlag {
         Self::MOLT_DEBUG_BOUND_METHOD,
         Self::MOLT_DEBUG_CLASS_DEF,
         Self::MOLT_DEBUG_COLLECTIONS_ABC_TYPES,
-        Self::MOLT_DEBUG_CONTEXT_STACK,
         Self::MOLT_DEBUG_CURRENT_TASK,
         Self::MOLT_DEBUG_DECREF_ZERO,
         Self::MOLT_DEBUG_EXCEPTIONS,
@@ -268,7 +266,7 @@ impl RuntimeFlag {
     ];
 
     /// Each flag's variable name, sorted: `NAMES[flag as usize]` names `flag`.
-    pub(crate) const NAMES: [&str; 127] = [
+    pub(crate) const NAMES: [&str; 126] = [
         "MOLT_ASSERT_CHILD",
         "MOLT_ASSERT_NO_LEAK",
         "MOLT_ASSERT_NO_PENDING_ON_SUCCESS",
@@ -281,7 +279,6 @@ impl RuntimeFlag {
         "MOLT_DEBUG_BOUND_METHOD",
         "MOLT_DEBUG_CLASS_DEF",
         "MOLT_DEBUG_COLLECTIONS_ABC_TYPES",
-        "MOLT_DEBUG_CONTEXT_STACK",
         "MOLT_DEBUG_CURRENT_TASK",
         "MOLT_DEBUG_DECREF_ZERO",
         "MOLT_DEBUG_EXCEPTIONS",

@@ -2236,16 +2236,6 @@ _REGISTRY_JSON = r"""{
       "audience": "user",
       "default": "0",
       "kind": "bool",
-      "name": "MOLT_DEBUG_CONTEXT_STACK",
-      "output_neutral": false,
-      "owner": "runtime/molt-runtime/src/builtins/context.rs",
-      "summary": "Logs generator context-stack operations to stderr when set to exactly 1; read once per process, default off.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "0",
-      "kind": "bool",
       "name": "MOLT_DEBUG_COUNTED_LOOP",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/passes/counted_loop/recognize.rs",

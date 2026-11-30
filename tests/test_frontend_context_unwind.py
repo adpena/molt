@@ -10,9 +10,9 @@ import pytest
 from molt.frontend import MoltOp, SimpleTIRGenerator, compile_to_tir
 from molt.frontend._types import (
     AsyncContextExit,
+    LoadedContextExit,
     HandlerLevel,
     MoltValue,
-    SyncContextExit,
     TryScope,
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind, FrontendKinds
@@ -29,12 +29,19 @@ def _function_ops(source: str, suffix: str = ".f_poll") -> list[MoltOp]:
 
 
 def _context_body_start(ops: list[MoltOp]) -> int:
-    # Entry has its own failure guard. The next protected region after the
-    # synchronous enter or asynchronous entry suspension owns the source body.
+    # The next protected region after the entry owns the source body: the
+    # call of the `__enter__` loaded at entry (HF-1025), or the asynchronous
+    # entry's suspension.
+    enter_pairs = {
+        op.result.name
+        for op in ops
+        if op.kind == "LOAD_SPECIAL_METHOD" and op.args[1] == "__enter__"
+    }
     entered = next(
         i
         for i, op in enumerate(ops)
         if op.kind in {"CONTEXT_ENTER", "STATE_TRANSITION"}
+        or (op.kind == "CALL_LOADED_METHOD" and op.args[0].name in enter_pairs)
     )
     return next(i for i in range(entered + 1, len(ops)) if ops[i].kind == "TRY_START")
 
@@ -290,7 +297,7 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
         level: HandlerLevel = HandlerLevel.PUSHED,
@@ -346,8 +353,11 @@ def test_sync_context_saved_error_has_independent_post_pop_owner() -> None:
     )
     assert captured < pop
     assert not any(raw in op.args for op in ops[pop + 1 :])
+    # The `__exit__` loaded at entry receives the independent owner as its
+    # exception argument (HF-1025).
     assert any(
-        op.kind == "CONTEXT_EXIT" and op.args[-1] == saved for op in ops[pop + 1 :]
+        op.kind == "CALL_LOADED_METHOD" and saved in op.args[1:]
+        for op in ops[pop + 1 :]
     )
     assert any(op.kind == "RAISE" and op.args == [saved] for op in ops[pop + 1 :])
 
@@ -563,7 +573,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
         level: HandlerLevel = HandlerLevel.PUSHED,
@@ -699,7 +709,7 @@ def test_failed_entry_during_return_uses_live_finally_guard(
 
     def enter(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         callback: MoltValue,
     ) -> MoltValue:
         start = len(self.current_ops)
@@ -720,7 +730,27 @@ def test_failed_entry_during_return_uses_live_finally_guard(
             observed.append(destination)
         return result
 
+    def loaded_enter(
+        self: SimpleTIRGenerator, manager: MoltValue
+    ) -> tuple[LoadedContextExit, MoltValue]:
+        # A synchronous entry has no guard of its own (HF-1025): a failed
+        # special load or `__enter__` call leaves through the live handler.
+        start = len(self.current_ops)
+        destination = self.try_end_labels[-1]
+        result = original_loaded(self, manager)
+        if self.return_unwind_depth:
+            checks = [
+                op.args
+                for op in self.current_ops[start:]
+                if op.kind == "CHECK_EXCEPTION"
+            ]
+            assert checks and all(args == [destination] for args in checks)
+            observed.append(destination)
+        return result
+
+    original_loaded = SimpleTIRGenerator._emit_loaded_context_entry
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_entry", enter)
+    monkeypatch.setattr(SimpleTIRGenerator, "_emit_loaded_context_entry", loaded_enter)
     prefix = "async " if asynchronous else ""
     _function_ops(
         f"{prefix}def f(cm):\n"

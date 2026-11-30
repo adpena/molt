@@ -36,8 +36,11 @@ const GLOBAL_SLOT_KINDS: &[crate::OpKind] = &[
 ];
 /// A compiled method site's load and the call that consumes its pair
 /// (call_anatomy.md 4.5 "Methods").
-const METHOD_SITE_KINDS: &[crate::OpKind] =
-    &[crate::OpKind::LoadMethod, crate::OpKind::CallLoadedMethod];
+const METHOD_SITE_KINDS: &[crate::OpKind] = &[
+    crate::OpKind::LoadMethod,
+    crate::OpKind::LoadSpecialMethod,
+    crate::OpKind::CallLoadedMethod,
+];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpShapeViolation {
     ForbiddenVar,
@@ -721,6 +724,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             crate::OpKind::CallGuarded
                 | crate::OpKind::CallKeywords
                 | crate::OpKind::LoadMethod
+                | crate::OpKind::LoadSpecialMethod
                 | crate::OpKind::LoadSuperMethod
         )
     {

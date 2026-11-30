@@ -27,7 +27,7 @@ use crate::{MoltObject, PyToken, dec_ref_bits, obj_from_bits};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivationKind {
     /// A generator body runs on its caller's handler levels, resized to its
-    /// own depth, and keeps its own `with` context-manager stack.
+    /// own depth.
     Generator,
     /// A task owns its handler levels. With `own_baseline` it also owns the
     /// handler baseline its body pops down to.
@@ -47,28 +47,22 @@ impl ActivationKind {
         matches!(self, Self::Task { .. })
     }
 
-    const fn owns_context(self) -> bool {
-        matches!(self, Self::Generator)
-    }
-
     const fn owns_baseline(self) -> bool {
         matches!(self, Self::Task { own_baseline: true })
     }
 }
 
-/// What a suspended activation keeps. `active` and `context` own their
-/// references; GC traversal and detachment reach them through the sidecar.
+/// What a suspended activation keeps. `active` owns its references; GC traversal and detachment reach them through the sidecar.
 #[derive(Default)]
 struct SavedExceptionState {
     active: Vec<u64>,
-    context: Vec<u64>,
     depth: usize,
     baseline: Option<usize>,
 }
 
 impl SavedExceptionState {
     fn holds_buffers(&self) -> bool {
-        self.active.capacity() != 0 || self.context.capacity() != 0
+        self.active.capacity() != 0
     }
 }
 
@@ -191,7 +185,6 @@ pub(crate) struct ActivationExceptionScope {
     caller_depth: usize,
     caller_baseline: usize,
     caller_active: Vec<u64>,
-    caller_context: Vec<u64>,
     exited: bool,
 }
 
@@ -207,11 +200,6 @@ impl ActivationExceptionScope {
             stack.replace(state.active)
         };
         exception_context_fallback_push(innermost_handled(&caller_active));
-        let caller_context = if kind.owns_context() {
-            crate::builtins::context::context_stack_replace(state.context)
-        } else {
-            Vec::new()
-        };
         if kind.owns_baseline()
             && let Some(baseline) = state.baseline
         {
@@ -225,7 +213,6 @@ impl ActivationExceptionScope {
             caller_depth,
             caller_baseline,
             caller_active,
-            caller_context,
             exited: false,
         }
     }
@@ -254,18 +241,10 @@ impl ActivationExceptionScope {
             let stack = ACTIVE_EXCEPTION_STACK.of(py);
             stack.replace(caller_active)
         };
-        let context = if kind.owns_context() {
-            crate::builtins::context::context_stack_replace(std::mem::take(
-                &mut self.caller_context,
-            ))
-        } else {
-            Vec::new()
-        };
         exception_stack_set_depth(py, self.caller_depth);
         exception_context_fallback_pop(py);
         let state = SavedExceptionState {
             active,
-            context,
             depth,
             baseline,
         };
@@ -292,7 +271,7 @@ pub(crate) fn activation_exception_state_visit(owner: *mut u8, mut visit: impl F
     // SAFETY: a boxed word stays owned by the activation; the caller holds
     // the GIL, so no resume moves it while the traversal reads it.
     let state = unsafe { &*std::ptr::with_exposed_provenance::<SavedExceptionState>(address) };
-    for &bits in state.active.iter().chain(&state.context) {
+    for &bits in &state.active {
         visit(bits);
     }
 }
@@ -301,7 +280,7 @@ pub(crate) fn activation_exception_state_visit(owner: *mut u8, mut visit: impl F
 pub(crate) fn activation_exception_state_detach(owner: *mut u8, sink: &mut DetachedEdgeSink) {
     let word = unsafe { crate::object::aux_header::object_take_frame_exceptions(owner) };
     if let word::Decoded::Boxed(state) = word::decode(word) {
-        for bits in state.active.into_iter().chain(state.context) {
+        for bits in state.active {
             sink.detach_if_heap(bits);
         }
     }
@@ -311,7 +290,7 @@ pub(crate) fn activation_exception_state_detach(owner: *mut u8, sink: &mut Detac
 pub(crate) fn activation_exception_state_drop(py: &PyToken<'_>, owner: *mut u8) {
     let word = unsafe { crate::object::aux_header::object_take_frame_exceptions(owner) };
     if let word::Decoded::Boxed(state) = word::decode(word) {
-        for bits in state.active.into_iter().chain(state.context) {
+        for bits in state.active {
             if !obj_from_bits(bits).is_none() {
                 dec_ref_bits(py, bits);
             }

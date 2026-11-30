@@ -5714,38 +5714,6 @@
       "context": "Attached",
       "physical_symbol": "molt_contains_builtin__molt_context_66fa900595616b00"
     },
-    "molt_context_closing": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_closing__molt_context_66fa900595616b00"
-    },
-    "molt_context_depth": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_depth__molt_context_66fa900595616b00"
-    },
-    "molt_context_enter": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_enter__molt_context_66fa900595616b00"
-    },
-    "molt_context_exit": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_exit__molt_context_66fa900595616b00"
-    },
-    "molt_context_new": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_new__molt_context_66fa900595616b00"
-    },
-    "molt_context_null": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_null__molt_context_66fa900595616b00"
-    },
-    "molt_context_unwind": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_unwind__molt_context_66fa900595616b00"
-    },
-    "molt_context_unwind_to": {
-      "context": "Attached",
-      "physical_symbol": "molt_context_unwind_to__molt_context_66fa900595616b00"
-    },
     "molt_contextlib_abstract_aenter": {
       "context": "Attached",
       "physical_symbol": "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00"
@@ -5817,10 +5785,6 @@
     "molt_contextlib_chdir_exit": {
       "context": "Attached",
       "physical_symbol": "molt_contextlib_chdir_exit__molt_context_66fa900595616b00"
-    },
-    "molt_contextlib_closing": {
-      "context": "Attached",
-      "physical_symbol": "molt_contextlib_closing__molt_context_66fa900595616b00"
     },
     "molt_contextlib_contextdecorator_call": {
       "context": "Attached",
@@ -18963,13 +18927,6 @@
     "configparser_set": "molt_configparser_set__molt_context_66fa900595616b00",
     "configparser_write_string": "molt_configparser_write_string__molt_context_66fa900595616b00",
     "contains": "molt_contains__molt_context_66fa900595616b00",
-    "context_closing": "molt_context_closing__molt_context_66fa900595616b00",
-    "context_depth": "molt_context_depth__molt_context_66fa900595616b00",
-    "context_enter": "molt_context_enter__molt_context_66fa900595616b00",
-    "context_exit": "molt_context_exit__molt_context_66fa900595616b00",
-    "context_null": "molt_context_null__molt_context_66fa900595616b00",
-    "context_unwind": "molt_context_unwind__molt_context_66fa900595616b00",
-    "context_unwind_to": "molt_context_unwind_to__molt_context_66fa900595616b00",
     "contextlib_abstract_aenter": "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00",
     "contextlib_abstract_async_subclasshook": "molt_contextlib_abstract_async_subclasshook__molt_context_66fa900595616b00",
     "contextlib_abstract_enter": "molt_contextlib_abstract_enter__molt_context_66fa900595616b00",
@@ -18988,7 +18945,6 @@
     "contextlib_asyncgen_exit_poll": "molt_contextlib_asyncgen_exit_poll__molt_context_66fa900595616b00",
     "contextlib_chdir_enter": "molt_contextlib_chdir_enter__molt_context_66fa900595616b00",
     "contextlib_chdir_exit": "molt_contextlib_chdir_exit__molt_context_66fa900595616b00",
-    "contextlib_closing": "molt_contextlib_closing__molt_context_66fa900595616b00",
     "contextlib_contextdecorator_call": "molt_contextlib_contextdecorator_call__molt_context_66fa900595616b00",
     "contextlib_exitstack_drop": "molt_contextlib_exitstack_drop__molt_context_66fa900595616b00",
     "contextlib_exitstack_enter_context": "molt_contextlib_exitstack_enter_context__molt_context_66fa900595616b00",
@@ -21648,14 +21604,6 @@
     "molt_configparser_write_string__molt_context_66fa900595616b00": "molt_configparser_write_string__molt_context_66fa900595616b00",
     "molt_contains__molt_context_66fa900595616b00": "molt_contains__molt_context_66fa900595616b00",
     "molt_contains_builtin__molt_context_66fa900595616b00": "molt_contains_builtin__molt_context_66fa900595616b00",
-    "molt_context_closing__molt_context_66fa900595616b00": "molt_context_closing__molt_context_66fa900595616b00",
-    "molt_context_depth__molt_context_66fa900595616b00": "molt_context_depth__molt_context_66fa900595616b00",
-    "molt_context_enter__molt_context_66fa900595616b00": "molt_context_enter__molt_context_66fa900595616b00",
-    "molt_context_exit__molt_context_66fa900595616b00": "molt_context_exit__molt_context_66fa900595616b00",
-    "molt_context_new__molt_context_66fa900595616b00": "molt_context_new__molt_context_66fa900595616b00",
-    "molt_context_null__molt_context_66fa900595616b00": "molt_context_null__molt_context_66fa900595616b00",
-    "molt_context_unwind__molt_context_66fa900595616b00": "molt_context_unwind__molt_context_66fa900595616b00",
-    "molt_context_unwind_to__molt_context_66fa900595616b00": "molt_context_unwind_to__molt_context_66fa900595616b00",
     "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00": "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00",
     "molt_contextlib_abstract_async_subclasshook__molt_context_66fa900595616b00": "molt_contextlib_abstract_async_subclasshook__molt_context_66fa900595616b00",
     "molt_contextlib_abstract_enter__molt_context_66fa900595616b00": "molt_contextlib_abstract_enter__molt_context_66fa900595616b00",
@@ -21674,7 +21622,6 @@
     "molt_contextlib_asyncgen_exit_poll__molt_context_66fa900595616b00": "molt_contextlib_asyncgen_exit_poll__molt_context_66fa900595616b00",
     "molt_contextlib_chdir_enter__molt_context_66fa900595616b00": "molt_contextlib_chdir_enter__molt_context_66fa900595616b00",
     "molt_contextlib_chdir_exit__molt_context_66fa900595616b00": "molt_contextlib_chdir_exit__molt_context_66fa900595616b00",
-    "molt_contextlib_closing__molt_context_66fa900595616b00": "molt_contextlib_closing__molt_context_66fa900595616b00",
     "molt_contextlib_contextdecorator_call__molt_context_66fa900595616b00": "molt_contextlib_contextdecorator_call__molt_context_66fa900595616b00",
     "molt_contextlib_exitstack_drop__molt_context_66fa900595616b00": "molt_contextlib_exitstack_drop__molt_context_66fa900595616b00",
     "molt_contextlib_exitstack_enter_context__molt_context_66fa900595616b00": "molt_contextlib_exitstack_enter_context__molt_context_66fa900595616b00",

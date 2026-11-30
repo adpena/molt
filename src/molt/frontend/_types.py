@@ -41,6 +41,7 @@ _LOADED_METHOD_SELF_NAME_KINDS_1: frozenset[FrontendOpKind] = frozenset(
     {
         "CALLARGS_PUSH_METHOD_RECEIVER",
         "LOAD_METHOD",
+        "LOAD_SPECIAL_METHOD",
         "CALL_LOADED_METHOD",
         "LOAD_SUPER_METHOD",
     }
@@ -736,10 +737,17 @@ def _intrinsic_arity_exact(runtime_name: str) -> int | None:
 
 
 @dataclass(frozen=True)
-class SyncContextExit:
-    """Runtime-owned manager consumed by the common context cleanup path."""
+class LoadedContextExit:
+    """A `with` statement's `__exit__`, loaded at entry by type-only lookup
+    (`LOAD_SPECIAL_METHOD`, HF-1025) and called at each exit, never loaded
+    again, as CPython keeps it on the stack. A function with no suspension
+    calls the pair itself. A suspending one pushes the receiver word into
+    `receiver_builder` at entry (a frame slot cannot carry the pair's null
+    sentinel), and each exit binds the callable against that builder."""
 
-    manager: ScratchCell
+    pair: MoltValue
+    self_or_null: str
+    receiver_builder: MoltValue | None = None
 
 
 @dataclass(frozen=True)
@@ -790,7 +798,7 @@ class TryScope:
     finalbody: list[ast.stmt] | None
     done_label: int | None = None
     handler_label: int | None = None
-    context_exit: SyncContextExit | AsyncContextExit | None = None
+    context_exit: LoadedContextExit | AsyncContextExit | None = None
     finalbody_running: bool = False
     lexical_loops: tuple[LoopScope, ...] = ()
     level: HandlerLevel = HandlerLevel.PUSHED

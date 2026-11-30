@@ -39,7 +39,7 @@ use crate::{
 
 /// Words in a site record before its name bytes. Every word is 8-byte
 /// aligned.
-pub const METHOD_SITE_RECORD_WORDS: usize = 13;
+pub const METHOD_SITE_RECORD_WORDS: usize = 14;
 pub const METHOD_SITE_RECORD_BYTES: usize = METHOD_SITE_RECORD_WORDS * 8;
 /// The receiver's class: the masked class word of its header, a boxed class
 /// object the record owns a reference to. `METHOD_SITE_EMPTY_CLASS` when the
@@ -77,7 +77,65 @@ pub const METHOD_SITE_NAME_OFFSET: i32 = 88;
 /// The byte length of the attribute name; its UTF-8 bytes follow the record
 /// words. Both are fixed when the program is built.
 pub const METHOD_SITE_NAME_LEN_OFFSET: i32 = 96;
-pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = 104;
+/// The site's lookup (`MethodSiteLookup`), fixed when the program is built.
+pub const METHOD_SITE_LOOKUP_OFFSET: i32 = 104;
+pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = 112;
+
+/// A special method a special site loads: a typed identity, never a spelled
+/// name at run time (the runtime maps each to its `NameId`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialMethod {
+    Enter,
+    Exit,
+}
+
+impl SpecialMethod {
+    /// The attribute the method is, which the record's name bytes spell.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Enter => "__enter__",
+            Self::Exit => "__exit__",
+        }
+    }
+
+    /// The special method a compile-time attribute name denotes.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Enter, Self::Exit]
+            .into_iter()
+            .find(|method| method.name() == name)
+    }
+}
+
+/// The lookup a method site performs: CPython's `LOAD_ATTR` in method form,
+/// or `LOAD_SPECIAL`'s type-only lookup of a special method, which an
+/// instance attribute never intercepts. A special site's record never holds
+/// an instance dictionary, so its inline load consults none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodSiteLookup {
+    Ordinary,
+    Special(SpecialMethod),
+}
+
+impl MethodSiteLookup {
+    /// The record's `METHOD_SITE_LOOKUP_OFFSET` word.
+    pub const fn word(self) -> u64 {
+        match self {
+            Self::Ordinary => 0,
+            Self::Special(SpecialMethod::Enter) => 1,
+            Self::Special(SpecialMethod::Exit) => 2,
+        }
+    }
+
+    /// The lookup a record's `METHOD_SITE_LOOKUP_OFFSET` word names.
+    pub const fn from_word(word: u64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Ordinary),
+            1 => Some(Self::Special(SpecialMethod::Enter)),
+            2 => Some(Self::Special(SpecialMethod::Exit)),
+            _ => None,
+        }
+    }
+}
 
 pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
 pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
@@ -101,10 +159,11 @@ pub const fn method_site_record_size(name_len: usize) -> usize {
     METHOD_SITE_RECORD_BYTES + name_len.div_ceil(8) * 8
 }
 
-/// Write the initial record of a site that loads `name` into `image`, which
-/// is `method_site_record_size(name.len())` bytes: an empty class, the name,
-/// everything else zero. Little-endian, as every target is.
-pub fn write_method_site_record_image(name: &[u8], image: &mut [u8]) {
+/// Write the initial record of a site that loads `name` by `lookup` into
+/// `image`, which is `method_site_record_size(name.len())` bytes: an empty
+/// class, the name and lookup, everything else zero. Little-endian, as every
+/// target is.
+pub fn write_method_site_record_image(name: &[u8], lookup: MethodSiteLookup, image: &mut [u8]) {
     assert_eq!(
         image.len(),
         method_site_record_size(name.len()),
@@ -117,6 +176,7 @@ pub fn write_method_site_record_image(name: &[u8], image: &mut [u8]) {
     };
     word(image, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
     word(image, METHOD_SITE_NAME_LEN_OFFSET, name.len() as u64);
+    word(image, METHOD_SITE_LOOKUP_OFFSET, lookup.word());
     let at = METHOD_SITE_NAME_BYTES_OFFSET as usize;
     image[at..at + name.len()].copy_from_slice(name);
 }
@@ -129,7 +189,8 @@ const _: () = {
             == METHOD_SITE_REGISTERED_OFFSET as usize
     );
     assert!(METHOD_SITE_NAME_OFFSET + 8 == METHOD_SITE_NAME_LEN_OFFSET);
-    assert!(METHOD_SITE_NAME_LEN_OFFSET + 8 == METHOD_SITE_NAME_BYTES_OFFSET);
+    assert!(METHOD_SITE_NAME_LEN_OFFSET + 8 == METHOD_SITE_LOOKUP_OFFSET);
+    assert!(METHOD_SITE_LOOKUP_OFFSET + 8 == METHOD_SITE_NAME_BYTES_OFFSET);
     assert!(METHOD_SITE_EMPTY_CLASS & !HEADER_CLASS_WORD_BITS_MASK != 0);
 };
 

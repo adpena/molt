@@ -74,14 +74,10 @@ exceptional entry. Context-manager exits and runtime synthetic handlers keep
 their distinct suppression and save/restore obligations.
 
 The runtime uses stack depth for more than `sys.exception()`. Audit the
-`exception_last_public_bits` path, activation save/restore and `block_on` before
-removing lexical pushes. In particular, the `block_on` epilogue currently uses
-the presence of a handler level to decide whether to unwind context managers
-after restoring the caller. Caller cleanups must be left to caller edges. A
-terminal runtime scope may unwind the context stack it owns. Tie this decision
-to the existing context/activation boundary, and prove nested awaits and a
-synchronous caller's `try` preserve their context managers. Do not save a new
-runtime `try`-presence bit. The compiled push/pop pair and the existing
+`exception_last_public_bits` path and activation save/restore before removing
+lexical pushes. Caller cleanups are left to caller edges: no runtime context
+stack exists, so neither `block_on` nor a terminal scope unwinds managers
+(HF-1025). Do not save a new runtime `try`-presence bit. The compiled push/pop pair and the existing
 MatchRef release follow the same explicit handler region. After wiring all
 edges, check the region verifier and drop insertion for duplicate or missing
 pops. Normal paths through a `try` execute no handler-state operations.

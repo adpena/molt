@@ -1953,11 +1953,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_context_null",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_contextlib_abstract_aenter",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -2024,11 +2019,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_contextlib_chdir_exit",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_contextlib_closing",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -16322,38 +16312,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_contains_builtin__molt_context_66fa900595616b00",
         },
-        "molt_context_closing" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_closing__molt_context_66fa900595616b00",
-        },
-        "molt_context_depth" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_depth__molt_context_66fa900595616b00",
-        },
-        "molt_context_enter" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_enter__molt_context_66fa900595616b00",
-        },
-        "molt_context_exit" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_exit__molt_context_66fa900595616b00",
-        },
-        "molt_context_new" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_new__molt_context_66fa900595616b00",
-        },
-        "molt_context_null" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_null__molt_context_66fa900595616b00",
-        },
-        "molt_context_unwind" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_unwind__molt_context_66fa900595616b00",
-        },
-        "molt_context_unwind_to" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_context_unwind_to__molt_context_66fa900595616b00",
-        },
         "molt_contextlib_abstract_aenter" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00",
@@ -16425,10 +16383,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_contextlib_chdir_exit" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_contextlib_chdir_exit__molt_context_66fa900595616b00",
-        },
-        "molt_contextlib_closing" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_contextlib_closing__molt_context_66fa900595616b00",
         },
         "molt_contextlib_contextdecorator_call" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

@@ -502,13 +502,13 @@ fn native_context_exit_owns_actual_exception_class_and_mutated_traceback() {
             drop(cm);
             let entered = ExceptionValue::adopt(
                 py,
-                crate::molt_context_enter_attached_body(py, cm_bits.bits()),
+                crate::test_support::with_enter(py, cm_bits.bits()),
             );
             assert!(!crate::exception_pending(py));
             drop(entered);
             let result = ExceptionValue::adopt(
                 py,
-                crate::molt_context_exit_attached_body(py, cm_bits.bits(), exception.bits()),
+                crate::test_support::with_exit(py, cm_bits.bits(), exception.bits()),
             );
             assert!(!crate::exception_pending(py));
             assert!(!crate::is_truthy(py, crate::obj_from_bits(result.bits())));

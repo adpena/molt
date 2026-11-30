@@ -140,6 +140,12 @@ pub enum OpCode {
     /// [`OpCode::CallLoadedMethod`] or [`OpCode::CallargsPushMethodReceiver`] may consume
     /// `self_or_null` (verified).
     LoadMethod,
+    /// CPython's `LOAD_SPECIAL`: a special method (`__enter__`, `__exit__`)
+    /// found by type-only lookup; an instance attribute never intercepts it.
+    ///
+    /// Operands: `[receiver]`. Attr `name`. Results as
+    /// [`OpCode::LoadMethod`]; a missing method raises `TypeError`.
+    LoadSpecialMethod,
     /// CPython's `LOAD_DEREF __class__` and `LOAD_SUPER_ATTR` in method form
     /// for zero-argument `super()`.
     ///

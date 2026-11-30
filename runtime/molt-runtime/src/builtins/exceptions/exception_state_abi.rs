@@ -564,10 +564,8 @@ pub(crate) fn molt_raise_attached_body(_py: &crate::PyToken<'_>, exc_bits: u64) 
         record_exception(_py, exc_ptr);
         // Raising publishes only the pending owner. Handler entry explicitly
         // changes handled state; a consuming builtin must preserve its caller.
-        // Lexical CONTEXT_EXIT/UNWIND_TO belongs to the frame handling or
-        // propagating this exception. A raise in a nested initializer/callback
-        // must not unwind caller-owned contexts. Task-terminal cleanup retains
-        // its explicit scheduler boundary.
+        // Each compiled `with` exit calls its manager's `__exit__`; a raise
+        // never runs a caller's exits.
         MoltObject::none().bits()
     })
 }

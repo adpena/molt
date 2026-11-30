@@ -1152,14 +1152,6 @@ owner = "runtime/molt-backend-native/src/native_backend/simple_backend/deferred_
 summary = "Appends the name of every function the native backend compiles to native/compiled_funcs.txt under the debug artifact root when set to exactly 1; default off."
 
 [[variable]]
-name = "MOLT_DEBUG_CONTEXT_STACK"
-audience = "user"
-kind = "bool"
-default = "0"
-owner = "runtime/molt-runtime/src/builtins/context.rs"
-summary = "Logs generator context-stack operations to stderr when set to exactly 1; read once per process, default off."
-
-[[variable]]
 name = "MOLT_DEBUG_COUNTED_LOOP"
 audience = "user"
 kind = "bool"

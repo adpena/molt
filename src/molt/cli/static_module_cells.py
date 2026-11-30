@@ -1533,7 +1533,7 @@ def propagate_init_once_values(
 
 # The loads that hand a proven call its callee's function object: a method
 # load on an exact receiver (5.7) and a static ``super()`` selection (5.10).
-_METHOD_LOADS = frozenset({"load_method", "load_super_method"})
+_METHOD_LOADS = frozenset({"load_method", "load_special_method", "load_super_method"})
 
 
 @dataclass(frozen=True)

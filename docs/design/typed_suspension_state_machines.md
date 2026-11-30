@@ -17,7 +17,7 @@ runtime call.
 |---|---|
 | Read or write a local in a stateful body | `LOAD_CLOSURE`/`STORE_CLOSURE`: one runtime entry; an incref on load; incref + decref on store; a raw int is boxed first (`lowering/local_bindings.py:1001-1014`, `function_abi.rs:1837-1877`) |
 | `yield` | a `(value, done)` tuple allocation (`async_gen.py:833-903`, `ops_iter.rs:1622-1625`); gone since HF-486, except for the IR iterator pair that `yield from` still builds per delegated item |
-| Resume (`molt_generator_send`) | a runtime entry; an exception-stack swap through a thread-local `HashMap`; a context stack behind a global `Mutex<HashMap>` locked twice; 4 incref + 4 decref and a vector push (`generators.rs:449-555`, `exceptions.rs:2575-2584`, `context.rs:46-60`, `frames/namespace.rs:258-288`). Debug flags cost one bit test since HF-F235 (`runtime_flags.rs`); before it, each resume read `MOLT_TRACE_GENERATOR_STATE` from the environment and each WASM poll read two more names |
+| Resume (`molt_generator_send`) | a runtime entry; an exception-stack swap through a thread-local `HashMap`; a context stack behind a global `Mutex<HashMap>` locked twice (gone since HF-1025); 4 incref + 4 decref and a vector push (`generators.rs:449-555`, `exceptions.rs:2575-2584`, `context.rs:46-60`, `frames/namespace.rs:258-288`). Debug flags cost one bit test since HF-F235 (`runtime_flags.rs`); before it, each resume read `MOLT_TRACE_GENERATOR_STATE` from the environment and each WASM poll read two more names |
 | `await` | a generic call to `molt_get_awaitable`, `molt_future_poll`, two new frame slots per site |
 
 Two spill mechanisms chose what crossed a suspension: per-site scratch cells
@@ -271,7 +271,6 @@ That breaks every thread-keyed fact unless the runtime separates them:
 - `threading.local`, and through it Django's per-request connections and translations;
 - `threading.get_ident()`;
 - the active exception;
-- the context stack;
 - the recursion depth.
 
 **Rule.** Each promising entry runs as a typed **virtual thread**, as Java's virtual threads carry

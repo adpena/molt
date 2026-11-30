@@ -1348,8 +1348,6 @@ def test_sync_try_except_uses_split_label_valued_handler_entry() -> None:
         for op in func_ops
     )
     assert not any(op.get("kind") == "exception_match_builtin" for op in func_ops)
-    assert not any(op.get("kind") == "context_depth" for op in func_ops)
-    assert not any(op.get("kind") == "context_unwind_to" for op in func_ops)
 
 
 def test_async_with_serializes_metadata_region_as_label_valued_handler_entry() -> None:
@@ -1558,6 +1556,20 @@ def test_print_value_uses_shared_builtin_call_authority(expression: str) -> None
     assert any(op.kind == "LIST_NEW" and calls[0].result in op.args for op in ops)
 
 
+def _context_exit_calls(func_ops: list[dict]) -> list[int]:
+    """Positions of the calls of a `with` statement's loaded `__exit__` pair."""
+    exits = {
+        op["var"]
+        for op in func_ops
+        if op.get("kind") == "load_special_method" and op.get("s_value") == "__exit__"
+    }
+    return [
+        index
+        for index, op in enumerate(func_ops)
+        if op.get("kind") == "call_loaded_method" and op["args"][0] in exits
+    ]
+
+
 def test_sync_try_except_uses_explicit_exit_when_body_enters_with() -> None:
     source = (
         "def f(p):\n"
@@ -1572,10 +1584,8 @@ def test_sync_try_except_uses_explicit_exit_when_body_enters_with() -> None:
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
 
-    assert any(op.get("kind") == "context_exit" for op in func_ops)
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
+    # Each exit calls the `__exit__` loaded at entry.
+    assert _context_exit_calls(func_ops)
 
 
 def test_break_inside_try_except_keeps_enclosing_with_until_loop_end() -> None:
@@ -1601,13 +1611,8 @@ def test_break_inside_try_except_keeps_enclosing_with_until_loop_end() -> None:
     )
 
     loop_end = next(i for i, op in enumerate(func_ops) if op.get("kind") == "loop_end")
-    first_exit = next(
-        i for i, op in enumerate(func_ops) if op.get("kind") == "context_exit"
-    )
+    first_exit = _context_exit_calls(func_ops)[0]
     assert loop_end < first_exit
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
 
 
 def test_return_inside_try_nested_in_with_uses_explicit_scope_exit() -> None:
@@ -1632,10 +1637,8 @@ def test_return_inside_try_nested_in_with_uses_explicit_scope_exit() -> None:
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
 
-    assert any(op.get("kind") == "context_exit" for op in func_ops)
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
+    # Each exit calls the `__exit__` loaded at entry.
+    assert _context_exit_calls(func_ops)
 
 
 def test_sync_try_except_splits_clean_and_pending_cleanup_lanes() -> None:

@@ -1511,3 +1511,49 @@ pub(crate) fn with_public_type_class(
         body(owner.bits())
     })
 }
+
+/// Call `type(manager).__enter__(manager)` as a compiled `with` entry does
+/// (a type-only lookup, then the call). Returns the owned result, or none
+/// with the lookup's or the call's exception pending.
+pub(crate) fn with_enter(py: &crate::PyToken<'_>, manager: u64) -> u64 {
+    with_method(py, manager, crate::NameId::DunderEnter, |method| unsafe {
+        crate::call_callable0(py, method)
+    })
+}
+
+/// Call `type(manager).__exit__(manager, type, value, traceback)` as a
+/// compiled `with` exit does: three Nones, or the triple of `exception`.
+pub(crate) fn with_exit(py: &crate::PyToken<'_>, manager: u64, exception: u64) -> u64 {
+    use crate::builtins::exceptions::{ExceptionValue, exception_class, exception_traceback};
+    let none = crate::MoltObject::none().bits();
+    with_method(py, manager, crate::NameId::DunderExit, |method| unsafe {
+        if crate::obj_from_bits(exception).is_none() {
+            return crate::call_callable3(py, method, none, none, none);
+        }
+        let value = ExceptionValue::pin(py, exception);
+        let class = exception_class(py, exception).expect("an exception has a class");
+        let traceback = exception_traceback(py, exception).expect("an exception has a traceback slot");
+        crate::call_callable3(py, method, class.bits(), value.bits(), traceback.bits())
+    })
+}
+
+fn with_method(
+    py: &crate::PyToken<'_>,
+    manager: u64,
+    name: crate::NameId,
+    call: impl FnOnce(u64) -> u64,
+) -> u64 {
+    match unsafe { crate::builtins::attr::lookup_special_method(py, manager, name) }.into_result() {
+        Ok(Some(method)) => {
+            let result = call(method);
+            crate::dec_ref_bits(py, method);
+            result
+        }
+        Ok(None) => crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            "object does not support the context manager protocol",
+        ),
+        Err(()) => crate::MoltObject::none().bits(),
+    }
+}

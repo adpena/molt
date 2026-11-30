@@ -223,21 +223,18 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 ..OpIR::new(kind)
             })
         }
-        OpCode::LoadMethod | OpCode::LoadSuperMethod => {
+        OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod => {
             // `var` carries the callable and `out` the self-or-null word.
+            let kind = match op.opcode {
+                OpCode::LoadMethod => molt_ir::OpKind::LoadMethod,
+                OpCode::LoadSpecialMethod => molt_ir::OpKind::LoadSpecialMethod,
+                _ => molt_ir::OpKind::LoadSuperMethod,
+            };
             let mut simple = OpIR {
-                kind: if op.opcode == OpCode::LoadMethod {
-                    molt_ir::OpKind::LoadMethod
-                } else {
-                    molt_ir::OpKind::LoadSuperMethod
-                },
+                kind,
                 args: Some(operand_args(op)),
                 s_value: attr_str(&op.attrs, "name"),
-                ..OpIR::new(if op.opcode == OpCode::LoadMethod {
-                    molt_ir::OpKind::LoadMethod
-                } else {
-                    molt_ir::OpKind::LoadSuperMethod
-                })
+                ..OpIR::new(kind)
             };
             assign_multi_result_transport(&mut simple, op);
             Some(simple)

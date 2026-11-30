@@ -1975,8 +1975,16 @@ def f(cm):
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"].endswith("f"))
 
+    # Each exit calls the `__exit__` pair loaded at entry (HF-1025).
+    exit_pairs = {
+        op["var"]
+        for op in ops
+        if op.get("kind") == "load_special_method" and op.get("s_value") == "__exit__"
+    }
     context_exit_indices = [
-        idx for idx, op in enumerate(ops) if op.get("kind") == "context_exit"
+        idx
+        for idx, op in enumerate(ops)
+        if op.get("kind") == "call_loaded_method" and op["args"][0] in exit_pairs
     ]
     assert context_exit_indices
     for idx in context_exit_indices:

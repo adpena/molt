@@ -723,7 +723,6 @@ mod tests {
     fn preserved_runtime_calls_have_exact_arity() {
         for (kind, arity) in [
             (OpKind::Aiter, 1),
-            (OpKind::ContextExit, 2),
             (OpKind::ModuleNew, 1),
             (OpKind::ModuleCacheGet, 1),
             (OpKind::ModuleCacheSet, 2),

@@ -56,6 +56,7 @@ from molt.frontend._types import (
     GeneratedCallableReservation,
     HandlerLevel,
     ImportForm,
+    LoadedContextExit,
     LoopScope,
     MethodDescriptor,
     MethodInfo,
@@ -65,7 +66,6 @@ from molt.frontend._types import (
     PythonIdentity,
     ScratchCell,
     SimpleIROp,
-    SyncContextExit,
     TryScope,
     TypeHint,
     TypeParameterBinding,
@@ -662,6 +662,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _container_elem_hint(self, value: MoltValue) -> TypeHint | None: ...
 
+    def _context_exit_arguments(
+        self, error: MoltValue, exception: MoltValue | None
+    ) -> list[MoltValue]: ...
+
     def _copy_container_hints_for_name_load(
         self, var_name: str, ssa_name: str
     ) -> None: ...
@@ -918,16 +922,16 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self,
         node: ast.With | ast.AsyncWith,
         entered: MoltValue,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
     ) -> None: ...
 
     def _emit_context_entry(
-        self, action: SyncContextExit | AsyncContextExit, enter: MoltValue
+        self, action: AsyncContextExit, enter: MoltValue
     ) -> MoltValue: ...
 
     def _emit_context_exit(
         self,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = ...,
         level: HandlerLevel = ...,
@@ -1308,6 +1312,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_list_int_filled(self, count: MoltValue, fill: MoltValue) -> MoltValue: ...
 
+    def _emit_loaded_context_entry(
+        self, manager: MoltValue
+    ) -> tuple[LoadedContextExit, MoltValue]: ...
+
     def _emit_loaded_method_call(
         self, node: ast.Call, pair: MoltValue, load: MoltOp
     ) -> MoltValue: ...
@@ -1545,6 +1553,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _emit_set_from_iter(self, iterable: MoltValue) -> MoltValue: ...
 
     def _emit_source_callable_ref(self, node: ast.Name) -> MoltValue: ...
+
+    def _emit_special_method_load(self, obj: MoltValue, name: str) -> MoltValue: ...
 
     def _emit_split_dict_increment_for_loop(
         self, node: ast.For, *, loop_break_flag: ScratchCell | None
