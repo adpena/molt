@@ -176,8 +176,8 @@ fixture bytes when promoting them in the coverage map.
 The current inventory also reads `formal/python_spec_observations.toml`.
 It attaches known coverage-index lanes without excluding unindexed files.
 Named obligations within a fixture are independent: the lexical-cell
-fixture's read/write rule is linked to a checker, while supplied closure
-tuples, code replacement and finalizer re-entry remain open. Changed
+fixture's read/write and finalizer publication ordering rules link to a
+checker. Supplied closure tuples and code replacement remain open. Changed
 fixture bytes mark those associations stale. The source links are not
 proof, CPython or product receipts; the projection cannot establish
 completion. Use `unclassified_equivalence_programs` to find admitted
@@ -284,9 +284,18 @@ and [cell descriptors](https://github.com/python/cpython/blob/v3.15.2/Objects/ce
 give the observation rules. Molt lowers reads and writes through its
 [local binding helpers](../src/molt/frontend/lowering/local_bindings.py)
 and [cell runtime](../runtime/molt-runtime/src/object/cells.rs).
-This model does not yet cover symbol-table analysis, finalizer re-entry,
-cell rich comparison, closure tuple validation, code replacement, or
-compiled native and Wasm behavior.
+When replacing the last owned value, the release callback sees the new
+contents and its reentrant write remains visible through aliases. Lean
+proves that release receives the published store and owns the returned
+state. The CPython trace checks both descriptor and nonlocal replacement
+of a finalizable value. [CPython's cell setter](https://github.com/python/cpython/blob/v3.15.2/Include/internal/pycore_cell.h#L14-L31)
+likewise swaps the slot before releasing the old value; Molt's
+`cell_replace_value` uses the same ordering.
+
+This model begins at the release boundary. It does not determine
+reference-count eligibility, GC or free-threaded scheduling. Symbol-table
+analysis, cell rich comparison, closure tuple validation, code replacement,
+and compiled native and Wasm conformance remain open.
 
 ### Flagging a conformance difference
 

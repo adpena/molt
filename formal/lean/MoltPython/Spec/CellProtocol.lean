@@ -4,8 +4,11 @@ import MoltPython.Spec.CellStore
 namespace MoltPython.Spec
 open Lean
 
--- Inner none is the admitted Python None value; outer none is an empty slot.
-private abbrev CellValue := Option Int
+-- Store absence is distinct from both Python None and the finalizer probe.
+private inductive CellValue where
+  | noneValue
+  | integer (value : Int)
+  | finalizer (replacement : Int)
 private abbrev Names := List (String × Nat)
 
 private def lookup (names : Names) (name : String) : Except String Nat :=
@@ -16,12 +19,16 @@ private def lookup (names : Names) (name : String) : Except String Nat :=
 private def decodeContents (action : Json) : Except String (Option CellValue) := do
   match ← action.getObjValAs? String "contents" with
   | "empty" => pure none
-  | "none" => pure (some none)
-  | "int" => pure (some (some (← action.getObjValAs? Int "value")))
+  | "none" => pure (some .noneValue)
+  | "int" => pure (some (.integer (← action.getObjValAs? Int "value")))
+  | "finalizer" => pure (some (.finalizer (← action.getObjValAs? Int "value")))
   | _ => throw "unmodeled cell contents"
 
 private def encodeRead : Except EmptyCellError CellValue → Json
-  | .ok val => Json.mkObj [("return", toJson val)]
+  | .ok val => Json.mkObj [("return", match val with
+    | .noneValue => Json.null
+    | .integer value => toJson value
+    | .finalizer _ => toJson "finalizer")]
   | .error reason =>
     Json.mkObj [("raise", toJson (match reason with
       | .valueError => "ValueError"
@@ -48,8 +55,16 @@ def cellStoreOutputs (inputs : List (List Json)) : Except String (List Json) :=
       | "write" =>
         let loc ← lookup names name
         let current ← decodeContents action
-        let some updated := heap.publish loc current | throw "write to missing cell"
+        let some (updated, released) := heap.publishThenRelease loc current
+          (fun old published => match old with
+            | some (.finalizer replacement) =>
+                let seen := (published.read loc).getD none
+                let reentered := (published.publish loc (some (.integer replacement))).getD published
+                (reentered, some (encodeRead (readCell .descriptor seen)))
+            | _ => (published, none)) | throw "write to missing cell"
         heap := updated
+        if let some observed := released then
+          observations := observations.push (Json.mkObj [("release_observed", observed)])
       | "read" =>
         let loc ← lookup names name
         let some current := heap.read loc | throw "read missing cell"

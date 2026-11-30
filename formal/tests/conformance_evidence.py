@@ -4,6 +4,7 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -73,3 +74,49 @@ def read_reply(executable, operation, result, count):
 def compare_rows(executable, operation, cases, expected, observed):
     for index, (case, wanted, actual) in enumerate(zip(cases, expected, observed, strict=True)):
         require_equal(executable, operation, case, wanted, actual, index=index)
+
+
+def read_sccp_reply(executable, pairs, *, timeout=60):
+    request = json.dumps(pairs, separators=(",", ":")).encode("ascii")
+    batch = {"batch_size": len(pairs), "request_sha256": sha256(request).hexdigest()}
+
+    def snippet(raw):
+        raw = raw or b""
+        return {"prefix": raw[:512].decode("utf-8", errors="replace"), "bytes": len(raw)}
+
+    def check(case, expected, observed, kind, *, index=None):
+        require_equal(executable, "int.divmod", case, expected, observed,
+                      boundary="rust_sccp", kind=kind, index=index)
+
+    try:
+        result = subprocess.run([executable], input=request, capture_output=True,
+                                timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as err:
+        check(batch, {"returncode": 0}, {
+            "timeout": timeout, "stdout": snippet(err.stdout), "stderr": snippet(err.stderr),
+        }, "execution_error")
+    except OSError as err:
+        check(batch, {"returncode": 0}, {
+            "error": type(err).__name__, "errno": err.errno,
+        }, "execution_error")
+    if result.returncode != 0:
+        check(batch, {"returncode": 0}, {
+            "returncode": result.returncode,
+            "stdout": snippet(result.stdout), "stderr": snippet(result.stderr),
+        }, "execution_error")
+
+    try:
+        reply = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        check(batch, {"reply": "JSON array"}, {
+            "stdout": snippet(result.stdout), "stderr": snippet(result.stderr),
+        }, "protocol_error")
+    check(batch, len(pairs), len(reply) if isinstance(reply, list) else None, "protocol_error")
+    for index, (pair, row) in enumerate(zip(pairs, reply, strict=True)):
+        if not (isinstance(row, list) and len(row) == 2 and all(
+            value is None or (type(value) is int and -(1 << 63) <= value < (1 << 63))
+            for value in row
+        )):
+            check(dict(batch, input=pair), {"row": "two signed i64 or null values"},
+                  {"stdout": snippet(result.stdout)}, "protocol_error", index=index)
+    return reply

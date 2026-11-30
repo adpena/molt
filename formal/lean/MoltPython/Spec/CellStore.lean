@@ -42,6 +42,23 @@ def publish (store : CellStore Value) (location : Nat) (contents : Option Value)
     Option (CellStore Value) :=
   (store.read location).map fun _ => store.set location contents
 
+/-- Release observes the published store and owns any resulting reentrant writes.
+    This starts at the release boundary, not at reference-count eligibility. -/
+def publishThenRelease {Observation : Type} (store : CellStore Value) (location : Nat)
+    (contents : Option Value)
+    (release : Option Value → CellStore Value → CellStore Value × Observation) :
+    Option (CellStore Value × Observation) := do
+  let previous ← store.read location
+  let updated ← store.publish location contents
+  return release previous updated
+
+theorem publish_then_release_exact {Observation : Type} (store : CellStore Value)
+    (location : Nat) (old current : Option Value) (existsAt : store.read location = some old)
+    (release : Option Value → CellStore Value → CellStore Value × Observation) :
+    store.publishThenRelease location current release =
+      some (release old (store.set location current)) := by
+  simp [publishThenRelease, publish, existsAt]
+
 theorem write_visible_at_shared_location (store : CellStore Value)
     (location : Nat) (old current : Option Value) (existsAt : store.read location = some old) :
     (store.publish location current).bind (·.read location) = some current := by

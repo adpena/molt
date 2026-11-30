@@ -20,7 +20,9 @@ next = "Define executable observations for tuple validation and code replacement
 [[fixtures.observations]]
 id = "cell.reentrant-publication"
 description = "Publish new contents before releasing an old value whose finalizer re-enters."
-next = "Model publication and finalizer observation as separate effects."
+model = "formal/lean/MoltPython/Spec/CellStore.lean"
+checker = "formal/tests/check_python_cell_spec.py"
+next = "Verify the compiled finalizer callback on native and Wasm; reference-count eligibility is separate."
 
 [[fixtures]]
 path = "tests/differential/basic/assignment_aliasing_mutability.py"

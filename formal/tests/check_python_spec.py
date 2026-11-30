@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, read_sccp_reply, require_equal
 
 
 def oracle(a: int, b: int) -> dict:
@@ -35,8 +35,9 @@ def main() -> None:
                          "check_python_list_spec.py", "check_python_cell_spec.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
-        inventory_test = Path(__file__).with_name("test_python_spec_inventory.py")
-        subprocess.run([sys.executable, "-B", inventory_test], check=True, timeout=60)
+        for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):
+            test = Path(__file__).with_name(filename)
+            subprocess.run([sys.executable, "-B", test], check=True, timeout=60)
 
     signed = range(-64, 65)
     large = [
@@ -76,22 +77,17 @@ def main() -> None:
             for pair, value in zip(inputs, outputs, strict=True)
             if all(map(i64, pair))
         ]
-        folded = subprocess.run(
-            [args.sccp.resolve(strict=True)],
-            input=json.dumps([pair for pair, _ in pairs_and_values]),
-            capture_output=True, text=True, timeout=60, check=True,
-        )
+        sccp = args.sccp.resolve(strict=True)
+        reply = read_sccp_reply(sccp, [pair for pair, _ in pairs_and_values])
         n_folded = n_deferred = 0
-        for index, ((pair, value), got) in enumerate(
-            zip(pairs_and_values, json.loads(folded.stdout), strict=True)
-        ):
+        for index, ((pair, value), got) in enumerate(zip(pairs_and_values, reply, strict=True)):
             # A missing fold is required when the operation raises or when
             # its correct result cannot be represented by ConstInt.
             wanted = [None, None]
             if "return" in value:
                 wanted = [v if i64(v) else None for v in value["return"]]
             require_equal(
-                args.sccp.resolve(), "int.divmod", pair, wanted, got,
+                sccp, "int.divmod", pair, wanted, got,
                 boundary="rust_sccp", index=index,
             )
             n_folded += sum(v is not None for v in got)

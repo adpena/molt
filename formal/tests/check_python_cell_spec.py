@@ -17,7 +17,7 @@ def event(kind, name, **fields):
 
 
 def value(kind, name, contents, number=0, **extra):
-    if contents == "int":
+    if contents in ("int", "finalizer"):
         extra["value"] = number
     return event(kind, name, contents=contents, **extra)
 
@@ -48,6 +48,13 @@ def cases():
         value("alloc", "a", "empty"), value("write", "a", "empty"), *reads("a"),
         value("write", "a", "int", -1, via="nonlocal"), *reads("a"),
     ]
+    for via in ("descriptor", "nonlocal"):
+        yield [
+            value("alloc", "a", "empty"), event("bind", "alias", source="a"),
+            value("alloc", "other", "int", 99),
+            value("write", "a", "finalizer", 43), value("write", "alias", "int", 41, via=via),
+            *reads("a"), *reads("alias"), *reads("other"),
+        ]
 
 
 def templates():
@@ -84,6 +91,20 @@ def cpython(actions):
             "empty": EMPTY, "none": None, "int": action.get("value"),
         }[action["contents"]]
 
+    class Release:
+        def __init__(self, cell, replacement):
+            self.cell = cell
+            self.replacement = replacement
+
+        def __del__(self):
+            cell = self.cell
+            try:
+                observed = {"return": cell.cell_contents}
+            except ValueError:
+                observed = {"raise": "ValueError"}
+            outputs.append({"release_observed": observed})
+            cell.cell_contents = self.replacement
+
     for action in actions:
         name = action["name"]
         match action["event"]:
@@ -94,6 +115,9 @@ def cpython(actions):
                 bindings[name] = bindings[action["source"]]
             case "write":
                 cell = bindings[name]
+                if action["contents"] == "finalizer":
+                    cell.cell_contents = Release(cell, action["value"])
+                    continue
                 contents = item(action)
                 if contents is EMPTY:
                     del cell.cell_contents
