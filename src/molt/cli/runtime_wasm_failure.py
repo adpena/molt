@@ -10,7 +10,7 @@ from typing import Mapping, Sequence
 
 from molt.cli.artifact_state import _build_state_root
 from molt.cli.atomic_io import _atomic_write_json
-from molt.cli.diagnostic_text import strip_terminal_decoration
+from molt.cli.diagnostic_text import cargo_failure_summary, strip_terminal_decoration
 from molt.cli.models import _RuntimeArtifactState
 
 
@@ -63,7 +63,11 @@ def record_runtime_wasm_failure(
 ) -> bool:
     """Publish one exact WASM failure authority without corrupting JSON stdout."""
 
-    detail = _bounded_failure_text(stderr or stdout)
+    # The failure's own diagnostic (HF-1027), not the head of Cargo's output,
+    # which is progress lines; the full output stays in the evidence file.
+    detail = cargo_failure_summary(
+        cargo_stdout=stdout, cargo_stderr=stderr, fallback="", limit=_SUMMARY_LIMIT
+    )
     compact = strip_terminal_decoration(summary).strip()
     if detail and detail not in compact:
         compact = f"{compact}: {detail}"
