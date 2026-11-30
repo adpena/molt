@@ -31,31 +31,34 @@ fn operation_shape_fixture(
     let params: Vec<_> = (0..operands).map(|index| format!("arg{index}")).collect();
     let mut function = test_func(
         "operation_shape_fixture",
-        vec![OpIR {
-            kind: shape.kind,
-            args: Some(params.clone()),
-            value,
-            s_value: match shape.kind {
-                molt_ir::OpKind::CodeSlotSet | molt_ir::OpKind::TraceEnterSlot => {
-                    Some("operation_shape_fixture".into())
-                }
-                molt_ir::OpKind::ModuleSlot | molt_ir::OpKind::StaticCellBase => {
-                    Some("fixture.module".into())
-                }
-                _ => None,
-            },
-            // A class statement carrier names its statement (HF-220).
-            class_definition: shape
-                .kind
-                .carries_class_definition()
-                .then(|| "class:fixture:Owner".into()),
-            out: matches!(
-                shape.kind,
-                molt_ir::OpKind::ModuleSlot | molt_ir::OpKind::StaticCellBase
-            )
-            .then(|| "module_id".into()),
-            ..OpIR::new(shape.kind)
-        }],
+        vec![
+            OpIR {
+                kind: shape.kind,
+                args: Some(params.clone()),
+                value,
+                s_value: match shape.kind {
+                    molt_ir::OpKind::CodeSlotSet | molt_ir::OpKind::TraceEnterSlot => {
+                        Some("operation_shape_fixture".into())
+                    }
+                    molt_ir::OpKind::ModuleSlot | molt_ir::OpKind::StaticCellBase => {
+                        Some("fixture.module".into())
+                    }
+                    _ => None,
+                },
+                out: matches!(
+                    shape.kind,
+                    molt_ir::OpKind::ModuleSlot | molt_ir::OpKind::StaticCellBase
+                )
+                .then(|| "module_id".into()),
+                ..OpIR::new(shape.kind)
+            }
+            .with_cold(|cold| {
+                cold.class_definition = shape
+                    .kind
+                    .carries_class_definition()
+                    .then(|| "class:fixture:Owner".into());
+            }),
+        ],
     );
     function.params = params;
     function.return_abi = molt_ir::FunctionReturnAbi::Void;
@@ -70,7 +73,7 @@ fn operation_shape_fixture(
         function.execution_context = molt_ir::ExecutionContextPolicy::Inherited;
     }
     if shape.kind == molt_ir::OpKind::StateTransition {
-        function.ops[0].await_slot = Some(0);
+        function.ops[0].cold_mut().await_slot = Some(0);
         function.ops.insert(
             0,
             OpIR {
@@ -617,7 +620,7 @@ fn validate_simple_ir_rejects_unknown_container_type() {
     let mut idx = op(molt_ir::OpKind::Index);
     idx.args = Some(vec!["seq".to_string(), "idx".to_string()]);
     idx.out = Some("item".to_string());
-    idx.container_type = Some("vectorish".to_string());
+    idx.cold_mut().container_type = Some("vectorish".to_string());
 
     let ir = SimpleIR {
         functions: vec![FunctionIR {
@@ -647,7 +650,7 @@ fn validate_simple_ir_rejects_legacy_list_int_container_type() {
     let mut idx = op(molt_ir::OpKind::Index);
     idx.args = Some(vec!["seq".to_string(), "idx".to_string()]);
     idx.out = Some("item".to_string());
-    idx.container_type = Some("list_int".to_string());
+    idx.cold_mut().container_type = Some("list_int".to_string());
 
     let ir = SimpleIR {
         functions: vec![FunctionIR {
@@ -720,7 +723,7 @@ fn validate_simple_ir_rejects_unproved_arena_placement_on_every_operation() {
             allocation.value = Some(16);
             if kind == molt_ir::OpKind::ObjectNewBound {
                 // An allocation names its class statement (HF-847 D6).
-                allocation.class_definition = Some("class:test:Owner".to_string());
+                allocation.cold_mut().class_definition = Some("class:test:Owner".to_string());
             }
             allocation.arena_eligible = Some(requested);
             let ir = SimpleIR {

@@ -65,6 +65,10 @@ checks if unusable. An explicit directory needs no default path resolution.
 - The digest splits in two (HF-998). The slot payload (`_backend_daemon_slot_payload`: checkout,
   cargo profile, process-scoped environment, backend features, emission scope, suite lease, target)
   names what a daemon serves; the compiler fingerprint and backend binary name its generation. The
+  process-scoped environment leaves out the `build_identity` group
+  (`MOLT_BACKEND_COMPILER_FINGERPRINT`), which every build passes: until 2026-11-29 it reached the
+  slot through that route, so each compiler edit opened a new slot and the old generation idled for
+  1,800 s beside its successor. The
   frontend's own source is not an input: the daemon runs none of it, and every artifact key it
   caches binds the IR payload (`backend_cache_setup`), so a CLI edit keeps the warm daemon. Until
   2026-11-29 the digest bound `frontend_tooling_fingerprint`, and two edits of one test file left

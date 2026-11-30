@@ -261,7 +261,7 @@ fn three_suspensions_keep_resume_adjacency_default_and_metadata() {
         .position(|op| op.kind == molt_ir::OpKind::StateSwitch)
         .unwrap();
     assert_eq!(
-        ops[switch].state_targets.as_deref(),
+        ops[switch].cold().state_targets.as_deref(),
         Some([(5, 91), (9, 72), (12, 133)].as_slice())
     );
     assert_eq!(ops[switch + 1].kind, molt_ir::OpKind::Jump);
@@ -291,6 +291,7 @@ fn shared_cyclic_resume_targets_keep_explicit_identity_without_duplicate_blocks(
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
         .unwrap()
+        .cold()
         .state_targets
         .as_deref()
         .unwrap();

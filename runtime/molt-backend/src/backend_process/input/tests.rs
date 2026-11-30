@@ -303,7 +303,11 @@ fn messagepack_file_receiver_preserves_literal_float_payload_bits() {
         let input = InputFile::new(&bytes);
         let document = read_backend_ir_document(IrFormat::MessagePack, Some(input.path())).unwrap();
         assert_eq!(
-            document.ir.functions[0].ops[0].f_value.unwrap().to_bits(),
+            document.ir.functions[0].ops[0]
+                .cold()
+                .f_value
+                .unwrap()
+                .to_bits(),
             bits
         );
     }

@@ -617,7 +617,7 @@ pub fn state_resume_op_edges(ops: &[OpIR]) -> Vec<(usize, usize, i64)> {
                 .flatten()
         })
         .collect();
-    if let Some(targets) = &ops[switch].state_targets {
+    if let Some(targets) = &ops[switch].cold().state_targets {
         // Missing and duplicate labels/states are rejected by the shared
         // dispatch validator. Do not turn malformed maps into inferred edges.
         return targets
@@ -687,7 +687,12 @@ fn suspension_saved_states(ops: &[OpIR]) -> Vec<(usize, Option<i64>)> {
 pub(crate) fn validate_explicit_state_resume_coverage(ops: &[OpIR]) -> Result<(), String> {
     let Some((switch, targets)) = ops.iter().enumerate().find_map(|(index, op)| {
         (op.kind == crate::OpKind::StateSwitch)
-            .then_some(op.state_targets.as_ref().map(|targets| (index, targets)))
+            .then_some(
+                op.cold()
+                    .state_targets
+                    .as_ref()
+                    .map(|targets| (index, targets)),
+            )
             .flatten()
     }) else {
         return Ok(());
@@ -1546,9 +1551,11 @@ mod tests {
             let resume_source = if targets.is_some() { 0 } else { 3 };
             let ops = vec![
                 OpIR {
-                    state_targets: targets,
                     ..op(crate::OpKind::StateSwitch)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.state_targets = targets;
+                }),
                 op(crate::OpKind::RetVoid),
                 OpIR {
                     value: Some(7),
@@ -1612,10 +1619,14 @@ mod tests {
     #[test]
     fn dispatch_keeps_missing_default_and_source_resume_continuations() {
         for ops in [
-            vec![OpIR {
-                state_targets: Some(vec![]),
-                ..op(crate::OpKind::StateSwitch)
-            }],
+            vec![
+                OpIR {
+                    ..op(crate::OpKind::StateSwitch)
+                }
+                .with_cold(|cold| {
+                    cold.state_targets = Some(vec![]);
+                }),
+            ],
             vec![
                 op(crate::OpKind::StateSwitch),
                 OpIR {
@@ -1696,9 +1707,11 @@ mod tests {
                 },
                 OpIR {
                     value: Some(8),
-                    state_targets: Some(targets.clone()),
                     ..op(crate::OpKind::StateSwitch)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.state_targets = Some(targets.clone());
+                }),
                 OpIR {
                     value: Some(70),
                     ..op(crate::OpKind::Label)
@@ -1707,9 +1720,11 @@ mod tests {
                     value: Some(8),
                     args: Some(vec!["future".into(), "pending".into()]),
                     out: Some("polled".into()),
-                    await_slot: Some(0),
                     ..op(crate::OpKind::StateTransition)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.await_slot = Some(0);
+                }),
                 OpIR {
                     args: Some(vec!["polled".into()]),
                     ..op(crate::OpKind::Ret)
@@ -1732,9 +1747,11 @@ mod tests {
         // is missing. Checking only the initial invocation would miss this.
         let mut ops = vec![
             OpIR {
-                state_targets: Some(vec![(1, 10)]),
                 ..op(crate::OpKind::StateSwitch)
-            },
+            }
+            .with_cold(|cold| {
+                cold.state_targets = Some(vec![(1, 10)]);
+            }),
             OpIR {
                 value: Some(1),
                 args: Some(vec!["value".into()]),
@@ -1760,7 +1777,12 @@ mod tests {
             error.contains("op#3: reachable state_yield saves state 2 absent"),
             "{error}"
         );
-        ops[0].state_targets.as_mut().unwrap().push((2, 20));
+        ops[0]
+            .cold_mut()
+            .state_targets
+            .as_mut()
+            .unwrap()
+            .push((2, 20));
         assert!(crate::ir_schema::validate_state_dispatch(&ops).is_ok());
         assert!(verify(&["value"], ops).is_ok());
     }
@@ -1768,9 +1790,11 @@ mod tests {
     #[test]
     fn empty_resume_maps_do_not_infer_cases_from_dead_or_running_state() {
         let switch = OpIR {
-            state_targets: Some(vec![]),
             ..op(crate::OpKind::StateSwitch)
-        };
+        }
+        .with_cold(|cold| {
+            cold.state_targets = Some(vec![]);
+        });
         for ops in [
             vec![switch.clone(), op(crate::OpKind::RetVoid)],
             vec![
@@ -1839,16 +1863,22 @@ mod tests {
                 value: Some(8),
                 args: Some(vec!["future".into(), "unknown_pending".into()]),
                 out: Some("polled".into()),
-                await_slot: Some(0),
                 ..op(crate::OpKind::StateTransition)
-            },
+            }
+            .with_cold(|cold| {
+                cold.await_slot = Some(0);
+            }),
         ] {
             for reachable in [false, true] {
-                let mut ops = vec![OpIR {
-                    value: Some(8),
-                    state_targets: Some(vec![]),
-                    ..op(crate::OpKind::StateSwitch)
-                }];
+                let mut ops = vec![
+                    OpIR {
+                        value: Some(8),
+                        ..op(crate::OpKind::StateSwitch)
+                    }
+                    .with_cold(|cold| {
+                        cold.state_targets = Some(vec![]);
+                    }),
+                ];
                 if !reachable {
                     ops.push(op(crate::OpKind::RetVoid));
                 }
@@ -1877,10 +1907,9 @@ mod tests {
                 functions: vec![FunctionIR {
                     name: "molt_main".into(),
                     ops: vec![
-                        OpIR {
-                            state_targets: Some(targets),
-                            ..op(kind)
-                        },
+                        OpIR { ..op(kind) }.with_cold(|cold| {
+                            cold.state_targets = Some(targets);
+                        }),
                         op(crate::OpKind::RetVoid),
                         OpIR {
                             value: Some(9),

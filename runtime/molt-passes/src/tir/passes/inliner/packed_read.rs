@@ -137,7 +137,7 @@ pub(super) fn extract<'a>(
     {
         return None;
     }
-    let frame = SyncFrame::analyze(func)?;
+    let frame = SyncFrame::analyze(func).ok()?;
     let labels = exception_label_to_block(func);
     let entry = func.blocks.get(&func.entry_block)?;
     if entry.args.len() != func.param_types.len() {

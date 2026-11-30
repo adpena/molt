@@ -291,3 +291,49 @@ def test_profile_samples_a_warm_second_run_not_the_first_exec(
         ("sample", 202),
         ("wait", 202),
     ]
+
+
+def test_facts_reads_heap_refusals_eager_homes_and_final_tir() -> None:
+    """The passes' own reports, as a release build prints them (2026-11-29,
+    bench_struct): worker threads share lines, SROA refusals follow their
+    summary, frame-home placement explains each eager word, and the LLVM
+    driver prints each final TIR. Only functions matching the filter count."""
+    from tools import opt_explorer
+
+    log = "\n".join(
+        [
+            "MOLT_BACKEND(llvm): TIR wave 1/2 [SROA] fn=py.other.helper "
+            "fixed_layout_allocations=3 candidates=0 promoted=0 ops_removed=0",
+            "  root v9 REJECTED: nothrow=false escape_state=GlobalEscape",
+            "[SROA] fn=py.bench_struct.main fixed_layout_allocations=2 candidates=0 "
+            "promoted=0 ops_removed=0",
+            "  root v46 REJECTED: nothrow=false arbitrary_heap=true finalizer=false "
+            "escape_state=GlobalEscape",
+            "  root v22 REJECTED: nothrow=false arbitrary_heap=true finalizer=false "
+            "escape_state=GlobalEscape",
+            "[TIR-PASS] py.bench_struct.main after sroa: blocks=75",
+            "[TIR-HOMES] word 2: write at BeforeOp(BlockId(16), 1) runs every iteration",
+            "[LLVM] TIR for 'py.bench_struct.main':",
+            "func @py.bench_struct.main() -> none {",
+            "  ^bb0:",
+            "    %22 = molt.object_new_bound %19",
+            "}",
+            "[LLVM] TIR for 'py.other.helper':",
+            "func @py.other.helper() -> none {",
+            "}",
+        ]
+    )
+
+    (main,) = opt_explorer.parse_facts(log, "bench_struct.main")
+
+    assert (main.allocations, main.candidates, main.promoted) == (2, 0, 0)
+    assert main.refusals == [
+        "v46: nothrow=false arbitrary_heap=true finalizer=false escape_state=GlobalEscape",
+        "v22: nothrow=false arbitrary_heap=true finalizer=false escape_state=GlobalEscape",
+    ]
+    assert main.eager_homes == [
+        "word 2: write at BeforeOp(BlockId(16), 1) runs every iteration"
+    ]
+    assert main.tir[0] == "func @py.bench_struct.main() -> none {"
+    assert main.tir[-1] == "}"
+    assert "object_new_bound" in opt_explorer.render_facts([main], show_tir=True)

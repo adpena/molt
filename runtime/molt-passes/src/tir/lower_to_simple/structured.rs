@@ -828,16 +828,20 @@ pub(super) fn emit_terminator(
                 emit_block_arg_stores(*target, case_args, block_param_vars, out);
             }
             emit_block_arg_stores(*default, default_args, block_param_vars, out);
-            out.push(OpIR {
-                kind: molt_ir::OpKind::StateSwitch,
-                state_targets: Some(
-                    cases
-                        .iter()
-                        .map(|(state, target, _)| (*state, block_label_id(target)))
-                        .collect(),
-                ),
-                ..OpIR::new(molt_ir::OpKind::StateSwitch)
-            });
+            out.push(
+                OpIR {
+                    kind: molt_ir::OpKind::StateSwitch,
+                    ..OpIR::new(molt_ir::OpKind::StateSwitch)
+                }
+                .with_cold(|cold| {
+                    cold.state_targets = Some(
+                        cases
+                            .iter()
+                            .map(|(state, target, _)| (*state, block_label_id(target)))
+                            .collect(),
+                    );
+                }),
+            );
             // State 0 (initial entry) falls through to the default block.
             out.push(OpIR {
                 kind: molt_ir::OpKind::Jump,

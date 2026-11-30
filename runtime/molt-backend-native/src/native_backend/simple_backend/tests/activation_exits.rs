@@ -29,10 +29,12 @@ fn poll_function(name: &str, body: Vec<OpIR>) -> FunctionIR {
     let mut ops = vec![
         simple_op(OpKind::DropInserted, None, None, None),
         OpIR {
-            state_targets: Some(vec![(RESUME_STATE, RESUME_LABEL)]),
-            task_closure_size: Some(64),
             ..simple_op(OpKind::StateSwitch, None, None, Some(64))
-        },
+        }
+        .with_cold(|cold| {
+            cold.state_targets = Some(vec![(RESUME_STATE, RESUME_LABEL)]);
+            cold.task_closure_size = Some(64);
+        }),
         simple_op(OpKind::Jump, None, None, Some(RESUME_LABEL)),
         simple_op(OpKind::StateLabel, None, None, Some(RESUME_LABEL)),
         simple_op(

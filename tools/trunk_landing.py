@@ -316,7 +316,14 @@ def _run_remote(
         cell=["landing"],
     )
     record_path = trunk_loop.start(args, landing=request, repo=repo)
-    rc = trunk_loop.collect(record_path)
+    try:
+        with trunk_loop.interrupt_on_termination():
+            rc = trunk_loop.collect(record_path)
+    except KeyboardInterrupt:
+        # The landing stopped: no one will act on this run's verdict, so its
+        # worker slot goes back to the farm now, not at the next sweep.
+        trunk_loop.cancel(record_path, reason="its landing driver was stopped")
+        raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")

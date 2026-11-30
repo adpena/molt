@@ -972,7 +972,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
             .unwrap_or_else(|| panic!("{}: a split frame lost its state dispatch", func.name));
         switch.value = Some(*spill_base);
-        switch.task_closure_size = Some(*frame_size);
+        switch.cold_mut().task_closure_size = Some(*frame_size);
     }
 
     if debug_loop_if_return {
