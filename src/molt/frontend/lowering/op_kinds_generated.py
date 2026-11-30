@@ -4481,6 +4481,7 @@ SIMPLEIR_FUNCTION_REFERENCE_KINDS: frozenset[WireOpKind] = frozenset(
         "call_keywords",
         "func_new",
         "func_new_closure",
+        "object_new_bound",
         "stateful_locals_register",
     }
 )

@@ -533,7 +533,9 @@ impl FreshStoreFacts<'_> {
         if self.runs_code(site, op) {
             fresh.clear();
         } else if super::value_identity::forwarded_python_value_source(op).is_none()
-            && !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
+            // A check's operands bind its handler's parameters only on the
+            // exceptional edge, which `walk` gives facts without them.
+            && !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef | OpCode::CheckException)
         {
             for &operand in &op.operands {
                 fresh.remove(&self.object(operand));
@@ -558,11 +560,20 @@ impl FreshStoreFacts<'_> {
     ) {
         let block = &self.func.blocks[&bid];
         for (index, op) in block.ops.iter().enumerate() {
-            // The handler sees the facts before the transfer.
+            // The handler sees the facts before the transfer, less the
+            // instances it receives under another name.
             if let Some(handler) =
                 crate::tir::dominators::exception_transfer_target(op, &self.labels)
             {
-                edge(handler, fresh);
+                if op.operands.is_empty() {
+                    edge(handler, fresh);
+                } else {
+                    let mut handed = fresh.clone();
+                    for &operand in &op.operands {
+                        handed.remove(&self.object(operand));
+                    }
+                    edge(handler, &handed);
+                }
             }
             if self.transfer((bid, index), op, fresh) {
                 sites.insert((bid, index));

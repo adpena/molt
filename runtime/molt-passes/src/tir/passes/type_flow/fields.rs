@@ -198,6 +198,7 @@ impl FieldFacts {
         let slots = members.field_slots();
         let body_index = module.body_index();
         // A function object's creation is no entry: only a call runs the body.
+        // Neither is an allocation naming the initializer its site inlined.
         let mut entered: HashSet<FunctionId> = HashSet::default();
         for op in module
             .functions
@@ -206,14 +207,52 @@ impl FieldFacts {
         {
             if let Some(callee) = op.callee
                 && !matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
+                && !matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                )
             {
                 entered.insert(callee);
             }
         }
+        // A class whose methods publish no exact `__init__` entry still names
+        // its initializer at every inline construction (the allocation's
+        // callee); the sites must agree.
+        let mut constructed: HashMap<ClassId, Result<FunctionId, &'static str>> =
+            HashMap::default();
+        for op in module
+            .functions
+            .iter()
+            .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+            .filter(|op| {
+                matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                )
+            })
+        {
+            let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition") else {
+                continue;
+            };
+            let site = op
+                .callee
+                .ok_or("a construction of the class names no initializer");
+            constructed
+                .entry(ClassId::of_definition(definition))
+                .and_modify(|agreed| {
+                    if *agreed != site {
+                        *agreed = Err("the class's constructions name different initializers");
+                    }
+                })
+                .or_insert(site);
+        }
         let closed = |class: ClassId| -> Result<(), &'static str> {
-            let initializer = members
-                .initializer(class)
-                .ok_or("no `__init__` an exact instance selects records its entries")?;
+            let initializer = match members.initializer(class) {
+                Some(initializer) => initializer,
+                None => constructed.get(&class).copied().unwrap_or(Err(
+                    "no `__init__` an exact instance selects records its entries",
+                ))?,
+            };
             let body = body_index
                 .get(initializer.index())
                 .copied()

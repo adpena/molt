@@ -1269,12 +1269,17 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
         # direct call: no runtime class call reaches its generic body.
         self.direct_constructions.add(python_node_source_key(node))
         res = MoltValue(self.next_var(), type_hint=DeclaredClass(class_id))
+        metadata = self._object_new_bound_metadata(node, class_id, class_info)
+        # The allocation names the initializer this site proved; decode makes
+        # it the op's typed callee (design 79, fact 1: the class's field facts
+        # read that initializer's entry proof).
+        metadata["initializer"] = init_symbol
         self.emit(
             MoltOp(
                 kind="OBJECT_NEW_BOUND",
                 args=[class_ref],
                 result=res,
-                metadata=self._object_new_bound_metadata(node, class_id, class_info),
+                metadata=metadata,
             )
         )
         self._stamp_exact_class(res, class_id)
