@@ -2280,7 +2280,9 @@ def test_run_lifecycle_table_is_exhaustive_and_terminal_states_have_no_exits():
     terminal states refuse every edge, so no record leaves COLLECTED."""
     RunState = trunk_loop.RunState
     assert set(trunk_loop.RUN_TRANSITIONS) == set(RunState)
-    for terminal in (RunState.COLLECTED, RunState.VANISHED, RunState.ABANDONED):
+    terminals = {s for s, exits in trunk_loop.RUN_TRANSITIONS.items() if not exits}
+    assert terminals == set(trunk_loop._TERMINAL_RUN_STATES)
+    for terminal in terminals:
         assert trunk_loop.RUN_TRANSITIONS[terminal] == frozenset()
         for target in RunState:
             record = {"run_id": "r", "state": terminal.value}

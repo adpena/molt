@@ -360,6 +360,16 @@ the retained stage. A launch that was never acknowledged has no identity; it
 fails as unknown and never waits. A live worker without a receipt stays
 unknown (exit 3 with `--no-wait`).
 
+`trunk_loop cancel --record RUN --reason TEXT` stops a launched run: it takes
+the collector lease (refused while a collector lives), signals the recorded
+worker and every descendant that still bears its snapshot start stamp with
+SIGTERM, then SIGKILL after `CANCEL_GRACE_S`, records `state = "cancelled"`
+with the summary, and retires the run's allocations. A run that published its
+receipt first is collected instead. A stopped landing driver cancels its own
+run, and the sweep cancels a run whose collector lease is free, so a dead
+collector never holds a worker slot (2026-11-30: an orphan held one of the two
+molt-gate slots for 90 minutes while nine runs queued).
+
 ### Process and evidence custody
 
 The farm worker reuses `tools.detached_execution._exec_wait_rc` for proof-driver
