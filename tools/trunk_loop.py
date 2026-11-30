@@ -13,7 +13,7 @@ import atexit
 import contextlib
 from contextlib import chdir
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
@@ -1732,18 +1732,42 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# A launched run older than this has outlived any collector of it (the
+# slot wait plus a cold landing's budget), so the sweep resolves it.
+ORPHANED_RUN_AGE = timedelta(hours=12)
+
+
 def retire_terminal_runs(
-    host_name: str, *, repo: Path = _REPO_ROOT
+    host_name: str, *, repo: Path = _REPO_ROOT, now: datetime | None = None
 ) -> dict[str, RemoteRetirement]:
-    """The owned retry: retire every terminal run of ``host_name`` not yet retired."""
+    """The owned retry: retire every terminal run of ``host_name`` not yet retired.
+
+    A run still recorded as launched after ``ORPHANED_RUN_AGE`` lost its
+    collector (2026-11-29: a session restart left 39 run worktrees on the
+    farm, which then refused every run for disk). The sweep collects it once
+    without waiting: a published receipt makes it collected, a gone worker
+    makes it vanished, and either terminal state retires it below.
+    """
     from molt.dx import artifact_root
 
     outcomes = {}
+    now = now or datetime.now(UTC)
     pattern = f"evidence/trunk-loop/*/{host_name}/runs/*/run.json"
     for record_path in sorted(artifact_root(repo).glob(pattern)):
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("schema") != SCHEMA:
             continue
+        if (
+            record.get("state") == RunState.LAUNCHED
+            and now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+        ):
+            try:
+                collect(record_path, wait=False)
+            except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
+                )
+            record = json.loads(record_path.read_text(encoding="utf-8"))
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:

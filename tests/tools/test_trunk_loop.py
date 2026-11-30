@@ -183,3 +183,60 @@ def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     credited = measure(drive) - _default_measure_free_bytes(drive)
     assert abs(credited - slack) < (1 << 30)
     assert measure(tmp_path) == _default_measure_free_bytes(tmp_path)
+
+
+def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run still recorded as launched long after its start lost its
+    collector; the sweep collects it once without waiting, so its terminal
+    state retires its farm worktrees. A young launched run belongs to a live
+    collector and is left alone (2026-11-29: 39 orphaned worktrees filled the
+    farm's disk)."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from molt import dx
+    from tools import trunk_loop
+
+    now = datetime(2026, 11, 30, tzinfo=UTC)
+    runs = tmp_path / "evidence" / "trunk-loop" / "c0ffee" / "farm" / "runs"
+    states = {
+        "old": ("launched", now - timedelta(hours=13)),
+        "young": ("launched", now - timedelta(hours=1)),
+        "done": ("collected", now - timedelta(hours=30)),
+    }
+    for run_id, (state, created) in states.items():
+        (runs / run_id).mkdir(parents=True)
+        (runs / run_id / "run.json").write_text(
+            json.dumps(
+                {
+                    "schema": trunk_loop.SCHEMA,
+                    "run_id": run_id,
+                    "state": state,
+                    "created_at": created.isoformat(),
+                }
+            )
+        )
+    collected: list[str] = []
+    retired: list[str] = []
+
+    def collect(record_path: Path, *, wait: bool) -> int:
+        assert wait is False
+        record = json.loads(record_path.read_text())
+        collected.append(record["run_id"])
+        record["state"] = "vanished"
+        record_path.write_text(json.dumps(record))
+        raise trunk_loop.WorkerVanished("gone")
+
+    def retire(record_path: Path, record: dict) -> str:
+        retired.append(record["run_id"])
+        return "retired"
+
+    monkeypatch.setattr(dx, "artifact_root", lambda repo: tmp_path)
+    monkeypatch.setattr(trunk_loop, "collect", collect)
+    monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
+    trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
+
+    assert collected == ["old"]
+    assert sorted(retired) == ["done", "old"]
