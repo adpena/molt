@@ -1145,6 +1145,11 @@ def runtime_fn_specs(data: dict) -> list[dict]:
             )
     for symbol, row in rows.items():
         row["effects"] = effects.get(symbol)
+        row["release_observer"] = None
+    for entry in _intrinsic_declarations():
+        # An intrinsic is a RuntimeFn row when compiled code can name it.
+        if entry.release_observer is not None and entry.symbol in rows:
+            rows[entry.symbol]["release_observer"] = entry.release_observer
     _check_runtime_fn_machine_signatures(rows)
     return [rows[symbol] for symbol in sorted(rows)]
 

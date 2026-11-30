@@ -304,7 +304,7 @@ def test_runtime_raw_abi_projects_all_word_raw_returns_only() -> None:
         "context: RuntimeExecutionContext::Boundary, params: 0, param_types: PARAMS_NONE, "
         "result_type: Some(RuntimeMachineType::Word), callable: None, "
         "result: RuntimeReturnContract::RawBits, form: RuntimeCallForm::RawCall, "
-        "effects: RuntimeEffects::Impure }"
+        "effects: RuntimeEffects::Impure, release_observer: None }"
     ) in rendered
     # The opt-in is checked, not trusted: a boxed-object row cannot claim it.
     drifted = copy.deepcopy(data)
@@ -358,6 +358,7 @@ def test_runtime_fn_names_every_runtime_entry_once() -> None:
                 "molt_inc_ref_obj": "nothrow_write",
                 "molt_exception_pending": "nothrow_read",
             }.get(symbol),
+            "release_observer": None,
         }
     # A wasm32 pointer result keeps its native pointer class.
     assert rows["molt_handle_resolve"]["machine_result"] == "ptr"
@@ -378,7 +379,7 @@ def test_runtime_fn_names_every_runtime_entry_once() -> None:
         "context: RuntimeExecutionContext::Attached, params: 1, param_types: PARAMS_W, "
         "result_type: Some(RuntimeMachineType::Word), callable: None, "
         "result: RuntimeReturnContract::RawBits, form: RuntimeCallForm::Helper, "
-        "effects: RuntimeEffects::Impure }"
+        "effects: RuntimeEffects::Impure, release_observer: None }"
     ) in rendered
     # Two forms cannot claim one symbol.
     drifted = copy.deepcopy(data)

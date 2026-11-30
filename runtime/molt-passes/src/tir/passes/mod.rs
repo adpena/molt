@@ -53,6 +53,7 @@ mod reachability;
 pub(crate) mod ready_await;
 pub mod refcount_elim;
 mod region_clone;
+pub mod release_observability;
 pub mod sccp;
 pub mod scev;
 pub mod slice_reverse;

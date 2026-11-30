@@ -1054,3 +1054,48 @@ def test_resolver_render_covers_every_owned_directory() -> None:
     for directory in owned_dirs:
         assert any(path.parent == directory for path in sources), directory
     assert module._stale_generated_files(sources, owned_dirs) == []
+
+
+def test_release_observer_declarations_name_parameters_by_index() -> None:
+    from tools.intrinsic_manifest import ReleaseObserver, ReleaseObserverKind
+
+    entries = {
+        entry.name: entry
+        for entry in parse_intrinsic_manifest(
+            "# release-observer: weak-reference(obj)\n"
+            "def molt_register(ref: Any, obj: Any, callback: Any) -> bool: ...\n"
+            "# release-observer: weak-reference\n"
+            "def molt_ref_type() -> type: ...\n"
+            "# release-observer: global-lifetimes\n"
+            "def molt_get_objects() -> list[Any]: ...\n"
+            "def molt_plain(x: Any) -> Any: ...\n"
+        )
+    }
+    assert entries["molt_register"].release_observer == ReleaseObserver(
+        ReleaseObserverKind.WEAK_REFERENCE, (1,)
+    )
+    assert entries["molt_ref_type"].release_observer == ReleaseObserver(
+        ReleaseObserverKind.WEAK_REFERENCE
+    )
+    assert entries["molt_get_objects"].release_observer == ReleaseObserver(
+        ReleaseObserverKind.GLOBAL_LIFETIMES
+    )
+    assert entries["molt_plain"].release_observer is None
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        ("# release-observer: weak-reference(missing)", "unknown parameter"),
+        ("# release-observer: global-lifetimes(obj)", "names no parameters"),
+        ("# release-observer: weak-reference(obj, ref)", "in order"),
+        ("# release-observer: finalizer", "invalid release-observer"),
+    ],
+)
+def test_release_observer_declarations_reject_unknown_or_unordered_parameters(
+    declaration: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        parse_intrinsic_manifest(
+            f"{declaration}\ndef molt_register(ref: Any, obj: Any) -> bool: ...\n"
+        )

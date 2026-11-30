@@ -458,6 +458,8 @@ struct FreshStoreFacts<'a> {
     object_of: HashMap<ValueId, ValueId>,
     /// Exact builtin scalars: releasing one runs no finalizer.
     types: &'a HashMap<ValueId, crate::tir::types::TirType>,
+    /// Instances whose release is unobservable (design 79, fact 1).
+    quiet: HashSet<ValueId>,
     /// Binding releases (home stores and clears) with whether the previous
     /// binding is proven finalizer-free (M2.1).
     releases: HashMap<AccessSite, bool>,
@@ -469,7 +471,7 @@ impl FreshStoreFacts<'_> {
     }
 
     fn release_is_finalizer_free(&self, value: ValueId) -> bool {
-        self.types.contains_key(&value)
+        self.types.contains_key(&value) || self.quiet.contains(&value)
     }
 
     /// Whether the operation can run code that reaches a fresh instance: a
@@ -608,6 +610,7 @@ pub fn fresh_store_nothrow_sites(
             super::value_identity::forwarded_python_value_source,
         ),
         types,
+        quiet: super::release_observability::release_unobservable_instances(func),
         releases,
     };
     // A must analysis: an unvisited block's facts are the first that reach

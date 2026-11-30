@@ -71,6 +71,17 @@ pub enum RuntimeEffects {
     NothrowWrite,
 }
 
+/// How a runtime entry can make an object's release observable (design 79,
+/// "Facts this design needs", 1), from the manifest's `release-observer`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeReleaseObserver {
+    /// Weakly references the listed operands; none listed: its result
+    /// weakly references any object it is later given.
+    WeakReference(&'static [u8]),
+    /// Observes object lifetimes program-wide.
+    GlobalLifetimes,
+}
+
 /// A runtime callable's typed identity and its trampoline ABI (HF-881).
 /// `key` is the callable's `molt_codegen_abi::RuntimeCallable` key; a
 /// runtime poll has no trampoline.
@@ -96,6 +107,7 @@ pub struct RuntimeFnAbi {
     pub result: RuntimeReturnContract,
     pub form: RuntimeCallForm,
     pub effects: RuntimeEffects,
+    pub release_observer: Option<RuntimeReleaseObserver>,
 }
 
 /// A boxed call: a `RuntimeFn` whose form is `Boxed`, with its result binding.
@@ -5914,6 +5926,9 @@ impl RuntimeFn {
     pub const fn effects(self) -> RuntimeEffects {
         self.abi().effects
     }
+    pub const fn release_observer(self) -> Option<RuntimeReleaseObserver> {
+        self.abi().release_observer
+    }
     pub const fn boxed_abi(self) -> Option<RuntimeBoxedAbi> {
         match self.abi().form {
             RuntimeCallForm::Boxed(result) => Some(RuntimeBoxedAbi {
@@ -5963,6 +5978,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_get_cache_token",
@@ -5978,6 +5994,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_get_dump",
@@ -5993,6 +6010,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_init",
@@ -6008,6 +6026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_instancecheck",
@@ -6023,6 +6042,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_register",
@@ -6038,6 +6058,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_reset_caches",
@@ -6053,6 +6074,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_reset_registry",
@@ -6068,6 +6090,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_subclasscheck",
@@ -6083,6 +6106,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abc_update_abstractmethods",
@@ -6098,6 +6122,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_abs_builtin",
@@ -6113,6 +6138,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_add",
@@ -6125,6 +6151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_aiter",
@@ -6140,6 +6167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_all_builtin",
@@ -6155,6 +6183,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_alloc",
@@ -6167,6 +6196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::UnpublishedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_alloc_class",
@@ -6179,6 +6209,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::UnpublishedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_anext",
@@ -6191,6 +6222,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_anext_builtin",
@@ -6206,6 +6238,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_anext_default_poll",
@@ -6221,6 +6254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_any_builtin",
@@ -6236,6 +6270,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_arena_alloc_object",
@@ -6248,6 +6283,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_arena_free",
@@ -6260,6 +6296,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_arena_new",
@@ -6272,6 +6309,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_append",
@@ -6287,6 +6325,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_buffer_info",
@@ -6302,6 +6341,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_count",
@@ -6317,6 +6357,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_declare_buffer",
@@ -6332,6 +6373,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_delitem",
@@ -6347,6 +6389,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_extend",
@@ -6362,6 +6405,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_from_list",
@@ -6377,6 +6421,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_frombytes",
@@ -6392,6 +6437,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_getitem",
@@ -6407,6 +6453,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_index",
@@ -6422,6 +6469,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_insert",
@@ -6437,6 +6485,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_itemsize",
@@ -6452,6 +6501,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_len",
@@ -6467,6 +6517,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_new",
@@ -6482,6 +6533,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_pop",
@@ -6497,6 +6549,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_remove",
@@ -6512,6 +6565,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_repeat",
@@ -6527,6 +6581,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_repeat_in_place",
@@ -6542,6 +6597,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_reverse",
@@ -6557,6 +6613,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_richcompare",
@@ -6572,6 +6629,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_setitem",
@@ -6587,6 +6645,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_tobytes",
@@ -6602,6 +6661,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_tolist",
@@ -6617,6 +6677,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_array_typecode",
@@ -6632,6 +6693,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ascii_from_obj",
@@ -6647,6 +6709,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ast_get_docstring",
@@ -6662,6 +6725,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ast_iter_child_nodes",
@@ -6677,6 +6741,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ast_iter_fields",
@@ -6692,6 +6757,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ast_parse",
@@ -6707,6 +6773,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ast_walk",
@@ -6722,6 +6789,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_async_sleep",
@@ -6737,6 +6805,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_async_sleep_poll",
@@ -6752,6 +6821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_async_work_poll_and_exception_last_pending",
@@ -6767,6 +6837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_async_work_poll_and_exception_pending",
@@ -6779,6 +6850,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_awaitable_close",
@@ -6794,6 +6866,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_awaitable_next",
@@ -6809,6 +6882,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_awaitable_self",
@@ -6824,6 +6898,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_awaitable_send",
@@ -6839,6 +6914,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_awaitable_throw",
@@ -6854,6 +6930,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_hooks_get",
@@ -6869,6 +6946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_hooks_set",
@@ -6884,6 +6962,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_locals",
@@ -6899,6 +6978,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_new",
@@ -6911,6 +6991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncgen_poll",
@@ -6926,6 +7007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_barrier_release",
@@ -6941,6 +7023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_cancel_pending",
@@ -6956,6 +7039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_child_watcher_add",
@@ -6971,6 +7055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_child_watcher_clear",
@@ -6986,6 +7071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_child_watcher_pop",
@@ -7001,6 +7087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_child_watcher_remove",
@@ -7016,6 +7103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_condition_wait_for_step",
@@ -7031,6 +7119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_enter_task",
@@ -7046,6 +7135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_clear",
@@ -7061,6 +7151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_drop",
@@ -7076,6 +7167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_is_set",
@@ -7091,6 +7183,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_loop_get_current",
@@ -7106,6 +7199,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_loop_policy_get",
@@ -7121,6 +7215,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_loop_policy_set",
@@ -7136,6 +7231,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_loop_set",
@@ -7151,6 +7247,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_new",
@@ -7166,6 +7263,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_set_fast",
@@ -7181,6 +7279,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_set_waiters",
@@ -7196,6 +7295,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_waiters_cleanup",
@@ -7211,6 +7311,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_waiters_cleanup_token",
@@ -7226,6 +7327,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_waiters_register",
@@ -7241,6 +7343,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_event_waiters_unregister",
@@ -7256,6 +7359,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_fd_watcher_new",
@@ -7271,6 +7375,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_fd_watcher_poll",
@@ -7286,6 +7391,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_fd_watcher_register",
@@ -7301,6 +7407,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_fd_watcher_unregister",
@@ -7316,6 +7423,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_cancel_fast",
@@ -7331,6 +7439,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_cancelled",
@@ -7346,6 +7455,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_done",
@@ -7361,6 +7471,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_drop",
@@ -7376,6 +7487,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_exception",
@@ -7391,6 +7503,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_new",
@@ -7406,6 +7519,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_result",
@@ -7421,6 +7535,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_set_exception_fast",
@@ -7436,6 +7551,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_set_result_fast",
@@ -7451,6 +7567,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_future_transfer",
@@ -7466,6 +7583,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_leave_task",
@@ -7481,6 +7599,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_lock_acquire_fast",
@@ -7496,6 +7615,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_lock_drop",
@@ -7511,6 +7631,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_lock_locked",
@@ -7526,6 +7647,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_lock_new",
@@ -7541,6 +7663,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_lock_release_fast",
@@ -7556,6 +7679,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_drop",
@@ -7571,6 +7695,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_empty",
@@ -7586,6 +7711,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_full",
@@ -7601,6 +7727,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_get_nowait",
@@ -7616,6 +7743,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_is_shutdown",
@@ -7631,6 +7759,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_maxsize",
@@ -7646,6 +7775,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_new",
@@ -7661,6 +7791,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_put_nowait",
@@ -7676,6 +7807,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_qsize",
@@ -7691,6 +7823,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_shutdown",
@@ -7706,6 +7839,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_task_done",
@@ -7721,6 +7855,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_queue_unfinished_tasks",
@@ -7736,6 +7871,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_register_task",
@@ -7751,6 +7887,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_require_child_watcher_support",
@@ -7766,6 +7903,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_require_unix_socket_support",
@@ -7781,6 +7919,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_running_loop_get",
@@ -7796,6 +7935,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_running_loop_set",
@@ -7811,6 +7951,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_semaphore_acquire_fast",
@@ -7826,6 +7967,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_semaphore_drop",
@@ -7841,6 +7983,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_semaphore_new",
@@ -7856,6 +7999,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_semaphore_release_fast",
@@ -7871,6 +8015,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_semaphore_value",
@@ -7886,6 +8031,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_server_accept_loop_new",
@@ -7901,6 +8047,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_server_accept_loop_poll",
@@ -7916,6 +8063,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_accept_new",
@@ -7931,6 +8079,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_accept_poll",
@@ -7946,6 +8095,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_connect_new",
@@ -7961,6 +8111,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_connect_poll",
@@ -7976,6 +8127,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recv_into_new",
@@ -7991,6 +8143,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recv_into_poll",
@@ -8006,6 +8159,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recv_new",
@@ -8021,6 +8175,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recv_poll",
@@ -8036,6 +8191,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recvfrom_into_new",
@@ -8051,6 +8207,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recvfrom_into_poll",
@@ -8066,6 +8223,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recvfrom_new",
@@ -8081,6 +8239,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_recvfrom_poll",
@@ -8096,6 +8255,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_sendall_new",
@@ -8111,6 +8271,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_sendall_poll",
@@ -8126,6 +8287,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_sendto_new",
@@ -8141,6 +8303,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_sock_sendto_poll",
@@ -8156,6 +8319,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_socket_reader_read_new",
@@ -8171,6 +8335,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_socket_reader_read_poll",
@@ -8186,6 +8351,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_socket_reader_readline_new",
@@ -8201,6 +8367,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_socket_reader_readline_poll",
@@ -8216,6 +8383,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_ssl_transport_orchestrate",
@@ -8231,6 +8399,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_buffer_consume",
@@ -8246,6 +8415,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_buffer_snapshot",
@@ -8261,6 +8431,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_reader_read_new",
@@ -8276,6 +8447,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_reader_read_poll",
@@ -8291,6 +8463,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_reader_readline_new",
@@ -8306,6 +8479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_reader_readline_poll",
@@ -8321,6 +8495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_send_all_new",
@@ -8336,6 +8511,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_stream_send_all_poll",
@@ -8351,6 +8527,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_subprocess_stdio_normalize",
@@ -8366,6 +8543,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_cancel_apply",
@@ -8381,6 +8559,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_last_exception_clear",
@@ -8396,6 +8575,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_contains",
@@ -8411,6 +8591,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_current",
@@ -8426,6 +8607,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_current_for_loop",
@@ -8441,6 +8623,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_get",
@@ -8456,6 +8639,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_live_set",
@@ -8471,6 +8655,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_move",
@@ -8486,6 +8671,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_pop",
@@ -8501,6 +8687,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_set",
@@ -8516,6 +8703,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_registry_values",
@@ -8531,6 +8719,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_task_uncancel_apply",
@@ -8546,6 +8735,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_tasks_add_done_callback",
@@ -8561,6 +8751,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_tls_client_connect_new",
@@ -8576,6 +8767,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_tls_client_from_fd_new",
@@ -8591,6 +8783,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_tls_server_from_fd_new",
@@ -8606,6 +8799,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_tls_server_payload",
@@ -8621,6 +8815,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_unregister_task",
@@ -8636,6 +8831,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_waiters_notify",
@@ -8651,6 +8847,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_waiters_notify_exception",
@@ -8666,6 +8863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_asyncio_waiters_remove",
@@ -8681,6 +8879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_atexit_clear",
@@ -8696,6 +8895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_atexit_ncallbacks",
@@ -8711,6 +8911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_atexit_register",
@@ -8726,6 +8927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_atexit_run_exitfuncs",
@@ -8741,6 +8943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_atexit_unregister",
@@ -8756,6 +8959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_attached_context",
@@ -8768,6 +8972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_await_iterator_poll",
@@ -8783,6 +8988,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_awaitable_await",
@@ -8798,6 +9004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_abort",
@@ -8813,6 +9020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_broken",
@@ -8828,6 +9036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_drop",
@@ -8843,6 +9052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_n_waiting",
@@ -8858,6 +9068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_new",
@@ -8873,6 +9084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_parties",
@@ -8888,6 +9100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_reset",
@@ -8903,6 +9116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_barrier_wait",
@@ -8918,6 +9132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_a85decode",
@@ -8933,6 +9148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_a85encode",
@@ -8948,6 +9164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b16decode",
@@ -8963,6 +9180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b16encode",
@@ -8978,6 +9196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b32decode",
@@ -8993,6 +9212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b32encode",
@@ -9008,6 +9228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b32hexdecode",
@@ -9023,6 +9244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b32hexencode",
@@ -9038,6 +9260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b64decode",
@@ -9053,6 +9276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b64encode",
@@ -9068,6 +9292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b85decode",
@@ -9083,6 +9308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_b85encode",
@@ -9098,6 +9324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_decodebytes",
@@ -9113,6 +9340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_encodebytes",
@@ -9128,6 +9356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_standard_b64decode",
@@ -9143,6 +9372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_standard_b64encode",
@@ -9158,6 +9388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_urlsafe_b64decode",
@@ -9173,6 +9404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_base64_urlsafe_b64encode",
@@ -9188,6 +9420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bigint_from_bytes",
@@ -9200,6 +9433,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bin_builtin",
@@ -9215,6 +9449,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_a2b_base64",
@@ -9230,6 +9465,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_a2b_hex",
@@ -9245,6 +9481,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_a2b_qp",
@@ -9260,6 +9497,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_a2b_uu",
@@ -9275,6 +9513,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_b2a_base64",
@@ -9290,6 +9529,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_b2a_hex",
@@ -9305,6 +9545,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_b2a_qp",
@@ -9320,6 +9561,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_b2a_uu",
@@ -9335,6 +9577,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_crc32",
@@ -9350,6 +9593,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_crc_hqx",
@@ -9365,6 +9609,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_error_type",
@@ -9380,6 +9625,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_binascii_incomplete_type",
@@ -9395,6 +9641,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bisect_insort_left",
@@ -9410,6 +9657,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bisect_insort_right",
@@ -9425,6 +9673,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bisect_left",
@@ -9440,6 +9689,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bisect_right",
@@ -9455,6 +9705,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bit_and",
@@ -9467,6 +9718,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bit_or",
@@ -9479,6 +9731,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bit_xor",
@@ -9491,6 +9744,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_block_on",
@@ -9506,6 +9760,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bound_method_new",
@@ -9518,6 +9773,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_cols",
@@ -9533,6 +9789,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_get",
@@ -9548,6 +9805,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_matmul",
@@ -9563,6 +9821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_new",
@@ -9578,6 +9837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_rows",
@@ -9593,6 +9853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffer2d_set",
@@ -9608,6 +9869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffered_init",
@@ -9623,6 +9885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_buffered_new",
@@ -9638,6 +9901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_build_class_builtin",
@@ -9653,6 +9917,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_builtin_class_lookup",
@@ -9668,6 +9933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_builtin_type",
@@ -9680,6 +9946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_count",
@@ -9692,6 +9959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_count_slice",
@@ -9704,6 +9972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_endswith",
@@ -9716,6 +9985,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_endswith_slice",
@@ -9728,6 +9998,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_fill_range",
@@ -9740,6 +10011,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_find",
@@ -9752,6 +10024,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_find_slice",
@@ -9764,6 +10037,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_from_obj",
@@ -9776,6 +10050,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_from_str",
@@ -9788,6 +10063,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_replace",
@@ -9800,6 +10076,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_split",
@@ -9812,6 +10089,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_split_max",
@@ -9824,6 +10102,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_startswith",
@@ -9836,6 +10115,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytearray_startswith_slice",
@@ -9848,6 +10128,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_as_ptr",
@@ -9860,6 +10141,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_count",
@@ -9872,6 +10154,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_count_slice",
@@ -9884,6 +10167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_endswith",
@@ -9896,6 +10180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_endswith_slice",
@@ -9908,6 +10193,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_find",
@@ -9920,6 +10206,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_find_slice",
@@ -9932,6 +10219,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_from",
@@ -9944,6 +10232,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_from_bytes",
@@ -9956,6 +10245,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_from_obj",
@@ -9968,6 +10258,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_from_str",
@@ -9980,6 +10271,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_replace",
@@ -9992,6 +10284,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_split",
@@ -10004,6 +10297,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_split_max",
@@ -10016,6 +10310,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_startswith",
@@ -10028,6 +10323,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytes_startswith_slice",
@@ -10040,6 +10336,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytesio_init",
@@ -10055,6 +10352,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bytesio_new",
@@ -10070,6 +10368,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_compress",
@@ -10085,6 +10384,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_compressor_compress",
@@ -10100,6 +10400,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_compressor_flush",
@@ -10115,6 +10416,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_compressor_new",
@@ -10130,6 +10432,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompress",
@@ -10145,6 +10448,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompressor_decompress",
@@ -10160,6 +10464,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompressor_eof",
@@ -10175,6 +10480,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompressor_needs_input",
@@ -10190,6 +10496,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompressor_new",
@@ -10205,6 +10512,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_decompressor_unused_data",
@@ -10220,6 +10528,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_file_close",
@@ -10235,6 +10544,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_file_open",
@@ -10250,6 +10560,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_file_read",
@@ -10265,6 +10576,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_bz2_file_write",
@@ -10280,6 +10592,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_arity_error",
@@ -10292,6 +10605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_bind",
@@ -10304,6 +10618,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_bind_ic",
@@ -10316,6 +10631,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_bind_ic_owned",
@@ -10328,6 +10644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_builtin",
@@ -10340,6 +10657,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_class_candidate_owned",
@@ -10352,6 +10670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_dispatch",
@@ -10364,6 +10683,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_fast0",
@@ -10376,6 +10696,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_fast1",
@@ -10388,6 +10709,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_fast2",
@@ -10400,6 +10722,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_fast3",
@@ -10412,6 +10735,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_func_owned",
@@ -10424,6 +10748,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_indirect_ic",
@@ -10436,6 +10761,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_inputs_release",
@@ -10448,6 +10774,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method0",
@@ -10460,6 +10787,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method1",
@@ -10472,6 +10800,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method2",
@@ -10484,6 +10813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method3",
@@ -10496,6 +10826,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method4",
@@ -10508,6 +10839,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_loaded_method_spilled",
@@ -10520,6 +10852,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_call_vector_owned",
@@ -10532,6 +10865,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callable_builtin",
@@ -10547,6 +10881,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_expand_kwstar",
@@ -10559,6 +10894,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_expand_star",
@@ -10571,6 +10907,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_new",
@@ -10583,6 +10920,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_new_expanded",
@@ -10595,6 +10933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_push_kw",
@@ -10607,6 +10946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_callargs_push_pos",
@@ -10619,6 +10959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_cancel",
@@ -10634,6 +10975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_clone",
@@ -10649,6 +10991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_drop",
@@ -10664,6 +11007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_get_current",
@@ -10679,6 +11023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_is_cancelled",
@@ -10694,6 +11039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_new",
@@ -10709,6 +11055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cancel_token_set_current",
@@ -10724,6 +11071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_capabilities_has",
@@ -10739,6 +11087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_capabilities_list",
@@ -10754,6 +11103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_capabilities_require",
@@ -10769,6 +11119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_capabilities_require_operation",
@@ -10784,6 +11135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_capabilities_trusted",
@@ -10799,6 +11151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cbor_parse_scalar",
@@ -10811,6 +11164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cbor_parse_scalar_obj",
@@ -10826,6 +11180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_eq",
@@ -10841,6 +11196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_ge",
@@ -10856,6 +11212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_get",
@@ -10871,6 +11228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_gt",
@@ -10886,6 +11244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_le",
@@ -10901,6 +11260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_lt",
@@ -10916,6 +11276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_ne",
@@ -10931,6 +11292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_new",
@@ -10946,6 +11308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cell_set",
@@ -10961,6 +11324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_drop",
@@ -10976,6 +11340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_new",
@@ -10991,6 +11356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_recv",
@@ -11006,6 +11372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_recv_blocking",
@@ -11021,6 +11388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_send",
@@ -11036,6 +11404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_send_blocking",
@@ -11051,6 +11420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_try_recv",
@@ -11066,6 +11436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chan_try_send",
@@ -11081,6 +11452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_chr",
@@ -11096,6 +11468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_apply_set_name",
@@ -11111,6 +11484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_body_builtins",
@@ -11126,6 +11500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_builder_check",
@@ -11141,6 +11516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_def_namespace",
@@ -11156,6 +11532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_finish_statement",
@@ -11171,6 +11548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_frame_enter",
@@ -11186,6 +11564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_frame_exit",
@@ -11201,6 +11580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_frame_set_location",
@@ -11216,6 +11596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_layout_version",
@@ -11228,6 +11609,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_new",
@@ -11243,6 +11625,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_prepare_statement",
@@ -11258,6 +11641,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_set_base",
@@ -11273,6 +11657,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_class_set_definition",
@@ -11285,6 +11670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_classmethod_get",
@@ -11300,6 +11686,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_classmethod_init",
@@ -11315,6 +11702,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_classmethod_new",
@@ -11330,6 +11718,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_classmethod_type_new",
@@ -11345,6 +11734,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_closure_cell",
@@ -11357,6 +11747,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::MayRaise,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_closure_load",
@@ -11369,6 +11760,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_closure_store",
@@ -11381,6 +11773,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_acos",
@@ -11396,6 +11789,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_acosh",
@@ -11411,6 +11805,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_asin",
@@ -11426,6 +11821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_asinh",
@@ -11441,6 +11837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_atan",
@@ -11456,6 +11853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_atanh",
@@ -11471,6 +11869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_constants",
@@ -11486,6 +11885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_cos",
@@ -11501,6 +11901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_cosh",
@@ -11516,6 +11917,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_exp",
@@ -11531,6 +11933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_isclose",
@@ -11546,6 +11949,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_isfinite",
@@ -11561,6 +11965,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_isinf",
@@ -11576,6 +11981,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_isnan",
@@ -11591,6 +11997,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_log",
@@ -11606,6 +12013,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_log10",
@@ -11621,6 +12029,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_phase",
@@ -11636,6 +12045,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_polar",
@@ -11651,6 +12061,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_rect",
@@ -11666,6 +12077,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_sin",
@@ -11681,6 +12093,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_sinh",
@@ -11696,6 +12109,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_sqrt",
@@ -11711,6 +12125,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_tan",
@@ -11726,6 +12141,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cmath_tanh",
@@ -11741,6 +12157,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_code_new",
@@ -11756,6 +12173,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_code_set_class_body",
@@ -11771,6 +12189,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_code_slot_set",
@@ -11786,6 +12205,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_code_slots_init",
@@ -11801,6 +12221,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_bom_utf16_be",
@@ -11816,6 +12237,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_bom_utf16_le",
@@ -11831,6 +12253,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_bom_utf32_be",
@@ -11846,6 +12269,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_bom_utf32_le",
@@ -11861,6 +12285,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_bom_utf8",
@@ -11876,6 +12301,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_charmap_build",
@@ -11891,6 +12317,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_charmap_decode",
@@ -11906,6 +12333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_charmap_encode",
@@ -11921,6 +12349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_decode",
@@ -11936,6 +12365,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_encode",
@@ -11951,6 +12381,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_decoder_decode",
@@ -11966,6 +12397,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_decoder_drop",
@@ -11981,6 +12413,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_decoder_new",
@@ -11996,6 +12429,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_decoder_reset",
@@ -12011,6 +12445,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_encoder_drop",
@@ -12026,6 +12461,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_encoder_encode",
@@ -12041,6 +12477,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_encoder_new",
@@ -12056,6 +12493,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_incremental_encoder_reset",
@@ -12071,6 +12509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_lookup_error",
@@ -12086,6 +12525,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_lookup_name",
@@ -12101,6 +12541,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_make_identity_dict",
@@ -12116,6 +12557,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_normalize_encoding",
@@ -12131,6 +12573,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_register_error",
@@ -12146,6 +12589,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_stream_reader_drop",
@@ -12161,6 +12605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_stream_reader_new",
@@ -12176,6 +12621,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_stream_reader_read",
@@ -12191,6 +12637,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codecs_stream_reader_readline",
@@ -12206,6 +12653,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codeop_compile",
@@ -12221,6 +12669,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_codeop_compile_command",
@@ -12236,6 +12685,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_collections_abc_runtime_types",
@@ -12251,6 +12701,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compare_digest",
@@ -12266,6 +12717,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compatibility_error",
@@ -12281,6 +12733,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compile_builtin",
@@ -12296,6 +12749,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compileall_compile_dir",
@@ -12311,6 +12765,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compileall_compile_file",
@@ -12326,6 +12781,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compileall_compile_path",
@@ -12341,6 +12797,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_complex_from_obj",
@@ -12353,6 +12810,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_compression_streams_buffer_size",
@@ -12368,6 +12826,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_as_completed",
@@ -12383,6 +12842,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_add_done_callback",
@@ -12398,6 +12858,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_cancel",
@@ -12413,6 +12874,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_cancelled",
@@ -12428,6 +12890,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_done",
@@ -12443,6 +12906,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_drop",
@@ -12458,6 +12922,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_exception",
@@ -12473,6 +12938,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_result",
@@ -12488,6 +12954,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_future_running",
@@ -12503,6 +12970,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_threadpool_drop",
@@ -12518,6 +12986,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_threadpool_new",
@@ -12533,6 +13002,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_threadpool_shutdown",
@@ -12548,6 +13018,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_threadpool_submit",
@@ -12563,6 +13034,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_concurrent_wait",
@@ -12578,6 +13050,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_condition_drop",
@@ -12593,6 +13066,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_condition_new",
@@ -12608,6 +13082,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_condition_notify",
@@ -12623,6 +13098,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_condition_wait",
@@ -12638,6 +13114,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_add_section",
@@ -12653,6 +13130,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_defaults",
@@ -12668,6 +13146,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_drop",
@@ -12683,6 +13162,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_get",
@@ -12698,6 +13178,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_get_raw",
@@ -12713,6 +13194,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_getboolean",
@@ -12728,6 +13210,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_getfloat",
@@ -12743,6 +13226,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_getint",
@@ -12758,6 +13242,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_has_option",
@@ -12773,6 +13258,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_has_section",
@@ -12788,6 +13274,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_interpolate_basic",
@@ -12803,6 +13290,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_interpolate_extended",
@@ -12818,6 +13306,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_items",
@@ -12833,6 +13322,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_new",
@@ -12848,6 +13338,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_options",
@@ -12863,6 +13354,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_read",
@@ -12878,6 +13370,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_read_file",
@@ -12893,6 +13386,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_read_string",
@@ -12908,6 +13402,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_remove_option",
@@ -12923,6 +13418,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_remove_section",
@@ -12938,6 +13434,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_sections",
@@ -12953,6 +13450,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_set",
@@ -12968,6 +13466,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_configparser_write_string",
@@ -12983,6 +13482,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contains",
@@ -12995,6 +13495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_closing",
@@ -13007,6 +13508,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_depth",
@@ -13019,6 +13521,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_enter",
@@ -13031,6 +13534,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_exit",
@@ -13043,6 +13547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_null",
@@ -13058,6 +13563,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_unwind",
@@ -13070,6 +13576,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_context_unwind_to",
@@ -13082,6 +13589,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_abstract_aenter",
@@ -13097,6 +13605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_abstract_async_subclasshook",
@@ -13112,6 +13621,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_abstract_enter",
@@ -13127,6 +13637,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_abstract_subclasshook",
@@ -13142,6 +13653,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_aclosing_enter",
@@ -13157,6 +13669,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_aclosing_exit",
@@ -13172,6 +13685,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_enter_context",
@@ -13187,6 +13701,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_enter_context_poll",
@@ -13202,6 +13717,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_exit",
@@ -13217,6 +13733,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_exit_poll",
@@ -13232,6 +13749,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_push_callback",
@@ -13247,6 +13765,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_async_exitstack_push_exit",
@@ -13262,6 +13781,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_asyncgen_enter",
@@ -13277,6 +13797,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_asyncgen_enter_poll",
@@ -13292,6 +13813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_asyncgen_exit",
@@ -13307,6 +13829,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_asyncgen_exit_poll",
@@ -13322,6 +13845,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_chdir_enter",
@@ -13337,6 +13861,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_chdir_exit",
@@ -13352,6 +13877,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_closing",
@@ -13367,6 +13893,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_contextdecorator_call",
@@ -13382,6 +13909,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_drop",
@@ -13397,6 +13925,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_enter_context",
@@ -13412,6 +13941,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_exit",
@@ -13427,6 +13957,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_new",
@@ -13442,6 +13973,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_pop_all",
@@ -13457,6 +13989,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_push",
@@ -13472,6 +14005,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_exitstack_push_callback",
@@ -13487,6 +14021,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_generator_enter",
@@ -13502,6 +14037,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_generator_exit",
@@ -13517,6 +14053,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_redirect_enter",
@@ -13532,6 +14069,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_redirect_exit",
@@ -13547,6 +14085,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextlib_suppress_match",
@@ -13562,6 +14101,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_contains",
@@ -13577,6 +14117,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_copy",
@@ -13592,6 +14133,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_copy_current",
@@ -13607,6 +14149,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_eq",
@@ -13622,6 +14165,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_get",
@@ -13637,6 +14181,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_getitem",
@@ -13652,6 +14197,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_items",
@@ -13667,6 +14213,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_items_new",
@@ -13682,6 +14229,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_iter_next",
@@ -13697,6 +14245,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_iter_self",
@@ -13712,6 +14261,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_keys",
@@ -13727,6 +14277,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_keys_new",
@@ -13742,6 +14293,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_len",
@@ -13757,6 +14309,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_missing_new",
@@ -13772,6 +14325,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_missing_repr",
@@ -13787,6 +14341,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_ne",
@@ -13802,6 +14357,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_new",
@@ -13817,6 +14373,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_property",
@@ -13832,6 +14389,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_run",
@@ -13847,6 +14405,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_token_enter",
@@ -13862,6 +14421,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_token_exit",
@@ -13877,6 +14437,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_token_new",
@@ -13892,6 +14453,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_token_repr",
@@ -13907,6 +14469,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_types",
@@ -13922,6 +14485,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_values",
@@ -13937,6 +14501,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_values_new",
@@ -13952,6 +14517,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_get",
@@ -13967,6 +14533,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_hash",
@@ -13982,6 +14549,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_new",
@@ -13997,6 +14565,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_repr",
@@ -14012,6 +14581,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_reset",
@@ -14027,6 +14597,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_contextvars_var_set",
@@ -14042,6 +14613,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copy_deepcopy",
@@ -14057,6 +14629,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_add_extension",
@@ -14072,6 +14645,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_bootstrap",
@@ -14087,6 +14661,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_clear_extension_cache",
@@ -14102,6 +14677,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_constructor",
@@ -14117,6 +14693,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_newobj",
@@ -14132,6 +14709,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_newobj_ex",
@@ -14147,6 +14725,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_pickle",
@@ -14162,6 +14741,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_reconstructor",
@@ -14177,6 +14757,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_reduce_ex",
@@ -14192,6 +14773,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_copyreg_remove_extension",
@@ -14207,6 +14789,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_close_method",
@@ -14222,6 +14805,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_send_method",
@@ -14237,6 +14821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_throw_method",
@@ -14252,6 +14837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_wrapper_iter",
@@ -14267,6 +14853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_wrapper_next",
@@ -14282,6 +14869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_coroutine_wrapper_poll",
@@ -14297,6 +14885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cpython_abi_cext_call_trampoline_admitted",
@@ -14312,6 +14901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_cpython_abi_run_static_extension_init",
@@ -14324,6 +14914,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_dialect_lookup_name",
@@ -14339,6 +14930,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_dict_project",
@@ -14354,6 +14946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_field_size_limit",
@@ -14369,6 +14962,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_get_dialect",
@@ -14384,6 +14978,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_has_header",
@@ -14399,6 +14994,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_list_dialects",
@@ -14414,6 +15010,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_normalize_row",
@@ -14429,6 +15026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_all",
@@ -14444,6 +15042,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_minimal",
@@ -14459,6 +15058,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_none",
@@ -14474,6 +15074,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_nonnumeric",
@@ -14489,6 +15090,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_notnull",
@@ -14504,6 +15106,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_quote_strings",
@@ -14519,6 +15122,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_reader_drop",
@@ -14534,6 +15138,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_reader_new",
@@ -14549,6 +15154,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_reader_parse_line",
@@ -14564,6 +15170,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_register_dialect",
@@ -14579,6 +15186,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_sniff",
@@ -14594,6 +15202,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_unregister_dialect",
@@ -14609,6 +15218,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_validate_dialect",
@@ -14624,6 +15234,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_validate_fmtparams",
@@ -14639,6 +15250,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_writer_drop",
@@ -14654,6 +15266,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_writer_new",
@@ -14669,6 +15282,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_writer_writerow",
@@ -14684,6 +15298,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_csv_writer_writerows",
@@ -14699,6 +15314,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ctypes_coerce_value",
@@ -14714,6 +15330,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ctypes_default_value",
@@ -14729,6 +15346,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ctypes_require_ffi",
@@ -14744,6 +15362,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ctypes_sizeof",
@@ -14759,6 +15378,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_asdict",
@@ -14774,6 +15394,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_astuple",
@@ -14789,6 +15410,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_eq",
@@ -14804,6 +15426,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_fields",
@@ -14819,6 +15442,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_hash_fn",
@@ -14834,6 +15458,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_init",
@@ -14849,6 +15474,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_init_globals",
@@ -14864,6 +15490,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_init_trampoline",
@@ -14879,6 +15506,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_is_dataclass",
@@ -14894,6 +15522,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_make_dataclass",
@@ -14909,6 +15538,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_replace",
@@ -14924,6 +15554,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_repr",
@@ -14939,6 +15570,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_set_field_metadata",
@@ -14954,6 +15586,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dataclasses_set_init_template",
@@ -14969,6 +15602,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_date_fromisocalendar",
@@ -14984,6 +15618,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_as_int",
@@ -14999,6 +15634,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_combine",
@@ -15014,6 +15650,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_ctime",
@@ -15029,6 +15666,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_date_repr",
@@ -15044,6 +15682,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_days_in_month",
@@ -15059,6 +15698,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_format_isodate",
@@ -15074,6 +15714,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_format_isodatetime",
@@ -15089,6 +15730,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_format_isotime",
@@ -15104,6 +15746,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_format_time",
@@ -15119,6 +15762,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_fromtimestamp_local",
@@ -15134,6 +15778,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_fromtimestamp_utc",
@@ -15149,6 +15794,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_hash_date",
@@ -15164,6 +15810,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_hash_datetime",
@@ -15179,6 +15826,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_hash_time",
@@ -15194,6 +15842,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_hash_timedelta",
@@ -15209,6 +15858,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_is_leap",
@@ -15224,6 +15874,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_isocalendar",
@@ -15239,6 +15890,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_isoweekday",
@@ -15254,6 +15906,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_now_local",
@@ -15269,6 +15922,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_now_utc",
@@ -15284,6 +15938,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_ordinal_to_ymd",
@@ -15299,6 +15954,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_parse_isoformat",
@@ -15314,6 +15970,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_parse_isoformat_date",
@@ -15329,6 +15986,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_parse_isoformat_time",
@@ -15344,6 +16002,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_strftime",
@@ -15359,6 +16018,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_strptime",
@@ -15374,6 +16034,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_td_normalize",
@@ -15389,6 +16050,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_td_total_seconds",
@@ -15404,6 +16066,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_time_repr",
@@ -15419,6 +16082,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_timetuple",
@@ -15434,6 +16098,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_to_timestamp",
@@ -15449,6 +16114,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_validate_date",
@@ -15464,6 +16130,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_validate_time",
@@ -15479,6 +16146,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_weekday",
@@ -15494,6 +16162,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_datetime_ymd_to_ordinal",
@@ -15509,6 +16178,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_db_exec",
@@ -15521,6 +16191,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_db_exec_obj",
@@ -15536,6 +16207,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_db_query",
@@ -15548,6 +16220,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_db_query_obj",
@@ -15563,6 +16236,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_close",
@@ -15578,6 +16252,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_contains",
@@ -15593,6 +16268,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_delitem",
@@ -15608,6 +16284,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_getitem",
@@ -15623,6 +16300,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_keys",
@@ -15638,6 +16316,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_open",
@@ -15653,6 +16332,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_setitem",
@@ -15668,6 +16348,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dbm_dumb_sync",
@@ -15683,6 +16364,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_debug_trace",
@@ -15695,6 +16377,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dec_ref_obj",
@@ -15707,6 +16390,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_abs",
@@ -15722,6 +16406,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_add",
@@ -15737,6 +16422,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_adjusted",
@@ -15752,6 +16438,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_as_integer_ratio",
@@ -15767,6 +16454,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_as_tuple",
@@ -15782,6 +16470,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_clone",
@@ -15797,6 +16486,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_compare",
@@ -15812,6 +16502,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_compare_total",
@@ -15827,6 +16518,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_clear_flags",
@@ -15842,6 +16534,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_copy",
@@ -15857,6 +16550,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_drop",
@@ -15872,6 +16566,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_etiny",
@@ -15887,6 +16582,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_etop",
@@ -15902,6 +16598,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_capitals",
@@ -15917,6 +16614,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_clamp",
@@ -15932,6 +16630,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_current",
@@ -15947,6 +16646,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_emax",
@@ -15962,6 +16662,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_emin",
@@ -15977,6 +16678,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_flag",
@@ -15992,6 +16694,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_prec",
@@ -16007,6 +16710,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_rounding",
@@ -16022,6 +16726,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_get_trap",
@@ -16037,6 +16742,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_new",
@@ -16052,6 +16758,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_capitals",
@@ -16067,6 +16774,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_clamp",
@@ -16082,6 +16790,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_current",
@@ -16097,6 +16806,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_emax",
@@ -16112,6 +16822,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_emin",
@@ -16127,6 +16838,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_flag",
@@ -16142,6 +16854,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_prec",
@@ -16157,6 +16870,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_rounding",
@@ -16172,6 +16886,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_context_set_trap",
@@ -16187,6 +16902,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_copy_abs",
@@ -16202,6 +16918,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_copy_negate",
@@ -16217,6 +16934,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_copy_sign",
@@ -16232,6 +16950,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_div",
@@ -16247,6 +16966,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_drop",
@@ -16262,6 +16982,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_exp",
@@ -16277,6 +16998,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_floordiv",
@@ -16292,6 +17014,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_fma",
@@ -16307,6 +17030,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_from_float",
@@ -16322,6 +17046,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_from_int",
@@ -16337,6 +17062,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_from_str",
@@ -16352,6 +17078,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_hash",
@@ -16367,6 +17094,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_finite",
@@ -16382,6 +17110,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_infinite",
@@ -16397,6 +17126,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_nan",
@@ -16412,6 +17142,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_normal",
@@ -16427,6 +17158,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_signed",
@@ -16442,6 +17174,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_subnormal",
@@ -16457,6 +17190,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_is_zero",
@@ -16472,6 +17206,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_ln",
@@ -16487,6 +17222,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_log10",
@@ -16502,6 +17238,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_max",
@@ -16517,6 +17254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_min",
@@ -16532,6 +17270,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_mod",
@@ -16547,6 +17286,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_mul",
@@ -16562,6 +17302,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_neg",
@@ -16577,6 +17318,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_next_minus",
@@ -16592,6 +17334,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_next_plus",
@@ -16607,6 +17350,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_normalize",
@@ -16622,6 +17366,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_number_class",
@@ -16637,6 +17382,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_pos",
@@ -16652,6 +17398,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_pow",
@@ -16667,6 +17414,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_quantize",
@@ -16682,6 +17430,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_remainder_near",
@@ -16697,6 +17446,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_same_quantum",
@@ -16712,6 +17462,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_scaleb",
@@ -16727,6 +17478,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_sqrt",
@@ -16742,6 +17494,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_sub",
@@ -16757,6 +17510,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_eng_string",
@@ -16772,6 +17526,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_float",
@@ -16787,6 +17542,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_int",
@@ -16802,6 +17558,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_integral_exact",
@@ -16817,6 +17574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_integral_value",
@@ -16832,6 +17590,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_decimal_to_string",
@@ -16847,6 +17606,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_defaultdict_drop",
@@ -16862,6 +17622,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_defaultdict_factory",
@@ -16877,6 +17638,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_defaultdict_missing",
@@ -16892,6 +17654,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_defaultdict_new",
@@ -16907,6 +17670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deflate_raw",
@@ -16922,6 +17686,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_del_attr_generic",
@@ -16934,6 +17699,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_del_attr_name",
@@ -16949,6 +17715,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_del_attr_object",
@@ -16961,6 +17728,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_del_attr_ptr",
@@ -16973,6 +17741,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_del_index",
@@ -16985,6 +17754,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_delitem_method",
@@ -16997,6 +17767,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_append",
@@ -17012,6 +17783,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_appendleft",
@@ -17027,6 +17799,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_clear",
@@ -17042,6 +17815,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_contains",
@@ -17057,6 +17831,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_copy",
@@ -17072,6 +17847,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_count",
@@ -17087,6 +17863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_delitem",
@@ -17102,6 +17879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_drop",
@@ -17117,6 +17895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_extend",
@@ -17132,6 +17911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_extendleft",
@@ -17147,6 +17927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_from_iterable",
@@ -17162,6 +17943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_getitem",
@@ -17177,6 +17959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_index",
@@ -17192,6 +17975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_insert",
@@ -17207,6 +17991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_len",
@@ -17222,6 +18007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_maxlen",
@@ -17237,6 +18023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_new",
@@ -17252,6 +18039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_pop",
@@ -17267,6 +18055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_popleft",
@@ -17282,6 +18071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_remove",
@@ -17297,6 +18087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_reverse",
@@ -17312,6 +18103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_rotate",
@@ -17327,6 +18119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_deque_setitem",
@@ -17342,6 +18135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_clear",
@@ -17354,6 +18148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_contains",
@@ -17366,6 +18161,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_copy",
@@ -17378,6 +18174,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_count_elements",
@@ -17393,6 +18190,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_from_obj",
@@ -17405,6 +18203,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_from_pairs",
@@ -17417,6 +18216,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_get",
@@ -17429,6 +18229,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_getitem",
@@ -17441,6 +18242,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_getitem_borrowed",
@@ -17453,6 +18255,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_items",
@@ -17465,6 +18268,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_keys",
@@ -17477,6 +18281,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_new",
@@ -17489,6 +18294,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_pop",
@@ -17501,6 +18307,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_popitem",
@@ -17513,6 +18320,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_set",
@@ -17525,6 +18333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_setdefault",
@@ -17537,6 +18346,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_setdefault_empty_list",
@@ -17549,6 +18359,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_setitem",
@@ -17561,6 +18372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_str_int_inc",
@@ -17573,6 +18385,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_unpack",
@@ -17585,6 +18398,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_update",
@@ -17597,6 +18411,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_update_kwstar",
@@ -17609,6 +18424,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_update_missing",
@@ -17621,6 +18437,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dict_values",
@@ -17633,6 +18450,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_dir_builtin",
@@ -17648,6 +18466,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_div",
@@ -17660,6 +18479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_divmod_builtin",
@@ -17675,6 +18495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ellipsis",
@@ -17687,6 +18508,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_address_addr_spec",
@@ -17702,6 +18524,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_address_format",
@@ -17717,6 +18540,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_header_encode_word",
@@ -17732,6 +18556,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_headerregistry_value",
@@ -17747,6 +18572,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_add_alternative",
@@ -17762,6 +18588,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_add_attachment",
@@ -17777,6 +18604,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_as_string",
@@ -17792,6 +18620,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_drop",
@@ -17807,6 +18636,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_new",
@@ -17822,6 +18652,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_set",
@@ -17837,6 +18668,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_message_set_content",
@@ -17852,6 +18684,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_body_check",
@@ -17867,6 +18700,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_body_encode",
@@ -17882,6 +18716,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_body_length",
@@ -17897,6 +18732,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_decode",
@@ -17912,6 +18748,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_header_check",
@@ -17927,6 +18764,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_header_decode",
@@ -17942,6 +18780,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_header_encode",
@@ -17957,6 +18796,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_header_length",
@@ -17972,6 +18812,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_quote",
@@ -17987,6 +18828,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_quoprimime_unquote",
@@ -18002,6 +18844,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_utils_format_datetime",
@@ -18017,6 +18860,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_utils_getaddresses",
@@ -18032,6 +18876,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_utils_make_msgid",
@@ -18047,6 +18892,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_utils_parsedate_to_datetime",
@@ -18062,6 +18908,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_email_utils_parsedate_tz",
@@ -18077,6 +18924,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_encodings_aliases_map",
@@ -18092,6 +18940,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_and",
@@ -18107,6 +18956,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_contains",
@@ -18122,6 +18972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_decompose",
@@ -18137,6 +18988,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_invert",
@@ -18152,6 +19004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_or",
@@ -18167,6 +19020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_flag_xor",
@@ -18182,6 +19036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_init_member",
@@ -18197,6 +19052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_is_descriptor",
@@ -18212,6 +19068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enum_str_value",
@@ -18227,6 +19084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enumerate",
@@ -18239,6 +19097,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_enumerate_builtin",
@@ -18254,6 +19113,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_delete",
@@ -18269,6 +19129,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_get",
@@ -18284,6 +19145,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_init",
@@ -18299,6 +19161,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_items_iter",
@@ -18314,6 +19177,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_keys",
@@ -18329,6 +19193,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_len",
@@ -18344,6 +19209,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_mapping_set",
@@ -18359,6 +19225,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_putenv",
@@ -18374,6 +19241,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_env_unsetenv",
@@ -18389,6 +19257,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_eq",
@@ -18401,6 +19270,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_errno_constants",
@@ -18416,6 +19286,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_clear",
@@ -18431,6 +19302,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_drop",
@@ -18446,6 +19318,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_is_set",
@@ -18461,6 +19334,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_add_reader",
@@ -18476,6 +19350,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_add_writer",
@@ -18491,6 +19366,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_call_at",
@@ -18506,6 +19382,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_call_later",
@@ -18521,6 +19398,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_call_soon",
@@ -18536,6 +19414,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_cancel_timer",
@@ -18551,6 +19430,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_close",
@@ -18566,6 +19446,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_drop",
@@ -18581,6 +19462,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_get_debug",
@@ -18596,6 +19478,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_get_exception_handler",
@@ -18611,6 +19494,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_get_task_factory",
@@ -18626,6 +19510,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_is_closed",
@@ -18641,6 +19526,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_is_running",
@@ -18656,6 +19542,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_new",
@@ -18671,6 +19558,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_notify_reader_ready",
@@ -18686,6 +19574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_notify_writer_ready",
@@ -18701,6 +19590,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_remove_reader",
@@ -18716,6 +19606,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_remove_writer",
@@ -18731,6 +19622,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_run_once",
@@ -18746,6 +19638,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_set_debug",
@@ -18761,6 +19654,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_set_exception_handler",
@@ -18776,6 +19670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_set_task_factory",
@@ -18791,6 +19686,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_spawn",
@@ -18806,6 +19702,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_start",
@@ -18821,6 +19718,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_stop",
@@ -18836,6 +19734,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_time",
@@ -18851,6 +19750,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_wait",
@@ -18866,6 +19766,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_loop_wake",
@@ -18881,6 +19782,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_new",
@@ -18896,6 +19798,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_set",
@@ -18911,6 +19814,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_event_wait",
@@ -18926,6 +19830,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_active",
@@ -18941,6 +19846,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_chain_context",
@@ -18956,6 +19862,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_class",
@@ -18968,6 +19875,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_clear",
@@ -18983,6 +19891,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_context_set",
@@ -18995,6 +19904,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_current",
@@ -19010,6 +19920,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_enter_handler",
@@ -19025,6 +19936,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_field_get",
@@ -19037,6 +19949,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_frame_origin",
@@ -19052,6 +19965,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_init",
@@ -19067,6 +19981,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_kind",
@@ -19079,6 +19994,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_last",
@@ -19094,6 +20010,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_last_pending",
@@ -19109,6 +20026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_match_builtin",
@@ -19121,6 +20039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_match_handler",
@@ -19136,6 +20055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_message",
@@ -19148,6 +20068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new",
@@ -19160,6 +20081,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_bound",
@@ -19175,6 +20097,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_builtin",
@@ -19187,6 +20110,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_builtin_empty",
@@ -19199,6 +20123,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_builtin_kw",
@@ -19214,6 +20139,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_builtin_one",
@@ -19226,6 +20152,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_new_from_class",
@@ -19238,6 +20165,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_pending",
@@ -19250,6 +20178,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowRead,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_pop",
@@ -19262,6 +20191,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_prepare_raise",
@@ -19277,6 +20207,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_push",
@@ -19289,6 +20220,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_resolve_captured",
@@ -19301,6 +20233,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_set_last",
@@ -19313,6 +20246,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_set_value",
@@ -19325,6 +20259,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_stack_clear",
@@ -19337,6 +20272,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_stack_depth",
@@ -19349,6 +20285,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_stack_enter",
@@ -19361,6 +20298,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_stack_exit",
@@ -19373,6 +20311,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_stack_set_depth",
@@ -19385,6 +20324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exception_trace_prepend",
@@ -19400,6 +20340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exceptiongroup_combine",
@@ -19415,6 +20356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exceptiongroup_init",
@@ -19430,6 +20372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_exceptiongroup_match",
@@ -19445,6 +20388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_dict_get",
@@ -19457,6 +20401,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_list_append",
@@ -19469,6 +20414,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_str_join",
@@ -19481,6 +20427,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_str_lower",
@@ -19493,6 +20440,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_str_startswith",
@@ -19505,6 +20453,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_str_strip",
@@ -19517,6 +20466,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fast_str_upper",
@@ -19529,6 +20479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl",
@@ -19544,6 +20495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_f_getfd",
@@ -19559,6 +20511,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_f_getfl",
@@ -19574,6 +20527,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_f_setfd",
@@ -19589,6 +20543,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_f_setfl",
@@ -19604,6 +20559,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_fd_cloexec",
@@ -19619,6 +20575,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fcntl_o_nonblock",
@@ -19634,6 +20591,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_close",
@@ -19649,6 +20607,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_detach",
@@ -19664,6 +20623,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_enter",
@@ -19679,6 +20639,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_exit",
@@ -19694,6 +20655,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_exit_method",
@@ -19709,6 +20671,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_fileno",
@@ -19724,6 +20687,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_flush",
@@ -19739,6 +20703,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_getbuffer",
@@ -19754,6 +20719,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_getvalue",
@@ -19769,6 +20735,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_io_init",
@@ -19784,6 +20751,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_io_new",
@@ -19799,6 +20767,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_isatty",
@@ -19814,6 +20783,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_iter",
@@ -19829,6 +20799,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_next",
@@ -19844,6 +20815,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_open",
@@ -19859,6 +20831,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_open_ex",
@@ -19874,6 +20847,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_peek",
@@ -19889,6 +20863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_read",
@@ -19904,6 +20879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_read1",
@@ -19919,6 +20895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readable",
@@ -19934,6 +20911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readall",
@@ -19949,6 +20927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readinto",
@@ -19964,6 +20943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readinto1",
@@ -19979,6 +20959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readline",
@@ -19994,6 +20975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_readlines",
@@ -20009,6 +20991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_reconfigure",
@@ -20024,6 +21007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_seek",
@@ -20039,6 +21023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_seekable",
@@ -20054,6 +21039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_tell",
@@ -20069,6 +21055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_truncate",
@@ -20084,6 +21071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_writable",
@@ -20099,6 +21087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_write",
@@ -20114,6 +21103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_file_writelines",
@@ -20129,6 +21119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_filter_builtin",
@@ -20144,6 +21135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_float_as_f64",
@@ -20156,6 +21148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_float_from_obj",
@@ -20168,6 +21161,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_floordiv",
@@ -20180,6 +21174,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fnmatch",
@@ -20195,6 +21190,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fnmatch_filter",
@@ -20210,6 +21206,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fnmatch_translate",
@@ -20225,6 +21222,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fnmatchcase",
@@ -20240,6 +21238,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_format_builtin",
@@ -20255,6 +21254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_abs",
@@ -20270,6 +21270,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_add",
@@ -20285,6 +21286,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_as_integer_ratio",
@@ -20300,6 +21302,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_denominator",
@@ -20315,6 +21318,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_drop",
@@ -20330,6 +21334,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_eq",
@@ -20345,6 +21350,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_floordiv",
@@ -20360,6 +21366,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_from_float",
@@ -20375,6 +21382,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_from_str",
@@ -20390,6 +21398,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_hash",
@@ -20405,6 +21414,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_le",
@@ -20420,6 +21430,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_limit_denominator",
@@ -20435,6 +21446,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_lt",
@@ -20450,6 +21462,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_mod",
@@ -20465,6 +21478,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_mul",
@@ -20480,6 +21494,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_neg",
@@ -20495,6 +21510,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_new",
@@ -20510,6 +21526,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_numerator",
@@ -20525,6 +21542,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_sub",
@@ -20540,6 +21558,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_to_float",
@@ -20555,6 +21574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_to_str",
@@ -20570,6 +21590,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_fraction_truediv",
@@ -20585,6 +21606,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_cell_publish",
@@ -20600,6 +21622,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_class_locals_set",
@@ -20615,6 +21638,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_context_set",
@@ -20627,6 +21651,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_home_load",
@@ -20639,6 +21664,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_home_take",
@@ -20651,6 +21677,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_locals_begin",
@@ -20666,6 +21693,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_locals_set",
@@ -20678,6 +21706,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_record_enter",
@@ -20690,6 +21719,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frame_record_exit",
@@ -20702,6 +21732,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frozenset_add",
@@ -20714,6 +21745,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_frozenset_new",
@@ -20726,6 +21758,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_func_new",
@@ -20738,6 +21771,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_func_new_builtin",
@@ -20750,6 +21784,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_func_new_builtin_named",
@@ -20765,6 +21800,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_func_new_closure",
@@ -20777,6 +21813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_closure_bits",
@@ -20789,6 +21826,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowRead,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_default_kind",
@@ -20801,6 +21839,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_defaults_version",
@@ -20816,6 +21855,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_direct_call_eligible",
@@ -20828,6 +21868,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowRead,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_init_metadata_packed",
@@ -20843,6 +21884,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_is_coroutine",
@@ -20855,6 +21897,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_is_generator",
@@ -20867,6 +21910,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_new_unreachable",
@@ -20882,6 +21926,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_set_builtin",
@@ -20897,6 +21942,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_set_defaults",
@@ -20912,6 +21958,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_function_set_fixed_builtin",
@@ -20927,6 +21974,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_cmp_to_key",
@@ -20942,6 +21990,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_kwd_mark",
@@ -20957,6 +22006,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_lru_cache",
@@ -20972,6 +22022,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_dictionary_delete",
@@ -20987,6 +22038,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_dictionary_set",
@@ -21002,6 +22054,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_get",
@@ -21017,6 +22070,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_member_get",
@@ -21032,6 +22086,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_new",
@@ -21047,6 +22102,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_reduce",
@@ -21062,6 +22118,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_setstate",
@@ -21077,6 +22134,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_partial_type",
@@ -21092,6 +22150,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_reduce",
@@ -21107,6 +22166,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_call",
@@ -21122,6 +22182,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_dispatch",
@@ -21137,6 +22198,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_drop",
@@ -21152,6 +22214,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_new",
@@ -21167,6 +22230,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_register",
@@ -21182,6 +22246,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_singledispatch_registry",
@@ -21197,6 +22262,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_total_ordering",
@@ -21212,6 +22278,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_update_wrapper",
@@ -21227,6 +22294,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_functools_wraps",
@@ -21242,6 +22310,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_future_cancel",
@@ -21257,6 +22326,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_future_cancel_clear",
@@ -21272,6 +22342,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_future_cancel_msg",
@@ -21287,6 +22358,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_future_poll",
@@ -21299,6 +22371,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_callbacks",
@@ -21314,6 +22387,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_collect",
@@ -21329,6 +22403,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_disable",
@@ -21344,6 +22419,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_enable",
@@ -21359,6 +22435,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_freeze",
@@ -21374,6 +22451,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_garbage",
@@ -21389,6 +22467,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_count",
@@ -21404,6 +22483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_debug",
@@ -21419,6 +22499,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_freeze_count",
@@ -21434,6 +22515,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_objects",
@@ -21449,6 +22531,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::GlobalLifetimes),
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_referents",
@@ -21464,6 +22547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::GlobalLifetimes),
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_referrers",
@@ -21479,6 +22563,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::GlobalLifetimes),
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_stats",
@@ -21494,6 +22579,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_get_threshold",
@@ -21509,6 +22595,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_is_finalized",
@@ -21524,6 +22611,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_is_tracked",
@@ -21539,6 +22627,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_isenabled",
@@ -21554,6 +22643,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_set_debug",
@@ -21569,6 +22659,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_set_threshold",
@@ -21584,6 +22675,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gc_unfreeze",
@@ -21599,6 +22691,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ge",
@@ -21611,6 +22704,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gen_locals",
@@ -21626,6 +22720,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_generator_close",
@@ -21638,6 +22733,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_generator_send",
@@ -21650,6 +22746,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_generator_throw",
@@ -21662,6 +22759,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_generator_throw_method",
@@ -21677,6 +22775,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_generic_alias_new",
@@ -21692,6 +22791,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_generic",
@@ -21704,6 +22804,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_name",
@@ -21716,6 +22817,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_name_default",
@@ -21728,6 +22830,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_object",
@@ -21740,6 +22843,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_object_ic",
@@ -21752,6 +22856,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_attr_special",
@@ -21764,6 +22869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_get_awaitable",
@@ -21779,6 +22885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getargv",
@@ -21794,6 +22901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getattr_builtin",
@@ -21809,6 +22917,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getframe",
@@ -21824,6 +22933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getitem_method",
@@ -21836,6 +22946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getitem_unchecked",
@@ -21848,6 +22959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_getrecursionlimit",
@@ -21863,6 +22975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gettext_gettext",
@@ -21878,6 +22991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gettext_ngettext",
@@ -21893,6 +23007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_glob",
@@ -21908,6 +23023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_glob_escape",
@@ -21923,6 +23039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_glob_has_magic",
@@ -21938,6 +23055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_glob_iter",
@@ -21953,6 +23071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_glob_translate",
@@ -21968,6 +23087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_global_slot_base",
@@ -21983,6 +23103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_global_slot_set",
@@ -21998,6 +23119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_globals_builtin",
@@ -22013,6 +23135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_barrier",
@@ -22028,6 +23151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_block_dim",
@@ -22043,6 +23167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_block_id",
@@ -22058,6 +23183,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_broadcast_binary_contiguous",
@@ -22073,6 +23199,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_buffer_to_list",
@@ -22088,6 +23215,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_grid_dim",
@@ -22103,6 +23231,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_interop_decode_bf16_bytes_to_f32",
@@ -22118,6 +23247,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_interop_decode_f16_bytes_to_f32",
@@ -22133,6 +23263,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_kernel_descriptor_set",
@@ -22145,6 +23276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_kernel_launch_python",
@@ -22160,6 +23292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_linear_contiguous",
@@ -22175,6 +23308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_linear_split_last_dim_contiguous",
@@ -22190,6 +23324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_linear_squared_relu_gate_interleaved_contiguous",
@@ -22205,6 +23340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_matmul_contiguous",
@@ -22220,6 +23356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_permute_contiguous",
@@ -22235,6 +23372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_repeat_axis_contiguous",
@@ -22250,6 +23388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_rms_norm_last_axis_contiguous",
@@ -22265,6 +23404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_rope_apply_contiguous",
@@ -22280,6 +23420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_softmax_last_axis_contiguous",
@@ -22295,6 +23436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_squared_relu_gate_interleaved_contiguous",
@@ -22310,6 +23452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__tensor_concat_first_dim",
@@ -22325,6 +23468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__tensor_linear_split_last_dim",
@@ -22340,6 +23484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__tensor_scaled_dot_product_attention",
@@ -22355,6 +23500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__tensor_scatter_rows",
@@ -22370,6 +23516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__tensor_take_rows",
@@ -22385,6 +23532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor__zeros",
@@ -22400,6 +23548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor_from_buffer",
@@ -22415,6 +23564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_tensor_from_parts",
@@ -22430,6 +23580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_thread_id",
@@ -22445,6 +23596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gpu_turboquant_attention_packed",
@@ -22460,6 +23612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_add",
@@ -22475,6 +23628,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_done",
@@ -22490,6 +23644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_drop",
@@ -22505,6 +23660,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_get_ready",
@@ -22520,6 +23676,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_is_active",
@@ -22535,6 +23692,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_new",
@@ -22550,6 +23708,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_prepare",
@@ -22565,6 +23724,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_graphlib_static_order",
@@ -22580,6 +23740,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gt",
@@ -22592,6 +23753,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_guard_builtin_bindings",
@@ -22607,6 +23769,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_guard_layout",
@@ -22619,6 +23782,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_guarded_class_def",
@@ -22631,6 +23795,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_guarded_field_get",
@@ -22643,6 +23808,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_guarded_field_set",
@@ -22655,6 +23821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gzip_close",
@@ -22670,6 +23837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gzip_open",
@@ -22685,6 +23853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_gzip_read",
@@ -22700,6 +23869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_handle_resolve",
@@ -22712,6 +23882,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_has_attr_name",
@@ -22727,6 +23898,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hash_builtin",
@@ -22742,6 +23914,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hash_copy",
@@ -22757,6 +23930,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hash_digest",
@@ -22772,6 +23946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hash_new",
@@ -22787,6 +23962,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hash_update",
@@ -22802,6 +23978,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heap_alloc",
@@ -22814,6 +23991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heap_free",
@@ -22826,6 +24004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_heapify",
@@ -22841,6 +24020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_heappop",
@@ -22856,6 +24036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_heappush",
@@ -22871,6 +24052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_heappushpop",
@@ -22886,6 +24068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_heapreplace",
@@ -22901,6 +24084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_merge",
@@ -22916,6 +24100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_nlargest",
@@ -22931,6 +24116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_heapq_nsmallest",
@@ -22946,6 +24132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hex_builtin",
@@ -22961,6 +24148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hmac_copy",
@@ -22976,6 +24164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hmac_digest",
@@ -22991,6 +24180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hmac_new",
@@ -23006,6 +24196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_hmac_update",
@@ -23021,6 +24212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_entities_codepoint2name",
@@ -23036,6 +24228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_entities_html5",
@@ -23051,6 +24244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_entities_name2codepoint",
@@ -23066,6 +24260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_escape",
@@ -23081,6 +24276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_parser_close",
@@ -23096,6 +24292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_parser_drop",
@@ -23111,6 +24308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_parser_feed",
@@ -23126,6 +24324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_parser_new",
@@ -23141,6 +24340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_html_unescape",
@@ -23156,6 +24356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_close",
@@ -23171,6 +24372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_drop",
@@ -23186,6 +24388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_getresponse",
@@ -23201,6 +24404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_new",
@@ -23216,6 +24420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_new_https",
@@ -23231,6 +24436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_putrequest",
@@ -23246,6 +24452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_connection_send",
@@ -23261,6 +24468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_close",
@@ -23276,6 +24484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_drop",
@@ -23291,6 +24500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_getheader",
@@ -23306,6 +24516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_getheaders",
@@ -23321,6 +24532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_getreason",
@@ -23336,6 +24548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_getstatus",
@@ -23351,6 +24564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_message",
@@ -23366,6 +24580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_response_read",
@@ -23381,6 +24596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_urlsplit",
@@ -23396,6 +24612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_validate_header_name",
@@ -23411,6 +24628,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_client_validate_header_value",
@@ -23426,6 +24644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookiejar_clear",
@@ -23441,6 +24660,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookiejar_extract",
@@ -23456,6 +24676,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookiejar_header_for_url",
@@ -23471,6 +24692,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookiejar_len",
@@ -23486,6 +24708,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookiejar_new",
@@ -23501,6 +24724,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookies_parse",
@@ -23516,6 +24740,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_cookies_render_morsel",
@@ -23531,6 +24756,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_contains",
@@ -23546,6 +24772,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_drop",
@@ -23561,6 +24788,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_get",
@@ -23576,6 +24804,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_get_all",
@@ -23591,6 +24820,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_items",
@@ -23606,6 +24836,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_len",
@@ -23621,6 +24852,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_new",
@@ -23636,6 +24868,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_parse",
@@ -23651,6 +24884,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_message_set_raw",
@@ -23666,6 +24900,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_parse_header_pairs",
@@ -23681,6 +24916,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_date_time_string",
@@ -23696,6 +24932,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_end_headers",
@@ -23711,6 +24948,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_handle_one_request",
@@ -23726,6 +24964,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_send_error",
@@ -23741,6 +24980,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_send_header",
@@ -23756,6 +24996,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_send_response",
@@ -23771,6 +25012,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_send_response_only",
@@ -23786,6 +25028,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_server_version_string",
@@ -23801,6 +25044,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_status_constants",
@@ -23816,6 +25060,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_status_reason",
@@ -23831,6 +25076,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_http_status_responses",
@@ -23846,6 +25092,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_id",
@@ -23861,6 +25108,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_imghdr_test",
@@ -23876,6 +25124,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_imghdr_what",
@@ -23891,6 +25140,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_imp_acquire_lock",
@@ -23906,6 +25156,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_imp_lock_held",
@@ -23921,6 +25172,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_imp_release_lock",
@@ -23936,6 +25188,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_bootstrap_payload",
@@ -23951,6 +25204,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_cache_from_source",
@@ -23966,6 +25220,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_coerce_module_name",
@@ -23981,6 +25236,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader",
@@ -23996,6 +25252,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_create_module",
@@ -24011,6 +25268,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_exec_module",
@@ -24026,6 +25284,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_find_spec",
@@ -24041,6 +25300,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_load_module",
@@ -24056,6 +25316,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_types",
@@ -24071,6 +25332,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_decode_source",
@@ -24086,6 +25348,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_extension_loader_create_module",
@@ -24101,6 +25364,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_extension_loader_exec_module",
@@ -24116,6 +25380,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_extension_loader_payload",
@@ -24131,6 +25396,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_file_loader_types_declare",
@@ -24146,6 +25412,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_find_in_path_package_context",
@@ -24161,6 +25428,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_find_spec",
@@ -24176,6 +25444,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_frozen_external_commit",
@@ -24191,6 +25460,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_frozen_external_payload",
@@ -24206,6 +25476,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_frozen_payload",
@@ -24221,6 +25492,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_module",
@@ -24236,6 +25508,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_optional",
@@ -24251,6 +25524,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_or_fallback",
@@ -24266,6 +25540,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_required",
@@ -24281,6 +25556,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_statement",
@@ -24296,6 +25572,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_import_transaction",
@@ -24311,6 +25588,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_load_module_from_spec",
@@ -24326,6 +25604,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_load_module_shim",
@@ -24341,6 +25620,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_dist_paths",
@@ -24356,6 +25636,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_distributions_payload",
@@ -24371,6 +25652,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_entry_points_filter_payload",
@@ -24386,6 +25668,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_normalize_name",
@@ -24401,6 +25684,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_packages_distributions_payload",
@@ -24416,6 +25700,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_payload",
@@ -24431,6 +25716,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_record_payload",
@@ -24446,6 +25732,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_metadata_types_payload",
@@ -24461,6 +25748,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_from_spec",
@@ -24476,6 +25764,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_cached_get",
@@ -24491,6 +25780,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_cached_set",
@@ -24506,6 +25796,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_has_location_get",
@@ -24521,6 +25812,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_has_location_set",
@@ -24536,6 +25828,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_init",
@@ -24551,6 +25844,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_parent",
@@ -24566,6 +25860,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_repr",
@@ -24581,6 +25876,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_module_spec_type",
@@ -24596,6 +25892,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_namespace_path_epoch",
@@ -24611,6 +25908,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_package_root_from_origin",
@@ -24626,6 +25924,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_path_finder_types",
@@ -24641,6 +25940,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_prepare_fromlist",
@@ -24656,6 +25956,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_read_file",
@@ -24671,6 +25972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_reload",
@@ -24686,6 +25988,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resolve_name",
@@ -24701,6 +26004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_as_file_enter",
@@ -24716,6 +26020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_as_file_exit",
@@ -24731,6 +26036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_contents_from_package",
@@ -24746,6 +26052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_contents_from_package_parts",
@@ -24761,6 +26068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_files_payload",
@@ -24776,6 +26084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_is_resource_from_package",
@@ -24791,6 +26100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_is_resource_from_package_parts",
@@ -24806,6 +26116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_joinpath",
@@ -24821,6 +26132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_loader_reader",
@@ -24836,6 +26148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_module_name",
@@ -24851,6 +26164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_normalize_path",
@@ -24866,6 +26180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_only",
@@ -24881,6 +26196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_open_mode_is_text",
@@ -24896,6 +26212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_open_resource_bytes_from_package",
@@ -24911,6 +26228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_open_resource_bytes_from_package_parts",
@@ -24926,6 +26244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_package_info",
@@ -24941,6 +26260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_package_leaf_name",
@@ -24956,6 +26276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_path_payload",
@@ -24971,6 +26292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_read_text_from_package",
@@ -24986,6 +26308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_read_text_from_package_parts",
@@ -25001,6 +26324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_child_names",
@@ -25016,6 +26340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_contents",
@@ -25031,6 +26356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_contents_from_roots",
@@ -25046,6 +26372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_exists",
@@ -25061,6 +26388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_files_traversable",
@@ -25076,6 +26404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_is_dir",
@@ -25091,6 +26420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_is_resource",
@@ -25106,6 +26436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_is_resource_from_roots",
@@ -25121,6 +26452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_open_resource_bytes",
@@ -25136,6 +26468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_open_resource_bytes_from_roots",
@@ -25151,6 +26484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_resource_path",
@@ -25166,6 +26500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_resource_path_from_roots",
@@ -25181,6 +26516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_reader_roots",
@@ -25196,6 +26532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_resource_path_from_package",
@@ -25211,6 +26548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_resources_resource_path_from_package_parts",
@@ -25226,6 +26564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_source_from_cache",
@@ -25241,6 +26580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_source_hash",
@@ -25256,6 +26596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_sourcefileloader_exec_module",
@@ -25271,6 +26612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_sourceless_loader_exec_module",
@@ -25286,6 +26628,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_spec_from_file_location",
@@ -25301,6 +26644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_spec_from_loader",
@@ -25316,6 +26660,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_suffixes",
@@ -25331,6 +26676,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_validate_resource_name",
@@ -25346,6 +26692,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_zip_archive_path",
@@ -25361,6 +26708,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_zip_read_entry",
@@ -25376,6 +26724,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_zip_source_exec_payload",
@@ -25391,6 +26740,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_importlib_zip_source_loader_exec_module",
@@ -25406,6 +26756,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inc_ref_obj",
@@ -25418,6 +26769,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowWrite,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_index",
@@ -25430,6 +26782,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inflate_raw",
@@ -25445,6 +26798,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_add",
@@ -25457,6 +26811,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_bit_and",
@@ -25469,6 +26824,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_bit_or",
@@ -25481,6 +26837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_bit_xor",
@@ -25493,6 +26850,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_div",
@@ -25505,6 +26863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_floordiv",
@@ -25517,6 +26876,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_lshift",
@@ -25529,6 +26889,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_matmul",
@@ -25541,6 +26902,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_mod",
@@ -25553,6 +26915,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_mul",
@@ -25565,6 +26928,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_pow",
@@ -25577,6 +26941,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_rshift",
@@ -25589,6 +26954,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inplace_sub",
@@ -25601,6 +26967,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_input_builtin",
@@ -25616,6 +26983,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_cleandoc",
@@ -25631,6 +26999,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_currentframe",
@@ -25646,6 +27015,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_getasyncgenstate",
@@ -25661,6 +27031,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_getcoroutinestate",
@@ -25676,6 +27047,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_getdoc",
@@ -25691,6 +27063,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_getgeneratorstate",
@@ -25706,6 +27079,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_getmembers",
@@ -25721,6 +27095,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_isasyncgenfunction",
@@ -25736,6 +27111,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_isclass",
@@ -25751,6 +27127,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_iscoroutine",
@@ -25766,6 +27143,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_iscoroutinefunction",
@@ -25781,6 +27159,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_isfunction",
@@ -25796,6 +27175,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_isgeneratorfunction",
@@ -25811,6 +27191,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_ismodule",
@@ -25826,6 +27207,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_isnativeawaitable",
@@ -25841,6 +27223,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_inspect_signature_data",
@@ -25856,6 +27239,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_int_as_i64",
@@ -25868,6 +27252,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_int_from_i64",
@@ -25880,6 +27265,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_int_from_obj",
@@ -25892,6 +27278,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_int_from_str_of_obj",
@@ -25904,6 +27291,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_invert",
@@ -25916,6 +27304,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_invoke_ffi_ic",
@@ -25928,6 +27317,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_class",
@@ -25943,6 +27333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_default_buffer_size",
@@ -25958,6 +27349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_member_get",
@@ -25973,6 +27365,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_text_encoding",
@@ -25988,6 +27381,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_wait",
@@ -26003,6 +27397,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_io_wait_new",
@@ -26018,6 +27413,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_drop",
@@ -26033,6 +27429,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_int",
@@ -26048,6 +27445,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_global",
@@ -26063,6 +27461,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_link_local",
@@ -26078,6 +27477,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_loopback",
@@ -26093,6 +27493,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_multicast",
@@ -26108,6 +27509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_private",
@@ -26123,6 +27525,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_is_reserved",
@@ -26138,6 +27541,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_max_prefixlen",
@@ -26153,6 +27557,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_broadcast",
@@ -26168,6 +27573,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_contains",
@@ -26183,6 +27589,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_drop",
@@ -26198,6 +27605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_hosts",
@@ -26213,6 +27621,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_new",
@@ -26228,6 +27637,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_prefixlen",
@@ -26243,6 +27653,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_network_str",
@@ -26258,6 +27669,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_new",
@@ -26273,6 +27685,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_packed",
@@ -26288,6 +27701,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_str",
@@ -26303,6 +27717,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v4_version",
@@ -26318,6 +27733,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_drop",
@@ -26333,6 +27749,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_int",
@@ -26348,6 +27765,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_is_global",
@@ -26363,6 +27781,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_is_link_local",
@@ -26378,6 +27797,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_is_loopback",
@@ -26393,6 +27813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_is_multicast",
@@ -26408,6 +27829,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_is_private",
@@ -26423,6 +27845,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_new",
@@ -26438,6 +27861,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_packed",
@@ -26453,6 +27877,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_str",
@@ -26468,6 +27893,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ipaddress_v6_version",
@@ -26483,6 +27909,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is",
@@ -26495,6 +27922,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_bound_method",
@@ -26510,6 +27938,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_callable",
@@ -26522,6 +27951,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_function_obj",
@@ -26534,6 +27964,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_generator",
@@ -26546,6 +27977,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_native_awaitable",
@@ -26558,6 +27990,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_truthy",
@@ -26570,6 +28003,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_truthy_bool",
@@ -26582,6 +28016,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_truthy_bool_nogil",
@@ -26594,6 +28029,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_truthy_int",
@@ -26606,6 +28042,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_is_truthy_int_nogil",
@@ -26618,6 +28055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_isinstance",
@@ -26633,6 +28071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_issubclass",
@@ -26648,6 +28087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_builtin",
@@ -26663,6 +28103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_checked",
@@ -26678,6 +28119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_next",
@@ -26690,6 +28132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_next_unboxed",
@@ -26702,6 +28145,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_next_unpack2",
@@ -26714,6 +28158,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iter_sentinel",
@@ -26729,6 +28174,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_iterator_throw",
@@ -26744,6 +28190,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_accumulate_new",
@@ -26759,6 +28206,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_accumulate_type",
@@ -26774,6 +28222,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_batched_new",
@@ -26789,6 +28238,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_batched_new_312",
@@ -26804,6 +28254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_batched_type",
@@ -26819,6 +28270,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_chain_from_iterable",
@@ -26834,6 +28286,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_chain_new",
@@ -26849,6 +28302,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_chain_type",
@@ -26864,6 +28318,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_combinations_new",
@@ -26879,6 +28334,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_combinations_type",
@@ -26894,6 +28350,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_combinations_with_replacement_new",
@@ -26909,6 +28366,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_combinations_with_replacement_type",
@@ -26924,6 +28382,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_compress_new",
@@ -26939,6 +28398,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_compress_type",
@@ -26954,6 +28414,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_count_new",
@@ -26969,6 +28430,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_count_type",
@@ -26984,6 +28446,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_cycle_new",
@@ -26999,6 +28462,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_cycle_type",
@@ -27014,6 +28478,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_dropwhile_new",
@@ -27029,6 +28494,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_dropwhile_type",
@@ -27044,6 +28510,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_filterfalse_new",
@@ -27059,6 +28526,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_filterfalse_type",
@@ -27074,6 +28542,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_groupby_new",
@@ -27089,6 +28558,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_groupby_type",
@@ -27104,6 +28574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_islice_new",
@@ -27119,6 +28590,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_islice_type",
@@ -27134,6 +28606,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_pairwise_new",
@@ -27149,6 +28622,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_pairwise_type",
@@ -27164,6 +28638,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_permutations_new",
@@ -27179,6 +28654,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_permutations_type",
@@ -27194,6 +28670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_product_new",
@@ -27209,6 +28686,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_product_type",
@@ -27224,6 +28702,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_reduce",
@@ -27239,6 +28718,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_repeat_new",
@@ -27254,6 +28734,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_repeat_type",
@@ -27269,6 +28750,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_setstate",
@@ -27284,6 +28766,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_starmap_new",
@@ -27299,6 +28782,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_starmap_type",
@@ -27314,6 +28798,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_takewhile_new",
@@ -27329,6 +28814,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_takewhile_type",
@@ -27344,6 +28830,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_tee",
@@ -27359,6 +28846,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_zip_longest_new",
@@ -27374,6 +28862,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_itertools_zip_longest_type",
@@ -27389,6 +28878,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_calc_lineno_col",
@@ -27404,6 +28894,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_coerce_text",
@@ -27419,6 +28910,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_default_separators",
@@ -27434,6 +28926,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_dumps",
@@ -27449,6 +28942,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_dumps_ex",
@@ -27464,6 +28958,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_encode_basestring_ascii_obj",
@@ -27479,6 +28974,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_encode_basestring_obj",
@@ -27494,6 +28990,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_format_decode_error",
@@ -27509,6 +29006,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_loads_ex",
@@ -27524,6 +29022,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_parse_error_msg",
@@ -27539,6 +29038,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_parse_scalar",
@@ -27551,6 +29051,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_parse_scalar_obj",
@@ -27566,6 +29067,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_raw_decode_ex",
@@ -27581,6 +29083,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_json_scanstring_obj",
@@ -27596,6 +29099,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_keyword_iskeyword",
@@ -27611,6 +29115,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_keyword_issoftkeyword",
@@ -27626,6 +29131,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_keyword_lists",
@@ -27641,6 +29147,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_le",
@@ -27653,6 +29160,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len",
@@ -27668,6 +29176,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len_dict",
@@ -27683,6 +29192,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len_list",
@@ -27698,6 +29208,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len_set",
@@ -27713,6 +29224,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len_str",
@@ -27728,6 +29240,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_len_tuple",
@@ -27743,6 +29256,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_linecache_detect_encoding",
@@ -27758,6 +29272,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_linecache_loader_get_source",
@@ -27773,6 +29288,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_append",
@@ -27785,6 +29301,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_clear",
@@ -27797,6 +29314,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_contains",
@@ -27809,6 +29327,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_copy",
@@ -27821,6 +29340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_count",
@@ -27833,6 +29353,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_extend",
@@ -27845,6 +29366,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_fill_new",
@@ -27857,6 +29379,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_from_range",
@@ -27869,6 +29392,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_from_values",
@@ -27881,6 +29405,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_getitem_borrowed",
@@ -27893,6 +29418,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_getitem_int_fast",
@@ -27905,6 +29431,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_getitem_raw_idx",
@@ -27917,6 +29444,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_index",
@@ -27929,6 +29457,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_index_range",
@@ -27941,6 +29470,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_insert",
@@ -27953,6 +29483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_getitem",
@@ -27965,6 +29496,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_getitem_raw",
@@ -27977,6 +29509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_getitem_raw_checked",
@@ -27989,6 +29522,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_getitem_truthy",
@@ -28001,6 +29535,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_len",
@@ -28013,6 +29548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_new",
@@ -28025,6 +29561,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_int_setitem",
@@ -28037,6 +29574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_pop",
@@ -28049,6 +29587,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_remove",
@@ -28061,6 +29600,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_reverse",
@@ -28073,6 +29613,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_reverse_slice",
@@ -28085,6 +29626,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_list_sort",
@@ -28097,6 +29639,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_literal_cell_fill",
@@ -28109,6 +29652,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_load_intrinsic_runtime",
@@ -28124,6 +29668,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_load_super_method",
@@ -28136,6 +29681,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_local_drop",
@@ -28151,6 +29697,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_local_get_dict",
@@ -28166,6 +29713,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_local_new",
@@ -28181,6 +29729,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_locale_constants",
@@ -28196,6 +29745,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_locale_getdefaultlocale",
@@ -28211,6 +29761,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_locale_getencoding",
@@ -28226,6 +29777,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_locale_setlocale",
@@ -28241,6 +29793,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_locals_builtin",
@@ -28256,6 +29809,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lock_acquire",
@@ -28271,6 +29825,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lock_drop",
@@ -28286,6 +29841,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lock_locked",
@@ -28301,6 +29857,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lock_new",
@@ -28316,6 +29873,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lock_release",
@@ -28331,6 +29889,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_add_level_name",
@@ -28346,6 +29905,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_config_dict",
@@ -28361,6 +29921,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_config_file_config",
@@ -28376,6 +29937,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_config_listen",
@@ -28391,6 +29953,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_config_stop_listening",
@@ -28406,6 +29969,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_config_valid_ident",
@@ -28421,6 +29985,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_filter_check",
@@ -28436,6 +30001,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_get_level_name",
@@ -28451,6 +30017,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_handler_close",
@@ -28466,6 +30033,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_handler_drop",
@@ -28481,6 +30049,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_handler_flush",
@@ -28496,6 +30065,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_handler_new",
@@ -28511,6 +30081,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_handler_set_level",
@@ -28526,6 +30097,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_level_to_int",
@@ -28541,6 +30113,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_add_handler",
@@ -28556,6 +30129,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_drop",
@@ -28571,6 +30145,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_get_effective_level",
@@ -28586,6 +30161,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_is_enabled_for",
@@ -28601,6 +30177,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_new",
@@ -28616,6 +30193,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_remove_handler",
@@ -28631,6 +30209,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_logger_set_level",
@@ -28646,6 +30225,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_logging_shutdown",
@@ -28661,6 +30241,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lshift",
@@ -28673,6 +30254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lt",
@@ -28685,6 +30267,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_check_crc32",
@@ -28700,6 +30283,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_check_crc64",
@@ -28715,6 +30299,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_check_none",
@@ -28730,6 +30315,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_check_sha256",
@@ -28745,6 +30331,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_compress",
@@ -28760,6 +30347,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_compressor_compress",
@@ -28775,6 +30363,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_compressor_flush",
@@ -28790,6 +30379,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_compressor_new",
@@ -28805,6 +30395,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompress",
@@ -28820,6 +30411,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompressor_decompress",
@@ -28835,6 +30427,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompressor_eof",
@@ -28850,6 +30443,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompressor_needs_input",
@@ -28865,6 +30459,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompressor_new",
@@ -28880,6 +30475,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_decompressor_unused_data",
@@ -28895,6 +30491,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_file_close",
@@ -28910,6 +30507,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_file_open",
@@ -28925,6 +30523,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_file_read",
@@ -28940,6 +30539,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_file_write",
@@ -28955,6 +30555,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_format_alone",
@@ -28970,6 +30571,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_format_auto",
@@ -28985,6 +30587,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_format_raw",
@@ -29000,6 +30603,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_format_xz",
@@ -29015,6 +30619,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_preset_default",
@@ -29030,6 +30635,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_lzma_preset_extreme",
@@ -29045,6 +30651,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_map_builtin",
@@ -29060,6 +30667,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_marshal_dump",
@@ -29075,6 +30683,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_marshal_dumps",
@@ -29090,6 +30699,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_marshal_load",
@@ -29105,6 +30715,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_marshal_loads",
@@ -29120,6 +30731,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_marshal_version",
@@ -29135,6 +30747,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_acos",
@@ -29150,6 +30763,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_acosh",
@@ -29165,6 +30779,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_asin",
@@ -29180,6 +30795,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_asinh",
@@ -29195,6 +30811,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_atan",
@@ -29210,6 +30827,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_atan2",
@@ -29225,6 +30843,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_atanh",
@@ -29240,6 +30859,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_ceil",
@@ -29255,6 +30875,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_comb",
@@ -29270,6 +30891,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_copysign",
@@ -29285,6 +30907,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_cos",
@@ -29300,6 +30923,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_cosh",
@@ -29315,6 +30939,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_degrees",
@@ -29330,6 +30955,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_dist",
@@ -29345,6 +30971,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_erf",
@@ -29360,6 +30987,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_erfc",
@@ -29375,6 +31003,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_exp",
@@ -29390,6 +31019,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_expm1",
@@ -29405,6 +31035,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_fabs",
@@ -29420,6 +31051,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_factorial",
@@ -29435,6 +31067,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_floor",
@@ -29450,6 +31083,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_fma",
@@ -29465,6 +31099,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_fmod",
@@ -29480,6 +31115,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_frexp",
@@ -29495,6 +31131,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_fsum",
@@ -29510,6 +31147,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_gamma",
@@ -29525,6 +31163,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_gcd",
@@ -29540,6 +31179,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_hypot",
@@ -29555,6 +31195,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_isclose",
@@ -29570,6 +31211,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_isfinite",
@@ -29585,6 +31227,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_isinf",
@@ -29600,6 +31243,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_isnan",
@@ -29615,6 +31259,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_isqrt",
@@ -29630,6 +31275,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_lcm",
@@ -29645,6 +31291,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_ldexp",
@@ -29660,6 +31307,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_lgamma",
@@ -29675,6 +31323,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_log",
@@ -29690,6 +31339,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_log10",
@@ -29705,6 +31355,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_log1p",
@@ -29720,6 +31371,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_log2",
@@ -29735,6 +31387,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_modf",
@@ -29750,6 +31403,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_nextafter",
@@ -29765,6 +31419,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_perm",
@@ -29780,6 +31435,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_pow",
@@ -29795,6 +31451,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_prod",
@@ -29810,6 +31467,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_radians",
@@ -29825,6 +31483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_remainder",
@@ -29840,6 +31499,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_sin",
@@ -29855,6 +31515,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_sinh",
@@ -29870,6 +31531,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_sqrt",
@@ -29885,6 +31547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_tan",
@@ -29900,6 +31563,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_tanh",
@@ -29915,6 +31579,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_trunc",
@@ -29930,6 +31595,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_math_ulp",
@@ -29945,6 +31611,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_matmul",
@@ -29957,6 +31624,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_max_builtin",
@@ -29972,6 +31640,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_cast",
@@ -29987,6 +31656,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_count",
@@ -30002,6 +31672,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_from_flags",
@@ -30017,6 +31688,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_hex",
@@ -30032,6 +31704,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_index",
@@ -30047,6 +31720,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_new",
@@ -30062,6 +31736,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_release",
@@ -30077,6 +31752,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_tobytes",
@@ -30092,6 +31768,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_tolist",
@@ -30107,6 +31784,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_memoryview_toreadonly",
@@ -30122,6 +31800,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_method_site_load",
@@ -30134,6 +31813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_min_builtin",
@@ -30149,6 +31829,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_missing",
@@ -30164,6 +31845,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_mod",
@@ -30176,6 +31858,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_cache_del",
@@ -30188,6 +31871,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_cache_get",
@@ -30200,6 +31884,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_cache_set",
@@ -30215,6 +31900,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_del_global",
@@ -30227,6 +31913,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_del_global_if_present",
@@ -30239,6 +31926,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_delattr",
@@ -30254,6 +31942,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_dir",
@@ -30269,6 +31958,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_ensure",
@@ -30281,6 +31971,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_get_attr",
@@ -30293,6 +31984,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_get_global",
@@ -30305,6 +31997,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_get_name",
@@ -30317,6 +32010,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_getattribute",
@@ -30332,6 +32026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_import",
@@ -30347,6 +32042,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_import_from",
@@ -30359,6 +32055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_import_star",
@@ -30371,6 +32068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_init",
@@ -30386,6 +32084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_initialization_spec",
@@ -30401,6 +32100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_new",
@@ -30416,6 +32116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_registry_install",
@@ -30428,6 +32129,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_repr",
@@ -30443,6 +32145,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_set_attr",
@@ -30455,6 +32158,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_setattr",
@@ -30470,6 +32174,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_module_type_new",
@@ -30485,6 +32190,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_msgpack_parse_scalar",
@@ -30497,6 +32203,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_msgpack_parse_scalar_obj",
@@ -30512,6 +32219,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_mul",
@@ -30524,6 +32232,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_multiprocessing_codec_dumps",
@@ -30539,6 +32248,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_multiprocessing_codec_loads",
@@ -30554,6 +32264,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_namedtuple_validate_fields",
@@ -30569,6 +32280,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_namespace_del",
@@ -30584,6 +32296,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_namespace_entry_get",
@@ -30599,6 +32312,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_namespace_get",
@@ -30614,6 +32328,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_callable_reduce",
@@ -30629,6 +32344,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_delete",
@@ -30644,6 +32360,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_get",
@@ -30659,6 +32376,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_new",
@@ -30674,6 +32392,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_reduce",
@@ -30689,6 +32408,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_repr",
@@ -30704,6 +32424,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_descriptor_set",
@@ -30719,6 +32440,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_native_forward_f32",
@@ -30731,6 +32453,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ne",
@@ -30743,6 +32466,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_neg",
@@ -30755,6 +32479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_next_builtin",
@@ -30770,6 +32495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_not",
@@ -30782,6 +32508,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_not_implemented",
@@ -30794,6 +32521,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_obj_get_state",
@@ -30806,6 +32534,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_obj_set_state",
@@ -30818,6 +32547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_get",
@@ -30830,6 +32560,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_get_ptr",
@@ -30842,6 +32573,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_init",
@@ -30854,6 +32586,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_init_ptr",
@@ -30866,6 +32599,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_set",
@@ -30878,6 +32612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_field_set_ptr",
@@ -30890,6 +32625,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_init",
@@ -30905,6 +32641,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_init_subclass",
@@ -30920,6 +32657,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_new",
@@ -30932,6 +32670,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_new_bound",
@@ -30947,6 +32686,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_publish_initialized",
@@ -30962,6 +32702,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_object_set_class",
@@ -30974,6 +32715,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_oct_builtin",
@@ -30989,6 +32731,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_opcode_get_specialization_stats",
@@ -31004,6 +32747,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_opcode_metadata_payload_314_json",
@@ -31019,6 +32763,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_opcode_payload_312_json",
@@ -31034,6 +32779,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_opcode_stack_effect",
@@ -31049,6 +32795,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_open_builtin",
@@ -31064,6 +32811,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_abs",
@@ -31079,6 +32827,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_add",
@@ -31094,6 +32843,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_and",
@@ -31109,6 +32859,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_attrgetter_type",
@@ -31124,6 +32875,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_concat",
@@ -31139,6 +32891,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_contains",
@@ -31154,6 +32907,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_countof",
@@ -31169,6 +32923,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_delitem",
@@ -31184,6 +32939,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_eq",
@@ -31199,6 +32955,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_floordiv",
@@ -31214,6 +32971,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ge",
@@ -31229,6 +32987,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_getitem",
@@ -31244,6 +33003,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_gt",
@@ -31259,6 +33019,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_iadd",
@@ -31274,6 +33035,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_iand",
@@ -31289,6 +33051,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_iconcat",
@@ -31304,6 +33067,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ifloordiv",
@@ -31319,6 +33083,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ilshift",
@@ -31334,6 +33099,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_imatmul",
@@ -31349,6 +33115,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_imod",
@@ -31364,6 +33131,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_imul",
@@ -31379,6 +33147,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_index",
@@ -31394,6 +33163,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_invert",
@@ -31409,6 +33179,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ior",
@@ -31424,6 +33195,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ipow",
@@ -31439,6 +33211,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_irshift",
@@ -31454,6 +33227,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_is",
@@ -31469,6 +33243,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_is_not",
@@ -31484,6 +33259,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_isub",
@@ -31499,6 +33275,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_itemgetter_type",
@@ -31514,6 +33291,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_itruediv",
@@ -31529,6 +33307,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ixor",
@@ -31544,6 +33323,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_le",
@@ -31559,6 +33339,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_length_hint",
@@ -31574,6 +33355,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_lshift",
@@ -31589,6 +33371,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_lt",
@@ -31604,6 +33387,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_matmul",
@@ -31619,6 +33403,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_methodcaller_type",
@@ -31634,6 +33419,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_mod",
@@ -31649,6 +33435,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_mul",
@@ -31664,6 +33451,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_ne",
@@ -31679,6 +33467,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_neg",
@@ -31694,6 +33483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_not",
@@ -31709,6 +33499,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_or",
@@ -31724,6 +33515,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_pos",
@@ -31739,6 +33531,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_pow",
@@ -31754,6 +33547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_rshift",
@@ -31769,6 +33563,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_setitem",
@@ -31784,6 +33579,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_sub",
@@ -31799,6 +33595,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_truediv",
@@ -31814,6 +33611,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_truth",
@@ -31829,6 +33627,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_operator_xor",
@@ -31844,6 +33643,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ord",
@@ -31859,6 +33659,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ord_at",
@@ -31874,6 +33675,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_clear",
@@ -31889,6 +33691,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_contains",
@@ -31904,6 +33707,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_copy",
@@ -31919,6 +33723,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_delitem",
@@ -31934,6 +33739,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_drop",
@@ -31949,6 +33755,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_from_pairs",
@@ -31964,6 +33771,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_getitem",
@@ -31979,6 +33787,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_items",
@@ -31994,6 +33803,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_keys",
@@ -32009,6 +33819,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_len",
@@ -32024,6 +33835,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_move_to_end",
@@ -32039,6 +33851,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_new",
@@ -32054,6 +33867,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_pop",
@@ -32069,6 +33883,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_popitem",
@@ -32084,6 +33899,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_setitem",
@@ -32099,6 +33915,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_update",
@@ -32114,6 +33931,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ordereddict_values",
@@ -32129,6 +33947,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_access",
@@ -32144,6 +33963,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_altsep",
@@ -32159,6 +33979,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_chdir",
@@ -32174,6 +33995,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_chmod",
@@ -32189,6 +34011,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_close",
@@ -32204,6 +34027,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_cpu_count",
@@ -32219,6 +34043,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_curdir",
@@ -32234,6 +34059,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_devnull",
@@ -32249,6 +34075,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_dup",
@@ -32264,6 +34091,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_dup2",
@@ -32279,6 +34107,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_extsep",
@@ -32294,6 +34123,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_fdopen",
@@ -32309,6 +34139,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_fspath",
@@ -32324,6 +34155,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_fstat",
@@ -32339,6 +34171,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_ftruncate",
@@ -32354,6 +34187,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_get_inheritable",
@@ -32369,6 +34203,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_get_terminal_size",
@@ -32384,6 +34219,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getcwd",
@@ -32399,6 +34235,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getegid",
@@ -32414,6 +34251,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_geteuid",
@@ -32429,6 +34267,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getgid",
@@ -32444,6 +34283,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getloadavg",
@@ -32459,6 +34299,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getlogin",
@@ -32474,6 +34315,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getpgrp",
@@ -32489,6 +34331,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getpid",
@@ -32504,6 +34347,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getppid",
@@ -32519,6 +34363,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_getuid",
@@ -32534,6 +34379,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_isatty",
@@ -32549,6 +34395,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_kill",
@@ -32564,6 +34411,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_linesep",
@@ -32579,6 +34427,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_link",
@@ -32594,6 +34443,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_link_at",
@@ -32609,6 +34459,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_listdir",
@@ -32624,6 +34475,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_lseek",
@@ -32639,6 +34491,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_lstat",
@@ -32654,6 +34507,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_lstat_at",
@@ -32669,6 +34523,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_makedirs",
@@ -32684,6 +34539,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_mkdir",
@@ -32699,6 +34555,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_name",
@@ -32714,6 +34571,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_need_current_directory_for_exe_path",
@@ -32729,6 +34587,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_open",
@@ -32744,6 +34603,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_open_flags",
@@ -32759,6 +34619,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_pardir",
@@ -32774,6 +34635,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_commonpath",
@@ -32789,6 +34651,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_commonprefix",
@@ -32804,6 +34667,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_getatime",
@@ -32819,6 +34683,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_getctime",
@@ -32834,6 +34699,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_getmtime",
@@ -32849,6 +34715,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_getsize",
@@ -32864,6 +34731,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_realpath",
@@ -32879,6 +34747,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_path_samefile",
@@ -32894,6 +34763,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_pathsep",
@@ -32909,6 +34779,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_pipe",
@@ -32924,6 +34795,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_read",
@@ -32939,6 +34811,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_readlink_at",
@@ -32954,6 +34827,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_removedirs",
@@ -32969,6 +34843,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_rename",
@@ -32984,6 +34859,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_rename_at",
@@ -32999,6 +34875,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_replace",
@@ -33014,6 +34891,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_replace_at",
@@ -33029,6 +34907,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_rmdir",
@@ -33044,6 +34923,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_scandir",
@@ -33059,6 +34939,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_sendfile",
@@ -33074,6 +34955,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_sep",
@@ -33089,6 +34971,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_set_inheritable",
@@ -33104,6 +34987,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_setpgrp",
@@ -33119,6 +35003,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_setsid",
@@ -33134,6 +35019,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_stat",
@@ -33149,6 +35035,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_stat_at",
@@ -33164,6 +35051,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_stat_result_type",
@@ -33179,6 +35067,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_symlink",
@@ -33194,6 +35083,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_symlink_at",
@@ -33209,6 +35099,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_sysconf",
@@ -33224,6 +35115,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_sysconf_names",
@@ -33239,6 +35131,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_truncate",
@@ -33254,6 +35147,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_umask",
@@ -33269,6 +35163,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_uname",
@@ -33284,6 +35179,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_urandom",
@@ -33299,6 +35195,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_utime",
@@ -33314,6 +35211,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_utime_at",
@@ -33329,6 +35227,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_waitpid",
@@ -33344,6 +35243,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_walk",
@@ -33359,6 +35259,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wexitstatus",
@@ -33374,6 +35275,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wifexited",
@@ -33389,6 +35291,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wifsignaled",
@@ -33404,6 +35307,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wifstopped",
@@ -33419,6 +35323,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_write",
@@ -33434,6 +35339,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wstopsig",
@@ -33449,6 +35355,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_os_wtermsig",
@@ -33464,6 +35371,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_abspath",
@@ -33479,6 +35387,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_as_uri",
@@ -33494,6 +35403,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_basename",
@@ -33509,6 +35419,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_chmod",
@@ -33524,6 +35435,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_dirname",
@@ -33539,6 +35451,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_exists",
@@ -33554,6 +35467,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_glob",
@@ -33569,6 +35483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_isabs",
@@ -33584,6 +35499,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_isdir",
@@ -33599,6 +35515,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_isfile",
@@ -33614,6 +35531,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_islink",
@@ -33629,6 +35547,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_join_many",
@@ -33644,6 +35563,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_makedirs",
@@ -33659,6 +35579,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_match",
@@ -33674,6 +35595,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_mkdir",
@@ -33689,6 +35611,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_normpath",
@@ -33704,6 +35627,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_readlink",
@@ -33719,6 +35643,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_relpath",
@@ -33734,6 +35659,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_rmdir",
@@ -33749,6 +35675,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_split",
@@ -33764,6 +35691,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_splitext",
@@ -33779,6 +35707,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_splitroot",
@@ -33794,6 +35723,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_symlink",
@@ -33809,6 +35739,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_path_unlink",
@@ -33824,6 +35755,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_cwd",
@@ -33839,6 +35771,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_group",
@@ -33854,6 +35787,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_hardlink_to",
@@ -33869,6 +35803,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_is_mount",
@@ -33884,6 +35819,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_iterdir",
@@ -33899,6 +35835,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_owner",
@@ -33914,6 +35851,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_parts",
@@ -33929,6 +35867,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_read_bytes",
@@ -33944,6 +35883,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_resolve",
@@ -33959,6 +35899,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_samefile",
@@ -33974,6 +35915,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_touch",
@@ -33989,6 +35931,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pathlib_write_bytes",
@@ -34004,6 +35947,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pbkdf2_hmac",
@@ -34019,6 +35963,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pending",
@@ -34034,6 +35979,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pickle_dumps_core",
@@ -34049,6 +35995,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pickle_dumps_protocol01",
@@ -34064,6 +36011,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pickle_loads_core",
@@ -34079,6 +36027,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pickle_loads_protocol01",
@@ -34094,6 +36043,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_close",
@@ -34109,6 +36059,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_drop",
@@ -34124,6 +36075,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_get_fd",
@@ -34139,6 +36091,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_get_write_buffer_size",
@@ -34154,6 +36107,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_is_closing",
@@ -34169,6 +36123,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_new",
@@ -34184,6 +36139,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_pause_reading",
@@ -34199,6 +36155,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_resume_reading",
@@ -34214,6 +36171,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pipe_transport_write",
@@ -34229,6 +36187,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pkgutil_iter_modules",
@@ -34244,6 +36203,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pkgutil_walk_packages",
@@ -34259,6 +36219,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_architecture",
@@ -34274,6 +36235,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_machine",
@@ -34289,6 +36251,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_node",
@@ -34304,6 +36267,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_platform",
@@ -34319,6 +36283,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_processor",
@@ -34334,6 +36299,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_python_compiler",
@@ -34349,6 +36315,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_python_implementation",
@@ -34364,6 +36331,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_python_version",
@@ -34379,6 +36347,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_python_version_tuple",
@@ -34394,6 +36363,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_release",
@@ -34409,6 +36379,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_system",
@@ -34424,6 +36395,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_uname",
@@ -34439,6 +36411,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_platform_version",
@@ -34454,6 +36427,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pos",
@@ -34466,6 +36440,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pow",
@@ -34481,6 +36456,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pow_mod",
@@ -34496,6 +36472,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pprint_isreadable",
@@ -34511,6 +36488,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pprint_isrecursive",
@@ -34526,6 +36504,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pprint_pformat",
@@ -34541,6 +36520,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pprint_safe_repr",
@@ -34556,6 +36536,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_print_builtin",
@@ -34571,6 +36552,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_print_newline",
@@ -34583,6 +36565,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_print_obj",
@@ -34595,6 +36578,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_drop",
@@ -34610,6 +36594,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_ipc_child",
@@ -34625,6 +36610,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_ipc_spawn",
@@ -34640,6 +36626,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_ipc_streams",
@@ -34655,6 +36642,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_kill",
@@ -34670,6 +36658,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_pid",
@@ -34685,6 +36674,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_poll",
@@ -34700,6 +36690,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_returncode",
@@ -34715,6 +36706,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_spawn",
@@ -34730,6 +36722,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_spawn_ex",
@@ -34745,6 +36738,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_stderr",
@@ -34760,6 +36754,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_stdin",
@@ -34775,6 +36770,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_stdout",
@@ -34790,6 +36786,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_terminate",
@@ -34805,6 +36802,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_process_wait_future",
@@ -34820,6 +36818,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_profile_epoch_dump",
@@ -34835,6 +36834,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_profile_epoch_reset",
@@ -34850,6 +36850,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_profile_struct_field_store",
@@ -34862,6 +36863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_promise_new",
@@ -34877,6 +36879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_promise_poll",
@@ -34892,6 +36895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_promise_set_result",
@@ -34907,6 +36911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_delete",
@@ -34922,6 +36927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_get",
@@ -34937,6 +36943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_init",
@@ -34952,6 +36959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_new",
@@ -34967,6 +36975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_set",
@@ -34982,6 +36991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_set_name",
@@ -34997,6 +37007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_property_type_new",
@@ -35012,6 +37023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_protocol_check",
@@ -35027,6 +37039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_protocol_get_structural_members",
@@ -35042,6 +37055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_protocol_register",
@@ -35057,6 +37071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_punycode_decode",
@@ -35072,6 +37087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_punycode_encode",
@@ -35087,6 +37103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pwd_getpwall",
@@ -35102,6 +37119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pwd_getpwnam",
@@ -35117,6 +37135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pwd_getpwuid",
@@ -35132,6 +37151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_pwd_module_init",
@@ -35147,6 +37167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_py_compile_compile",
@@ -35162,6 +37183,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_drop",
@@ -35177,6 +37199,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_empty",
@@ -35192,6 +37215,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_full",
@@ -35207,6 +37231,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_get",
@@ -35222,6 +37247,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_is_shutdown",
@@ -35237,6 +37263,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_join",
@@ -35252,6 +37279,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_lifo_new",
@@ -35267,6 +37295,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_new",
@@ -35282,6 +37311,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_priority_new",
@@ -35297,6 +37327,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_put",
@@ -35312,6 +37343,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_qsize",
@@ -35327,6 +37359,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_shutdown",
@@ -35342,6 +37375,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_queue_task_done",
@@ -35357,6 +37391,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_decode",
@@ -35372,6 +37407,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_encode",
@@ -35387,6 +37423,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_ishex",
@@ -35402,6 +37439,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_needs_quoting",
@@ -35417,6 +37455,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_quote",
@@ -35432,6 +37471,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_quopri_unhex",
@@ -35447,6 +37487,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_raise",
@@ -35459,6 +37500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_raise_recursion_error",
@@ -35471,6 +37513,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_betavariate",
@@ -35486,6 +37529,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_binomialvariate",
@@ -35501,6 +37545,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_choices",
@@ -35516,6 +37561,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_expovariate",
@@ -35531,6 +37577,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_gammavariate",
@@ -35546,6 +37593,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_gauss",
@@ -35561,6 +37609,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_getrandbits",
@@ -35576,6 +37625,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_getstate",
@@ -35591,6 +37641,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_lognormvariate",
@@ -35606,6 +37657,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_new",
@@ -35621,6 +37673,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_normalvariate",
@@ -35636,6 +37689,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_paretovariate",
@@ -35651,6 +37705,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_randbelow",
@@ -35666,6 +37721,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_randbytes",
@@ -35681,6 +37737,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_random",
@@ -35696,6 +37753,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_randrange",
@@ -35711,6 +37769,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_sample",
@@ -35726,6 +37785,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_seed",
@@ -35741,6 +37801,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_setstate",
@@ -35756,6 +37817,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_shuffle",
@@ -35771,6 +37833,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_triangular",
@@ -35786,6 +37849,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_uniform",
@@ -35801,6 +37865,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_vonmisesvariate",
@@ -35816,6 +37881,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_random_weibullvariate",
@@ -35831,6 +37897,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_range_new",
@@ -35843,6 +37910,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_compile",
@@ -35858,6 +37926,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_escape",
@@ -35873,6 +37942,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_execute",
@@ -35888,6 +37958,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_expand_replacement",
@@ -35903,6 +37974,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_finditer_next",
@@ -35918,6 +37990,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_group_values",
@@ -35933,6 +38006,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_pattern_info",
@@ -35948,6 +38022,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_scanner_new",
@@ -35963,6 +38038,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_split",
@@ -35978,6 +38054,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_sub",
@@ -35993,6 +38070,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_subject_snapshot",
@@ -36008,6 +38086,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_re_subject_view",
@@ -36023,6 +38102,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_repr_builtin",
@@ -36038,6 +38118,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_repr_from_obj",
@@ -36053,6 +38134,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_require_intrinsic_runtime",
@@ -36068,6 +38150,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_resource_on_allocate",
@@ -36080,6 +38163,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_resource_on_free",
@@ -36092,6 +38176,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_reversed_builtin",
@@ -36107,6 +38192,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_acquire",
@@ -36122,6 +38208,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_acquire_restore",
@@ -36137,6 +38224,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_drop",
@@ -36152,6 +38240,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_is_owned",
@@ -36167,6 +38256,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_locked",
@@ -36182,6 +38272,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_new",
@@ -36197,6 +38288,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_release",
@@ -36212,6 +38304,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rlock_release_save",
@@ -36227,6 +38320,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_round",
@@ -36239,6 +38333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_round_builtin",
@@ -36254,6 +38349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_rshift",
@@ -36266,6 +38362,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runpy_run_module",
@@ -36281,6 +38378,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runpy_run_path",
@@ -36296,6 +38394,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runtime_active_runtime",
@@ -36311,6 +38410,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runtime_execution_enter",
@@ -36323,6 +38423,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::ExecutionToken,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runtime_execution_leave",
@@ -36335,6 +38436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runtime_init",
@@ -36347,6 +38449,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::RawCall,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_runtime_shutdown",
@@ -36359,6 +38462,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_scratch_alloc",
@@ -36371,6 +38475,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::ScratchAllocation,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_scratch_free",
@@ -36383,6 +38488,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_scrypt",
@@ -36398,6 +38504,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_below",
@@ -36413,6 +38520,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_choice",
@@ -36428,6 +38536,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_randbits",
@@ -36443,6 +38552,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_token_bytes",
@@ -36458,6 +38568,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_token_hex",
@@ -36473,6 +38584,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_secrets_token_urlsafe",
@@ -36488,6 +38600,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_backend_available",
@@ -36503,6 +38616,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_constants",
@@ -36518,6 +38632,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_default_selector_kind",
@@ -36533,6 +38648,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_devpoll",
@@ -36548,6 +38664,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_epoll",
@@ -36563,6 +38680,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_fileno",
@@ -36578,6 +38696,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_poll",
@@ -36593,6 +38712,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_select",
@@ -36608,6 +38728,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_close",
@@ -36623,6 +38744,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_drop",
@@ -36638,6 +38760,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_events",
@@ -36653,6 +38776,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_fileno",
@@ -36668,6 +38792,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_len",
@@ -36683,6 +38808,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_modify",
@@ -36698,6 +38824,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_modify_obj",
@@ -36713,6 +38840,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_new",
@@ -36728,6 +38856,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_poll",
@@ -36743,6 +38872,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_register",
@@ -36758,6 +38888,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_register_fd",
@@ -36773,6 +38904,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_unregister",
@@ -36788,6 +38920,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_select_selector_unregister_obj",
@@ -36803,6 +38936,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_semaphore_acquire",
@@ -36818,6 +38952,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_semaphore_drop",
@@ -36833,6 +38968,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_semaphore_new",
@@ -36848,6 +38984,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_semaphore_release",
@@ -36863,6 +39000,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_add",
@@ -36875,6 +39013,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_app_callable_resolver",
@@ -36887,6 +39026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_attr_generic",
@@ -36899,6 +39039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_attr_name",
@@ -36914,6 +39055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_attr_object",
@@ -36926,6 +39068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_attr_object_ic",
@@ -36938,6 +39081,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_attr_ptr",
@@ -36950,6 +39094,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_contains",
@@ -36962,6 +39107,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_difference_update",
@@ -36974,6 +39120,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_discard",
@@ -36986,6 +39133,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_intersection_update",
@@ -36998,6 +39146,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_new",
@@ -37010,6 +39159,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_pop",
@@ -37022,6 +39172,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_remove",
@@ -37034,6 +39185,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_symdiff_update",
@@ -37046,6 +39198,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_set_update",
@@ -37058,6 +39211,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_setitem_method",
@@ -37070,6 +39224,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_setrecursionlimit",
@@ -37085,6 +39240,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shlex_join",
@@ -37100,6 +39256,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shlex_quote",
@@ -37115,6 +39272,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shlex_split_ex",
@@ -37130,6 +39288,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_short_ascii_snapshot",
@@ -37142,6 +39301,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowRead,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_chown",
@@ -37157,6 +39317,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copy",
@@ -37172,6 +39333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copy2",
@@ -37187,6 +39349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copyfile",
@@ -37202,6 +39365,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copymode",
@@ -37217,6 +39381,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copystat",
@@ -37232,6 +39397,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_copytree",
@@ -37247,6 +39413,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_disk_usage",
@@ -37262,6 +39429,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_get_terminal_size",
@@ -37277,6 +39445,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_make_archive",
@@ -37292,6 +39461,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_move",
@@ -37307,6 +39477,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_rmtree",
@@ -37322,6 +39493,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_unpack_archive",
@@ -37337,6 +39509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_shutil_which",
@@ -37352,6 +39525,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_alarm",
@@ -37367,6 +39541,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_default_int_handler",
@@ -37382,6 +39557,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_getsignal",
@@ -37397,6 +39573,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_nsig",
@@ -37412,6 +39589,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_pause",
@@ -37427,6 +39605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_pthread_kill",
@@ -37442,6 +39621,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_pthread_sigmask",
@@ -37457,6 +39637,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_raise_signal",
@@ -37472,6 +39653,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_set_interrupt",
@@ -37487,6 +39669,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_set_wakeup_fd",
@@ -37502,6 +39685,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sig_block",
@@ -37517,6 +39701,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sig_dfl",
@@ -37532,6 +39717,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sig_ign",
@@ -37547,6 +39733,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sig_setmask",
@@ -37562,6 +39749,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sig_unblock",
@@ -37577,6 +39765,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigabrt",
@@ -37592,6 +39781,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigalrm",
@@ -37607,6 +39797,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigbus",
@@ -37622,6 +39813,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigchld",
@@ -37637,6 +39829,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigcont",
@@ -37652,6 +39845,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigfpe",
@@ -37667,6 +39861,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sighup",
@@ -37682,6 +39877,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigill",
@@ -37697,6 +39893,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigint",
@@ -37712,6 +39909,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_signal",
@@ -37727,6 +39925,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigpending",
@@ -37742,6 +39941,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigpipe",
@@ -37757,6 +39957,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigprof",
@@ -37772,6 +39973,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigquit",
@@ -37787,6 +39989,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigsegv",
@@ -37802,6 +40005,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigstop",
@@ -37817,6 +40021,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigsys",
@@ -37832,6 +40037,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigterm",
@@ -37847,6 +40053,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigtstp",
@@ -37862,6 +40069,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigttin",
@@ -37877,6 +40085,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigttou",
@@ -37892,6 +40101,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigusr1",
@@ -37907,6 +40117,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigusr2",
@@ -37922,6 +40133,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigvtalrm",
@@ -37937,6 +40149,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigwait",
@@ -37952,6 +40165,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigwinch",
@@ -37967,6 +40181,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigxcpu",
@@ -37982,6 +40197,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_sigxfsz",
@@ -37997,6 +40213,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_strsignal",
@@ -38012,6 +40229,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_signal_valid_signals",
@@ -38027,6 +40245,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_copyright",
@@ -38042,6 +40261,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_credits",
@@ -38057,6 +40277,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_help0",
@@ -38072,6 +40293,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_help1",
@@ -38087,6 +40309,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_license",
@@ -38102,6 +40325,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_site_quitter_call",
@@ -38117,6 +40341,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sleep_register",
@@ -38129,6 +40354,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_slice",
@@ -38141,6 +40367,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_slice_new",
@@ -38153,6 +40380,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_accept",
@@ -38168,6 +40396,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_bind",
@@ -38183,6 +40412,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_clone",
@@ -38198,6 +40428,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_close",
@@ -38213,6 +40444,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_cmsg_len",
@@ -38228,6 +40460,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_cmsg_space",
@@ -38243,6 +40476,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_connect",
@@ -38258,6 +40492,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_connect_ex",
@@ -38273,6 +40508,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_constants",
@@ -38288,6 +40524,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_detach",
@@ -38303,6 +40540,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_drop",
@@ -38318,6 +40556,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_fileno",
@@ -38333,6 +40572,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getaddrinfo",
@@ -38348,6 +40588,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getblocking",
@@ -38363,6 +40604,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getfqdn",
@@ -38378,6 +40620,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_gethostbyaddr",
@@ -38393,6 +40636,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_gethostbyname",
@@ -38408,6 +40652,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_gethostbyname_ex",
@@ -38423,6 +40668,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_gethostname",
@@ -38438,6 +40684,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getnameinfo",
@@ -38453,6 +40700,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getpeername",
@@ -38468,6 +40716,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getprotobyname",
@@ -38483,6 +40732,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getservbyname",
@@ -38498,6 +40748,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getservbyport",
@@ -38513,6 +40764,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getsockname",
@@ -38528,6 +40780,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_getsockopt",
@@ -38543,6 +40796,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_gettimeout",
@@ -38558,6 +40812,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_has_dualstack_ipv6",
@@ -38573,6 +40828,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_has_ipv6",
@@ -38588,6 +40844,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_htonl",
@@ -38603,6 +40860,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_htons",
@@ -38618,6 +40876,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_if_indextoname",
@@ -38633,6 +40892,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_if_nameindex",
@@ -38648,6 +40908,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_if_nametoindex",
@@ -38663,6 +40924,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_inet_ntop",
@@ -38678,6 +40940,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_inet_pton",
@@ -38693,6 +40956,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_listen",
@@ -38708,6 +40972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_new",
@@ -38723,6 +40988,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_ntohl",
@@ -38738,6 +41004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_ntohs",
@@ -38753,6 +41020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_at_eof",
@@ -38768,6 +41036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_drop",
@@ -38783,6 +41052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_new",
@@ -38798,6 +41068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_read",
@@ -38813,6 +41084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_readline",
@@ -38828,6 +41100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_reader_readline_limit",
@@ -38843,6 +41116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recv",
@@ -38858,6 +41132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recv_fds",
@@ -38873,6 +41148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recv_into",
@@ -38888,6 +41164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recvfrom",
@@ -38903,6 +41180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recvfrom_into",
@@ -38918,6 +41196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recvmsg",
@@ -38933,6 +41212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_recvmsg_into",
@@ -38948,6 +41228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_send",
@@ -38963,6 +41244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_send_fds",
@@ -38978,6 +41260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sendall",
@@ -38993,6 +41276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sendfile",
@@ -39008,6 +41292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sendmsg",
@@ -39023,6 +41308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sendmsg_afalg",
@@ -39038,6 +41324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sendto",
@@ -39053,6 +41340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_sethostname",
@@ -39068,6 +41356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_setsockopt",
@@ -39083,6 +41372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_settimeout",
@@ -39098,6 +41388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socket_shutdown",
@@ -39113,6 +41404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketpair",
@@ -39128,6 +41420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_dispatch_begin",
@@ -39143,6 +41436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_dispatch_cancel",
@@ -39158,6 +41452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_dispatch_poll",
@@ -39173,6 +41468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_get_request_poll",
@@ -39188,6 +41484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_handle_request",
@@ -39203,6 +41500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_register",
@@ -39218,6 +41516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_serve_forever",
@@ -39233,6 +41532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_shutdown",
@@ -39248,6 +41548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_socketserver_unregister",
@@ -39263,6 +41564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sorted_builtin",
@@ -39278,6 +41580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spawn",
@@ -39293,6 +41596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spliced_frame_bind_home",
@@ -39305,6 +41609,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spliced_frame_capture_origin",
@@ -39317,6 +41622,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spliced_frame_finish",
@@ -39329,6 +41635,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::RawCall,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spliced_frame_link",
@@ -39341,6 +41648,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::RawCall,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_spliced_frame_pop",
@@ -39353,6 +41661,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::Void),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_arraysize_set",
@@ -39368,6 +41677,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_close",
@@ -39383,6 +41693,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_commit",
@@ -39398,6 +41709,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_complete_statement",
@@ -39413,6 +41725,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_connect",
@@ -39428,6 +41741,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_cursor",
@@ -39443,6 +41757,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_cursor_close",
@@ -39458,6 +41773,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_cursor_drop",
@@ -39473,6 +41789,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_description",
@@ -39488,6 +41805,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_execute",
@@ -39503,6 +41821,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_executemany",
@@ -39518,6 +41837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_executescript",
@@ -39533,6 +41853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_fetchall",
@@ -39548,6 +41869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_fetchmany",
@@ -39563,6 +41885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_fetchone",
@@ -39578,6 +41901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_in_transaction",
@@ -39593,6 +41917,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_lastrowid",
@@ -39608,6 +41933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_library_version",
@@ -39623,6 +41949,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_rollback",
@@ -39638,6 +41965,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_rowcount",
@@ -39653,6 +41981,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sqlite3_total_changes",
@@ -39668,6 +41997,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_cert_none",
@@ -39683,6 +42013,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_cert_optional",
@@ -39698,6 +42029,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_cert_required",
@@ -39713,6 +42045,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_check_hostname_get",
@@ -39728,6 +42061,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_check_hostname_set",
@@ -39743,6 +42077,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_drop",
@@ -39758,6 +42093,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_get_protocol",
@@ -39773,6 +42109,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_load_cert_chain",
@@ -39788,6 +42125,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_load_verify_locations",
@@ -39803,6 +42141,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_new",
@@ -39818,6 +42157,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_set_ciphers",
@@ -39833,6 +42173,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_set_default_verify_paths",
@@ -39848,6 +42189,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_verify_mode_get",
@@ -39863,6 +42205,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_context_verify_mode_set",
@@ -39878,6 +42221,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_create_default_context",
@@ -39893,6 +42237,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_has_sni",
@@ -39908,6 +42253,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_openssl_version",
@@ -39923,6 +42269,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_protocol_tls_client",
@@ -39938,6 +42285,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_protocol_tls_server",
@@ -39953,6 +42301,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_cipher",
@@ -39968,6 +42317,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_close",
@@ -39983,6 +42333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_do_handshake",
@@ -39998,6 +42349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_drop",
@@ -40013,6 +42365,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_getpeercert",
@@ -40028,6 +42381,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_read",
@@ -40043,6 +42397,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_unwrap",
@@ -40058,6 +42413,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_version",
@@ -40073,6 +42429,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_socket_write",
@@ -40088,6 +42445,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ssl_wrap_socket",
@@ -40103,6 +42461,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_startup_entry_is_spawn",
@@ -40118,6 +42477,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_startup_mp_spawn_enabled",
@@ -40133,6 +42493,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_constants",
@@ -40148,6 +42509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_filemode",
@@ -40163,6 +42525,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_ifmt",
@@ -40178,6 +42541,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_imode",
@@ -40193,6 +42557,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isblk",
@@ -40208,6 +42573,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_ischr",
@@ -40223,6 +42589,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isdir",
@@ -40238,6 +42605,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isdoor",
@@ -40253,6 +42621,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isfifo",
@@ -40268,6 +42637,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_islnk",
@@ -40283,6 +42653,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isport",
@@ -40298,6 +42669,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_isreg",
@@ -40313,6 +42685,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_issock",
@@ -40328,6 +42701,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stat_iswht",
@@ -40343,6 +42717,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stateful_locals_register",
@@ -40355,6 +42730,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_static_cells_bind",
@@ -40370,6 +42746,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_staticmethod_call",
@@ -40385,6 +42762,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_staticmethod_get",
@@ -40400,6 +42778,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_staticmethod_init",
@@ -40415,6 +42794,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_staticmethod_new",
@@ -40430,6 +42810,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_staticmethod_type_new",
@@ -40445,6 +42826,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_correlation",
@@ -40460,6 +42842,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_covariance",
@@ -40475,6 +42858,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_fmean",
@@ -40490,6 +42874,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_geometric_mean",
@@ -40505,6 +42890,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_harmonic_mean",
@@ -40520,6 +42906,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_linear_regression",
@@ -40535,6 +42922,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_mean",
@@ -40550,6 +42938,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_median",
@@ -40565,6 +42954,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_median_grouped",
@@ -40580,6 +42970,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_median_high",
@@ -40595,6 +42986,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_median_low",
@@ -40610,6 +43002,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_mode",
@@ -40625,6 +43018,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_multimode",
@@ -40640,6 +43034,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_cdf",
@@ -40655,6 +43050,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_inv_cdf",
@@ -40670,6 +43066,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_new",
@@ -40685,6 +43082,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_overlap",
@@ -40700,6 +43098,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_pdf",
@@ -40715,6 +43114,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_samples",
@@ -40730,6 +43130,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_normal_dist_zscore",
@@ -40745,6 +43146,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_pstdev",
@@ -40760,6 +43162,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_pvariance",
@@ -40775,6 +43178,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_quantiles",
@@ -40790,6 +43194,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_stdev",
@@ -40805,6 +43210,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_statistics_variance",
@@ -40820,6 +43226,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_store_index",
@@ -40832,6 +43239,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_str_concat",
@@ -40844,6 +43252,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_str_contains",
@@ -40856,6 +43265,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_str_from_obj",
@@ -40868,6 +43278,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_clone",
@@ -40883,6 +43294,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_close",
@@ -40898,6 +43310,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_drop",
@@ -40913,6 +43326,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_new",
@@ -40928,6 +43342,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_reader_at_eof",
@@ -40943,6 +43358,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_reader_drop",
@@ -40958,6 +43374,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_reader_new",
@@ -40973,6 +43390,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_reader_read",
@@ -40988,6 +43406,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_reader_readline",
@@ -41003,6 +43422,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_recv",
@@ -41018,6 +43438,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_send",
@@ -41030,6 +43451,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stream_send_obj",
@@ -41045,6 +43467,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_capitalize",
@@ -41060,6 +43483,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_count",
@@ -41072,6 +43496,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_count_slice",
@@ -41084,6 +43509,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_endswith",
@@ -41096,6 +43522,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_endswith_slice",
@@ -41108,6 +43535,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_eq",
@@ -41120,6 +43548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_eq_fast",
@@ -41132,6 +43561,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_find",
@@ -41144,6 +43574,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_find_slice",
@@ -41156,6 +43587,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_format",
@@ -41168,6 +43600,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_formatter_field_name_split",
@@ -41183,6 +43616,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_formatter_parse",
@@ -41198,6 +43632,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_from_bytes",
@@ -41210,6 +43645,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_join",
@@ -41222,6 +43658,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_lower",
@@ -41234,6 +43671,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_lstrip",
@@ -41246,6 +43684,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_replace",
@@ -41258,6 +43697,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_rstrip",
@@ -41270,6 +43710,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split",
@@ -41282,6 +43723,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field",
@@ -41294,6 +43736,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_end",
@@ -41306,6 +43749,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_eq",
@@ -41318,6 +43762,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_is_ascii",
@@ -41330,6 +43775,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_len",
@@ -41342,6 +43788,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_len_from_bounds",
@@ -41354,6 +43801,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_ord_at_bounds",
@@ -41366,6 +43814,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_start",
@@ -41378,6 +43827,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_field_to_int",
@@ -41390,6 +43840,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_max",
@@ -41402,6 +43853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_sep_dict_inc",
@@ -41414,6 +43866,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_validate",
@@ -41426,6 +43879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_split_ws_dict_inc",
@@ -41438,6 +43892,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_startswith",
@@ -41450,6 +43905,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_startswith_slice",
@@ -41462,6 +43918,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_strip",
@@ -41474,6 +43931,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_template_get_identifiers",
@@ -41489,6 +43947,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_template_is_valid",
@@ -41504,6 +43963,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_template_scan",
@@ -41519,6 +43979,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_string_upper",
@@ -41531,6 +43992,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stringio_init",
@@ -41546,6 +44008,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stringio_new",
@@ -41561,6 +44024,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stringprep_in_table",
@@ -41576,6 +44040,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stringprep_map_table_b2",
@@ -41591,6 +44056,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_stringprep_map_table_b3",
@@ -41606,6 +44072,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_calcsize",
@@ -41621,6 +44088,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_iter_unpack",
@@ -41636,6 +44104,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_pack",
@@ -41651,6 +44120,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_pack_into",
@@ -41666,6 +44136,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_unpack",
@@ -41681,6 +44152,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_unpack_from",
@@ -41696,6 +44168,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_struct_unpack_iterator_type",
@@ -41711,6 +44184,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_structseq_new",
@@ -41726,6 +44200,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_structseq_type",
@@ -41741,6 +44216,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sub",
@@ -41753,6 +44229,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_check_call",
@@ -41768,6 +44245,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_check_output",
@@ -41783,6 +44261,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_devnull_const",
@@ -41798,6 +44277,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_pipe_const",
@@ -41813,6 +44293,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_run",
@@ -41828,6 +44309,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_subprocess_stdout_const",
@@ -41843,6 +44325,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sum_builtin",
@@ -41858,6 +44341,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_super_builtin",
@@ -41873,6 +44357,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_super_from_frame",
@@ -41888,6 +44373,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_super_new",
@@ -41900,6 +44386,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_abiflags",
@@ -41915,6 +44402,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_addaudithook",
@@ -41930,6 +44418,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_api_version",
@@ -41945,6 +44434,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_audit",
@@ -41960,6 +44450,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_base_exec_prefix",
@@ -41975,6 +44466,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_base_prefix",
@@ -41990,6 +44482,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_builtin_module_names",
@@ -42005,6 +44498,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_byteorder",
@@ -42020,6 +44514,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_call_tracing_validate",
@@ -42035,6 +44530,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_copyright",
@@ -42050,6 +44546,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_exec_prefix",
@@ -42065,6 +44562,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_executable",
@@ -42080,6 +44578,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_flags_payload",
@@ -42095,6 +44594,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_float_info",
@@ -42110,6 +44610,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_get_int_max_str_digits",
@@ -42125,6 +44626,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getdefaultencoding",
@@ -42140,6 +44642,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getfilesystemencodeerrors",
@@ -42155,6 +44658,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getfilesystemencoding",
@@ -42170,6 +44674,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getprofile",
@@ -42185,6 +44690,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getrefcount",
@@ -42200,6 +44706,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::GlobalLifetimes),
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getsizeof",
@@ -42215,6 +44722,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_getswitchinterval",
@@ -42230,6 +44738,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_gettrace",
@@ -42245,6 +44754,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_hash_info",
@@ -42260,6 +44770,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_hexversion",
@@ -42275,6 +44786,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_implementation",
@@ -42290,6 +44802,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_int_info",
@@ -42305,6 +44818,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_intern",
@@ -42320,6 +44834,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_is_finalizing",
@@ -42335,6 +44850,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_maxsize",
@@ -42350,6 +44866,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_maxunicode",
@@ -42365,6 +44882,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_orig_argv",
@@ -42380,6 +44898,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_path",
@@ -42395,6 +44914,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_platform",
@@ -42410,6 +44930,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_platlibdir",
@@ -42425,6 +44946,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_prefix",
@@ -42440,6 +44962,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_set_int_max_str_digits",
@@ -42455,6 +44978,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_set_version_info",
@@ -42470,6 +44994,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_setprofile",
@@ -42485,6 +45010,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_setswitchinterval",
@@ -42500,6 +45026,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_settrace",
@@ -42515,6 +45042,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_stderr",
@@ -42530,6 +45058,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_stdin",
@@ -42545,6 +45074,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_stdlib_module_names",
@@ -42560,6 +45090,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_stdout",
@@ -42575,6 +45106,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_thread_info",
@@ -42590,6 +45122,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_version",
@@ -42605,6 +45138,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_sys_version_info",
@@ -42620,6 +45154,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_add",
@@ -42635,6 +45170,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_close",
@@ -42650,6 +45186,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_drop",
@@ -42665,6 +45202,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_extract",
@@ -42680,6 +45218,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_extractall",
@@ -42695,6 +45234,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_extractfile",
@@ -42710,6 +45250,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_getmembers",
@@ -42725,6 +45266,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_getnames",
@@ -42740,6 +45282,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_is_tarfile",
@@ -42755,6 +45298,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tarfile_open",
@@ -42770,6 +45314,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_task_new",
@@ -42782,6 +45327,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_task_register_execution",
@@ -42797,6 +45343,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tempfile_cleanup",
@@ -42812,6 +45359,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tempfile_gettempdir",
@@ -42827,6 +45375,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tempfile_mkdtemp",
@@ -42842,6 +45391,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tempfile_mkstemp",
@@ -42857,6 +45407,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_text_io_wrapper_init",
@@ -42872,6 +45423,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_text_io_wrapper_new",
@@ -42887,6 +45439,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_this_payload",
@@ -42902,6 +45455,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_current_ident",
@@ -42917,6 +45471,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_current_native_id",
@@ -42932,6 +45487,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_drop",
@@ -42947,6 +45503,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_ident",
@@ -42962,6 +45519,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_is_alive",
@@ -42977,6 +45535,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_join",
@@ -42992,6 +45551,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_native_id",
@@ -43007,6 +45567,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_poll",
@@ -43022,6 +45583,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_active_count",
@@ -43037,6 +45599,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_current",
@@ -43052,6 +45615,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_forget",
@@ -43067,6 +45631,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_register",
@@ -43082,6 +45647,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_set_main",
@@ -43097,6 +45663,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_registry_snapshot",
@@ -43112,6 +45679,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_spawn",
@@ -43127,6 +45695,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_spawn_shared",
@@ -43142,6 +45711,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_stack_size_get",
@@ -43157,6 +45727,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_stack_size_set",
@@ -43172,6 +45743,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_submit",
@@ -43187,6 +45759,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_thread_timeout_max",
@@ -43202,6 +45775,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_altzone",
@@ -43217,6 +45791,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_asctime",
@@ -43232,6 +45807,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_daylight",
@@ -43247,6 +45823,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_get_clock_info",
@@ -43262,6 +45839,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_gmtime",
@@ -43277,6 +45855,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_localtime",
@@ -43292,6 +45871,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_mktime",
@@ -43307,6 +45887,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_monotonic",
@@ -43322,6 +45903,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_monotonic_ns",
@@ -43337,6 +45919,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_perf_counter",
@@ -43352,6 +45935,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_perf_counter_ns",
@@ -43367,6 +45951,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_process_time",
@@ -43382,6 +45967,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_process_time_ns",
@@ -43397,6 +45983,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_sleep",
@@ -43412,6 +45999,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_strftime",
@@ -43427,6 +46015,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_time",
@@ -43442,6 +46031,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_time_ns",
@@ -43457,6 +46047,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_timegm",
@@ -43472,6 +46063,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_timezone",
@@ -43487,6 +46079,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_time_tzname",
@@ -43502,6 +46095,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_abs",
@@ -43517,6 +46111,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_floordiv_scalar",
@@ -43532,6 +46127,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_floordiv_td",
@@ -43547,6 +46143,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_mod_td",
@@ -43562,6 +46159,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_repr",
@@ -43577,6 +46175,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_str",
@@ -43592,6 +46191,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_truediv_scalar",
@@ -43607,6 +46207,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timedelta_truediv_td",
@@ -43622,6 +46223,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timezone_tzname",
@@ -43637,6 +46239,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_timezone_validate",
@@ -43652,6 +46255,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_after",
@@ -43667,6 +46271,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_after_cancel",
@@ -43682,6 +46287,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_after_idle",
@@ -43697,6 +46303,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_after_info",
@@ -43712,6 +46319,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_app_new",
@@ -43727,6 +46335,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_available",
@@ -43742,6 +46351,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_bind_callback_register",
@@ -43757,6 +46367,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_bind_callback_unregister",
@@ -43772,6 +46383,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_bind_command",
@@ -43787,6 +46399,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_bind_script_remove_command",
@@ -43802,6 +46415,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_call",
@@ -43817,6 +46431,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_cnfmerge",
@@ -43832,6 +46447,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_commondialog_show",
@@ -43847,6 +46463,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_destroy_widget",
@@ -43862,6 +46479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_dialog_show",
@@ -43877,6 +46495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_do_one_event",
@@ -43892,6 +46511,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_errorinfo_append",
@@ -43907,6 +46527,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_event_build_from_args",
@@ -43922,6 +46543,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_event_int",
@@ -43937,6 +46559,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_event_state_decode",
@@ -43952,6 +46575,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_event_subst_parse",
@@ -43967,6 +46591,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_filedialog_show",
@@ -43982,6 +46607,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_filehandler_create",
@@ -43997,6 +46623,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_filehandler_delete",
@@ -44012,6 +46639,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_flatten_args",
@@ -44027,6 +46655,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_getboolean",
@@ -44042,6 +46671,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_getdouble",
@@ -44057,6 +46687,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_hex_to_rgb",
@@ -44072,6 +46703,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_last_error",
@@ -44087,6 +46719,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_mainloop",
@@ -44102,6 +46735,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_messagebox_show",
@@ -44117,6 +46751,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_quit",
@@ -44132,6 +46767,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_simpledialog_query",
@@ -44147,6 +46783,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_splitdict",
@@ -44162,6 +46799,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_splitlist",
@@ -44177,6 +46815,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_text_tag_bind_callback_register",
@@ -44192,6 +46831,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_text_tag_bind_callback_unregister",
@@ -44207,6 +46847,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_tkwait_variable",
@@ -44222,6 +46863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_tkwait_visibility",
@@ -44237,6 +46879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_tkwait_window",
@@ -44252,6 +46895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_trace_add",
@@ -44267,6 +46911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_trace_clear",
@@ -44282,6 +46927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_trace_info",
@@ -44297,6 +46943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_trace_remove",
@@ -44312,6 +46959,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_treeview_tag_bind_callback_register",
@@ -44327,6 +46975,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_treeview_tag_bind_callback_unregister",
@@ -44342,6 +46991,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_unbind_command",
@@ -44357,6 +47007,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_widget_bind_callback_register",
@@ -44372,6 +47023,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tk_widget_bind_callback_unregister",
@@ -44387,6 +47039,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_token_payload",
@@ -44402,6 +47055,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tokenize_scan",
@@ -44417,6 +47071,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_trace_set_line",
@@ -44432,6 +47087,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::BorrowedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_exception_chain_payload",
@@ -44447,6 +47103,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_exception_suppress_context",
@@ -44462,6 +47119,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_extract_tb",
@@ -44477,6 +47135,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_format_exception",
@@ -44492,6 +47151,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_format_exception_only",
@@ -44507,6 +47167,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_format_stack",
@@ -44522,6 +47183,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_format_tb",
@@ -44537,6 +47199,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_traceback_payload",
@@ -44552,6 +47215,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_trunc",
@@ -44564,6 +47228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_count",
@@ -44576,6 +47241,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_from_list",
@@ -44588,6 +47254,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_from_values",
@@ -44600,6 +47267,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_getitem",
@@ -44612,6 +47280,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_getitem_borrowed",
@@ -44624,6 +47293,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::BorrowedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_tuple_index",
@@ -44636,6 +47306,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_type_call",
@@ -44651,6 +47322,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_type_init",
@@ -44666,6 +47338,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_type_new",
@@ -44681,6 +47354,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_type_of",
@@ -44693,6 +47367,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_bootstrap",
@@ -44708,6 +47383,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_capsule_new",
@@ -44723,6 +47399,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_cell_contents_delete",
@@ -44738,6 +47415,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_cell_contents_get",
@@ -44753,6 +47431,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_cell_contents_set",
@@ -44768,6 +47447,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_cell_new",
@@ -44783,6 +47463,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_coroutine",
@@ -44798,6 +47479,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_dynamic_class_attr_init",
@@ -44813,6 +47495,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_get_original_bases",
@@ -44828,6 +47511,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_mappingproxy_init",
@@ -44843,6 +47527,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_mappingproxy_new",
@@ -44858,6 +47543,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_method_init",
@@ -44873,6 +47559,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_method_new",
@@ -44888,6 +47575,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_new_class",
@@ -44903,6 +47591,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_prepare_class",
@@ -44918,6 +47607,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_resolve_bases",
@@ -44933,6 +47623,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_types_simplenamespace_init",
@@ -44948,6 +47639,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_typing_cast",
@@ -44963,6 +47655,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_typing_get_args",
@@ -44978,6 +47671,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_typing_get_origin",
@@ -44993,6 +47687,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_typing_private_payload",
@@ -45008,6 +47703,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_typing_type_param",
@@ -45023,6 +47719,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_bidirectional",
@@ -45038,6 +47735,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_category",
@@ -45053,6 +47751,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_combining",
@@ -45068,6 +47767,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_decimal",
@@ -45083,6 +47783,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_decomposition",
@@ -45098,6 +47799,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_digit",
@@ -45113,6 +47815,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_east_asian_width",
@@ -45128,6 +47831,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_is_normalized",
@@ -45143,6 +47847,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_lookup",
@@ -45158,6 +47863,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_mirrored",
@@ -45173,6 +47879,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_name",
@@ -45188,6 +47895,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_normalize",
@@ -45203,6 +47911,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_numeric",
@@ -45218,6 +47927,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unicodedata_unidata_version",
@@ -45233,6 +47943,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unpack_sequence",
@@ -45245,6 +47956,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_unraisable_hook_args_is_exact",
@@ -45260,6 +47972,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_error_content_too_short_init",
@@ -45275,6 +47988,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_error_httperror_init",
@@ -45290,6 +48004,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_error_httperror_str",
@@ -45305,6 +48020,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_error_urlerror_init",
@@ -45320,6 +48036,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_error_urlerror_str",
@@ -45335,6 +48052,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_parse_qs",
@@ -45350,6 +48068,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_parse_qsl",
@@ -45365,6 +48084,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_quote",
@@ -45380,6 +48100,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_quote_plus",
@@ -45395,6 +48116,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_add_handler",
@@ -45410,6 +48132,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_open",
@@ -45425,6 +48148,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_opener_init",
@@ -45440,6 +48164,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_process_http_error",
@@ -45455,6 +48180,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_request_init",
@@ -45470,6 +48196,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_close",
@@ -45485,6 +48212,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_drop",
@@ -45500,6 +48228,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_getcode",
@@ -45515,6 +48244,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_getheader",
@@ -45530,6 +48260,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_getheaders_list",
@@ -45545,6 +48276,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_getreason",
@@ -45560,6 +48292,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_geturl",
@@ -45575,6 +48308,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_message",
@@ -45590,6 +48324,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_read",
@@ -45605,6 +48340,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_read1",
@@ -45620,6 +48356,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_readable",
@@ -45635,6 +48372,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_readinto",
@@ -45650,6 +48388,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_readinto1",
@@ -45665,6 +48404,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_readline",
@@ -45680,6 +48420,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_readlines",
@@ -45695,6 +48436,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_seek",
@@ -45710,6 +48452,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_seekable",
@@ -45725,6 +48468,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_tell",
@@ -45740,6 +48484,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_request_response_writable",
@@ -45755,6 +48500,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_unquote",
@@ -45770,6 +48516,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_unquote_plus",
@@ -45785,6 +48532,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urldefrag",
@@ -45800,6 +48548,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urlencode",
@@ -45815,6 +48564,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urljoin",
@@ -45830,6 +48580,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urlparse",
@@ -45845,6 +48596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urlsplit",
@@ -45860,6 +48612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urlunparse",
@@ -45875,6 +48628,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_urllib_urlunsplit",
@@ -45890,6 +48644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uu_codec_decode",
@@ -45905,6 +48660,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uu_codec_encode",
@@ -45920,6 +48676,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uuid_getnode",
@@ -45935,6 +48692,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uuid_uuid1_bytes",
@@ -45950,6 +48708,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uuid_uuid3_bytes",
@@ -45965,6 +48724,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uuid_uuid4_bytes",
@@ -45980,6 +48740,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_uuid_uuid5_bytes",
@@ -45995,6 +48756,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_vars_builtin",
@@ -46010,6 +48772,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_vec_max",
@@ -46022,6 +48785,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_vec_min",
@@ -46034,6 +48798,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_vec_prod",
@@ -46046,6 +48811,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_vec_sum",
@@ -46058,6 +48824,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warn_stderr",
@@ -46070,6 +48837,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::Void,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_filters_get",
@@ -46085,6 +48853,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_filters_mutated",
@@ -46100,6 +48869,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_filterwarnings",
@@ -46115,6 +48885,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_formatwarning",
@@ -46130,6 +48901,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_onceregistry_get",
@@ -46145,6 +48917,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_resetwarnings",
@@ -46160,6 +48933,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_simplefilter",
@@ -46175,6 +48949,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_warn",
@@ -46190,6 +48965,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_warnings_warn_explicit",
@@ -46205,6 +48981,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_clear",
@@ -46220,6 +48997,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_contains",
@@ -46235,6 +49013,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_dead",
@@ -46250,6 +49029,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_get",
@@ -46265,6 +49045,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_iter",
@@ -46280,6 +49061,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_len",
@@ -46295,6 +49077,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_new",
@@ -46310,6 +49093,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_pop",
@@ -46325,6 +49109,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_refs",
@@ -46340,6 +49125,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_store_commit",
@@ -46355,6 +49141,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_store_probe",
@@ -46370,6 +49157,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakcontainer_take",
@@ -46385,6 +49173,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_call",
@@ -46400,6 +49189,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_callback",
@@ -46415,6 +49205,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_callback_get",
@@ -46430,6 +49221,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_count",
@@ -46445,6 +49237,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_eq",
@@ -46460,6 +49253,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_find_nocallback",
@@ -46475,6 +49269,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_get",
@@ -46490,6 +49285,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_hash",
@@ -46505,6 +49301,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_init",
@@ -46520,6 +49317,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_ne",
@@ -46535,6 +49333,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_new",
@@ -46550,6 +49349,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_peek",
@@ -46565,6 +49365,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_reference_type",
@@ -46580,6 +49381,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::WeakReference(&[])),
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_refs",
@@ -46595,6 +49397,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_register",
@@ -46610,6 +49413,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: Some(RuntimeReleaseObserver::WeakReference(&[1])),
     },
     RuntimeFnAbi {
         symbol: "molt_weakref_repr",
@@ -46625,6 +49429,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_wrapper_member_delete",
@@ -46640,6 +49445,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_wrapper_member_get",
@@ -46655,6 +49461,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_wrapper_member_set",
@@ -46670,6 +49477,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_close",
@@ -46685,6 +49493,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_connect",
@@ -46697,6 +49506,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_connect_obj",
@@ -46712,6 +49522,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_drop",
@@ -46727,6 +49538,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_pair",
@@ -46739,6 +49551,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_pair_obj",
@@ -46754,6 +49567,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_recv",
@@ -46769,6 +49583,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_send",
@@ -46781,6 +49596,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_send_obj",
@@ -46796,6 +49612,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::PollValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_wait",
@@ -46811,6 +49628,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::PollResult,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_ws_wait_new",
@@ -46826,6 +49644,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_attrib_items",
@@ -46841,6 +49660,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_children",
@@ -46856,6 +49676,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_drop",
@@ -46871,6 +49692,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_tag",
@@ -46886,6 +49708,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_tail",
@@ -46901,6 +49724,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_element_text",
@@ -46916,6 +49740,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_fromstring",
@@ -46931,6 +49756,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_xml_register_namespace",
@@ -46946,6 +49772,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zip_builtin",
@@ -46961,6 +49788,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_build_zip64_extra",
@@ -46976,6 +49804,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_crc32",
@@ -46991,6 +49820,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_normalize_member_path",
@@ -47006,6 +49836,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_parse_central_directory",
@@ -47021,6 +49852,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_path_implied_dirs",
@@ -47036,6 +49868,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_path_is_child",
@@ -47051,6 +49884,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_path_resolve_dir",
@@ -47066,6 +49900,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zipfile_path_translate_glob",
@@ -47081,6 +49916,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_adler32",
@@ -47096,6 +49932,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_compress",
@@ -47111,6 +49948,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_compressobj_compress",
@@ -47126,6 +49964,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_compressobj_flush",
@@ -47141,6 +49980,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_compressobj_new",
@@ -47156,6 +49996,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_crc32",
@@ -47171,6 +50012,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompress",
@@ -47186,6 +50028,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_decompress",
@@ -47201,6 +50044,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_eof",
@@ -47216,6 +50060,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_flush",
@@ -47231,6 +50076,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_new",
@@ -47246,6 +50092,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_unconsumed_tail",
@@ -47261,6 +50108,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_decompressobj_unused_data",
@@ -47276,6 +50124,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_def_buf_size",
@@ -47291,6 +50140,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_def_mem_level",
@@ -47306,6 +50156,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_max_wbits",
@@ -47321,6 +50172,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_best_compression",
@@ -47336,6 +50188,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_best_speed",
@@ -47351,6 +50204,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_default_compression",
@@ -47366,6 +50220,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_default_strategy",
@@ -47381,6 +50236,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_filtered",
@@ -47396,6 +50252,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_finish",
@@ -47411,6 +50268,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_full_flush",
@@ -47426,6 +50284,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_huffman_only",
@@ -47441,6 +50300,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_no_compression",
@@ -47456,6 +50316,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_no_flush",
@@ -47471,6 +50332,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zlib_z_sync_flush",
@@ -47486,6 +50348,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_available_timezones",
@@ -47501,6 +50364,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_drop",
@@ -47516,6 +50380,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_dst",
@@ -47531,6 +50396,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_key",
@@ -47546,6 +50412,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_new",
@@ -47561,6 +50428,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_tzname",
@@ -47576,6 +50444,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
     RuntimeFnAbi {
         symbol: "molt_zoneinfo_utcoffset",
@@ -47591,6 +50460,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
+        release_observer: None,
     },
 ];
 

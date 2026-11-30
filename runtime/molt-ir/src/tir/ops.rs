@@ -617,6 +617,11 @@ pub const I64_EXACT_PROOF_ATTR: &str = "i64_exact_proof";
 /// placement records it on a home store that boxes nothing. Every raise
 /// classifier reads it (HF-866).
 pub const NOTHROW_PROOF_ATTR: &str = "nothrow_proof";
+/// Proof carried through TIR on a planned class allocation: releasing the
+/// instance is unobservable. The class has no finalizer, and the closed program
+/// forms no weak reference to its instances and observes no lifetimes
+/// (design 79, "Facts this design needs", 1). The module phase records it.
+pub const RELEASE_UNOBSERVABLE_ATTR: &str = "release_unobservable";
 /// Proof carried through TIR: the exact scalar family or class of this op's
 /// result. Records the result of closed-world call analysis, or preserves a
 /// proof when a rewrite replaces the original producer.
@@ -1210,6 +1215,25 @@ impl TirOp {
     pub fn mark_nothrow_proof(&mut self) {
         self.attrs
             .insert(NOTHROW_PROOF_ATTR.into(), AttrValue::Bool(true));
+    }
+
+    /// Whether this planned allocation carries the module phase's proof that
+    /// releasing its instance is unobservable (design 79, fact 1).
+    #[inline]
+    pub fn release_is_unobservable(&self) -> bool {
+        self.opcode == OpCode::ObjectAllocPlanned
+            && matches!(
+                self.attrs.get(RELEASE_UNOBSERVABLE_ATTR),
+                Some(AttrValue::Bool(true))
+            )
+    }
+
+    /// Record that releasing this planned allocation's instance is
+    /// unobservable. Only the release-observability module pass calls it.
+    pub fn mark_release_unobservable(&mut self) {
+        debug_assert_eq!(self.opcode, OpCode::ObjectAllocPlanned);
+        self.attrs
+            .insert(RELEASE_UNOBSERVABLE_ATTR.into(), AttrValue::Bool(true));
     }
 
     /// The exact type proved for this op's result.

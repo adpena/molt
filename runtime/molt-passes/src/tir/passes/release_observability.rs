@@ -1,0 +1,343 @@
+//! Per-class release observability (design 79, "Facts this design needs", 1).
+//!
+//! Releasing an instance of class `C` can be observed when `C` or a class on
+//! its MRO defines `__del__`, when the program can form a weak reference to an
+//! instance of `C`, or when the program reaches a global lifetime observer.
+//! The frontend proves the first for every planned allocation: inline
+//! construction refuses a class whose MRO resolves `__del__` and requires a
+//! closed class namespace, so no code adds one later (`classes.py`,
+//! `_class_constructor_refusal`). The runtime manifest declares the other two
+//! per entry (`# release-observer:`, projected as
+//! `RuntimeFn::release_observer`). This module pass reads every operation that
+//! names such an entry: a direct call whose weakly referenced operands are
+//! instances of known classes makes only those classes observable; any other
+//! reference, and any global lifetime observer, makes every class observable.
+//! Code the module cannot see may name any entry: an extern row makes every
+//! class observable, and so does a module whose initializer has no body here,
+//! unless the backend scanned the functions it compiles outside this module
+//! (`ModuleRegistryIR::partition_release_observers`, [`partition_observers`])
+//! before the partition split off. Each refusal names the site that caused it.
+//!
+//! Releasing an instance also releases what its fields hold. The type flow's
+//! field facts (design 78, 3.3) give the exact type of every value each field
+//! of a class holds; a class is quiet when each field holds an exact builtin
+//! scalar, which owns no finalizer, or an instance of a quiet class (the
+//! greatest fixed point, so a class may hold its own instances).
+//!
+//! The result is recorded once, on each planned allocation of a quiet class
+//! (`TirOp::release_is_unobservable`), and every consumer reads it from there:
+//! M2.1's binding releases and the fresh-store analysis.
+
+use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_ir::function_table::FunctionRowKind;
+use molt_ir::runtime_fn_generated::{RuntimeFn, RuntimeReleaseObserver};
+use molt_ir::{ClassId, FunctionIR, ModuleRegistryIR, PartitionReleaseObservers};
+
+use crate::tir::function::{TirFunction, TirModule};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::types::TirType;
+use crate::tir::values::ValueId;
+
+/// Per class statement, the exact type of each field's values (`None`: never
+/// written), or why some field keeps no fact: `TypeFlowOutcome::class_fields`.
+pub type ClassFields = HashMap<ClassId, Result<Vec<Option<TirType>>, String>>;
+
+/// Why releasing an instance can be observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseRefusal {
+    /// An operation names a runtime entry that observes releases.
+    Observer {
+        function: String,
+        runtime: RuntimeFn,
+    },
+    /// The module cannot see a function's body.
+    ExternFunction { symbol: String },
+    /// The module cannot see a module initializer's body.
+    UnseenModule { module: String },
+}
+
+impl std::fmt::Display for ReleaseRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Observer { function, runtime } => {
+                write!(f, "{function} names {}", runtime.symbol())
+            }
+            Self::ExternFunction { symbol } => write!(f, "extern function {symbol} is not visible"),
+            Self::UnseenModule { module } => {
+                write!(f, "module {module} initializes outside this module")
+            }
+        }
+    }
+}
+
+/// Which classes' releases the closed program can observe.
+#[derive(Debug, Default)]
+pub struct ReleaseObservability {
+    every_class: Option<ReleaseRefusal>,
+    classes: HashMap<ClassId, ReleaseRefusal>,
+}
+
+impl ReleaseObservability {
+    /// Why releasing an instance of `class` can be observed, or `None`.
+    pub fn refusal(&self, class: ClassId) -> Option<&ReleaseRefusal> {
+        self.every_class
+            .as_ref()
+            .or_else(|| self.classes.get(&class))
+    }
+
+    fn refuse_all(&mut self, refusal: ReleaseRefusal) {
+        self.every_class.get_or_insert(refusal);
+    }
+}
+
+/// The class statement a planned allocation instantiates.
+fn allocation_class(op: &TirOp) -> Option<ClassId> {
+    if op.opcode != OpCode::ObjectAllocPlanned {
+        return None;
+    }
+    match op.attrs.get("class_definition") {
+        Some(AttrValue::Str(definition)) => Some(ClassId::of_definition(definition)),
+        _ => None,
+    }
+}
+
+/// Each value's planned allocation class, through identity forwarding.
+fn value_classes(func: &TirFunction) -> HashMap<ValueId, ClassId> {
+    let object_of = super::value_identity::build_forwarding_map(
+        func,
+        super::value_identity::forwarded_python_value_source,
+    );
+    let mut allocated = HashMap::default();
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        if let (Some(class), [result]) = (allocation_class(op), op.results.as_slice()) {
+            allocated.insert(*result, class);
+        }
+    }
+    let mut classes = allocated.clone();
+    for (&value, root) in &object_of {
+        if let Some(&class) = allocated.get(root) {
+            classes.insert(value, class);
+        }
+    }
+    classes
+}
+
+/// What the functions compiled outside the application module can observe:
+/// the first one that names a release-observer entry, or none. An operand's
+/// class is not known here, so any observer counts.
+pub fn partition_observers(functions: &[FunctionIR]) -> PartitionReleaseObservers {
+    for function in functions {
+        for op in &function.ops {
+            if let Some(runtime) = op.runtime
+                && runtime.release_observer().is_some()
+            {
+                return PartitionReleaseObservers::Named {
+                    function: function.name.clone(),
+                    runtime,
+                };
+            }
+        }
+    }
+    PartitionReleaseObservers::Unobserved
+}
+
+/// Read every release observer the module names. `registry`: the program's
+/// module registry, when the build has one.
+pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> ReleaseObservability {
+    let mut facts = ReleaseObservability::default();
+    for id in module.table.ids() {
+        if module.table.kind(id) == FunctionRowKind::Extern {
+            facts.refuse_all(ReleaseRefusal::ExternFunction {
+                symbol: module.table.symbol(id).to_owned(),
+            });
+        }
+    }
+    match registry.map(|registry| (registry, &registry.partition_release_observers)) {
+        Some((_, Some(PartitionReleaseObservers::Unobserved))) | None => {}
+        Some((_, Some(PartitionReleaseObservers::Named { function, runtime }))) => {
+            facts.refuse_all(ReleaseRefusal::Observer {
+                function: function.clone(),
+                runtime: *runtime,
+            });
+        }
+        Some((registry, None)) => {
+            let bodies: HashSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
+            for row in &registry.rows {
+                if let Some(init) = &row.init_symbol
+                    && !bodies.contains(init.as_str())
+                {
+                    facts.refuse_all(ReleaseRefusal::UnseenModule {
+                        module: row.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    for func in &module.functions {
+        let mut classes: Option<HashMap<ValueId, ClassId>> = None;
+        for op in func.blocks.values().flat_map(|block| &block.ops) {
+            let Some(runtime) = op.runtime else {
+                continue;
+            };
+            let Some(observer) = runtime.release_observer() else {
+                continue;
+            };
+            let refusal = ReleaseRefusal::Observer {
+                function: func.name.clone(),
+                runtime,
+            };
+            // A direct call passes the entry's parameters in order; any other
+            // reference publishes the entry as a value.
+            let direct = matches!(op.opcode, OpCode::Call | OpCode::CallRuntime)
+                && op.operands.len() == runtime.params();
+            match observer {
+                RuntimeReleaseObserver::WeakReference(operands)
+                    if direct && !operands.is_empty() =>
+                {
+                    let classes = classes.get_or_insert_with(|| value_classes(func));
+                    for &index in operands {
+                        match classes.get(&op.operands[usize::from(index)]) {
+                            Some(&class) => {
+                                facts
+                                    .classes
+                                    .entry(class)
+                                    .or_insert_with(|| refusal.clone());
+                            }
+                            None => facts.refuse_all(refusal.clone()),
+                        }
+                    }
+                }
+                RuntimeReleaseObserver::WeakReference(_)
+                | RuntimeReleaseObserver::GlobalLifetimes => facts.refuse_all(refusal),
+            }
+        }
+    }
+    facts
+}
+
+/// What [`run`] recorded.
+#[derive(Debug, Default)]
+pub struct ReleaseObservabilityOutcome {
+    /// Planned allocations now marked release-unobservable.
+    pub marked: usize,
+    /// One line per planned allocation left observable, naming why.
+    pub refusals: Vec<String>,
+}
+
+/// The classes whose release no code observes, or why each other one is
+/// observable: no observer names it and every field holds an exact builtin
+/// scalar or an instance of such a class (greatest fixed point).
+fn quiet_classes(
+    facts: &ReleaseObservability,
+    class_fields: &ClassFields,
+) -> HashMap<ClassId, Result<(), String>> {
+    let mut verdicts: HashMap<ClassId, Result<(), String>> = class_fields
+        .iter()
+        .map(|(&class, fields)| {
+            let verdict = match (facts.refusal(class), fields) {
+                (Some(refusal), _) => Err(refusal.to_string()),
+                (None, Err(reason)) => Err(format!("a field keeps no fact: {reason}")),
+                (None, Ok(_)) => Ok(()),
+            };
+            (class, verdict)
+        })
+        .collect();
+    loop {
+        let mut refuted = Vec::new();
+        for (&class, fields) in class_fields {
+            let (Some(Ok(())), Ok(fields)) = (verdicts.get(&class), fields) else {
+                continue;
+            };
+            let held = fields.iter().flatten().find_map(|ty| match ty {
+                TirType::Class(held) if verdicts.get(held).is_some_and(Result::is_ok) => None,
+                TirType::Class(_) => Some("a field holds an instance of an observable class"),
+                TirType::I64
+                | TirType::BigInt
+                | TirType::Bool
+                | TirType::F64
+                | TirType::Str
+                | TirType::None => None,
+                _ => Some("a field holds a value of no exact builtin type"),
+            });
+            if let Some(reason) = held {
+                refuted.push((class, reason));
+            }
+        }
+        if refuted.is_empty() {
+            return verdicts;
+        }
+        for (class, reason) in refuted {
+            verdicts.insert(class, Err(reason.to_owned()));
+        }
+    }
+}
+
+/// Record the fact on every planned allocation of a quiet class.
+pub fn run(
+    module: &mut TirModule,
+    registry: Option<&ModuleRegistryIR>,
+    class_fields: &ClassFields,
+) -> ReleaseObservabilityOutcome {
+    let facts = analyze(module, registry);
+    let verdicts = quiet_classes(&facts, class_fields);
+    let mut outcome = ReleaseObservabilityOutcome::default();
+    for func in &mut module.functions {
+        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+            let Some(class) = allocation_class(op) else {
+                continue;
+            };
+            if op.release_is_unobservable() {
+                continue;
+            }
+            if super::escape_analysis::op_result_defines_del(op) {
+                outcome
+                    .refusals
+                    .push(format!("{}: the class defines __del__", func.name));
+                continue;
+            }
+            match verdicts.get(&class) {
+                Some(Ok(())) => {
+                    op.mark_release_unobservable();
+                    outcome.marked += 1;
+                }
+                Some(Err(reason)) => outcome.refusals.push(format!("{}: {reason}", func.name)),
+                None => outcome.refusals.push(format!(
+                    "{}: the class statement records no fields",
+                    func.name
+                )),
+            }
+        }
+    }
+    outcome
+}
+
+/// The values of `func` that name an instance whose release is unobservable,
+/// through identity forwarding (copies and home-store views).
+pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<ValueId> {
+    let mut roots = HashSet::default();
+    for op in func.blocks.values().flat_map(|block| &block.ops) {
+        if op.release_is_unobservable()
+            && let [result] = op.results.as_slice()
+        {
+            roots.insert(*result);
+        }
+    }
+    if roots.is_empty() {
+        return roots;
+    }
+    let object_of = super::value_identity::build_forwarding_map(
+        func,
+        super::value_identity::forwarded_python_value_source,
+    );
+    let mut values = roots.clone();
+    values.extend(
+        object_of
+            .iter()
+            .filter(|(_, root)| roots.contains(root))
+            .map(|(&value, _)| value),
+    );
+    values
+}
+
+#[cfg(test)]
+mod tests;

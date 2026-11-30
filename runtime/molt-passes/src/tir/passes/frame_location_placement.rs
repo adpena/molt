@@ -103,8 +103,9 @@ pub(super) fn block_order(func: &TirFunction) -> Vec<BlockId> {
 // Slot contents (M2.1)
 // ---------------------------------------------------------------------------
 
-/// Per-home "previous binding is finalizer-free" facts. `true` means unbound
-/// or an exact builtin scalar.
+/// Per-home "previous binding is finalizer-free" facts. `true` means unbound,
+/// an exact builtin scalar, or an instance whose release is unobservable
+/// (design 79, fact 1).
 type Slots = Vec<bool>;
 
 fn slot_count(func: &TirFunction) -> usize {
@@ -291,6 +292,7 @@ pub(super) fn binding_releases(
     if func.frame_locals_exposed() {
         return HashMap::default();
     }
+    let quiet = super::release_observability::release_unobservable_instances(func);
     let transfer = |_, _, op: &TirOp, slots: &mut Slots| {
         if op.origin == Some(molt_ir::OpKind::TraceEnterSlot) {
             slots.fill(
@@ -299,7 +301,12 @@ pub(super) fn binding_releases(
             );
             BindingRelease::NotARelease
         } else {
-            slot_transfer(op, slots, |value| types.contains_key(&value), true)
+            slot_transfer(
+                op,
+                slots,
+                |value| types.contains_key(&value) || quiet.contains(&value),
+                true,
+            )
         }
     };
     binding_release_facts(func, labels, order, transfer)
