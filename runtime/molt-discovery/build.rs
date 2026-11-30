@@ -14,7 +14,14 @@ use sha2::{Digest, Sha256};
 mod producer_inputs;
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Read when the script runs, not compiled in: Cargo hashes a path
+    // package's units relative to its workspace, so two checkouts sharing one
+    // target directory share this compiled script (HF-999).
+    let root = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"),
+    );
+    // The fingerprint reads the inputs below this directory.
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
     let inputs = producer_inputs::producer_inputs(&root).expect("producer inputs are readable");
     for path in &inputs {
         println!("cargo:rerun-if-changed={}", path.display());
