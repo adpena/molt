@@ -363,5 +363,288 @@ pub fn analyze(
     plan
 }
 
+// ---------------------------------------------------------------------------
+// Fresh-object stores (design 79, part 2; HF-866)
+// ---------------------------------------------------------------------------
+
+/// What a function knows about one class instance it allocated, until code
+/// that could reach the instance runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FreshObject {
+    allocation: FixedLayoutAllocation,
+    /// Words stored on every path since the allocation, each with whether
+    /// releasing the stored value runs no finalizer.
+    present: BTreeMap<i64, bool>,
+    /// Words stored on some path since the allocation.
+    stored: BTreeSet<i64>,
+}
+
+impl FreshObject {
+    fn new(allocation: FixedLayoutAllocation) -> Self {
+        Self {
+            allocation,
+            present: BTreeMap::new(),
+            stored: BTreeSet::new(),
+        }
+    }
+
+    /// A first store below a word that may already be present inserts out of
+    /// the layout's dictionary order, and the runtime may build the
+    /// instance's dictionary for it (`field_storage::insert_out_of_order`).
+    fn in_order(&self, offset: i64) -> bool {
+        self.present.contains_key(&offset) || self.stored.iter().all(|&word| word <= offset)
+    }
+
+    /// Releasing the word's current value runs no finalizer: the allocation's
+    /// immortal missing word, or a value this function stored on every path.
+    fn old_release_is_finalizer_free(&self, offset: i64) -> bool {
+        self.present
+            .get(&offset)
+            .copied()
+            .unwrap_or(!self.stored.contains(&offset))
+    }
+
+    /// Keep only what holds on both paths. Returns whether anything weakened.
+    fn meet(&mut self, other: &Self) -> bool {
+        let before = (self.present.len(), self.stored.len());
+        let mut weakened = false;
+        self.present.retain(|offset, release_free| {
+            let Some(&incoming) = other.present.get(offset) else {
+                return false;
+            };
+            if *release_free && !incoming {
+                *release_free = false;
+                weakened = true;
+            }
+            true
+        });
+        self.stored.extend(other.stored.iter().copied());
+        weakened || before != (self.present.len(), self.stored.len())
+    }
+}
+
+/// Fresh instances by object root.
+type FreshObjects = BTreeMap<ValueId, FreshObject>;
+
+/// Meet `incoming` into `target`'s entry facts. Returns whether they changed.
+fn meet_fresh(
+    entry: &mut HashMap<BlockId, FreshObjects>,
+    target: BlockId,
+    incoming: &FreshObjects,
+) -> bool {
+    let Some(current) = entry.get_mut(&target) else {
+        entry.insert(target, incoming.clone());
+        return true;
+    };
+    let mut changed = false;
+    current.retain(|root, object| match incoming.get(root) {
+        Some(other) if other.allocation == object.allocation => {
+            changed |= object.meet(other);
+            true
+        }
+        _ => {
+            changed = true;
+            false
+        }
+    });
+    changed
+}
+
+/// The per-function inputs of the fresh-store transfer.
+struct FreshStoreFacts<'a> {
+    func: &'a TirFunction,
+    labels: HashMap<i64, BlockId>,
+    /// Each value's Python object, through copies and home-store views.
+    object_of: HashMap<ValueId, ValueId>,
+    /// Exact builtin scalars: releasing one runs no finalizer.
+    types: &'a HashMap<ValueId, crate::tir::types::TirType>,
+    /// Binding releases (home stores and clears) with whether the previous
+    /// binding is proven finalizer-free (M2.1).
+    releases: HashMap<AccessSite, bool>,
+}
+
+impl FreshStoreFacts<'_> {
+    fn object(&self, value: ValueId) -> ValueId {
+        super::value_identity::resolve_copy(&self.object_of, value)
+    }
+
+    fn release_is_finalizer_free(&self, value: ValueId) -> bool {
+        self.types.contains_key(&value)
+    }
+
+    /// Whether the operation can run code that reaches a fresh instance: a
+    /// poll, or an operation that may call Python, except a binding release
+    /// whose previous binding is proven finalizer-free.
+    fn runs_code(&self, site: AccessSite, op: &TirOp) -> bool {
+        if op.is_async_work_poll() {
+            return true;
+        }
+        if !super::effects::op_effects_with_types(op, self.types).may_call_python {
+            return false;
+        }
+        let proven_release = op.opcode == crate::tir::ops::OpCode::Copy
+            && op
+                .origin
+                .is_some_and(crate::tir::op_kinds_generated::copy_kind_is_binding_release_table)
+            && self.releases.get(&site) == Some(&true);
+        !proven_release
+    }
+
+    /// Apply one operation; returns whether it is a store proven not to raise.
+    fn transfer(&self, site: AccessSite, op: &TirOp, fresh: &mut FreshObjects) -> bool {
+        use crate::tir::ops::OpCode;
+        if let Some((target, offset)) = op.plain_typed_slot_store() {
+            let root = self.object(target);
+            if let Some(object) = fresh.get_mut(&root)
+                && object.allocation.admits_field_offset(offset)
+            {
+                let value = op.operands[1];
+                // A stored instance becomes reachable from another object.
+                let stored_object = self.object(value);
+                if !object.in_order(offset) || stored_object == root {
+                    fresh.remove(&root);
+                    fresh.remove(&stored_object);
+                    return false;
+                }
+                let old_release_free = object.old_release_is_finalizer_free(offset);
+                object
+                    .present
+                    .insert(offset, self.release_is_finalizer_free(value));
+                object.stored.insert(offset);
+                fresh.remove(&stored_object);
+                // The overwrite cannot raise (a finalizer's error is
+                // unraisable), but a finalizer can reach any instance.
+                if !old_release_free {
+                    fresh.clear();
+                }
+                return true;
+            }
+        }
+        if let Some((target, offset)) = op.plain_typed_slot_load()
+            && fresh
+                .get(&self.object(target))
+                .is_some_and(|object| object.present.contains_key(&offset))
+        {
+            // A present word's read retains it and runs nothing.
+            return false;
+        }
+        if self.runs_code(site, op) {
+            fresh.clear();
+        } else if super::value_identity::forwarded_python_value_source(op).is_none()
+            && !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
+        {
+            for &operand in &op.operands {
+                fresh.remove(&self.object(operand));
+            }
+        }
+        if let Some(allocation) = boxed_allocation_layout(op)
+            && allocation.initial_value == OldSlotValue::FreshEmpty
+        {
+            fresh.insert(self.object(allocation.result), FreshObject::new(allocation));
+        }
+        false
+    }
+
+    /// Walk one block from `fresh`, reporting each edge's facts to `edge` and
+    /// each proven store to `sites`.
+    fn walk(
+        &self,
+        bid: BlockId,
+        fresh: &mut FreshObjects,
+        edge: &mut dyn FnMut(BlockId, &FreshObjects),
+        sites: &mut BTreeSet<AccessSite>,
+    ) {
+        let block = &self.func.blocks[&bid];
+        for (index, op) in block.ops.iter().enumerate() {
+            // The handler sees the facts before the transfer.
+            if let Some(handler) =
+                crate::tir::dominators::exception_transfer_target(op, &self.labels)
+            {
+                edge(handler, fresh);
+            }
+            if self.transfer((bid, index), op, fresh) {
+                sites.insert((bid, index));
+            }
+        }
+        // An instance passed along an edge has a second name there.
+        block.terminator.for_each_value(|value| {
+            fresh.remove(&self.object(value));
+        });
+        for succ in crate::tir::dominators::terminator_successors(&block.terminator) {
+            if self.func.blocks.contains_key(&succ) {
+                edge(succ, fresh);
+            }
+        }
+    }
+}
+
+/// The fixed-offset stores into a class instance this function allocated
+/// that cannot raise (design 79, part 2). A store raises only on its runtime
+/// path: an instance dictionary (an inferred field then lives in it) or a
+/// first insertion out of layout order. A fresh instance has no dictionary
+/// until code that can reach it runs, and this analysis follows the order of
+/// its own stores. Code runs at a poll, at an operation that may call Python
+/// (a home store's release only when its previous binding is not proven
+/// finalizer-free, M2.1), and at a store whose old value may finalize. Any
+/// other use of the instance that is not a copy, a home store, a reference
+/// count or one of these field accesses ends what the function knows of it.
+/// The caller records the proof on each store (HF-866).
+pub fn fresh_store_nothrow_sites(
+    func: &TirFunction,
+    types: &HashMap<ValueId, crate::tir::types::TirType>,
+) -> BTreeSet<AccessSite> {
+    let mut sites = BTreeSet::new();
+    if !has_candidates(func) {
+        return sites;
+    }
+    let labels = exception_label_to_block(func);
+    let order = executable_reverse_postorder(func);
+    let releases = super::frame_location_placement::binding_releases(func, types, &labels, &order);
+    let facts = FreshStoreFacts {
+        func,
+        labels,
+        object_of: super::value_identity::build_forwarding_map(
+            func,
+            super::value_identity::forwarded_python_value_source,
+        ),
+        types,
+        releases,
+    };
+    // A must analysis: an unvisited block's facts are the first that reach
+    // it, and each later edge can only remove facts.
+    let mut entry: HashMap<BlockId, FreshObjects> = HashMap::default();
+    entry.insert(func.entry_block, FreshObjects::new());
+    let mut pending = vec![func.entry_block];
+    let mut enqueued: HashSet<BlockId> = HashSet::default();
+    let mut scratch = BTreeSet::new();
+    while let Some(bid) = pending.pop() {
+        enqueued.remove(&bid);
+        let mut fresh = entry[&bid].clone();
+        let mut changed = Vec::new();
+        facts.walk(
+            bid,
+            &mut fresh,
+            &mut |succ, state| {
+                if meet_fresh(&mut entry, succ, state) {
+                    changed.push(succ);
+                }
+            },
+            &mut scratch,
+        );
+        for succ in changed {
+            if enqueued.insert(succ) {
+                pending.push(succ);
+            }
+        }
+    }
+    for bid in order {
+        let Some(mut fresh) = entry.get(&bid).cloned() else {
+            continue;
+        };
+        facts.walk(bid, &mut fresh, &mut |_, _| {}, &mut sites);
+    }
+    sites
+}
+
 #[cfg(test)]
 mod tests;

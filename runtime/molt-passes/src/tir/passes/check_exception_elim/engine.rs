@@ -47,7 +47,23 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
         ..Default::default()
     };
 
-    let raise = RaiseFacts::of(func);
+    let facts = super::super::value_identity::ScalarFacts::new(func);
+    let fresh_stores =
+        super::super::typed_slot_access::fresh_store_nothrow_sites(func, facts.types());
+    let raise = RaiseFacts::from_scalar_facts(facts);
+    // A store into a fresh instance cannot raise (design 79, part 2): record
+    // the proof once, so every later reader sees it (HF-866).
+    for (bid, index) in fresh_stores {
+        let op = &mut func
+            .blocks
+            .get_mut(&bid)
+            .expect("fresh-store analysis names live blocks")
+            .ops[index];
+        if !op.has_nothrow_proof() {
+            op.mark_nothrow_proof();
+            stats.facts_changed += 1;
+        }
+    }
     let mut labels = crate::tir::dominators::exception_label_to_block(func);
     labels.retain(|_, target| func.blocks.contains_key(target));
     let entry_pending = compute_block_entry_pending(func, &raise, &labels);
