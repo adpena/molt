@@ -527,6 +527,10 @@ def _render_rs_unformatted(data: dict) -> str:
             "immediate_tag_test",
             "A test that a boxed word is an immediate (inline int, bool or float word).",
         ),
+        (
+            "memory_error_only_throw",
+            "An operation whose only exception is a MemoryError from its own allocation.",
+        ),
     ):
         out.append(
             f"/// {description}\n"
@@ -1607,7 +1611,9 @@ def _render_opcode_canonical_kind_table(
     ]
     for row in opcodes:
         name = row["name"]
-        canonical = canonical_by_opcode.get(name, _opcode_default_canonical_kind(name))
+        canonical = row.get("wire_kind") or canonical_by_opcode.get(
+            name, _opcode_default_canonical_kind(name)
+        )
         value = (
             f"Some({_wire.kind_ref(canonical)})" if canonical in registered else "None"
         )

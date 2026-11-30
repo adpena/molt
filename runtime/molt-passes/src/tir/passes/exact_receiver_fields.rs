@@ -361,7 +361,10 @@ pub(super) fn method_call(op: &TirOp) -> Option<((ValueId, ValueId), &[ValueId])
     let [callable, bound_self, args @ ..] = op.operands.as_slice() else {
         return None;
     };
+    // A keyword call's values are not its parameters in order (HF-670): it
+    // binds in the vector entry, never as a positional method call.
     (op.opcode == OpCode::CallLoadedMethod
+        && op.keyword_names().is_none()
         && op.results.len() == 1
         && (0..op.operands.len()).all(|i| op.operand_custody(i) == ParameterCustody::Transferred))
     .then_some(((*callable, *bound_self), args))

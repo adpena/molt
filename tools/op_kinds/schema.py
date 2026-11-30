@@ -450,6 +450,7 @@ _OPCODE_FACT_SETS = (
     "alias_slot_typed_store_opcodes",
     "alias_slot_never_observer_opcodes",
     "escape_alloc_site_opcodes",
+    "memory_error_only_throw_opcodes",
     "polyhedral_loop_header_opcodes",
     "polyhedral_affine_body_opcodes",
     "refcount_balance_inc_opcodes",

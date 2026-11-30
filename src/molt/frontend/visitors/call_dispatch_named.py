@@ -103,10 +103,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 Diagnostic.CALL_TARGET,
                 "Unsupported imported class-like call target",
             )
-        res = MoltValue(self.next_var(), type_hint="Any")
-        callargs = self._emit_call_args_builder(node)
-        self.emit(MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res))
-        return res
+        return self._emit_runtime_bound_call(node, callee, result_hint="Any")
 
     def _try_emit_imported_named_call(
         self,
@@ -259,16 +256,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 and func_id in self.module_global_mutations
             ):
                 callee = self._emit_global_get(func_id)
-                callargs = self._emit_call_args_builder(node)
-                res = MoltValue(self.next_var(), type_hint="Any")
-                self.emit(
-                    MoltOp(
-                        kind="CALL_BIND",
-                        args=[callee, callargs],
-                        result=res,
-                    )
-                )
-                return res
+                return self._emit_runtime_bound_call(node, callee, result_hint="Any")
             lowered_wrapper_intrinsic = self._try_lower_local_intrinsic_wrapper_call(
                 func_id=func_id,
                 node=node,
@@ -753,12 +741,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 # authority owns per-argument writes, conversion failures, stream
                 # lookup, keyword binding, and the Python None result.
                 callee = self._emit_builtin_function(func_id)
-                callargs = self._emit_call_args_builder(node)
-                result = MoltValue(self.next_var(), type_hint="None")
-                self.emit(
-                    MoltOp(kind="CALL_BIND", args=[callee, callargs], result=result)
-                )
-                return result
+                return self._emit_runtime_bound_call(node, callee, result_hint="None")
             # Binding flow names the one class statement the callee reads, or
             # nothing; an import binding resolves through the exporting module.
             class_id = self._class_reference(node.func)
@@ -774,16 +757,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 )
                 # Dispatch through the imported class object so runtime
                 # identity owns constructor semantics.
-                callargs = self._emit_call_args_builder(node)
-                res = MoltValue(self.next_var(), type_hint="Any")
-                self.emit(
-                    MoltOp(
-                        kind="CALL_BIND",
-                        args=[class_ref, callargs],
-                        result=res,
-                    )
-                )
-                return res
+                return self._emit_runtime_bound_call(node, class_ref, result_hint="Any")
             if class_id is not None and target_info is not None:
                 class_value_name = self.class_value_names.get(class_id)
                 if (
@@ -852,16 +826,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         class_id,
                         "an exception class: the runtime owns its constructor",
                     )
-                    callargs = self._emit_call_args_builder(node)
-                    res = MoltValue(self.next_var(), type_hint="exception")
-                    self.emit(
-                        MoltOp(
-                            kind="CALL_BIND",
-                            args=[class_ref, callargs],
-                            result=res,
-                        )
+                    return self._emit_runtime_bound_call(
+                        node, class_ref, result_hint="exception"
                     )
-                    return res
                 constructor = class_info.constructor
                 refusal = (
                     None
@@ -920,16 +887,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 callee = self._named_callee_value(node)
                 res_hint = "Any"
                 if needs_bind:
-                    callargs = self._emit_call_args_builder(node)
-                    res = MoltValue(self.next_var(), type_hint=res_hint)
-                    self.emit(
-                        MoltOp(
-                            kind="CALL_BIND",
-                            args=[callee, callargs],
-                            result=res,
-                        )
+                    return self._emit_runtime_bound_call(
+                        node, callee, result_hint=res_hint
                     )
-                    return res
                 args = self._emit_call_args(node.args)
                 res = MoltValue(self.next_var(), type_hint=res_hint)
                 self.emit(MoltOp(kind="CALL_METHOD", args=[callee] + args, result=res))
@@ -971,16 +931,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 if needs_bind or not direct_ok:
                     if intrinsic_target:
                         callee = self._named_callee_value(node)
-                    callargs = self._emit_call_args_builder(node)
-                    res = MoltValue(self.next_var(), type_hint=res_hint)
-                    self.emit(
-                        MoltOp(
-                            kind="CALL_BIND",
-                            args=[callee, callargs],
-                            result=res,
-                        )
+                    return self._emit_runtime_bound_call(
+                        node, callee, result_hint=res_hint
                     )
-                    return res
                 # The target hint may be stale. Pass only supplied arguments;
                 # runtime callable admission and binding own defaults/shape.
                 args = self._emit_call_args(node.args)
@@ -1022,15 +975,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         node, callee, target=local_symbol, result_hint="Any"
                     )
                 if needs_bind:
-                    res = MoltValue(self.next_var(), type_hint="Any")
-                    callargs = self._emit_call_args_builder(node)
-                    self.emit(
-                        MoltOp(
-                            kind="CALL_BIND",
-                            args=[callee, callargs],
-                            result=res,
-                        )
-                    )
+                    res = self._emit_runtime_bound_call(node, callee, result_hint="Any")
                 else:
                     if isinstance(
                         callee.type_hint, str
@@ -1038,16 +983,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         func_symbol = callee.type_hint.split(":", 1)[1]
                         res_hint = "Any"
                         if func_symbol not in self.func_default_specs:
-                            res = MoltValue(self.next_var(), type_hint=res_hint)
-                            callargs = self._emit_call_args_builder(node)
-                            self.emit(
-                                MoltOp(
-                                    kind="CALL_BIND",
-                                    args=[callee, callargs],
-                                    result=res,
-                                )
+                            return self._emit_runtime_bound_call(
+                                node, callee, result_hint=res_hint
                             )
-                            return res
                         args = self._emit_call_args(node.args)
                         res = MoltValue(self.next_var(), type_hint=res_hint)
                         self.emit(
@@ -1065,16 +1003,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         func_symbol = callee.type_hint.split(":", 1)[1]
                         res_hint = "Any"
                         if func_symbol not in self.func_default_specs:
-                            res = MoltValue(self.next_var(), type_hint=res_hint)
-                            callargs = self._emit_call_args_builder(node)
-                            self.emit(
-                                MoltOp(
-                                    kind="CALL_BIND",
-                                    args=[callee, callargs],
-                                    result=res,
-                                )
+                            return self._emit_runtime_bound_call(
+                                node, callee, result_hint=res_hint
                             )
-                            return res
                         args = self._emit_call_args(node.args)
                         res = MoltValue(self.next_var(), type_hint=res_hint)
                         self.emit(
@@ -1091,16 +1022,9 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                             imported_from, func_id
                         )
                         if imported_info is None or imported_info.get("kwonly"):
-                            callargs = self._emit_call_args_builder(node)
-                            res = MoltValue(self.next_var(), type_hint="Any")
-                            self.emit(
-                                MoltOp(
-                                    kind="CALL_BIND",
-                                    args=[callee, callargs],
-                                    result=res,
-                                )
+                            return self._emit_runtime_bound_call(
+                                node, callee, result_hint="Any"
                             )
-                            return res
                     args = self._emit_call_args(node.args)
                     res = MoltValue(self.next_var(), type_hint="Any")
                     self.emit(
@@ -1131,16 +1055,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                     raise FrontendRejection(
                         Diagnostic.CALL_TARGET, "Unsupported call target"
                     )
-                res = MoltValue(self.next_var(), type_hint="Any")
-                callargs = self._emit_call_args_builder(node)
-                self.emit(
-                    MoltOp(
-                        kind="CALL_BIND",
-                        args=[callee, callargs],
-                        result=res,
-                    )
-                )
-                return res
+                return self._emit_runtime_bound_call(node, callee, result_hint="Any")
             # Every other name is an ordinary Python binding, including one
             # imported from a module outside the compiled graph. The import
             # statement that bound it runs the import transaction, which

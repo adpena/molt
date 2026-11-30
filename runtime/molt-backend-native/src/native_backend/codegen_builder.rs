@@ -840,6 +840,14 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     },
                 )
             }
+            (SiteBody::ListAppend, &[list, value, _]) => {
+                let cold = self.runtime_callee(RuntimeFn::ListAppend);
+                let none = self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+                emit_list_append(self.words.builder, sites, list, value, none, |builder| {
+                    let call = builder.ins().call(cold, &[list, value]);
+                    builder.inst_results(call)[0]
+                })
+            }
             (SiteBody::IterStep, &[iterator, out, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::IterNextUnboxed);
                 emit_iter_step(self.words.builder, sites, iterator, out, |builder| {

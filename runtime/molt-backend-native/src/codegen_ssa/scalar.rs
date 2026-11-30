@@ -495,6 +495,9 @@ pub(crate) mod tests {
                 SiteBody::ListItemSet => self
                     .run_runtime(RuntimeFn::SetitemMethod, &words[..3])
                     .expect("an item store's miss answers a word"),
+                SiteBody::ListAppend => self
+                    .run_runtime(RuntimeFn::ListAppend, &words[..2])
+                    .expect("an append's miss answers a word"),
                 SiteBody::GlobalSlotRead { .. }
                 | SiteBody::StaticCellStore { .. }
                 | SiteBody::ModuleImportClosed => {

@@ -325,7 +325,7 @@ pass_delta_exception_event_opcodes = [
     "StateBlockStart",
     "StateBlockEnd",
 ]
-pass_delta_heap_alloc_opcodes = ["Alloc", "ObjectNewBound"]
+pass_delta_heap_alloc_opcodes = ["Alloc", "ObjectNewBound", "ObjectAllocPlanned"]
 
 # SimpleIR Python-integer semantic roles. String-dispatch backends consume the
 # generated role table instead of maintaining target-local op-name families.
@@ -1230,7 +1230,13 @@ alias_rc_barrier_opcodes = [
 boxed_allocation_layout_rules = [
     { opcode = "Alloc", rule = "raw_zeroed" },
     { opcode = "ObjectNewBound", rule = "class_missing" },
+    { opcode = "ObjectAllocPlanned", rule = "class_missing" },
 ]
+
+# memory_error_only_throw_opcodes: an operation whose only exception is a
+# MemoryError from its own allocation. Removing the operation removes the
+# failure, so scalar replacement may delete it although it may throw.
+memory_error_only_throw_opcodes = ["ObjectAllocPlanned"]
 
 # escape_alloc_site_opcodes: result-producing allocation roots that
 # escape_analysis.rs tracks in its lattice. This is NOT the same as refcount
@@ -1240,6 +1246,7 @@ escape_alloc_site_opcodes = [
     "Alloc",
     "StackAlloc",
     "ObjectNewBound",
+    "ObjectAllocPlanned",
     "BuildList",
     "BuildDict",
     "BuildTuple",
@@ -1624,6 +1631,7 @@ proven_result_type_seed_opcodes = [
 
 type_refine_attr_result_type_rules = [
     { opcode = "ObjectNewBound", rule = "object_class_definition" },
+    { opcode = "ObjectAllocPlanned", rule = "object_class_definition" },
     { opcode = "Call", rule = "call_return_type" },
     { opcode = "CallMethod", rule = "call_return_type" },
     { opcode = "CallLoadedMethod", rule = "call_return_type" },
@@ -3181,6 +3189,23 @@ purity = "impure"
 # Layout recomputation may replace Python-visible class metadata, whose old
 # value can have a finalizer. This is not a callback-free allocation primitive.
 may_access_arbitrary_heap = true
+result_arity = "one"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+# An instance of a class whose plain layout the closed world proved
+# (`class_model.release_plan`; its field words are the `value` payload): the
+# allocation compiles its plan in, recomputes no class metadata and runs no
+# Python. Its only exception is MemoryError from its own allocation. On the
+# wire it is the `object_new_bound` that carries the plan.
+[[opcode]]
+name = "ObjectAllocPlanned"
+wire_kind = "object_new_bound"
+may_call_python = false
+may_throw = true
+side_effecting = true
+purity = "impure"
+may_access_arbitrary_heap = false
 result_arity = "one"
 operand_ownership = "all_borrowed"
 result_absorbs_operands = false

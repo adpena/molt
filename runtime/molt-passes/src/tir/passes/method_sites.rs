@@ -54,8 +54,11 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
     for &block in &block_ids {
         for op in &mut func.blocks.get_mut(&block).unwrap().ops {
+            // A keyword call (HF-670) binds in the runtime's vector entry,
+            // which no site record serves; its load keeps its site.
             if op.opcode == OpCode::CallLoadedMethod
                 && op.operands.len() >= 2
+                && op.keyword_names().is_none()
                 && let Some(&site) = pairs.get(&(op.operands[0], op.operands[1]))
             {
                 op.set_method_site(Some(site));

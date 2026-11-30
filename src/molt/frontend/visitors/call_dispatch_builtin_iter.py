@@ -88,10 +88,7 @@ class CallNamedBuiltinIterDispatchMixin(GeneratorMixinBase):
             return self._emit_sum_call(func_id, node, needs_bind)
         if builtin in (PythonIdentity.BUILTIN_MAP, PythonIdentity.BUILTIN_ZIP):
             callee = self._emit_builtin_function(func_id)
-            res = MoltValue(self.next_var(), type_hint="Any")
-            callargs = self._emit_call_args_builder(node)
-            self.emit(MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res))
-            return res
+            return self._emit_runtime_bound_call(node, callee, result_hint="Any")
         if builtin in (PythonIdentity.BUILTIN_MIN, PythonIdentity.BUILTIN_MAX):
             if not node.args:
                 return self._emit_type_error_value(
@@ -124,11 +121,9 @@ class CallNamedBuiltinIterDispatchMixin(GeneratorMixinBase):
                     "multiple positional arguments"
                 )
                 return self._emit_type_error_value(msg)
-            res = MoltValue(self.next_var(), type_hint="Any")
             if node.keywords:
                 callee = self._emit_builtin_function(func_id)
-                callargs = self._emit_call_args_builder(node)
-                self.emit(MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res))
+                res = self._emit_runtime_bound_call(node, callee, result_hint="Any")
             else:
                 runtime_name = BUILTIN_FUNC_SPECS[func_id].runtime
                 arg_vals: list[MoltValue] = []

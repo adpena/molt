@@ -7,7 +7,8 @@ use super::*;
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 use molt_codegen_abi::iter_step::generate_iter_step;
 use molt_codegen_abi::list_item::{
-    ItemContainers, ListLocking, generate_list_item_get, generate_list_item_set,
+    ItemContainers, ListLocking, generate_list_append, generate_list_item_get,
+    generate_list_item_set,
 };
 use molt_codegen_abi::tee_step::generate_tee_next;
 use molt_codegen_abi::word::WordBuilder;
@@ -140,6 +141,25 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// The store body whose miss calls `molt_setitem_method(list, index,
     /// value)`: `(context, list, index, value, admission) -> None or the
     /// runtime's word`.
+    pub(super) fn list_append_helper(&self) -> FunctionValue<'ctx> {
+        let cold_fn = self.runtime_import(RuntimeFn::ListAppend);
+        self.site_helper("__molt_list_append", 3, |b, words| {
+            let &[list, value] = words else {
+                unreachable!("the list append helper's parameters")
+            };
+            let none = b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+            generate_list_append(b, list, value, ListLocking::BUILD, none, |b| {
+                b.words
+                    .builder
+                    .build_execution_call(cold_fn, &[list.into(), value.into()], "list_append_miss")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_int_value()
+            })
+        })
+    }
+
     pub(super) fn list_item_set_helper(&self) -> FunctionValue<'ctx> {
         let cold_fn = self.runtime_import(RuntimeFn::SetitemMethod);
         self.site_helper("__molt_list_item_set", 4, |b, words| {

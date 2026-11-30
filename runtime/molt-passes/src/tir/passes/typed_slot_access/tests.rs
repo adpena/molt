@@ -87,7 +87,8 @@ fn fixed_layout_admission_covers_the_entire_opcode_and_operand_domain() {
                 op.results = (1..=result_count).map(ValueId).collect();
                 let expected = result_count == 1
                     && ((opcode == OpCode::Alloc && operand_count == 0)
-                        || (opcode == OpCode::ObjectNewBound && operand_count == 1));
+                        || (matches!(opcode, OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned)
+                            && operand_count == 1));
                 assert_eq!(
                     boxed_allocation_layout(&op).is_some(),
                     expected,

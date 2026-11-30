@@ -284,10 +284,11 @@ class CallMethodDispatchMixin(GeneratorMixinBase):
         member = self._exact_positional_method(class_id, attr_node.attr)
         if member is None or member.shape is None or member.symbol is None:
             return None
+        keywords = self._is_keyword_stack_call(node)
         if (
-            node.keywords
+            (node.keywords and not keywords)
             or any(isinstance(arg, ast.Starred) for arg in node.args)
-            or len(node.args) != member.shape.params - 1
+            or len(node.args) + len(node.keywords) != member.shape.params - 1
         ):
             return None
         method_name = attr_node.attr
@@ -299,6 +300,19 @@ class CallMethodDispatchMixin(GeneratorMixinBase):
         load_metadata = self._op_by_result[callable_value.name].metadata
         assert load_metadata is not None
         load_metadata["proven_target"] = True
+        if keywords:
+            # A proven keyword call of the resolved method: TIR binds it
+            # against the method's signature into this same proven call, or
+            # keeps the vector entry with the receiver as its first
+            # positional value (HF-670 slice a).
+            return self._emit_keyword_call(
+                node,
+                callable_value,
+                target=method_symbol,
+                result_hint="Any",
+                leading=(receiver,),
+                proven_target=True,
+            )
         call_args = self._emit_call_args(node.args)
         inlined = self._try_inline_method_call(member, receiver, call_args)
         if inlined is not None:

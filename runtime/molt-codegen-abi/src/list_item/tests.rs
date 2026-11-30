@@ -335,3 +335,109 @@ fn a_proven_container_kind_drops_tests_but_never_admits_another_kind() {
         }
     }
 }
+
+impl Machine {
+    /// A list from [`Machine::list`] with `capacity` slots, a heap-edge count
+    /// and a mutation generation, as the runtime's tracked owner keeps them.
+    fn appendable(elements: &[u64], capacity: u64, contains_refs: bool) -> Self {
+        let mut m = Self::list(TYPE_ID_LIST, elements);
+        m.write_word(STORAGE, LIST_STORAGE_CAP_OFFSET, capacity);
+        let edges = elements
+            .iter()
+            .filter(|&&e| e & !POINTER_MASK == QNAN | TAG_PTR)
+            .count();
+        m.write_word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET, edges as u64);
+        m.write_word(STORAGE, LIST_STORAGE_MUTATION_EPOCH_OFFSET, 7);
+        if contains_refs {
+            m.write_u32(
+                LIST,
+                HEADER_FLAGS_OFFSET,
+                HEADER_FLAG_HAS_PTRS | crate::HEADER_FLAG_CONTAINS_REFS,
+            );
+        }
+        m
+    }
+
+    fn append(&mut self, value: u64) -> u64 {
+        generate_list_append(
+            self,
+            boxed(LIST),
+            value,
+            ListLocking::Gil,
+            QNAN | TAG_NONE,
+            |m| {
+                m.events.push(Event::Cold);
+                COLD
+            },
+        )
+    }
+}
+
+/// The oracle is CPython's `list.append` on the runtime's storage: the value
+/// becomes the last element, the list owns one reference to it, the length
+/// grows by one, a heap item counts as an edge and the mutation generation
+/// advances (molt-runtime `list_mutation::insert_with_projection`).
+#[test]
+fn an_append_with_room_stores_retains_and_advances_the_generation() {
+    let mut m = Machine::appendable(&[int(1), int(2)], 4, false);
+    assert_eq!(m.append(int(3)), QNAN | TAG_NONE);
+    assert_eq!(m.element(2), int(3));
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_LEN_OFFSET), 3);
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET), 0);
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_MUTATION_EPOCH_OFFSET), 8);
+    assert_eq!(m.events, [Event::Retain(int(3))]);
+
+    let mut m = Machine::appendable(&OBJECTS[..1], 4, true);
+    assert_eq!(m.append(OBJECTS[1]), QNAN | TAG_NONE);
+    assert_eq!(m.element(1), OBJECTS[1]);
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET), 2);
+    assert_eq!(m.events, [Event::Retain(OBJECTS[1])]);
+}
+
+#[test]
+fn a_full_list_a_first_heap_item_or_another_kind_takes_the_runtime() {
+    // No room: the runtime grows the buffer.
+    let mut m = Machine::appendable(&[int(1), int(2)], 2, false);
+    assert_eq!(m.append(int(3)), COLD);
+    assert_eq!(m.events, [Event::Cold]);
+    assert_eq!(
+        m.word(STORAGE, LIST_STORAGE_LEN_OFFSET),
+        2,
+        "a refused append changes nothing"
+    );
+    // A first heap item: only the runtime's flag mutators set CONTAINS_REFS.
+    let mut m = Machine::appendable(&[int(1)], 4, false);
+    assert_eq!(m.append(OBJECTS[0]), COLD);
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET), 0);
+    assert_eq!(m.word(STORAGE, LIST_STORAGE_LEN_OFFSET), 1);
+    // A compact int list converts or stores raw payloads in the runtime.
+    let mut m = Machine::appendable(&[], 4, false);
+    m.write_u32(LIST, HEADER_TYPE_ID_OFFSET, TYPE_ID_LIST_INT);
+    assert_eq!(m.append(int(1)), COLD);
+    // A subclass instance carries a class word.
+    let mut m = Machine::appendable(&[], 4, false);
+    m.write_word(LIST, HEADER_AUX_OFFSET, 0x5000);
+    assert_eq!(m.append(int(1)), COLD);
+    // Not a pointer at all.
+    let mut m = Machine::appendable(&[], 4, false);
+    let refused = generate_list_append(
+        &mut m,
+        int(4),
+        int(1),
+        ListLocking::Gil,
+        QNAN | TAG_NONE,
+        |_| COLD,
+    );
+    assert_eq!(refused, COLD);
+    // A free-threaded build always takes the runtime.
+    let mut m = Machine::appendable(&[], 4, false);
+    let refused = generate_list_append(
+        &mut m,
+        boxed(LIST),
+        int(1),
+        ListLocking::FreeThreaded,
+        QNAN | TAG_NONE,
+        |_| COLD,
+    );
+    assert_eq!((refused, m.events.len()), (COLD, 0));
+}

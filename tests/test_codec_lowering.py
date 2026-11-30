@@ -265,11 +265,14 @@ def test_dynamic_keyword_call_keeps_runtime_argument_binding():
     result = generator._emit_dynamic_call(
         ast.parse("callee(value=1)", mode="eval").body, callee
     )
-    calls = [op for op in generator.current_ops if op.kind == "CALL_INDIRECT"]
-    assert len(calls) == 1
-    assert calls[0].args[0] is callee
-    assert calls[0].result is result
-    assert any(op.kind == "CALLARGS_PUSH_KW" for op in generator.current_ops)
+    # A keyword stack call is one call_keywords: the runtime's vector entry
+    # binds it on the live callable, with no argument builder (HF-670).
+    (call,) = [op for op in generator.current_ops if op.kind == "CALL_KEYWORDS"]
+    assert call.args[0] is callee
+    assert call.result is result
+    assert (call.metadata or {})["keyword_names"] == ["value"]
+    assert len(call.args) == 2
+    assert not any(op.kind.startswith("CALLARGS_") for op in generator.current_ops)
 
 
 def test_slice_lowering():
@@ -1311,15 +1314,14 @@ def test_format_keyword_call_preserves_method_pair_and_keyword_binding():
     ops = _all_ops(ir)
     (method,) = [op for op in ops if op["kind"] == "load_method"]
     assert method["s_value"] == "format"
-    (call,) = [op for op in ops if op["kind"] == "call_bind"]
-    assert call["args"][0] == method["var"]
-    (receiver,) = [op for op in ops if op["kind"] == "callargs_push_method_receiver"]
-    assert receiver["args"] == [call["args"][1], method["out"]]
-    (keyword,) = [op for op in ops if op["kind"] == "callargs_push_kw"]
-    assert keyword["args"][0] == call["args"][1]
+    # The loaded pair, then the keyword value: one keyword call the vector
+    # entry binds, with no builder (HF-670).
+    (call,) = [op for op in ops if op["kind"] == "call_loaded_method"]
+    assert call["args"][:2] == [method["var"], method["out"]]
+    assert call["keyword_names"] == ["name"]
+    assert not any(op["kind"].startswith("callargs_") for op in ops)
     definitions = {op["out"]: op for op in ops if "out" in op}
-    assert definitions[keyword["args"][1]]["s_value"] == "name"
-    assert definitions[keyword["args"][2]]["s_value"] == "a"
+    assert definitions[call["args"][2]]["s_value"] == "a"
 
 
 def test_local_annotation_keeps_the_original_value_and_body() -> None:

@@ -42,13 +42,11 @@ class CallNamedBuiltinFallbackDispatchMixin(GeneratorMixinBase):
             if direct is not CALL_NOT_HANDLED:
                 return direct
             callee = self._emit_builtin_function(func_id)
-            res = MoltValue(self.next_var(), type_hint="Any")
             if needs_bind:
-                callargs = self._emit_call_args_builder(node)
-                self.emit(MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res))
-            else:
-                args = self._emit_call_args(node.args)
-                self.emit(MoltOp(kind="CALL_FUNC", args=[callee] + args, result=res))
+                return self._emit_runtime_bound_call(node, callee, result_hint="Any")
+            res = MoltValue(self.next_var(), type_hint="Any")
+            args = self._emit_call_args(node.args)
+            self.emit(MoltOp(kind="CALL_FUNC", args=[callee] + args, result=res))
             return res
         return CALL_NOT_HANDLED
 

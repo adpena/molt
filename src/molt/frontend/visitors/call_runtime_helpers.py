@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from molt.compiler_analysis.python_source_keys import guarded_declaration_origin
 from molt.frontend.class_model import guarded_initializer_candidate
 from molt.frontend.lowering.op_kinds_generated import (
@@ -129,14 +131,41 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         *,
         target: str | None,
         result_hint: TypeHint,
+        leading: tuple[MoltValue, ...] = (),
+        proven_target: bool = False,
     ) -> MoltValue:
         """One source CALL with keywords: the callee, the positional values,
         then the keyword values, all evaluated in source order, and the
         keyword identifiers (HF-670). TIR binds it statically when the callee
         is proven; otherwise it takes the runtime's vector entry. ``target``
         is the code symbol the callee is known to name, a hint for the proof,
-        never an identity."""
-        positional = self._emit_call_args(node.args)
+        never an identity, unless ``proven_target`` says the frontend proved
+        it (a resolved method of an exact receiver, design 78 3.8).
+        ``leading`` are already evaluated positional values before the
+        source arguments: a proven method's receiver."""
+        if proven_target and target is None:
+            raise AssertionError("a proven keyword call names its target")
+        positional = [*leading, *self._emit_call_args(node.args)]
+        keyword_values, names = self._emit_keyword_values(node)
+        res = MoltValue(self.next_var(), type_hint=result_hint)
+        metadata: dict[str, object] = {"keyword_names": names}
+        if target is not None:
+            metadata["target"] = target
+        if proven_target:
+            metadata["proven_target"] = True
+        self.emit(
+            MoltOp(
+                kind="CALL_KEYWORDS",
+                args=[callee, *positional, *keyword_values],
+                result=res,
+                metadata=metadata,
+            )
+        )
+        return res
+
+    def _emit_keyword_values(self, node: ast.Call) -> tuple[list[MoltValue], list[str]]:
+        """Evaluate a keyword stack call's keyword values in source order;
+        return them with their identifiers (HF-670)."""
         keyword_values: list[MoltValue] = []
         names: list[str] = []
         for keyword in node.keywords:
@@ -149,19 +178,34 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
                 )
             keyword_values.append(value)
             names.append(keyword.arg)
-        res = MoltValue(self.next_var(), type_hint=result_hint)
-        metadata: dict[str, object] = {"keyword_names": names}
-        if target is not None:
-            metadata["target"] = target
-        self.emit(
-            MoltOp(
-                kind="CALL_KEYWORDS",
-                args=[callee, *positional, *keyword_values],
-                result=res,
-                metadata=metadata,
+        return keyword_values, names
+
+    def _emit_runtime_bound_call(
+        self,
+        node: ast.Call,
+        callee: MoltValue,
+        *,
+        result_hint: TypeHint,
+        kind: Literal["CALL_BIND", "CALL_INDIRECT"] = "CALL_BIND",
+    ) -> MoltValue:
+        """A source call expression the runtime binds against its actual
+        callable, ``callee`` already evaluated (a call the compiler
+        synthesizes keeps the builder: it borrows, and the keyword form adopts
+        its whole value stack). Named keywords without a star cross as one
+        ``call_keywords``: TIR binds it when a later proof names the callee,
+        else it takes the runtime's vector entry, with no builder (HF-670
+        slice 4). A call with ``*`` or ``**`` builds CPython's value stack for
+        ``kind``."""
+        if self._is_keyword_stack_call(node) and not self._is_runtime_executable(
+            callee
+        ):
+            return self._emit_keyword_call(
+                node, callee, target=None, result_hint=result_hint
             )
-        )
-        return res
+        callargs = self._emit_call_args_builder(node)
+        result = MoltValue(self.next_var(), type_hint=result_hint)
+        self.emit(MoltOp(kind=kind, args=[callee, callargs], result=result))
+        return result
 
     def _new_call_args_builder(self, form: CallForm) -> MoltValue:
         created = MoltValue(self.next_var(), type_hint="callargs")
@@ -337,6 +381,28 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
                 *(keyword.value for keyword in node.keywords),
             ]
         )
+        if self._is_keyword_stack_call(node) and not suspends:
+            # Named keywords and no star: the loaded pair, the positional
+            # values, then the keyword values, bound by the runtime's vector
+            # entry with no builder (HF-670 slice a).
+            positional = self._emit_call_args(node.args)
+            keyword_values, names = self._emit_keyword_values(node)
+            res = MoltValue(
+                self.next_var(),
+                type_hint=self._builtin_exact_type_from_expr(node) or "Any",
+            )
+            self.emit(
+                MoltOp(
+                    kind="CALL_LOADED_METHOD",
+                    args=[pair, *positional, *keyword_values],
+                    result=res,
+                    metadata={
+                        "self_or_null": loaded_method_self_name(load),
+                        "keyword_names": names,
+                    },
+                )
+            )
+            return res
         if self._call_needs_bind(node) or suspends:
             builder = self._new_call_args_builder("stack")
             self.emit(
@@ -415,10 +481,9 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         # open alias, and never authorizes eliding the retained real callable.
         res_hint = self._builtin_exact_type_from_expr(node) or "Any"
         if self._call_needs_bind(node):
-            callargs = self._emit_call_args_builder(node)
-            res = MoltValue(self.next_var(), type_hint=res_hint)
-            self.emit(MoltOp(kind="CALL_INDIRECT", args=[callee, callargs], result=res))
-            return res
+            return self._emit_runtime_bound_call(
+                node, callee, result_hint=res_hint, kind="CALL_INDIRECT"
+            )
         args = self._emit_call_args(node.args)
         callee_hint = callee.type_hint
         if isinstance(callee_hint, str) and callee_hint.startswith("Func:"):

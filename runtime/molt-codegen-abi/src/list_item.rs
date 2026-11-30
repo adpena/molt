@@ -67,10 +67,11 @@ use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
     HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_OFFSET,
-    HEADER_TYPE_ID_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, POINTER_MASK,
-    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT,
-    TYPE_ID_TUPLE,
+    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
+    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET,
+    LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET,
+    POINTER_MASK, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST,
+    TYPE_ID_LIST_INT, TYPE_ID_TUPLE,
 };
 
 /// The 64-bit header word from the flags field holds `flags` in its low half
@@ -381,6 +382,90 @@ pub fn generate_list_item_set<B: FrameBuilder>(
         |b| {
             let stored = cold(b);
             b.set(result, stored);
+        },
+    );
+    b.get(result)
+}
+
+/// `list.append(value)` on an exact generic list with spare capacity,
+/// returning `success` (None, what the runtime entry returns), else what
+/// `cold` (the runtime append, which grows, converts and raises) returns.
+///
+/// ```text
+///   attempt {
+///     require is_ptr(list); p = unbox_ptr(list)
+///     require no C view, aux kind <= CLASS_INLINE, class bits 0, type LIST
+///     s = load [p]; len = [s + LEN]; require len <u [s + CAP]
+///     if is_ptr(value): require flags(p) & CONTAINS_REFS   ; set by the runtime
+///                       [s + HEAP_EDGES] += 1
+///     retain value; [data + 8 len] = value; [s + LEN] = len + 1
+///     [s + MUTATION_EPOCH] += 1
+///   } else cold
+/// ```
+///
+/// Requires: `list` and `value` are borrowed boxed words. Ensures: on the fast
+/// path the list holds its own reference to `value` as its last element, with
+/// the effects of the runtime's `list_mutation::insert_with_projection` at
+/// the end: the heap-edge count stays exact and the mutation generation
+/// advances. A compact list, a full buffer, a list a C view mirrors, a
+/// subclass or a first heap item (whose header flag only the runtime's flag
+/// mutators write) takes `cold`. Under the GIL nothing between the length
+/// load and the store runs Python code, so no mutation lock is taken
+/// (invariant 3); a free-threaded build takes `cold`.
+pub fn generate_list_append<B: FrameBuilder>(
+    b: &mut B,
+    list: B::Word,
+    value: B::Word,
+    locking: ListLocking,
+    success: B::Word,
+    cold: impl FnOnce(&mut B) -> B::Word,
+) -> B::Word {
+    if locking == ListLocking::FreeThreaded {
+        return cold(b);
+    }
+    let result = b.local();
+    b.attempt(
+        |b| {
+            let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
+            b.require(is_ptr);
+            let pointer = b.and(list, POINTER_MASK);
+            let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+            require_clear(b, header, HEADER_ADMISSION_MASK);
+            let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
+            require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+            let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
+            let is_list =
+                compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));
+            b.require(is_list);
+            let storage = b.load_word(pointer, 0);
+            let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
+            let capacity = b.load_word(storage, LIST_STORAGE_CAP_OFFSET);
+            let has_room = b.compare(WordComparison::UnsignedLessThan, len, capacity);
+            b.require(has_room);
+            let value_is_ptr = generate_has_tag(b, value, BoxTag::Ptr);
+            b.if_then(value_is_ptr, |b| {
+                let refs = b.and(header, u64::from(HEADER_FLAG_CONTAINS_REFS));
+                let marked = compare_immediate(b, WordComparison::NotEqual, refs, 0);
+                b.require(marked);
+                let edges = b.load_word(storage, LIST_STORAGE_HEAP_EDGES_OFFSET);
+                let edges = b.add_immediate(edges, 1);
+                b.store_word(storage, LIST_STORAGE_HEAP_EDGES_OFFSET, edges);
+            });
+            b.retain(value);
+            let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
+            let offset = b.shift_left(len, 3);
+            let slot = b.add(data, offset);
+            b.store_word(slot, 0, value);
+            let next = b.add_immediate(len, 1);
+            b.store_word(storage, LIST_STORAGE_LEN_OFFSET, next);
+            let epoch = b.load_word(storage, LIST_STORAGE_MUTATION_EPOCH_OFFSET);
+            let epoch = b.add_immediate(epoch, 1);
+            b.store_word(storage, LIST_STORAGE_MUTATION_EPOCH_OFFSET, epoch);
+            b.set(result, success);
+        },
+        |b| {
+            let appended = cold(b);
+            b.set(result, appended);
         },
     );
     b.get(result)

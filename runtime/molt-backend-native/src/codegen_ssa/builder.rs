@@ -136,6 +136,9 @@ pub(crate) enum SiteBody {
     /// `list[index] = value` (`generate_list_item_set`); words `[list,
     /// index, value]`; the miss is `molt_setitem_method`.
     ListItemSet,
+    /// `list.append(value)` (`generate_list_append`); words `[list, value]`;
+    /// the miss is `molt_list_append`.
+    ListAppend,
     /// One step of an unproven sequence iterator
     /// (`molt_codegen_abi::iter_step::generate_iter_step`), answering the done
     /// word and writing one owned item to `out`; words `[iterator, out]`; the
