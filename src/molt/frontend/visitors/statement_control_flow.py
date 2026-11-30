@@ -20,6 +20,7 @@ from molt.frontend._types import (
     MoltValue,
     ScratchCell,
     SyncContextExit,
+    HandlerLevel,
     TryScope,
 )
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
@@ -455,20 +456,18 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             self._clear_exact_bindings(exact_assigned)
             return None
 
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        # Zero-cost: the protected body opens no handler level. The handler
+        # opens it on entry; the exceptional side releases it at its own
+        # done label, and the normal side pays nothing.
+        scope.level = HandlerLevel.LAZY
         try_exc_label = self.next_label()
         try_join_label = self.next_label()
+        try_exc_done_label = self.next_label()
         try_done_label = self.next_label()
         scope.handler_label = try_exc_label
-        scope.done_label = try_done_label
+        scope.done_label = try_exc_done_label
         self.try_end_labels.append(try_exc_label)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[try_exc_label],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(try_exc_label, level=scope.level)
         body_terminated = self._visit_block(node.body)
         self.block_terminated = False
         if not body_terminated:
@@ -496,21 +495,18 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
                 result=MoltValue("none"),
             )
         )
+        # The handler opens the level the protected body never paid for,
+        # before it reads the pending exception.
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        scope.level = HandlerLevel.PUSHED
         self.try_end_labels.pop()
         prior_suppress = self.try_suppress_depth
         self.try_suppress_depth = len(self.try_end_labels)
         self.try_handler_scopes.append(scope)
 
         # A handler landing already proves an error is pending. Keep normal
-        # completion out of dispatch rather than joining and re-testing it.
-        if not node.handlers:
-            self.emit(
-                MoltOp(
-                    kind="LABEL",
-                    args=[try_join_label],
-                    result=MoltValue("none"),
-                )
-            )
+        # completion out of the exceptional side rather than joining and
+        # re-testing it.
         exc_val = MoltValue(self.next_var(), type_hint="exception")
         pending_observer_kind = (
             "EXCEPTION_LAST_PENDING"
@@ -518,14 +514,6 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             else "EXCEPTION_FINALLY_PENDING_OBSERVER"
         )
         self.emit(MoltOp(kind=pending_observer_kind, args=[], result=exc_val))
-        if not node.handlers:
-            none_val = MoltValue(self.next_var(), type_hint="None")
-            self.emit(MoltOp(kind="CONST_NONE", args=[], result=none_val))
-            is_none = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="IS", args=[exc_val, none_val], result=is_none))
-            pending = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="NOT", args=[is_none], result=pending))
-            self.emit(MoltOp(kind="IF", args=[pending], result=MoltValue("none")))
 
         if node.handlers:
             self._emit_handler_dispatch(node.handlers, exc_val, scope)
@@ -615,15 +603,12 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
             self.active_exceptions.pop()
 
-        if node.handlers:
-            self.emit(
-                MoltOp(kind="JUMP", args=[try_done_label], result=MoltValue("none"))
-            )
-            self.emit(
-                MoltOp(kind="LABEL", args=[try_join_label], result=MoltValue("none"))
-            )
-        else:
-            self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
+        self.emit(
+            MoltOp(kind="JUMP", args=[try_exc_done_label], result=MoltValue("none"))
+        )
+        self.emit(MoltOp(kind="LABEL", args=[try_join_label], result=MoltValue("none")))
+        # The normal side runs with no level and no open region of this try.
+        scope.level = HandlerLevel.CLOSED
         if node.orelse:
             if node.finalbody:
                 with self._suppress_check_exception(emit_on_exit=False):
@@ -641,13 +626,8 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             )
             else_final_entry = ActiveException(value=else_final_exc, scope=scope)
             self.active_exceptions.append(else_final_entry)
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_CONTEXT_SET",
-                    args=[else_final_exc],
-                    result=MoltValue("none"),
-                )
-            )
+            # No level of this try exists here, so the finally body sees the
+            # enclosing handled exception, as CPython's normal-path copy does.
             self.emit(MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none")))
             self._emit_finalbody(scope)
             none_after = MoltValue(self.next_var(), type_hint="None")
@@ -711,18 +691,14 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             )
             self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
             self.active_exceptions.pop()
-        if not node.handlers:
-            self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="JUMP", args=[try_done_label], result=MoltValue("none")))
         self.emit(
-            MoltOp(
-                kind="LABEL",
-                args=[try_done_label],
-                result=MoltValue("none"),
-            )
+            MoltOp(kind="LABEL", args=[try_exc_done_label], result=MoltValue("none"))
         )
+        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="LABEL", args=[try_done_label], result=MoltValue("none")))
         self.try_handler_scopes.pop()
         self.try_suppress_depth = prior_suppress
-        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
         self._emit_raise_if_pending()
         self.try_scopes.pop()
         self.unbound_check_names = unbound_snapshot_try
@@ -768,20 +744,17 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
         )
         self.try_scopes.append(scope)
 
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        # Zero-cost: as in visit_Try, the protected body opens no handler
+        # level; the exceptional side opens and releases it.
+        scope.level = HandlerLevel.LAZY
         try_exc_label = self.next_label()
         try_normal_label = self.next_label()
+        try_exc_done_label = self.next_label()
         try_done_label = self.next_label()
         scope.handler_label = try_exc_label
-        scope.done_label = try_done_label
+        scope.done_label = try_exc_done_label
         self.try_end_labels.append(try_exc_label)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[try_exc_label],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(try_exc_label, level=scope.level)
         body_terminated = self._visit_block(node.body)
         self.block_terminated = False
         if not body_terminated:
@@ -805,15 +778,13 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
                 result=MoltValue("none"),
             )
         )
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        scope.level = HandlerLevel.PUSHED
         self.try_end_labels.pop()
         prior_suppress = self.try_suppress_depth
         self.try_suppress_depth = len(self.try_end_labels)
         self.try_handler_scopes.append(scope)
 
-        if not node.handlers:
-            self.emit(
-                MoltOp(kind="LABEL", args=[try_normal_label], result=MoltValue("none"))
-            )
         exc_val = MoltValue(self.next_var(), type_hint="exception")
         pending_observer_kind = (
             "EXCEPTION_LAST_PENDING"
@@ -823,12 +794,6 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
         self.emit(MoltOp(kind=pending_observer_kind, args=[], result=exc_val))
         none_val = MoltValue(self.next_var(), type_hint="None")
         self.emit(MoltOp(kind="CONST_NONE", args=[], result=none_val))
-        if not node.handlers:
-            is_none = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="IS", args=[exc_val, none_val], result=is_none))
-            pending = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="NOT", args=[is_none], result=pending))
-            self.emit(MoltOp(kind="IF", args=[pending], result=MoltValue("none")))
         self.emit(MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none")))
 
         rest_cell = self._emit_cell_new(exc_val)
@@ -1141,15 +1106,13 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
             self.active_exceptions.pop()
 
-        if node.handlers:
-            self.emit(
-                MoltOp(kind="JUMP", args=[try_done_label], result=MoltValue("none"))
-            )
-            self.emit(
-                MoltOp(kind="LABEL", args=[try_normal_label], result=MoltValue("none"))
-            )
-        else:
-            self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
+        self.emit(
+            MoltOp(kind="JUMP", args=[try_exc_done_label], result=MoltValue("none"))
+        )
+        self.emit(
+            MoltOp(kind="LABEL", args=[try_normal_label], result=MoltValue("none"))
+        )
+        scope.level = HandlerLevel.CLOSED
         if node.orelse:
             if node.finalbody:
                 with self._suppress_check_exception(emit_on_exit=False):
@@ -1167,13 +1130,7 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             )
             else_final_entry = ActiveException(value=else_final_exc, scope=scope)
             self.active_exceptions.append(else_final_entry)
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_CONTEXT_SET",
-                    args=[else_final_exc],
-                    result=MoltValue("none"),
-                )
-            )
+            # No level of this try exists on the normal side.
             self.emit(MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none")))
             self._emit_finalbody(scope)
             none_after = MoltValue(self.next_var(), type_hint="None")
@@ -1237,18 +1194,14 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             )
             self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
             self.active_exceptions.pop()
-        if not node.handlers:
-            self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="JUMP", args=[try_done_label], result=MoltValue("none")))
         self.emit(
-            MoltOp(
-                kind="LABEL",
-                args=[try_done_label],
-                result=MoltValue("none"),
-            )
+            MoltOp(kind="LABEL", args=[try_exc_done_label], result=MoltValue("none"))
         )
+        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="LABEL", args=[try_done_label], result=MoltValue("none")))
         self.try_handler_scopes.pop()
         self.try_suppress_depth = prior_suppress
-        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
         self._emit_raise_if_pending()
         self.try_scopes.pop()
         self.unbound_check_names = unbound_snapshot_try_star

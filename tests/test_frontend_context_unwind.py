@@ -10,6 +10,7 @@ import pytest
 from molt.frontend import MoltOp, SimpleTIRGenerator, compile_to_tir
 from molt.frontend._types import (
     AsyncContextExit,
+    HandlerLevel,
     MoltValue,
     SyncContextExit,
     TryScope,
@@ -187,11 +188,13 @@ def test_async_context_nonlocal_exit_uses_captured_exit_before_transfer(
     )
     exit_ops = ops[body_start + 1 : handler]
     close = next(i for i, op in enumerate(exit_ops) if op.kind == "TRY_END")
-    pop = next(i for i, op in enumerate(exit_ops) if op.kind == "EXCEPTION_POP")
     await_exit = next(
         i for i, op in enumerate(exit_ops) if op.kind == "STATE_TRANSITION"
     )
-    assert close < pop < await_exit
+    # Zero-cost: the body opened no handler level, so the exit closes the
+    # region and pops nothing before it awaits __aexit__.
+    assert close < await_exit
+    assert not any(op.kind == "EXCEPTION_POP" for op in exit_ops[:await_exit])
     assert not any(
         op.kind == "CHECK_EXCEPTION" and op.args == [body_label]
         for op in exit_ops[close + 1 :]
@@ -290,6 +293,7 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
         action: SyncContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         if exception is None:
             calls.append(
@@ -310,7 +314,7 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
             assert last_context is not None
             assert isinstance(last_context.args[0], MoltValue)
             assert last_context.args[0].type_hint != "None"
-        original(self, action, exception=exception)
+        original(self, action, exception=exception, level=level)
 
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_exit", emit_exit)
     compile_to_tir(
@@ -562,6 +566,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
         action: SyncContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         if exception is None:
             assert self.try_end_labels
@@ -569,7 +574,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
             assert guard.handler_label == self.try_end_labels[-1]
             assert guard.context_exit is None and guard.finalbody is None
             continuation_labels.append(guard.handler_label)
-        original(self, action, exception=exception)
+        original(self, action, exception=exception, level=level)
 
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_exit", emit_exit)
     prefix = "async " if mode == "coroutine" else ""

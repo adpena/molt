@@ -2847,3 +2847,59 @@ fn dead_return_cleanup_repoll_does_not_gain_dispatch_custody_after_target_optimi
         );
     }
 }
+
+/// A coroutine handler whose block the frame split prefixes with slot
+/// releases (`const_none; closure_store`) before its `try_end`.
+fn prefixed_lazy_handler_function(declared: bool) -> TirFunction {
+    let mut func = TirFunction::new(
+        "prefixed_lazy_handler".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let handler = func.fresh_block();
+    func.label_id_map.insert(handler.0, 21);
+    let mut start = try_start(21);
+    if declared {
+        start.attrs.insert(
+            molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR.into(),
+            AttrValue::Bool(true),
+        );
+    }
+    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![start, check_exception(21)];
+    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
+        Terminator::Return { values: vec![] };
+    let none = func.fresh_value();
+    let mut release = op(OpCode::ClosureStore);
+    release.operands = vec![none];
+    let mut constant = op(OpCode::ConstNone);
+    constant.results = vec![none];
+    func.blocks.insert(
+        handler,
+        TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![
+                constant,
+                release,
+                try_end(21),
+                original(molt_ir::OpKind::ExceptionPush, vec![]),
+                original(molt_ir::OpKind::ExceptionPop, vec![]),
+            ],
+            terminator: Terminator::Return { values: vec![] },
+        },
+    );
+    func
+}
+
+#[test]
+fn a_lazy_region_is_the_one_its_try_start_declares() {
+    // The declaration answers, whatever precedes the handler's region end.
+    assert_eq!(
+        lazy_region_labels(&prefixed_lazy_handler_function(true)),
+        BTreeSet::from([21])
+    );
+    // A handler that opens a level after its region end does not make an
+    // undeclared region lazy.
+    assert!(lazy_region_labels(&prefixed_lazy_handler_function(false)).is_empty());
+}

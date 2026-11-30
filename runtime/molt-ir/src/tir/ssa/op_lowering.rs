@@ -286,6 +286,12 @@ impl<'a> SsaContext<'a> {
         if op.frame_slot_release == Some(true) {
             attrs.insert("frame_slot_release".into(), AttrValue::Bool(true));
         }
+        if op.cold().lazy_handler_level == Some(true) {
+            attrs.insert(
+                crate::ir_schema::LAZY_HANDLER_LEVEL_ATTR.into(),
+                AttrValue::Bool(true),
+            );
+        }
         if let Some(ref out) = op.out {
             attrs.insert("_simple_out".into(), AttrValue::Str(out.clone()));
         }

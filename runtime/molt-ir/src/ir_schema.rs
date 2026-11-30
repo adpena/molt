@@ -448,6 +448,9 @@ pub fn validate_function_admission_op_shapes(
 /// Explicit maps must cover the saved state of each executable suspension;
 /// an omitted state is invalid, never permission to infer another dispatch map.
 pub const AWAIT_SLOT_ATTR: &str = "await_slot";
+/// The TIR attribute of a `try_start` whose region opens its handler level
+/// lazily (`OpCold::lazy_handler_level`).
+pub const LAZY_HANDLER_LEVEL_ATTR: &str = "lazy_handler_level";
 
 pub fn validate_state_dispatch(ops: &[OpIR]) -> Result<(), String> {
     use std::collections::BTreeSet;

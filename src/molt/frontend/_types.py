@@ -126,6 +126,7 @@ class SimpleIROp(TypedDict):
     arena_eligible: NotRequired[Any]
     state_targets: NotRequired[Any]
     await_slot: NotRequired[int]
+    lazy_handler_level: NotRequired[bool]
     task_closure_size: NotRequired[Any]
     task_vararg_slot: NotRequired[int]
     task_kind: NotRequired[Any]
@@ -464,6 +465,9 @@ class MoltOp:
     exception_edge: ExceptionEdgeKind | None = None
     exception_source: ExceptionEdgeKind | None = None
     unwind: bool = False
+    #: On a TRY_START: the region's handler opens its level on entry
+    #: (`HandlerLevel.LAZY`; op field `lazy_handler_level`).
+    lazy_handler_level: bool = False
     class_frame: ClassId | None = None
 
 
@@ -773,8 +777,12 @@ class HandlerLevel(StrEnum):
 
     #: Pushed where the scope opened (a `with`, `finally` or guarded body).
     PUSHED = "pushed"
-    #: Not pushed yet: the handler pushes it on entry.
+    #: Not pushed yet: the handler pushes it on entry. The scope's region is
+    #: open, so a nonlocal exit closes it.
     LAZY = "lazy"
+    #: The normal side after the region closed: no level and no open region,
+    #: so a nonlocal exit has nothing of this scope to undo.
+    CLOSED = "closed"
 
 
 @dataclass

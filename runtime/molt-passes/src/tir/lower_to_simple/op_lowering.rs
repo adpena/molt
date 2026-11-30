@@ -699,11 +699,17 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::FunctionDefaultsVersion)
         }),
-        OpCode::TryStart => Some(OpIR {
-            kind: molt_ir::OpKind::TryStart,
-            value: attr_int(&op.attrs, "value"),
-            ..OpIR::new(molt_ir::OpKind::TryStart)
-        }),
+        OpCode::TryStart => {
+            let mut start = OpIR {
+                kind: molt_ir::OpKind::TryStart,
+                value: attr_int(&op.attrs, "value"),
+                ..OpIR::new(molt_ir::OpKind::TryStart)
+            };
+            if let Some(lazy) = attr_bool(&op.attrs, molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR) {
+                start.cold_mut().lazy_handler_level = Some(lazy);
+            }
+            Some(start)
+        }
         OpCode::TryEnd => Some(OpIR {
             kind: molt_ir::OpKind::TryEnd,
             value: attr_int(&op.attrs, "value"),

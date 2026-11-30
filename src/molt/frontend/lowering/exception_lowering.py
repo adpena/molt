@@ -356,6 +356,19 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         ]
         self._emit_active_handler_name_deletes(escaped)
 
+    def _emit_try_start(self, label: int, *, level: HandlerLevel) -> None:
+        """Open the lexical region of `label`. A lazy region declares that
+        its handler opens the level on entry; the exception-region model
+        reads that declaration (op field `lazy_handler_level`)."""
+        self.emit(
+            MoltOp(
+                kind="TRY_START",
+                args=[label],
+                result=MoltValue("none"),
+                lazy_handler_level=level is HandlerLevel.LAZY,
+            )
+        )
+
     def _emit_guarded_body(
         self,
         body: list[ast.stmt],
@@ -368,23 +381,35 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         # can dispatch past the enclosing finally. One scope also avoids the
         # old recursive lowering of long guarded statement lists.
         cleanup_label = self.next_label()
-        scope = TryScope(finalbody=None, handler_label=cleanup_label)
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        # Zero-cost: the body opens no handler level. A normal exit only
+        # closes the region; the failure continuation opens the level after
+        # its region end and releases it.
+        scope = TryScope(
+            finalbody=None, handler_label=cleanup_label, level=HandlerLevel.LAZY
+        )
         self.try_scopes.append(scope)
         self.try_end_labels.append(cleanup_label)
-        self.emit(
-            MoltOp(kind="TRY_START", args=[cleanup_label], result=MoltValue("none"))
-        )
+        self._emit_try_start(cleanup_label, level=scope.level)
         try:
             terminated = self._visit_block(body)
         finally:
             self.try_end_labels.pop()
             self.try_scopes.pop()
+        done_label = None
+        if not terminated:
+            done_label = self.next_label()
+            self.emit(
+                MoltOp(kind="TRY_END", args=[cleanup_label], result=MoltValue("none"))
+            )
+            self.emit(MoltOp(kind="JUMP", args=[done_label], result=MoltValue("none")))
         self.emit(MoltOp(kind="LABEL", args=[cleanup_label], result=MoltValue("none")))
         self.emit(
             MoltOp(kind="TRY_END", args=[cleanup_label], result=MoltValue("none"))
         )
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        if done_label is not None:
+            self.emit(MoltOp(kind="LABEL", args=[done_label], result=MoltValue("none")))
         # Successful nonlocal exits already left. The failure continuation is
         # reachable even if every source-level path ends with return/raise.
         self.block_terminated = False
@@ -420,9 +445,10 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         try:
             failed = self.next_label()
             done = self.next_label()
-            self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+            # Zero-cost: entry opens no handler level; the failure path opens
+            # it after its region end, so a clean entry pays no push or pop.
             self.try_end_labels.append(failed)
-            self.emit(MoltOp(kind="TRY_START", args=[failed], result=MoltValue("none")))
+            self._emit_try_start(failed, level=HandlerLevel.LAZY)
             try:
                 if isinstance(action, SyncContextExit):
                     hint = (
@@ -442,10 +468,10 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             finally:
                 self.try_end_labels.pop()
             self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
-            self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
             self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
             self.emit(MoltOp(kind="LABEL", args=[failed], result=MoltValue("none")))
             self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
+            self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
             capture = (
                 action.manager
                 if isinstance(action, SyncContextExit)
@@ -476,17 +502,13 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             handler_label=handler,
             done_label=done,
             context_exit=action,
+            # Zero-cost: the body opens no handler level; the handler opens
+            # it on entry, so a clean exit pays no push or pop.
+            level=HandlerLevel.LAZY,
         )
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         self.try_scopes.append(scope)
         self.try_end_labels.append(handler)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[handler],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(handler, level=scope.level)
         self.control_flow_depth += 1
         unbound_snapshot = set(self.unbound_check_names)
         prior_terminated = self.block_terminated
@@ -504,10 +526,14 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             self.try_scopes.pop()
         if not terminated:
             self.emit(MoltOp(kind="TRY_END", args=[handler], result=MoltValue("none")))
-            self._emit_context_exit(action)
+            self._emit_context_exit(action, level=scope.level)
             self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
         self.emit(MoltOp(kind="LABEL", args=[handler], result=MoltValue("none")))
         self.emit(MoltOp(kind="TRY_END", args=[handler], result=MoltValue("none")))
+        # The handler opens the level the body never paid for, before it
+        # reads the pending exception, so it runs at today's depth.
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        scope.level = HandlerLevel.PUSHED
         pending = MoltValue(self.next_var(), type_hint="exception")
         with self._suppress_check_exception(emit_on_exit=False):
             self.emit(MoltOp(kind="EXCEPTION_LAST_PENDING", args=[], result=pending))
@@ -526,14 +552,18 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         action: SyncContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         """Retain handled context through exit invocation, await and truth test.
 
         The consumed body cannot catch an exit failure. A separate cleanup
         continuation restores the enclosing context on every exceptional path.
         Normal exits never truth-test the callback's ignored return value.
+        `level` says whether the body's handler level exists to pop: a clean
+        or nonlocal exit of a zero-cost body has none.
         """
-        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        if level is HandlerLevel.PUSHED:
+            self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
         guarded = exception is not None
         cleanup = self.next_label() if guarded else None
         done = self.next_label() if guarded else None
@@ -670,7 +700,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                             result=MoltValue("none"),
                         )
                     )
-                    self._emit_context_exit(scope.context_exit)
+                    self._emit_context_exit(scope.context_exit, level=scope.level)
                 else:
                     if scope.level is HandlerLevel.PUSHED:
                         self.emit(
@@ -678,7 +708,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                                 kind="EXCEPTION_POP", args=[], result=MoltValue("none")
                             )
                         )
-                    else:
+                    elif scope.level is HandlerLevel.LAZY:
                         # No level to pop: close the lexical region, which the
                         # transfer leaves before its own TRY_END.
                         self.emit(
@@ -885,13 +915,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         scope.handler_label = try_exc_label
         scope.done_label = try_pending_cleanup_label
         self.try_end_labels.append(try_exc_label)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[try_exc_label],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(try_exc_label, level=scope.level)
         body_terminated = self._visit_block(node.body)
         self.block_terminated = False
         if not body_terminated:
@@ -951,9 +975,10 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                 )
             )
             if node.orelse:
-                # The normal path never opened the level: a nonlocal exit from
-                # the else body pops none, and the path skips the pending pop.
-                scope.level = HandlerLevel.LAZY
+                # The normal path never opened the level and its region is
+                # closed: a nonlocal exit from the else body undoes nothing of
+                # this try, and the path skips the pending pop.
+                scope.level = HandlerLevel.CLOSED
                 normal_terminated = self._emit_guarded_body(node.orelse)
                 scope.level = HandlerLevel.PUSHED
                 self.emit(

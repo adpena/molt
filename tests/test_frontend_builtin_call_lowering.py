@@ -1663,16 +1663,14 @@ def test_sync_try_except_splits_clean_and_pending_cleanup_lanes() -> None:
     first_try = kinds.index("try_start")
     assert "exception_push" not in kinds[:first_try]
     # The handler opens the level on entry: after it closes the try's region
-    # and before it reads the pending exception. Every other push opens a
-    # guarded clause body's region.
+    # and before it reads the pending exception. No push opens a region: a
+    # guarded clause body's failure continuation also opens its level only
+    # after its own region end.
     assert any(
         kinds[idx - 1] == "try_end" and kinds[idx + 1] == "exception_last_pending"
         for idx in push_indices
     )
-    assert all(
-        kinds[idx + 1] in ("exception_last_pending", "try_start")
-        for idx in push_indices
-    )
+    assert all(kinds[idx - 1] == "try_end" for idx in push_indices)
     # The pending cleanup lane pops the handler's level, then re-checks.
     assert any(kinds[idx + 1] == "check_exception" for idx in pop_indices)
 
@@ -5940,7 +5938,11 @@ def test_async_for_termination_matches_canonical_exception_class() -> None:
         if op["kind"] == "label" and op["value"] == handler
     )
     assert ops[landing + 1]["kind"] == "try_end"
-    assert ops[landing + 2]["kind"] == "exception_last_pending"
+    # Zero-cost: termination opens the level acquisition never paid for,
+    # before it reads the pending exception.
+    assert ops[landing + 2]["kind"] == "exception_push"
+    assert ops[landing + 3]["kind"] == "exception_last_pending"
+    assert not any(op["kind"] == "exception_push" for op in ops[:landing])
     transition = next(i for i, op in enumerate(ops) if op["kind"] == "state_transition")
     resumed_check = next(
         op for op in ops[transition + 1 :] if op["kind"] == "check_exception"
@@ -6290,7 +6292,12 @@ def test_async_iteration_inside_handler_keeps_only_lexical_stack_owners(
         for index, op in enumerate(ops):
             if op["kind"] == "exception_push":
                 pushes += 1
-                assert ops[index + 1]["kind"] == "try_start", function["name"]
+                # A level opens a lexical region or, zero-cost, a handler or
+                # failure continuation right after its region end.
+                assert (
+                    ops[index + 1]["kind"] == "try_start"
+                    or ops[index - 1]["kind"] == "try_end"
+                ), function["name"]
     assert pushes > 0
 
 

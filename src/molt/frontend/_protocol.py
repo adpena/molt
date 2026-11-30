@@ -54,6 +54,7 @@ from molt.frontend._types import (
     FunctionDefinitionValues,
     GeneratedCallableId,
     GeneratedCallableReservation,
+    HandlerLevel,
     ImportForm,
     LoopScope,
     MethodDescriptor,
@@ -929,6 +930,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         action: SyncContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = ...,
+        level: HandlerLevel = ...,
     ) -> None: ...
 
     def _emit_control_flow_scope_unwind(
@@ -1610,6 +1612,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _emit_template_interpolation(self, node: Any) -> MoltValue: ...
 
     def _emit_trace_origin(self, exc: MoltValue) -> None: ...
+
+    def _emit_try_start(self, label: int, *, level: HandlerLevel) -> None: ...
 
     def _emit_tuple_from_iter(self, iterable: MoltValue) -> MoltValue: ...
 
