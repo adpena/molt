@@ -280,7 +280,7 @@ fn trace<'a>(
     role: Role,
     resolve: &impl Fn(FunctionId) -> Option<&'a TirFunction>,
 ) -> Option<Trace> {
-    let state = SyncFrame::analyze(func)?;
+    let state = SyncFrame::analyze(func).ok()?;
     let labels = exception_label_to_block(func);
     let entry = &func.blocks.get(&func.entry_block)?.args;
     if entry.len() != frame.formals {

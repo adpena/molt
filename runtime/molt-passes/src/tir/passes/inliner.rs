@@ -5,6 +5,7 @@
 //! collection, exception labels, and splice mechanics live in submodules.
 
 mod activation;
+mod activation_frame;
 mod call_sites;
 mod checked_scalar;
 mod clone_body;
