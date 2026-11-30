@@ -92,6 +92,24 @@ use super::frame_location_placement::{
 /// Function marker: placement ran, so a rerun of the terminal phase leaves the
 /// placed writes alone.
 const PLACED_ATTR: &str = "frame_homes_placed";
+/// The same marker for the owned bindings' placement before drop insertion.
+const PLACED_OWNED_ATTR: &str = "frame_homes_placed_owned";
+
+/// Which bindings one placement moves (design 79, part 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bindings {
+    /// After drop insertion: bindings that own no reference (a raw scalar or
+    /// a boxed immediate), and the location word.
+    Unowned,
+    /// Before drop insertion: owned bindings whose release runs no code (an
+    /// exact builtin scalar or a quiet instance, `release_runs_no_code`), in
+    /// loops every owned value of which releases quietly. Drop insertion then
+    /// releases each binding at the end of its SSA lifetime, each placed write
+    /// takes its own reference into the home, and a stale home keeps at most
+    /// one older quiet object alive until its next write, which no code can
+    /// observe.
+    Owned,
+}
 
 type Representation = HashMap<ValueId, Repr>;
 
@@ -156,12 +174,25 @@ pub fn prove_home_writes_nothrow(func: &mut TirFunction) -> PassStats {
 /// Place `func`'s frame-record writes (its homes and its location word).
 /// `split_polls`: the target lowers `AsyncWorkPending`, so a poll can move to
 /// a cold block.
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, split_polls: bool) -> PassStats {
+pub fn run(
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+    split_polls: bool,
+    bindings: Bindings,
+) -> PassStats {
+    let name = match bindings {
+        Bindings::Unowned => "frame_home_placement",
+        Bindings::Owned => "frame_home_placement_owned",
+    };
+    let marker = match bindings {
+        Bindings::Unowned => PLACED_ATTR,
+        Bindings::Owned => PLACED_OWNED_ATTR,
+    };
     let mut stats = PassStats {
-        name: "frame_home_placement",
+        name,
         ..Default::default()
     };
-    let placed = matches!(func.attrs.get(PLACED_ATTR), Some(AttrValue::Bool(true)));
+    let placed = matches!(func.attrs.get(marker), Some(AttrValue::Bool(true)));
     if placed || !eligible(func) {
         return stats;
     }
@@ -174,7 +205,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, split_polls: bool) 
     let doms = am
         .cached::<ImmediateDoms>()
         .expect("prepared dominator tree");
-    let Some(plan) = Planner::new(func, forest, doms, &repr, split_polls).plan() else {
+    let Some(plan) = Planner::new(func, forest, doms, &repr, split_polls, bindings).plan() else {
         return stats;
     };
     let snapshot = func.clone();
@@ -184,10 +215,13 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, split_polls: bool) 
     // rewritten body, or the write would adopt a reference it was never
     // given; and a store proven nothrow must still box nothing, since its
     // check is gone. Restore the body if the facts moved.
-    let moved = !plan
-        .written_values()
-        .chain(carried)
-        .all(|value| repr_of(&after, value).carrier_refcount_is_noop())
+    // An owned write takes its own reference by design (drop insertion runs
+    // after it).
+    let moved = (bindings == Bindings::Unowned
+        && !plan
+            .written_values()
+            .chain(carried)
+            .all(|value| repr_of(&after, value).carrier_refcount_is_noop()))
         || func.blocks.values().any(|block| {
             block
                 .ops
@@ -197,11 +231,11 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, split_polls: bool) 
     if moved {
         *func = snapshot;
         return PassStats {
-            name: "frame_home_placement",
+            name,
             ..Default::default()
         };
     }
-    func.attrs.insert(PLACED_ATTR.into(), AttrValue::Bool(true));
+    func.attrs.insert(marker.into(), AttrValue::Bool(true));
     stats.facts_changed += 1;
     stats
 }
@@ -246,7 +280,7 @@ impl HomeBindings {
             .cached::<ImmediateDoms>()
             .expect("prepared dominator tree");
         let repr = representation(func);
-        let planner = Planner::new(func, forest, doms, &repr, false);
+        let planner = Planner::new(func, forest, doms, &repr, false, Bindings::Unowned);
         let none = BTreeSet::new();
         let entry = planner.solve(&none)?;
         let homes = planner.slots;
@@ -399,6 +433,9 @@ enum Point {
     PollCold(BlockId, usize),
     /// On normal edge `index` of the block's terminator.
     Edge(BlockId, usize),
+    /// On the exceptional edge of the check at op `index`: a cold block
+    /// between the check and its handler.
+    ExceptionEdge(BlockId, usize),
 }
 
 /// One incoming transfer into a block.
@@ -492,6 +529,15 @@ struct Events {
 struct Planner<'a> {
     func: &'a TirFunction,
     repr: &'a Representation,
+    bindings: Bindings,
+    /// Exception label -> handler block.
+    labels: HashMap<i64, BlockId>,
+    /// Values holding an instance whose release is unobservable.
+    quiet: HashSet<ValueId>,
+    /// Headers of innermost loops every owned value of which releases
+    /// quietly: drop insertion's later releases there run no code, so they
+    /// read no stale home (`Bindings::Owned`).
+    quiet_regions: HashSet<BlockId>,
     work_only_polls: HashSet<(BlockId, usize)>,
     exact: HashMap<ValueId, TirType>,
     /// Home store or clear -> whether the binding it releases is
@@ -520,6 +566,7 @@ impl<'a> Planner<'a> {
         doms: &dominators::DominatorTree,
         repr: &'a Representation,
         split_polls: bool,
+        bindings: Bindings,
     ) -> Self {
         // A join of builtin scalars (a generator slot that holds `None`
         // before its first item and an int after) releases no finalizer.
@@ -638,9 +685,42 @@ impl<'a> Planner<'a> {
             })
             .collect();
 
+        let quiet = super::release_observability::release_unobservable_instances(func);
+        let quiet_regions = if bindings == Bindings::Owned {
+            let mut owned_values: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
+            for (&bid, header) in &region {
+                let block = &func.blocks[&bid];
+                owned_values.entry(*header).or_default().extend(
+                    block
+                        .args
+                        .iter()
+                        .map(|arg| arg.id)
+                        .chain(block.ops.iter().flat_map(|op| op.results.iter().copied())),
+                );
+            }
+            owned_values
+                .into_iter()
+                .filter(|(_, values)| {
+                    values.iter().all(|&value| {
+                        repr_of(repr, value).carrier_refcount_is_noop()
+                            || super::release_observability::release_runs_no_code(
+                                &exact, &quiet, value,
+                            )
+                    })
+                })
+                .map(|(header, _)| header)
+                .collect()
+        } else {
+            HashSet::default()
+        };
+
         Self {
             func,
             repr,
+            bindings,
+            labels: labels.clone(),
+            quiet,
+            quiet_regions,
             work_only_polls,
             exact,
             releases,
@@ -699,9 +779,34 @@ impl<'a> Planner<'a> {
         self.slots + 1
     }
 
+    /// Whether a write of `value` is this placement's to place: a binding
+    /// that owns no reference, or (owned placement) a quiet owned binding.
+    fn writable(&self, value: ValueId) -> bool {
+        let repr = repr_of(self.repr, value);
+        match self.bindings {
+            Bindings::Unowned => repr.carrier_refcount_is_noop(),
+            Bindings::Owned => {
+                !repr.carrier_refcount_is_noop()
+                    && super::release_observability::release_runs_no_code(
+                        &self.exact,
+                        &self.quiet,
+                        value,
+                    )
+            }
+        }
+    }
+
     fn is_candidate(&self, bid: BlockId, index: usize, op: &TirOp) -> bool {
         if op.opcode == OpCode::FrameSetLocation {
-            return location_of(op).is_some();
+            return self.bindings == Bindings::Unowned && location_of(op).is_some();
+        }
+        if self.bindings == Bindings::Owned
+            && !self
+                .region
+                .get(&bid)
+                .is_some_and(|header| self.quiet_regions.contains(header))
+        {
+            return false;
         }
         if !is_home_store(op) || op.operands.len() != 1 || op.results.len() > 1 {
             return false;
@@ -713,7 +818,7 @@ impl<'a> Planner<'a> {
             return false;
         }
         let operand = repr_of(self.repr, op.operands[0]);
-        if !operand.carrier_refcount_is_noop() {
+        if !self.writable(op.operands[0]) {
             return false;
         }
         if operand.is_raw_i64_carrier()
@@ -830,11 +935,11 @@ impl<'a> Planner<'a> {
                     for &slot in &slots {
                         let arg = match state.known[slot] {
                             Known::Value(Bound::Value(value)) => {
-                                let ty = self.func.value_types.get(&value)?;
-                                if types.get(&slot).is_some_and(|known| known != ty) {
+                                let ty = self.carried_type(value)?;
+                                if types.get(&slot).is_some_and(|known| *known != ty) {
                                     return None;
                                 }
-                                types.insert(slot, ty.clone());
+                                types.insert(slot, ty);
                                 CarryArg::Value(value)
                             }
                             Known::Value(Bound::Carried(at)) if at == header => {
@@ -866,6 +971,19 @@ impl<'a> Planner<'a> {
         Some(carries)
     }
 
+    /// The type a header parameter carrying `value` has: a raw scalar's own
+    /// type, or (owned placement) `DynBox` for a quiet owned binding, which an
+    /// edge from outside passes as `None`.
+    fn carried_type(&self, value: ValueId) -> Option<TirType> {
+        let ty = self.func.value_types.get(&value)?;
+        match self.bindings {
+            Bindings::Unowned => (carriable(ty)
+                && repr_of(self.repr, value).carrier_refcount_is_noop())
+            .then(|| ty.clone()),
+            Bindings::Owned => self.writable(value).then_some(TirType::DynBox),
+        }
+    }
+
     /// Whether `header` carries `slot`'s binding (`Bound::Carried`): it heads
     /// an innermost loop entered only by normal edges, every edge from
     /// outside the loop arrives with the home current, and every edge from
@@ -886,7 +1004,7 @@ impl<'a> Planner<'a> {
         if slot >= self.slots || self.region.get(&header) != Some(&header) {
             return false;
         }
-        let mut ty: Option<&TirType> = None;
+        let mut ty: Option<TirType> = None;
         let mut any_inside = false;
         for arrival in states {
             match arrival.side {
@@ -902,13 +1020,10 @@ impl<'a> Planner<'a> {
                         Known::Value(Bound::Carried(at)) if at == header => {}
                         known @ Known::Value(_) if Some(known) == own => {}
                         Known::Value(Bound::Value(value)) => {
-                            let Some(value_ty) = self.func.value_types.get(&value) else {
+                            let Some(value_ty) = self.carried_type(value) else {
                                 return false;
                             };
-                            if !carriable(value_ty)
-                                || !repr_of(self.repr, value).carrier_refcount_is_noop()
-                                || ty.is_some_and(|known| known != value_ty)
-                            {
+                            if ty.is_some_and(|known| known != value_ty) {
                                 return false;
                             }
                             ty = Some(value_ty);
@@ -1126,7 +1241,19 @@ impl<'a> Planner<'a> {
                 } else if op.is_async_work_poll() {
                     self.write_all(&mut state, at, &mut events);
                 } else if reads_location {
-                    self.write(&mut state, location, at, &mut events);
+                    // An Origin check reads the location word only when it
+                    // raises: the word is written on its exceptional edge.
+                    if dominators::exception_transfer_target(op, &self.labels).is_some() {
+                        let mut failed = state.clone();
+                        self.write(
+                            &mut failed,
+                            location,
+                            Point::ExceptionEdge(bid, index),
+                            &mut events,
+                        );
+                    } else {
+                        self.write(&mut state, location, at, &mut events);
+                    }
                 }
                 continue;
             }
@@ -1179,7 +1306,17 @@ impl<'a> Planner<'a> {
             }
             // A `line` publication writes the location word, not a home.
             if op.origin != Some(OpKind::Line) && op_observer(op, &self.exact).is_some() {
-                self.write_all(&mut state, at, &mut events);
+                match self.cold_failure_check(bid, index, op) {
+                    // An observer runs only when the op fails, and its check
+                    // follows it: the homes are written on the check's
+                    // exceptional edge, as CPython's frame shows them at the
+                    // failure, and the normal path stays stale.
+                    Some(check) => {
+                        let mut failed = state.clone();
+                        self.write_all(&mut failed, Point::ExceptionEdge(bid, check), &mut events);
+                    }
+                    None => self.write_all(&mut state, at, &mut events),
+                }
             }
         }
         if let Some(points) = before {
@@ -1206,6 +1343,26 @@ impl<'a> Planner<'a> {
             index += 1;
         });
         edges
+    }
+
+    /// The index of the check that observes `op`'s only failure, when that
+    /// failure is a proven allocation's or a literal's MemoryError
+    /// (`op_failure_is_unobservable`), the op runs no Python and reads no
+    /// frame, and the next op is a targeted, non-poll check: a frame observer
+    /// can then run only on that check's exceptional edge.
+    fn cold_failure_check(&self, bid: BlockId, index: usize, op: &TirOp) -> Option<usize> {
+        let effects = super::effects::op_effects_with_types(op, &self.exact);
+        if effects.may_call_python
+            || !super::effects::op_failure_is_unobservable(op)
+            || super::frame_elision::op_reads_frame(op)
+        {
+            return None;
+        }
+        let check = self.func.blocks[&bid].ops.get(index + 1)?;
+        (check.opcode == OpCode::CheckException
+            && !check.is_async_work_poll()
+            && dominators::exception_transfer_target(check, &self.labels).is_some())
+        .then_some(index + 1)
     }
 
     /// Whether a poll's block may split: the structured-loop metadata the
@@ -1243,9 +1400,7 @@ impl<'a> Planner<'a> {
             return;
         }
         match state.known[slot] {
-            Known::Value(Bound::Value(value))
-                if repr_of(self.repr, value).carrier_refcount_is_noop() =>
-            {
+            Known::Value(Bound::Value(value)) if self.writable(value) => {
                 events
                     .writes
                     .entry(at)
@@ -1267,8 +1422,10 @@ impl<'a> Planner<'a> {
             // strip-mined loop's boundary poll writes the binding the header
             // carries.
             Known::Value(Bound::Carried(header))
-                if matches!(at, Point::Edge(..) | Point::PollCold(..))
-                    || matches!(at, Point::BeforeOp(bid, index)
+                if matches!(
+                    at,
+                    Point::Edge(..) | Point::PollCold(..) | Point::ExceptionEdge(..)
+                ) || matches!(at, Point::BeforeOp(bid, index)
                         if index < self.func.blocks[&bid].ops.len() && self.splittable(bid)) =>
             {
                 events
@@ -1370,6 +1527,8 @@ fn zero_of(ty: &TirType, result: ValueId) -> TirOp {
         TirType::I64 => (OpCode::ConstInt, "value", AttrValue::Int(0)),
         TirType::F64 => (OpCode::ConstFloat, "f_value", AttrValue::Float(0.0)),
         TirType::Bool => (OpCode::ConstBool, "value", AttrValue::Bool(false)),
+        // An owned carried binding: `None` owns no reference to release.
+        TirType::DynBox => return TirOp::new(OpCode::ConstNone, vec![], vec![result]),
         _ => unreachable!("a carried slot has a carriable type"),
     };
     let mut op = TirOp::new(opcode, vec![], vec![result]);
@@ -1505,6 +1664,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
     let mut polls = BTreeMap::new();
     type EdgeWrites = (BlockId, usize, Vec<TirOp>, Option<(ValueId, Vec<TirOp>)>);
     let mut edges: Vec<EdgeWrites> = Vec::new();
+    let mut failures: Vec<EdgeWrites> = Vec::new();
     for (point, writes) in &plan.writes {
         let (ops, carried) = home_writes(writes, &carry_params);
         stats.ops_added += ops.len() + carried.as_ref().map_or(0, |(_, ops)| ops.len());
@@ -1533,6 +1693,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
                 );
             }
             Point::Edge(bid, index) => edges.push((bid, index, ops, carried)),
+            Point::ExceptionEdge(bid, index) => failures.push((bid, index, ops, carried)),
         }
     }
 
@@ -1604,6 +1765,75 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
                 terminator,
             },
         );
+    }
+
+    // A failure's writes run between its check and the handler, in a cold
+    // block of their own; the check names it by a fresh label and passes its
+    // payload through.
+    let mut fresh_labels = molt_ir::tir::clone_support::LabelAllocator::for_function(func);
+    for (bid, index, ops, carried) in failures {
+        let check = &func.blocks[&bid].ops[index];
+        let handler = dominators::exception_transfer_target(check, &labels)
+            .expect("a planned failure check has a handler");
+        // The check's payload binds the cold block's parameters, which it
+        // passes on to the handler's.
+        let payload = check.operands.clone();
+        let mut params = Vec::with_capacity(payload.len());
+        for value in payload {
+            let ty = func
+                .value_types
+                .get(&value)
+                .cloned()
+                .unwrap_or(TirType::DynBox);
+            let param = func.fresh_value();
+            func.value_types.insert(param, ty.clone());
+            params.push(crate::tir::values::TirValue { id: param, ty });
+        }
+        let args: Vec<ValueId> = params.iter().map(|param| param.id).collect();
+        let cold = func.fresh_block();
+        let terminator = match carried {
+            None => Terminator::Branch {
+                target: handler,
+                args,
+            },
+            Some((flag, carried_ops)) => {
+                let write = func.fresh_block();
+                func.blocks.insert(
+                    write,
+                    TirBlock {
+                        id: write,
+                        args: vec![],
+                        ops: carried_ops,
+                        terminator: Terminator::Branch {
+                            target: handler,
+                            args: args.clone(),
+                        },
+                    },
+                );
+                Terminator::CondBranch {
+                    cond: flag,
+                    then_block: write,
+                    then_args: vec![],
+                    else_block: handler,
+                    else_args: args,
+                }
+            }
+        };
+        func.blocks.insert(
+            cold,
+            TirBlock {
+                id: cold,
+                args: params,
+                ops,
+                terminator,
+            },
+        );
+        let label = fresh_labels.fresh();
+        func.label_id_map.insert(cold.0, label);
+        func.blocks.get_mut(&bid).expect("planned block").ops[index]
+            .attrs
+            .insert("value".into(), AttrValue::Int(label));
+        stats.ops_added += 1;
     }
 
     let mut splits = Vec::new();

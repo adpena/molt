@@ -749,6 +749,40 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
                 }
             }
         }),
+        // Owned bindings are placed before drop insertion (design 79, part
+        // 3): the module phase's release facts now prove the stores into
+        // fresh instances quiet, and drop insertion then releases each
+        // binding at its last use and retains each placed write.
+        pass("check_exception_elim_pre_drop", Cfg, |f, _am, tti| {
+            if target_uses_tir_drop_insertion(tti) {
+                // A home store that boxes nothing cannot raise, so a poll
+                // after it services only work and can split.
+                passes::frame_home_placement::prove_home_writes_nothrow(f);
+                let mut stats = passes::check_exception_elim::run(f);
+                stats.name = "check_exception_elim_pre_drop";
+                stats
+            } else {
+                PassStats {
+                    name: "check_exception_elim_pre_drop",
+                    ..Default::default()
+                }
+            }
+        }),
+        pass("frame_home_placement_owned", Cfg, |f, am, tti| {
+            if target_uses_tir_drop_insertion(tti) {
+                passes::frame_home_placement::run(
+                    f,
+                    am,
+                    tti.supports_pending_call_eval_breaker_poll(),
+                    passes::frame_home_placement::Bindings::Owned,
+                )
+            } else {
+                PassStats {
+                    name: "frame_home_placement_owned",
+                    ..Default::default()
+                }
+            }
+        }),
         pass("drop_insertion", Cfg, |f, am, tti| {
             if target_uses_tir_drop_insertion(tti) {
                 passes::drop_insertion::run(f, am)
@@ -801,7 +835,12 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         // (item 2). `Cfg`: a loop's poll moves to a cold block, and a loop
         // exit edge may split.
         pass("frame_home_placement", Cfg, |f, am, tti| {
-            passes::frame_home_placement::run(f, am, tti.supports_pending_call_eval_breaker_poll())
+            passes::frame_home_placement::run(
+                f,
+                am,
+                tti.supports_pending_call_eval_breaker_poll(),
+                passes::frame_home_placement::Bindings::Unowned,
+            )
         }),
         // Last: it sees final types and inserted releases. `OpsOnly`: it
         // deletes publications and adds check attrs, never edges.
@@ -1127,9 +1166,11 @@ mod tests {
             .expect("later memory/value/cleanup phases must preserve the edge payload");
     }
 
-    /// The RC drop-insertion pipeline (round-7) runs the two design-20 passes,
-    /// materialized tuple field forwarding, the quiet-release proofs and
-    /// block-argument cleanup, then the home-store
+    /// The RC drop-insertion pipeline (round-7) first places owned bindings
+    /// (design 79, part 3) after a check elimination that reads the module
+    /// phase's release facts, runs the two design-20 passes, materialized
+    /// tuple field forwarding, the quiet-release proofs and block-argument
+    /// cleanup, then the home-store
     /// nothrow proofs, the check elimination they enable, frame-home
     /// placement, then frame-location
     /// placement, which must see final types and inserted releases. It is a
@@ -1142,6 +1183,8 @@ mod tests {
             pm.pass_names(),
             vec![
                 "poll_strip_mining",
+                "check_exception_elim_pre_drop",
+                "frame_home_placement_owned",
                 "drop_insertion",
                 "refcount_elim_post",
                 "materialized_tuple_fields",
@@ -1215,6 +1258,8 @@ mod tests {
             dp_cfg,
             vec![
                 "poll_strip_mining",
+                "check_exception_elim_pre_drop",
+                "frame_home_placement_owned",
                 "drop_insertion",
                 "block_arg_prune_post_drop",
                 "check_exception_elim_post_drop",
