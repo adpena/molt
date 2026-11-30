@@ -29,6 +29,9 @@ from development load. Add process only for a measured bottleneck.
   finish verification, landing and retirement while useful authorized work remains. Recover interrupted
   tools from durable source/proof state. Pause only for user-only input, scope change or unauthorized
   destructive, irreversible, privileged or external action.
+- Never defer work because it is large or will take many days (owner, non-negotiable). Size is
+  not a reason to wait: large work that removes a limiting cost usually deserves priority. Start
+  it now in measured, landable slices; never rank it below smaller work for its size.
 - Fix encountered defects, including pre-existing ones, or assign an owner and same-day slot.
   Reuse existing work; managed lanes, canonical landing and automatic retirement belong to
   `docs/ops/INTEGRATION.md` and `tools/molt_dev.py`. Harvest unlanded work without a live worker
