@@ -318,6 +318,19 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(
                 f"opcode {name}: 'result_absorbs_operands' must be a bool"
             )
+        wire_kind = row.get("wire_kind")
+        if wire_kind is not None:
+            # An opcode the lift selects from another opcode's wire kind (a
+            # planned allocation is an `object_new_bound` with a proven plan)
+            # names that kind: it is the op's wire identity and lowering.
+            mappers = {
+                kind["canonical"]: kind.get("mapper_opcode")
+                for kind in data.get("kind", [])
+            }
+            if not isinstance(wire_kind, str) or mappers.get(wire_kind) in (None, name):
+                raise OpKindTableError(
+                    f"opcode {name}: 'wire_kind' must name a [[kind]] another opcode maps"
+                )
         selected_owner = row.get("result_mints_owned_selected_operand", False)
         if not isinstance(selected_owner, bool):
             raise OpKindTableError(

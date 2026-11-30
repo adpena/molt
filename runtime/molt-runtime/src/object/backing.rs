@@ -61,7 +61,9 @@ mod owner_words {
         }
     }
 
-    pub(super) struct EdgeCount(Cell<usize>);
+    /// A 64-bit word on every target: compiled list appends advance it
+    /// (`molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET`).
+    pub(super) struct EdgeCount(Cell<u64>);
 
     impl EdgeCount {
         pub(super) const fn new() -> Self {
@@ -70,19 +72,19 @@ mod owner_words {
 
         #[inline(always)]
         pub(super) fn get(&self) -> usize {
-            self.0.get()
+            self.0.get() as usize
         }
 
         #[inline(always)]
         pub(super) fn set(&self, count: usize) {
-            self.0.set(count);
+            self.0.set(count as u64);
         }
     }
 }
 
 #[cfg(feature = "free-threaded")]
 mod owner_words {
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     pub(super) struct MutationLock(AtomicBool);
 
@@ -131,21 +133,21 @@ mod owner_words {
         }
     }
 
-    pub(super) struct EdgeCount(AtomicUsize);
+    pub(super) struct EdgeCount(AtomicU64);
 
     impl EdgeCount {
         pub(super) const fn new() -> Self {
-            Self(AtomicUsize::new(0))
+            Self(AtomicU64::new(0))
         }
 
         #[inline]
         pub(super) fn get(&self) -> usize {
-            self.0.load(Ordering::Acquire)
+            self.0.load(Ordering::Acquire) as usize
         }
 
         #[inline]
         pub(super) fn set(&self, count: usize) {
-            self.0.store(count, Ordering::Release);
+            self.0.store(count as u64, Ordering::Release);
         }
     }
 }
@@ -156,21 +158,48 @@ struct BackingCharge {
     buffer_bytes: usize,
 }
 
+/// Where a tracked Vec's owner lives. A boxed owner is its own allocation;
+/// an inline owner lives inside the object that holds it (a list or dict
+/// literal's storage: one allocation instead of two, design alloc.design.md
+/// L1/L2), so destroying it frees only its buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerPlacement {
+    Boxed,
+    Inline,
+}
+
 #[repr(C)]
 struct TrackedVecBox<T> {
     charge: BackingCharge,
+    placement: OwnerPlacement,
+    mutation_lock: MutationLock,
+    buffer_exports: super::buffer_exports::BufferExports,
     /// Monotonic publication generation for object-owned mutable sequence
     /// storage: the observation seam for callback reentrancy.
     mutation_epoch: Generation,
-    mutation_lock: MutationLock,
     /// Exact heap-reference edge count for generic list/tuple storage. Other
     /// tracked Vec owners leave this at zero. Keeping it beside the stable
     /// mutation generation removes full-sequence rescans from scalar mutation
     /// hot paths.
     heap_edge_count: EdgeCount,
-    buffer_exports: super::buffer_exports::BufferExports,
     vec: MoltVec<T>,
 }
+
+// Compiled list appends reach the generation and the edge count from the
+// storage pointer (molt-codegen-abi `list_append`): both are 64-bit words
+// immediately before the `MoltVec` on every target.
+const _: () = {
+    let vec = std::mem::offset_of!(TrackedVecBox<u64>, vec) as i32;
+    assert!(
+        std::mem::offset_of!(TrackedVecBox<u64>, mutation_epoch) as i32 - vec
+            == molt_codegen_abi::LIST_STORAGE_MUTATION_EPOCH_OFFSET
+    );
+    assert!(
+        std::mem::offset_of!(TrackedVecBox<u64>, heap_edge_count) as i32 - vec
+            == molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET
+    );
+    assert!(std::mem::size_of::<Generation>() == 8 && std::mem::size_of::<EdgeCount>() == 8);
+};
 
 pub(crate) struct TrackedVecMutationGuard<T> {
     owner: NonNull<TrackedVecBox<T>>,
@@ -190,6 +219,12 @@ impl<T> TrackedVecOwner<T> {
     /// Transfer this allocation, including its accounting and mutation identity,
     /// to an object that assumes sole responsibility for terminal destruction.
     pub(crate) fn into_raw(self) -> *mut MoltVec<T> {
+        // An inline owner lives in its holding object's memory: moving it to
+        // another object would leave that object's storage in freed memory.
+        if unsafe { (*self.ptr.as_ptr()).placement } == OwnerPlacement::Inline {
+            eprintln!("molt fatal: an inline tracked Vec owner cannot move to another object");
+            std::process::abort();
+        }
         let owner = std::mem::ManuallyDrop::new(self);
         unsafe { &raw mut (*owner.ptr.as_ptr()).vec }
     }
@@ -220,14 +255,25 @@ impl<T> DerefMut for TrackedVecOwner<T> {
 impl<T> Drop for TrackedVecOwner<T> {
     fn drop(&mut self) {
         unsafe {
-            let boxed = Box::from_raw(self.ptr.as_ptr());
-            if boxed.buffer_exports.is_exported() {
+            let owner = self.ptr.as_ptr();
+            if (*owner).buffer_exports.is_exported() {
                 eprintln!("molt fatal: destroying storage with live buffer exports");
                 std::process::abort();
             }
-            let charge = boxed.charge;
-            drop(boxed);
-            release_alloc(charge.owner_bytes.saturating_add(charge.buffer_bytes));
+            let charge = (*owner).charge;
+            match (*owner).placement {
+                OwnerPlacement::Boxed => {
+                    drop(Box::from_raw(owner));
+                    release_alloc(charge.owner_bytes.saturating_add(charge.buffer_bytes));
+                }
+                // The holding object owns the bytes and their allocation
+                // charge: drop the fields (the buffer) and release only the
+                // buffer's growth charge, as the inline owner took it.
+                OwnerPlacement::Inline => {
+                    ptr::drop_in_place(owner);
+                    release_grow(charge.buffer_bytes);
+                }
+            }
         }
     }
 }
@@ -408,15 +454,18 @@ unsafe impl ZeroIsDefault for u8 {}
 /// Tracked storage of `len` default elements from one zeroed allocation: a
 /// fresh hash table, which a fill loop would otherwise write element by element.
 pub(crate) fn tracked_vec_box_zeroed<T: ZeroIsDefault>(len: usize) -> Option<*mut MoltVec<T>> {
-    tracked_vec_box_with_buffer(len, |len| {
-        if len == 0 || size_of::<T>() == 0 {
-            return Some(Vec::new());
-        }
-        let layout = Layout::array::<T>(len).ok()?;
-        let data = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
-        // Every element is the zero pattern, which ZeroIsDefault makes `T::default()`.
-        (!data.is_null()).then(|| unsafe { Vec::from_raw_parts(data, len, len) })
-    })
+    tracked_vec_box_with_buffer(len, zeroed_vec::<T>)
+}
+
+/// `len` default elements from one zeroed allocation, or None when refused.
+fn zeroed_vec<T: ZeroIsDefault>(len: usize) -> Option<Vec<T>> {
+    if len == 0 || size_of::<T>() == 0 {
+        return Some(Vec::new());
+    }
+    let layout = Layout::array::<T>(len).ok()?;
+    let data = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
+    // Every element is the zero pattern, which ZeroIsDefault makes `T::default()`.
+    (!data.is_null()).then(|| unsafe { Vec::from_raw_parts(data, len, len) })
 }
 
 /// Charge for `capacity` elements, build the buffer with `make` (None when the
@@ -473,6 +522,119 @@ fn tracked_vec_box_with_buffer<T>(
                     owner_bytes: vec_owner_bytes::<T>(),
                     buffer_bytes: actual_buffer_bytes,
                 },
+                placement: OwnerPlacement::Boxed,
+                mutation_epoch: Generation::new(),
+                mutation_lock: MutationLock::new(),
+                heap_edge_count: EdgeCount::new(),
+                buffer_exports: super::buffer_exports::BufferExports::new(),
+                vec: MoltVec::from_vec(vec),
+            },
+        );
+        Some(ptr::addr_of_mut!((*raw).vec))
+    }
+}
+
+/// The bytes an inline tracked Vec owner occupies inside its holding object;
+/// the element type does not change the owner's size or alignment.
+pub(crate) const TRACKED_VEC_INLINE_BYTES: usize = size_of::<TrackedVecBox<u64>>();
+
+const _: () = {
+    assert!(size_of::<TrackedVecBox<u8>>() == TRACKED_VEC_INLINE_BYTES);
+    assert!(size_of::<TrackedVecBox<[u64; 3]>>() == TRACKED_VEC_INLINE_BYTES);
+    assert!(std::mem::align_of::<TrackedVecBox<u64>>() == 8);
+};
+
+/// Build a tracked Vec owner inside its holding object, at `place`, with a
+/// buffer of `capacity` elements filled from `elems`. The owner shares the
+/// object's allocation and allocation charge; only the buffer is charged
+/// here (as growth). Returns the stored Vec pointer, or None with nothing
+/// charged when the buffer is refused; `place` is then left unwritten.
+///
+/// # Safety
+/// `place` must be 8-aligned, hold [`TRACKED_VEC_INLINE_BYTES`] writable
+/// bytes of an unpublished object, and outlive the owner; the object's
+/// terminal release must destroy the owner through
+/// [`tracked_vec_box_from_raw`] before freeing its memory.
+pub(crate) unsafe fn tracked_vec_init_inline_from_slice<T: Copy>(
+    place: *mut u8,
+    elems: &[T],
+    capacity: usize,
+) -> Option<*mut MoltVec<T>> {
+    unsafe {
+        tracked_vec_init_inline_with(place, capacity.max(elems.len()), |capacity| {
+            let mut vec = Vec::new();
+            if capacity != 0 && vec.try_reserve_exact(capacity).is_err() {
+                return None;
+            }
+            vec.extend_from_slice(elems);
+            Some(vec)
+        })
+    }
+}
+
+/// [`tracked_vec_init_inline_from_slice`] for an empty buffer of `capacity`.
+///
+/// # Safety
+/// As [`tracked_vec_init_inline_from_slice`].
+pub(crate) unsafe fn tracked_vec_init_inline_with_capacity<T>(
+    place: *mut u8,
+    capacity: usize,
+) -> Option<*mut MoltVec<T>> {
+    unsafe {
+        tracked_vec_init_inline_with(place, capacity, |capacity| {
+            let mut vec = Vec::new();
+            (capacity == 0 || vec.try_reserve_exact(capacity).is_ok()).then_some(vec)
+        })
+    }
+}
+
+/// [`tracked_vec_init_inline_from_slice`] for `len` default elements from one
+/// zeroed allocation (a fresh hash table).
+///
+/// # Safety
+/// As [`tracked_vec_init_inline_from_slice`].
+pub(crate) unsafe fn tracked_vec_init_inline_zeroed<T: ZeroIsDefault>(
+    place: *mut u8,
+    len: usize,
+) -> Option<*mut MoltVec<T>> {
+    unsafe { tracked_vec_init_inline_with(place, len, zeroed_vec::<T>) }
+}
+
+unsafe fn tracked_vec_init_inline_with<T>(
+    place: *mut u8,
+    capacity: usize,
+    make: impl FnOnce(usize) -> Option<Vec<T>>,
+) -> Option<*mut MoltVec<T>> {
+    let requested = vec_buffer_bytes::<T>(capacity)?;
+    if !charge_grow(requested) {
+        return None;
+    }
+    let Some(vec) = make(capacity) else {
+        release_grow(requested);
+        return None;
+    };
+    let Some(actual) = vec_buffer_bytes::<T>(vec.capacity()) else {
+        drop(vec);
+        release_grow(requested);
+        return None;
+    };
+    if actual > requested && !charge_grow(actual - requested) {
+        drop(vec);
+        release_grow(requested);
+        return None;
+    } else if actual < requested {
+        release_grow(requested - actual);
+    }
+    let raw = place.cast::<TrackedVecBox<T>>();
+    unsafe {
+        ptr::write(
+            raw,
+            TrackedVecBox {
+                charge: BackingCharge {
+                    owner_bytes: 0,
+                    buffer_bytes: actual,
+                },
+                placement: OwnerPlacement::Inline,
                 mutation_epoch: Generation::new(),
                 mutation_lock: MutationLock::new(),
                 heap_edge_count: EdgeCount::new(),
@@ -758,6 +920,42 @@ mod tests {
         unsafe {
             drop(tracked_vec_box_from_raw(ptr));
         }
+    }
+
+    /// An inline owner shares its object's allocation: it takes no allocation
+    /// count, charges its buffer as growth, grows and swaps like a boxed owner,
+    /// and its release frees the buffer, never the object's memory.
+    #[test]
+    fn inline_owner_charges_only_its_buffer_and_frees_nothing_else() {
+        set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
+            max_memory: Some(vec_buffer_bytes::<u64>(4).unwrap()),
+            max_allocations: Some(0),
+            ..Default::default()
+        })));
+        let _reset = crate::test_support::restore_unlimited_tracker_on_drop();
+        // The holding object's bytes, 8-aligned, outliving the owner.
+        let mut object = vec![0u64; TRACKED_VEC_INLINE_BYTES / 8];
+        let place = object.as_mut_ptr().cast::<u8>();
+        let ptr = unsafe { tracked_vec_init_inline_from_slice::<u64>(place, &[1, 2, 3], 4) }
+            .expect("an inline owner takes no allocation count");
+        unsafe {
+            assert_eq!((*ptr).as_slice(), &[1, 2, 3]);
+            assert_eq!(ptr.cast::<u8>(), place.add(vec_field_offset::<u64>()));
+            // Growing past the memory limit is refused and changes nothing.
+            assert!(!tracked_vec_reserve_for_len(ptr, 64));
+            (*ptr).push(4);
+            tracked_vec_set_heap_edge_count(ptr, 2);
+            assert_eq!(tracked_vec_heap_edge_count(ptr), 2);
+            drop(tracked_vec_box_from_raw(ptr));
+        }
+        // The whole buffer budget is free again; the object memory is intact.
+        let ptr = unsafe { tracked_vec_init_inline_zeroed::<usize>(place, 4) }
+            .expect("the released buffer budget is reusable");
+        unsafe {
+            assert_eq!((*ptr).as_slice(), &[0, 0, 0, 0]);
+            drop(tracked_vec_box_from_raw(ptr));
+        }
+        drop(object);
     }
 
     #[test]

@@ -1982,8 +1982,9 @@ fn allocation_failure_completes_displaced_c_owner_error_transport() {
     });
 }
 
-/// Deny one real resource reservation, then allow the displaced owner's legal
-/// callback to allocate. The normal allocator, not this tracker, selects OOM.
+/// Deny one real resource reservation (an allocation or a buffer growth),
+/// then allow the displaced owner's legal callback to allocate. The normal
+/// allocator, not this tracker, selects OOM.
 struct DenyRuntimeAllocation {
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
     denied_attempt: usize,
@@ -2003,8 +2004,9 @@ impl crate::resource::ResourceTracker for DenyRuntimeAllocation {
         }
     }
     fn on_free(&mut self, _size: usize) {}
-    fn on_grow(&mut self, _size: usize) -> Result<(), crate::resource::ResourceError> {
-        Ok(())
+    fn on_grow(&mut self, size: usize) -> Result<(), crate::resource::ResourceError> {
+        // A list's inline storage owner reserves its buffer as growth.
+        self.on_allocate(size)
     }
     fn on_shrink(&mut self, _size: usize) {}
     fn check_time(&mut self) -> Result<(), crate::resource::ResourceError> {

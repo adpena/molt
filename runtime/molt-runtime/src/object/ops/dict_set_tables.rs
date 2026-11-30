@@ -1072,6 +1072,18 @@ pub(crate) fn dict_presize_capacity(entries: usize) -> Option<usize> {
     }
 }
 
+/// The table of a literal whose `entries` string keys all arrive at once:
+/// every entry fits, so no insert resizes. CPython's `_PyDict_FromItems`
+/// presizes by `_PyDict_NewPresized`, whose small dicts start empty and then
+/// grow on the first insert; the final table is the same.
+pub(crate) fn dict_literal_capacity(entries: usize) -> Option<usize> {
+    if entries == 0 {
+        Some(0)
+    } else {
+        checked_dict_capacity(entries.min(dict_usable_capacity(1 << 17)))
+    }
+}
+
 fn checked_dict_growth_capacity(live: usize) -> Option<usize> {
     live.checked_mul(3)?.max(8).checked_next_power_of_two()
 }
@@ -2218,6 +2230,25 @@ unsafe fn dict_append_reserved_entry(
     hash: StoredHash,
 ) {
     unsafe {
+        let index = dict_append_reserved_row(py, ptr, key, value, hash);
+        dict_commit_insertion(py, ptr, key, value);
+        crate::builtins::binding_guards::note_namespace_insert(py, ptr, key);
+        crate::builtins::namespace_slots::note_insert(py, ptr, index, key, hash.get());
+    }
+}
+
+/// The row of one insertion into admitted capacity: the entry owns its key
+/// and value, the index table names it, and the counts move. Returns its
+/// row. The caller commits the insertion (structure epoch, reference flag,
+/// GC tracking, namespace notes).
+unsafe fn dict_append_reserved_row(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    key: u64,
+    value: u64,
+    hash: StoredHash,
+) -> usize {
+    unsafe {
         inc_ref_bits(py, key);
         inc_ref_bits(py, value);
         let index = dict_entries(ptr).len();
@@ -2229,9 +2260,6 @@ unsafe fn dict_append_reserved_entry(
         install_hash_index(dict_table(ptr), index, hash);
         dict_storage(ptr).usable -= 1;
         dict_storage(ptr).live += 1;
-        dict_commit_insertion(py, ptr, key, value);
-        crate::builtins::binding_guards::note_namespace_insert(py, ptr, key);
-        crate::builtins::namespace_slots::note_insert(py, ptr, index, key, hash.get());
         crate::object::field_storage::debug::dictionary(
             py,
             "dict_insert",
@@ -2240,6 +2268,66 @@ unsafe fn dict_append_reserved_entry(
             Some(key),
             Some(value),
         );
+        index
+    }
+}
+
+/// Fill a fresh dict with `len` exact-string-keyed pairs in order: a literal
+/// `{"k": v, ...}`, CPython's `_PyDict_FromItems` over a unicode key table.
+/// A repeated key keeps its first row and takes the later value, as one
+/// insertion after another does. Nothing here can call Python (exact strings
+/// hash and compare without it), so the commits a published dict makes per
+/// insertion run once for the batch: the reference flag and the structure
+/// epoch; the GC tracking law still sees every pair, and a fresh dict binds
+/// no namespace to notify.
+/// Returns false with the exception set when a stored hash is refused.
+///
+/// # Safety
+/// `ptr` is an empty, unpublished exact dict with a unicode key table whose
+/// `usable` admits `len` rows, and `pair(i)` gives an exact-str key for every
+/// `i < len`.
+pub(crate) unsafe fn dict_fill_fresh_string_keys(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    len: usize,
+    pair: impl Fn(usize) -> (u64, u64),
+) -> bool {
+    unsafe {
+        debug_assert!(dict_len(ptr) == 0 && dict_storage(ptr).usable >= len);
+        let mut heap_refs = false;
+        for index in 0..len {
+            let (key, value) = pair(index);
+            let Some(bytes) = exact_string_bytes(py, key) else {
+                unreachable!("a fresh string-keyed fill takes exact-str keys only");
+            };
+            let hash =
+                crate::object::ops_hash::hash_string(py, obj_from_bits(key).as_ptr().unwrap())
+                    as u64;
+            let Some(hash) = admit_stored_hash(py, hash) else {
+                return false;
+            };
+            match dict_exact_string_lookup(py, ptr, bytes, hash.get()) {
+                ExactStringLookup::Found(row) => {
+                    drop(dict_commit_value_replacement(py, ptr, row, value));
+                }
+                ExactStringLookup::Absent => {
+                    dict_append_reserved_row(py, ptr, key, value, hash);
+                }
+                ExactStringLookup::Undecided => {
+                    unreachable!("a unicode key table holds exact-str keys only");
+                }
+            }
+            heap_refs |= crate::object::refcount_opt::is_heap_ref(key)
+                || crate::object::refcount_opt::is_heap_ref(value);
+            // Tracking is sticky (CPython's MAINTAIN_TRACKING): a container
+            // value a later repeated key replaces still tracked the dict.
+            crate::object::gc::gc_track_owned_references(py, ptr, &[key, value]);
+        }
+        if heap_refs {
+            (*header_from_obj_ptr(ptr)).mark_contains_refs();
+        }
+        dict_commit_structure(ptr);
+        true
     }
 }
 

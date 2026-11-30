@@ -268,7 +268,10 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             if let Some(flag) = op
                 .attrs
                 .get(crate::class_identity::STABLE_INSTANCE_CLASS_ATTR)
-                && (op.opcode != OpCode::ObjectNewBound || flag != &AttrValue::Bool(true))
+                && (!matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                ) || flag != &AttrValue::Bool(true))
             {
                 errors.push(VerifyError::op(
                     *bid,
