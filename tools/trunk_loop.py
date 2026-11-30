@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
@@ -418,12 +418,10 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
             # after termination. Release only an idle VM with no running distro.
             "& wsl.exe --shutdown\nif ($LASTEXITCODE) { exit $LASTEXITCODE }"
         )
-        # Do not interrupt an existing farm proof. Only this distro is stopped;
-        # An idle VM release is refused if another distribution is running.
-        transport.shell_command(
-            f"set -eu\nlock={shlex.quote(host.remote_dir + '/trunk-worker.lock')}\n"
-            'if test -f "$lock"; then flock -n "$lock" true; fi'
-        )
+        # Do not interrupt an existing farm proof in any worker slot
+        # (`_acquire_worker_slot`). Only this distro is stopped; an idle VM
+        # release is refused if another distribution is running.
+        transport.shell_command(worker_slots_idle_script(host.remote_dir))
         if profile["disk_bytes"] != budget:
             transport.windows_command(
                 f"$ErrorActionPreference='Stop'\n"
@@ -543,12 +541,23 @@ printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
     )
 
 
+def worker_slots_idle_script(remote_dir: str) -> str:
+    """A shell command that fails while any worker slot holds its lock.
+
+    Every slot (`_acquire_worker_slot`) has its own lock file; a check of the
+    first one alone let maintenance stop the distro under a run in another
+    slot. A missing lock file is an idle slot.
+    """
+    stage = shlex.quote(remote_dir)
+    return (
+        f"( for lock in {stage}/trunk-worker.lock {stage}/trunk-worker.*.lock; do "
+        'if test -f "$lock"; then flock -n "$lock" true || exit 1; fi; done )'
+    )
+
+
 def provision_wsl_guest(host, transport) -> dict:
     # As for disk maintenance, never restart an active farm proof.
-    transport.shell_command(
-        f"set -eu\nlock={shlex.quote(host.remote_dir + '/trunk-worker.lock')}\n"
-        'if test -f "$lock"; then flock -n "$lock" true; fi'
-    )
+    transport.shell_command(worker_slots_idle_script(host.remote_dir))
     # The owner approves package installation per host (its inventory record);
     # elsewhere system packages stay an operator step.
     installed = (
@@ -1127,9 +1136,7 @@ def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
     """Whether a worker holds the host lock: the disk-maintenance probe, read."""
     return (
         transport.shell_command(
-            f"set -eu\nlock={shlex.quote(host.remote_dir + '/trunk-worker.lock')}\n"
-            'if test -f "$lock" && ! flock -n "$lock" true; then echo busy; '
-            "else echo idle; fi"
+            worker_slots_idle_script(host.remote_dir) + " && echo idle || echo busy"
         )
         == "busy"
     )
@@ -1851,6 +1858,35 @@ def fixture_roots(record: dict, env: dict[str, str]) -> dict:
     return declarations
 
 
+def wsl_host_room(
+    vhdx: str, *, guest_root: Path = Path("/"), mount_root: Path = Path("/mnt")
+) -> Callable[[Path], int]:
+    """Free-space measurement that credits the WSL image's own slack.
+
+    The guest's ext4 lives in a dynamic VHDX on the Windows drive (mounted at
+    /mnt/c). The image grows only when ext4 needs blocks beyond what it already
+    holds; blocks a deleted file freed are reused inside the image. So the room
+    a guest build has on the Windows drive is the drive's free space plus the
+    image's allocated-but-unused bytes. Counting the drive alone refused every
+    run on 2026-11-29 (19.7 GB free on C: while the image held 23 GB of slack).
+    """
+    from molt.disk_capacity import _default_measure_free_bytes
+
+    windows = PureWindowsPath(vhdx)
+    host_mount = mount_root / windows.drive.rstrip(":").lower()
+    image = host_mount.joinpath(*windows.parts[1:])
+
+    def measure(path: Path) -> int:
+        free = _default_measure_free_bytes(path)
+        if path != host_mount:
+            return free
+        stats = os.statvfs(guest_root)
+        used = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+        return free + max(0, image.stat().st_size - used)
+
+    return measure
+
+
 def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt import checkout_provisioning
     from molt.dx import canonical_toolchain_root
@@ -1869,9 +1905,11 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt.disk_capacity import require_build_capacity
 
     capacity_paths = [stage, checkout, tool_root]
+    measure = None
     if record["host"].get("wsl_distribution"):
         capacity_paths.append(Path("/mnt/c"))
-    require_build_capacity(tuple(capacity_paths), env=env)
+        measure = wsl_host_room(record["host"]["wsl_vhdx"])
+    require_build_capacity(tuple(capacity_paths), env=env, measure_free_bytes=measure)
     for seed in record["seeds"]:
         release = tool_release(seed["name"], checkout)
         asset = host_asset(release)

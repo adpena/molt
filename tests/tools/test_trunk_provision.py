@@ -529,16 +529,21 @@ def test_worker_capacity_boundary_precedes_tool_installation(
     )
     record = {
         "checkout": str(checkout),
-        "host": {"wsl_distribution": "molt-gate" if wsl else None},
+        "host": {
+            "wsl_distribution": "molt-gate" if wsl else None,
+            "wsl_vhdx": r"C:\Molt\wsl\molt-gate\ext4.vhdx" if wsl else None,
+        },
         "seeds": [],
     }
-    monkeypatch.setattr(trunk_loop, "worker_environment", lambda _record: {})
+    monkeypatch.setattr(trunk_loop, "worker_environment", lambda _record, _slot: {})
     monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_args, **_kwargs: tools)
 
-    def capacity(paths, **_kwargs):
+    def capacity(paths: object, **kwargs: object) -> None:
         assert set(paths) == {stage, checkout, tools} | (
             {Path("/mnt/c")} if wsl else set()
         )
+        # The Windows drive's room credits the WSL image's own slack.
+        assert (kwargs["measure_free_bytes"] is not None) is wsl
         raise RuntimeError("physical capacity refused")
 
     monkeypatch.setattr(disk_capacity, "require_build_capacity", capacity)
@@ -550,7 +555,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
         ),
     )
     with pytest.raises(RuntimeError, match="physical capacity refused"):
-        trunk_loop.provision(record, stage)
+        trunk_loop.provision(record, stage, 0)
 
 
 def test_wsl_scripts_cross_windows_only_on_stdin(monkeypatch):

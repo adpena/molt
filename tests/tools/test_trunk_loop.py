@@ -98,6 +98,8 @@ def test_host_busy_reads_the_worker_lock_with_the_maintenance_probe() -> None:
         assert trunk_loop.host_busy(host, probe) is busy
         assert "/home/u/Molt/tmp/trunk-loop/trunk-worker.lock" in probe.scripts[0]
         assert 'flock -n "$lock" true' in probe.scripts[0]
+        # Every worker slot's lock, not only the first slot's.
+        assert "/home/u/Molt/tmp/trunk-loop/trunk-worker.*.lock" in probe.scripts[0]
 
 
 def test_if_idle_stages_nothing_while_the_host_is_busy(
@@ -156,3 +158,28 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
+
+
+def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
+    """A guest build's room on the Windows drive is the drive's free space plus
+    the bytes the dynamic image already holds that ext4 does not use: freed
+    blocks are reused inside the image (2026-11-29: C: alone refused every
+    run while the image held 23 GB of slack). Other paths measure as usual."""
+    import os
+    from molt.disk_capacity import _default_measure_free_bytes
+    from tools import trunk_loop
+
+    drive = tmp_path / "c"
+    image = drive / "Molt" / "wsl" / "guest" / "ext4.vhdx"
+    image.parent.mkdir(parents=True)
+    stats = os.statvfs(tmp_path)
+    used = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+    slack = 10 << 30
+    with image.open("wb") as handle:
+        handle.truncate(used + slack)  # sparse: the length is the allocation
+    measure = trunk_loop.wsl_host_room(
+        r"C:\Molt\wsl\guest\ext4.vhdx", guest_root=tmp_path, mount_root=tmp_path
+    )
+    credited = measure(drive) - _default_measure_free_bytes(drive)
+    assert abs(credited - slack) < (1 << 30)
+    assert measure(tmp_path) == _default_measure_free_bytes(tmp_path)
