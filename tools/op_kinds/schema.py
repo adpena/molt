@@ -8,6 +8,16 @@ _EXACT_COPY_RESULT_TYPES = {
     "BoxedF64": "TirType::Box(Box::new(TirType::F64))",
 }
 _PURITY_VALUES = {"pure", "pure_may_throw", "impure"}
+# What an allocation failure does (op_kinds.toml, [[opcode]] `allocation_failure`;
+# verified-subset contract, "Allocation failure").
+ALLOCATION_FAILURE_VALUES = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
+
+
+def opcode_raises(row: dict) -> bool:
+    """Whether an [[opcode]] row's op may raise: any cause `may_throw` names,
+    or a sized allocation's MemoryError. The one throw predicate every reader
+    of the table uses (the Rust projection is `opcode_raises_table`)."""
+    return bool(row["may_throw"]) or row["allocation_failure"] == "sized"
 _FRONTEND_EFFECT_VALUES = {"pure", "reads_heap", "writes_heap", "control"}
 _RESULT_ARITY_VALUES = {"zero", "one", "two", "three", "variable"}
 _SIMPLEIR_OP_VALUE_RULES = {
@@ -450,7 +460,6 @@ _OPCODE_FACT_SETS = (
     "alias_slot_typed_store_opcodes",
     "alias_slot_never_observer_opcodes",
     "escape_alloc_site_opcodes",
-    "memory_error_only_throw_opcodes",
     "polyhedral_loop_header_opcodes",
     "polyhedral_affine_body_opcodes",
     "refcount_balance_inc_opcodes",
@@ -471,7 +480,6 @@ _OPCODE_FACT_SETS = (
     "structured_scf_marker_opcodes",
     "i64_zero_divisor_guard_opcodes",
     "i64_shift_count_guard_opcodes",
-    "literal_materialization_opcodes",
     "gvn_always_numberable_opcodes",
     "gvn_type_gated_numberable_opcodes",
     "proven_result_type_seed_opcodes",

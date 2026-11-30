@@ -1366,7 +1366,7 @@ fn molt_call_bind_ic_owned(_site: u64, callable: u64, builder: u64) -> u64 {
     molt_dec_ref_obj(callable);
     owned_result()
 }
-unsafe fn molt_dict_from_pairs(keys: *const u64, values: *const u64, len: u64) -> u64 {
+unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u64 {
     assert_eq!(len, 2);
     assert!(!pending(), "the constructor is skipped after a boxing failure");
     assert_eq!(ATTEMPTS.load(SeqCst), 2, "full pairs are materialized before construction");
@@ -1741,10 +1741,10 @@ pub extern "C" fn molt_call_bind_ic_owned_attached(context: u64, _site: u64, cal
     molt_call_bind_ic_owned(_site, callable, builder)
 }
 
-#[export_name = "molt_dict_from_pairs@EXECUTION_SUFFIX@"]
-pub unsafe extern "C" fn molt_dict_from_pairs_attached(context: u64, keys: *const u64, values: *const u64, len: u64) -> u64 {
-    assert_eq!(context, fixed_execution_context(), "molt_dict_from_pairs forwards its attached context");
-    unsafe { molt_dict_from_pairs(keys, values, len) }
+#[export_name = "molt_dict_literal@EXECUTION_SUFFIX@"]
+pub unsafe extern "C" fn molt_dict_literal_attached(context: u64, keys: *const u64, values: *const u64, len: u64) -> u64 {
+    assert_eq!(context, fixed_execution_context(), "molt_dict_literal forwards its attached context");
+    unsafe { molt_dict_literal(keys, values, len) }
 }
 
 // The poll's frame-size word, which a compiled poll's own object defines

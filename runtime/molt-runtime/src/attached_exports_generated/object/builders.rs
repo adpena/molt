@@ -89,6 +89,19 @@ pub unsafe extern "C" fn molt_tuple_from_values(__context: u64, address: u64, le
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_tuple_from_values_attached_body(_py, address, len) }
 }
+#[unsafe(export_name = "molt_dict_literal__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_dict_literal(
+    __context: u64,
+    keys: *const u64,
+    values: *const u64,
+    len: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_dict_literal);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    unsafe { molt_dict_literal_attached_body(_py, keys, values, len) }
+}
 #[unsafe(export_name = "molt_list_from_values__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_list_from_values(__context: u64, address: u64, len: u64) -> u64 {

@@ -280,13 +280,14 @@ impl DefUse {
             tuple = source;
         }
         let built = self.op(func, tuple)?;
-        let is_tuple = built.opcode == OpCode::BuildTuple
-            || (built.opcode == OpCode::Copy && built.origin == Some(OpKind::TupleNew));
-        if !is_tuple || built.results != [tuple] || built.operands.len() != unpack.results.len() {
+        let Some(crate::tir::ops::FreshContainer::Tuple(items)) = built.fresh_container() else {
+            return None;
+        };
+        if built.results != [tuple] || items.len() != unpack.results.len() {
             return None;
         }
         let position = unpack.results.iter().position(|&r| r == value)?;
-        Some(built.operands[position])
+        Some(items[position])
     }
 
     /// The producer whose value `value` always carries: through

@@ -759,12 +759,19 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
             }
             // A sealed plain class that is not abstract allocates from its
             // lifecycle plan, which every admission below already decided.
+            // This is also the miss path of a compiled planned allocation
+            // (`ObjectAllocPlanned`), whose size its class plan fixes: that
+            // op raises nothing, so a failure here ends the process.
             let plan = crate::object::lifecycle_plan::plan(cls_ptr);
             if plan.allocates_inline() {
                 let bits = crate::object::builders::alloc_planned_instance(_py, cls_ptr, plan);
-                if let Some(ptr) = obj_from_bits(bits).as_ptr() {
-                    crate::object::gc::gc_publish_initialized(_py, ptr);
-                }
+                let Some(ptr) = obj_from_bits(bits).as_ptr() else {
+                    crate::object::fatal_allocation_failure(
+                        crate::object::AllocationKind::Instance,
+                        plan.payload_bytes(),
+                    );
+                };
+                crate::object::gc::gc_publish_initialized(_py, ptr);
                 return bits;
             }
             if crate::object::class_finish_definition(_py, cls_ptr).is_err() {

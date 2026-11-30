@@ -755,9 +755,6 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         // binding at its last use and retains each placed write.
         pass("check_exception_elim_pre_drop", Cfg, |f, _am, tti| {
             if target_uses_tir_drop_insertion(tti) {
-                // A home store that boxes nothing cannot raise, so a poll
-                // after it services only work and can split.
-                passes::frame_home_placement::prove_home_writes_nothrow(f);
                 let mut stats = passes::check_exception_elim::run(f);
                 stats.name = "check_exception_elim_pre_drop";
                 stats
@@ -841,12 +838,6 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
             let mut stats = passes::block_arg_prune::run(f);
             stats.name = "block_arg_prune_post_drop";
             stats
-        }),
-        // Every home store that boxes nothing carries a nothrow proof
-        // (call_anatomy.md 4.7, item 1); the checks after those stores go,
-        // and their handlers may go with them.
-        pass("frame_home_nothrow", OpsOnly, |f, _am, _tti| {
-            passes::frame_home_placement::prove_home_writes_nothrow(f)
         }),
         pass("check_exception_elim_post_drop", Cfg, |f, _am, _tti| {
             passes::check_exception_elim::run_post_drop(f)
@@ -1190,8 +1181,7 @@ mod tests {
     /// (design 79, part 3) after a check elimination that reads the module
     /// phase's release facts, runs the two design-20 passes, materialized
     /// tuple field forwarding, the quiet-release proofs and block-argument
-    /// cleanup, then the home-store
-    /// nothrow proofs, the check elimination they enable, frame-home
+    /// cleanup, then a check elimination, frame-home
     /// placement, then frame-location
     /// placement, which must see final types and inserted releases. It is a
     /// SEPARATE terminal phase run after the module transforms; the default
@@ -1211,7 +1201,6 @@ mod tests {
                 "materialized_tuple_fields",
                 "quiet_releases",
                 "block_arg_prune_post_drop",
-                "frame_home_nothrow",
                 "check_exception_elim_post_drop",
                 "frame_home_placement",
                 "frame_location_placement",

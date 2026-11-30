@@ -17638,6 +17638,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_dict_keys__molt_context_66fa900595616b00",
         },
+        "molt_dict_literal" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_dict_literal__molt_context_66fa900595616b00",
+        },
         "molt_dict_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_dict_new__molt_context_66fa900595616b00",

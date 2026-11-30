@@ -262,8 +262,8 @@ extern "C" fn list_from_values(_: u64, a: u64, b: u64) -> u64 {
 extern "C" fn tuple_from_values(_: u64, a: u64, b: u64) -> u64 {
     runtime(RuntimeFn::TupleFromValues, &[a, b])
 }
-extern "C" fn dict_from_pairs(_: u64, a: u64, b: u64, c: u64) -> u64 {
-    runtime(RuntimeFn::DictFromPairs, &[a, b, c])
+extern "C" fn dict_literal(_: u64, a: u64, b: u64, c: u64) -> u64 {
+    runtime(RuntimeFn::DictLiteral, &[a, b, c])
 }
 extern "C" fn slice_new(_: u64, a: u64, b: u64, c: u64) -> u64 {
     runtime(RuntimeFn::SliceNew, &[a, b, c])
@@ -565,7 +565,7 @@ pub(crate) fn lookup(name: &str) -> Option<*const u8> {
         RuntimeFn::ObjectFieldSetPtr => object_field_set_ptr as *const u8,
         RuntimeFn::ListFromValues => list_from_values as *const u8,
         RuntimeFn::TupleFromValues => tuple_from_values as *const u8,
-        RuntimeFn::DictFromPairs => dict_from_pairs as *const u8,
+        RuntimeFn::DictLiteral => dict_literal as *const u8,
         RuntimeFn::SliceNew => slice_new as *const u8,
         RuntimeFn::GuardedClassDef => guarded_class_def as *const u8,
         RuntimeFn::IterNextUnboxed => iter_next_unboxed as *const u8,

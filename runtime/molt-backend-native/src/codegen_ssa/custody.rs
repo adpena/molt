@@ -9,9 +9,10 @@
 //! failure taken before the operand is requested releases nothing and a loop
 //! never releases a previous iteration's owner. Operands are boxed at their
 //! first request; a later request of the same value reuses its word, so one
-//! operation transports one identity per value. A failed mint and every
-//! consumer step routed through [`Operands::continue_if`] join one failure
-//! block, which skips all later work and keeps the first exception pending.
+//! operation transports one identity per value. A mint never fails (a boxed
+//! int is a fixed-size allocation); every consumer step routed through
+//! [`Operands::continue_if`] joins one failure block, which skips all later
+//! work and keeps the first exception pending.
 //! Custody creates blocks only when something can fail, so an operation with
 //! nothing that can fail leaves the control flow unchanged.
 
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 
 use molt_codegen_abi as nanbox;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
-use molt_codegen_abi::word::{WordBuilder, WordComparison};
+use molt_codegen_abi::word::WordBuilder;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use super::builder::{CodegenBuilder, MachineKind, SiteBody};
@@ -141,8 +142,7 @@ impl<B: CodegenBuilder> Operands<'_, B> {
     /// A +1 owned word for a value the consumer stores or returns rather
     /// than borrows. A boxed carrier is retained; a raw carrier is boxed, and
     /// a minted heap integer already is the new owner, so it is not retained
-    /// again. A failed mint yields None with MemoryError pending for the
-    /// enclosing operation's exception check.
+    /// again. A mint never fails: it allocates a fixed size.
     pub(crate) fn owned_word(&self, b: &mut B, id: ValueId) -> B::Word {
         let word = self.boxed_word(b, id);
         if self.held(id) == HeldCarrier::Boxed && !self.plan.boxed_refcount_is_noop(id) {
@@ -288,10 +288,10 @@ impl<B: CodegenBuilder> Operands<'_, B> {
     }
 
     /// Box a raw full-width integer for a borrowing consumer. Only the heap
-    /// arm can allocate or fail, and `molt_int_from_i64` returns None exactly
-    /// when it raised, so that arm records the owner and joins the failure
-    /// block on None. The inline arm needs neither: no exception-state read
-    /// runs on the hot path.
+    /// arm allocates, and records the owner. `molt_int_from_i64` allocates a
+    /// fixed size, so it never fails: its failure ends the process (verified
+    /// subset contract, "Allocation failure"), and boxing joins no failure
+    /// block.
     fn mint_integer(
         &self,
         b: &mut B,
@@ -316,13 +316,8 @@ impl<B: CodegenBuilder> Operands<'_, B> {
         b.switch_to_block(heap_block);
         let heap = scalar::box_int_by_runtime(b, raw);
         b.store_slot(slot, heap);
-        let none = b.constant(NONE_WORD);
-        let failed = b.compare(WordComparison::Equal, heap, none);
-        let failed_bit = b.bit_value(failed);
-        b.set_name(failed_bit, &format!("{}_box_failed", custody.label));
-        let abort = custody.abort(|name| b.create_block(name));
         let heap = b.word_value(heap);
-        b.branch_if(failed, (abort, &[]), (boxed_block, &[heap]));
+        b.jump(boxed_block, &[heap]);
         b.switch_to_block(boxed_block);
         b.expect_word(boxed)
     }
@@ -637,7 +632,10 @@ mod tests {
         assert_eq!(first, second, "one operation transports one identity");
         assert_eq!(b.runtime_calls, [RuntimeFn::IntFromI64], "one mint");
         assert_eq!(b.slots, [HEAP_INT], "the heap arm records the owner");
-        assert!(custody.can_fail(), "a failed mint joins the failure block");
+        assert!(
+            !custody.can_fail(),
+            "a mint allocates a fixed size: it joins no failure block"
+        );
         assert!(b.refcounts.is_empty(), "nothing is released before finish");
         operands.finish(&mut b, custody, OBJECT, "r", |_| {});
         assert_eq!(
@@ -645,20 +643,14 @@ mod tests {
             [(RefcountOperation::Release, HEAP_INT)],
             "the owner is released once, after the consumer"
         );
-        // inline, heap, boxed, failure, merge.
-        let (boxed, failure, merge) = (2, 3, 4);
+        // inline, heap, boxed: no failure block and no merge.
+        let boxed = 2;
         assert_eq!(
             b.edges,
             [
                 Edge::Branch(false, (0, vec![]), (1, vec![]),),
                 Edge::Jump(boxed, vec![Value::Word(inline(FULL_RANGE))]),
-                Edge::Branch(
-                    false,
-                    (failure, vec![]),
-                    (boxed, vec![Value::Word(HEAP_INT)]),
-                ),
-                Edge::Jump(merge, vec![Value::Word(OBJECT)]),
-                Edge::Jump(merge, vec![Value::Word(NONE_WORD)]),
+                Edge::Jump(boxed, vec![Value::Word(HEAP_INT)]),
             ]
         );
     }
@@ -693,6 +685,9 @@ mod tests {
         let mut custody =
             operands.begin_call(&mut b, &[ValueId(2)], &[ValueId(0), ValueId(1)], None, "t");
         operands.operand(&mut b, &mut custody, ValueId(2));
+        // A consumer step that fails (a mint itself cannot).
+        let step_ok = failing_step(&mut b, true);
+        operands.continue_if(&mut b, &mut custody, step_ok, "step");
         let mut aborted = false;
         operands.finish(&mut b, custody, OBJECT, "r", |_| aborted = true);
         assert!(aborted, "the consumer's cleanup runs on the failure path");
@@ -773,10 +768,28 @@ mod tests {
         operands: &'static [ValueId],
         adopted: &'static [ValueId],
     ) -> impl crate::codegen_ssa::differential::Kernel<Fact = ()> {
+        custody_kernel_with_step(operands, adopted, None)
+    }
+
+    /// A predicate that holds unless `fail`: a consumer step's outcome.
+    fn failing_step<B: CodegenBuilder>(b: &mut B, fail: bool) -> B::Predicate {
+        let flag = b.constant(u64::from(!fail));
+        let zero = b.constant(0);
+        b.compare(molt_codegen_abi::word::WordComparison::NotEqual, flag, zero)
+    }
+
+    /// [`custody_kernel`] with a consumer step after the operands that
+    /// fails when `step` is `Some(true)`.
+    fn custody_kernel_with_step(
+        operands: &'static [ValueId],
+        adopted: &'static [ValueId],
+        step: Option<bool>,
+    ) -> impl crate::codegen_ssa::differential::Kernel<Fact = ()> {
         kernel!(
             plan: ProducerCarrierPlan = Fixture::new().plan,
             operands: &'static [ValueId] = operands,
-            adopted: &'static [ValueId] = adopted;
+            adopted: &'static [ValueId] = adopted,
+            step: Option<bool> = step;
             |b, inputs| -> () {
                 let values = table(inputs);
                 let diagnostics = RefCell::new(Vec::new());
@@ -792,6 +805,10 @@ mod tests {
                     committed = Some(view.operand(b, &mut custody, operand));
                 }
                 let committed = committed.expect("one operand at least");
+                if let Some(fail) = *step {
+                    let ok = failing_step(b, fail);
+                    view.continue_if(b, &mut custody, ok, "step");
+                }
                 let result = view.finish(b, custody, committed, "r", |_| {});
                 assert!(diagnostics.borrow().is_empty());
                 ((), vec![b.word_value(result)])
@@ -829,9 +846,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_mint_yields_none_and_releases_the_adopted_inputs() {
+    fn a_mint_never_fails_even_where_sized_allocations_do() {
         let kernel = custody_kernel(&[ValueId(2)], &[ValueId(0), ValueId(1)]);
-        let run = machine(&kernel, &inputs(FULL_RANGE), true);
+        for fail_allocation in [false, true] {
+            let run = machine(&kernel, &inputs(FULL_RANGE), fail_allocation);
+            assert_eq!(run.results[0], Value::Word(HEAP_INT));
+            assert_eq!(run.runtime_calls, [RuntimeFn::IntFromI64]);
+            assert!(run.released.is_empty());
+            assert_eq!(run.refcounts, [(RefcountOperation::Release, HEAP_INT)]);
+        }
+    }
+
+    #[test]
+    fn a_failed_step_yields_none_and_releases_the_adopted_inputs_and_the_owner() {
+        let kernel = custody_kernel_with_step(&[ValueId(2)], &[ValueId(0), ValueId(1)], Some(true));
+        let run = machine(&kernel, &inputs(FULL_RANGE), false);
         assert_eq!(run.results[0], Value::Word(NONE_WORD), "the failure result");
         assert_eq!(
             run.runtime_calls,
@@ -842,8 +871,14 @@ mod tests {
             [vec![OBJECT]],
             "only the boxed object was adopted"
         );
-        assert!(run.refcounts.is_empty(), "the empty owner slot is None");
+        assert_eq!(
+            run.refcounts,
+            [(RefcountOperation::Release, HEAP_INT)],
+            "the minted owner is released once on the failure path"
+        );
         // The committed path releases nothing it adopted.
+        let kernel =
+            custody_kernel_with_step(&[ValueId(2)], &[ValueId(0), ValueId(1)], Some(false));
         let run = machine(&kernel, &inputs(FULL_RANGE), false);
         assert_eq!(run.results[0], Value::Word(HEAP_INT));
         assert_eq!(run.runtime_calls, [RuntimeFn::IntFromI64]);
@@ -852,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checked_raw_result_keeps_its_carrier_across_argument_boxing_abort() {
+    fn a_checked_raw_result_keeps_its_carrier_across_a_failed_step() {
         use super::super::returns::absent_return;
         use molt_ir::linkage_abi::{NativeFunctionLinkageAbi, ReturnAvailability};
         use molt_ir::tir::types::TirType;
@@ -874,46 +909,51 @@ mod tests {
                 return_type: Some(ty),
                 return_availability: ReturnAvailability::SuccessOnly,
             };
-            let checked = kernel!(
-                plan: ProducerCarrierPlan = Fixture::new().plan,
-                abi: NativeFunctionLinkageAbi = abi;
-                |b, inputs| -> () {
-                    let values = table(inputs);
-                    let diagnostics = RefCell::new(Vec::new());
-                    let view = Operands::<B> {
-                        function: "f",
-                        values: &values,
-                        plan,
-                        diagnostics: &diagnostics,
-                    };
-                    let mut custody = view.begin_call(
-                        b, &[ValueId(2)], &[ValueId(0)], None, "checked",
-                    );
-                    view.operand(b, &mut custody, ValueId(2));
-                    let result = view.finish_value(b, custody, inputs[3], "raw", |b| {
-                        absent_return(b, abi).expect("value-returning checked ABI")
-                    });
-                    assert!(diagnostics.borrow().is_empty());
-                    ((), vec![result])
-                }
-            );
+            let checked = |fail: bool| {
+                kernel!(
+                    plan: ProducerCarrierPlan = Fixture::new().plan,
+                    abi: NativeFunctionLinkageAbi = abi.clone(),
+                    fail: bool = fail;
+                    |b, inputs| -> () {
+                        let values = table(inputs);
+                        let diagnostics = RefCell::new(Vec::new());
+                        let view = Operands::<B> {
+                            function: "f",
+                            values: &values,
+                            plan,
+                            diagnostics: &diagnostics,
+                        };
+                        let mut custody = view.begin_call(
+                            b, &[ValueId(2)], &[ValueId(0)], None, "checked",
+                        );
+                        view.operand(b, &mut custody, ValueId(2));
+                        let ok = failing_step(b, *fail);
+                        view.continue_if(b, &mut custody, ok, "step");
+                        let result = view.finish_value(b, custody, inputs[3], "raw", |b| {
+                            absent_return(b, abi).expect("value-returning checked ABI")
+                        });
+                        assert!(diagnostics.borrow().is_empty());
+                        ((), vec![result])
+                    }
+                )
+            };
             let mut args = inputs(FULL_RANGE).to_vec();
             args.push(committed);
 
-            let run = machine(&checked, &args, false);
+            let run = machine(&checked(false), &args, false);
             assert_eq!(run.results, [committed]);
             assert_eq!(run.runtime_calls, [RuntimeFn::IntFromI64]);
             assert_eq!(run.refcounts, [(RefcountOperation::Release, HEAP_INT)]);
             assert!(run.released.is_empty());
 
-            let run = machine(&checked, &args, true);
+            let run = machine(&checked(true), &args, false);
             assert_eq!(run.results, [absent]);
             assert_eq!(
                 run.runtime_calls,
                 [RuntimeFn::IntFromI64, RuntimeFn::CallInputsRelease]
             );
             assert_eq!(run.released, [vec![OBJECT]]);
-            assert!(run.refcounts.is_empty());
+            assert_eq!(run.refcounts, [(RefcountOperation::Release, HEAP_INT)]);
         }
     }
 

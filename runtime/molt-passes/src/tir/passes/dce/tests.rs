@@ -1,7 +1,7 @@
 use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::op_kinds_generated::opcode_may_throw_table as is_potentially_throwing;
+use crate::tir::op_kinds_generated::opcode_raises_table as is_potentially_throwing;
 use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -45,9 +45,9 @@ fn unused_constant_removed() {
     assert!(func.blocks[&func.entry_block].ops.is_empty());
 }
 
-/// A source literal is a code constant: CPython never allocates one at run
-/// time, so a materialization nothing reads is dead, whichever pass left it
-/// unused; its allocation failure is not Python-observable (HF-846).
+/// A source literal allocates a fixed size, whose failure ends the process
+/// and raises nothing, so a materialization nothing reads is dead, whichever
+/// pass left it unused (HF-846).
 #[test]
 fn unused_heap_literal_materialization_is_dead() {
     for opcode in [OpCode::ConstStr, OpCode::ConstBytes, OpCode::ConstBigInt] {

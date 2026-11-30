@@ -32,16 +32,17 @@ pub(crate) fn op_effects_with_types(
         if let Some(kind) = op.origin {
             let mut effects = crate::tir::op_kinds_generated::OPCODE_EFFECTS_IMPURE;
             // A carrier whose kind can raise may still carry a proof, recorded
-            // once on the op by the pass that holds the facts (a home store
-            // that boxes nothing, `frame_home_placement`); every consumer
+            // once on the op by the pass that holds the facts; every consumer
             // reads it here instead of re-deriving it (HF-866).
-            effects.nothrow = crate::tir::op_kinds_generated::copy_kind_is_nothrow_table(kind)
+            effects.nothrow = !crate::tir::op_kinds_generated::copy_kind_raises_table(kind)
                 || op.has_nothrow_proof();
             // Callback capability is independent from ownership and marker
             // categories. Trace lifecycle returns no owner while acquiring
             // namespaces and releasing frame-held references.
             effects.may_call_python =
                 !crate::tir::op_kinds_generated::copy_kind_is_callback_free_table(kind);
+            // A fresh dict whose keys hash without code (op_semantics).
+            crate::tir::op_semantics::refine_fresh_hash_aggregate(op, value_types, &mut effects);
             return effects;
         }
         return crate::tir::op_kinds_generated::OPCODE_EFFECTS_IMPURE;
@@ -85,18 +86,7 @@ pub(super) fn op_has_observable_effect_when_dead_with_types(
     value_types: &HashMap<ValueId, TirType>,
 ) -> bool {
     let effects = op_effects_with_types(op, value_types);
-    !effects.effect_free || (!effects.nothrow && !op_failure_is_unobservable(op))
-}
-
-/// Whether an op's only failure is one Python cannot observe: materializing
-/// a source code constant (`literal_materialization_opcodes`), which CPython
-/// never allocates at run time, or the MemoryError of a proven allocation-only
-/// operation (`memory_error_only_throw_opcodes`), which the verified subset
-/// lets surface where the object is materialized (design 79, part 1). Such an
-/// op is dead when nothing reads it.
-pub(super) fn op_failure_is_unobservable(op: &TirOp) -> bool {
-    crate::tir::op_kinds_generated::opcode_is_literal_materialization_table(op.opcode)
-        || crate::tir::op_kinds_generated::opcode_is_memory_error_only_throw_table(op.opcode)
+    !effects.effect_free || !effects.nothrow
 }
 
 pub(super) fn op_is_pure_movable_with_types(
@@ -209,7 +199,7 @@ mod tests {
         for &opcode in crate::tir::op_kinds_generated::ALL_OPCODES {
             assert_eq!(
                 opcode_effects_table(opcode).nothrow,
-                !crate::tir::op_kinds_generated::opcode_may_throw_table(opcode),
+                !crate::tir::op_kinds_generated::opcode_raises_table(opcode),
                 "{opcode:?}: effect and exception consumers must share one throw fact",
             );
         }
@@ -279,7 +269,7 @@ mod tests {
         use crate::tir::ops::{AttrDict, Dialect};
         for opcode in [OpCode::And, OpCode::Or] {
             assert!(
-                crate::tir::op_kinds_generated::opcode_may_throw_table(opcode),
+                crate::tir::op_kinds_generated::opcode_raises_table(opcode),
                 "{opcode:?}: __bool__ can raise"
             );
             assert!(

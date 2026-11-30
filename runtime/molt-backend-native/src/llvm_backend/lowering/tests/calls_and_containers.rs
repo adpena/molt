@@ -698,8 +698,7 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         let ir = llvm_fn.print_to_string().to_string();
         if width == 2 {
             assert_eq!(
-                ir.matches_execution("call i64 @molt_dict_from_pairs(")
-                    .count(),
+                ir.matches_execution("call i64 @molt_dict_literal(").count(),
                 1,
                 "{ir}"
             );
@@ -715,8 +714,7 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
             );
             assert!(
                 ir.find_execution("call i64 @molt_int_from_i64(").unwrap()
-                    < ir.find_execution("call i64 @molt_dict_from_pairs(")
-                        .unwrap(),
+                    < ir.find_execution("call i64 @molt_dict_literal(").unwrap(),
                 "{ir}"
             );
             assert_eq!(
@@ -843,7 +841,7 @@ fn dictionary_full_pairs_materialize_once_before_the_constructor() {
             .collect()
     };
     let boxes = at("call i64 @molt_int_from_i64(");
-    let constructors = at("call i64 @molt_dict_from_pairs(");
+    let constructors = at("call i64 @molt_dict_literal(");
     assert_eq!(boxes.len(), 2, "each distinct value is boxed once: {ir}");
     assert_eq!(constructors.len(), 1, "{ir}");
     assert!(
@@ -951,7 +949,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
         (OpCode::BuildList, None, 1, "molt_list_from_values"),
         (OpCode::BuildTuple, None, 1, "molt_tuple_from_values"),
         (OpCode::BuildSet, None, 1, "molt_set_new"),
-        (OpCode::BuildDict, None, 2, "molt_dict_from_pairs"),
+        (OpCode::BuildDict, None, 2, "molt_dict_literal"),
         (
             OpCode::Copy,
             Some(OpKind::FrozensetNew),
@@ -1567,10 +1565,7 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
         "{ir}"
     );
     assert!(!ir.contains_execution("molt_list_builder"), "{ir}");
-    assert!(
-        ir.contains_execution("call i64 @molt_dict_from_pairs"),
-        "{ir}"
-    );
+    assert!(ir.contains_execution("call i64 @molt_dict_literal"), "{ir}");
     assert!(!ir.contains_execution("call i64 @molt_dict_set"), "{ir}");
     assert!(ir.contains_execution("call i64 @molt_set_add"), "{ir}");
     assert!(

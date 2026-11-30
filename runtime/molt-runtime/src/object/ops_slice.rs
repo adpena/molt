@@ -17,12 +17,13 @@ pub(crate) fn molt_slice_new_attached_body(
     step_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
+        // A slice holds three bounds: a fixed allocation, whose failure
+        // ends the process.
         let ptr = alloc_slice_obj(_py, start_bits, stop_bits, step_bits);
         if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
+            super::fatal_allocation_failure(super::AllocationKind::Slice, 3);
         }
+        MoltObject::from_ptr(ptr).bits()
     })
 }
 

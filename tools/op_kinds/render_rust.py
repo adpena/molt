@@ -16,6 +16,7 @@ from .runtime_requirements import (
     target_runtime_requirement_masks,
 )
 from .schema import (
+    ALLOCATION_FAILURE_VALUES,
     FUNCTION_REFERENCE_ROLES,
     _EXCEPTION_REGION_NESTING_ROLES,
     _FUZZ_TIR_ATTR_PAYLOAD_RULES,
@@ -196,17 +197,36 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append("\n")
 
     # -- effect oracle: exhaustive over OpCode -------------------------------
-    may_throw = [r["name"] for r in opcodes if r["may_throw"]]
+    # The one throw predicate: every exception the op can raise (`may_throw`)
+    # and a sized allocation's MemoryError. No consumer reads either row.
+    raises = [
+        r["name"]
+        for r in opcodes
+        if r["may_throw"] or r["allocation_failure"] == "sized"
+    ]
     side = [r["name"] for r in opcodes if r["side_effecting"]]
+    out.append(_render_allocation_failure_enum())
     out.append(
-        "/// Whether an `OpCode` may raise an exception (DCE must preserve it even\n"
-        "/// when its result is dead). EXHAUSTIVE over the enum — a new variant fails\n"
-        "/// to compile until it is classified in op_kinds.toml.\n"
+        "/// What an allocation failure of each `OpCode` does. EXHAUSTIVE over the\n"
+        "/// enum — a new variant fails to compile until it is classified.\n"
         "#[inline]\n"
-        "pub fn opcode_may_throw_table(opcode: OpCode) -> bool {\n"
+        "pub fn opcode_allocation_failure_table(opcode: OpCode) -> AllocationFailure {\n"
         "    match opcode {\n"
     )
-    out.append(_render_opcode_bool_arms(opcodes, may_throw))
+    for row in opcodes:
+        variant = ALLOCATION_FAILURE_VALUES[row["allocation_failure"]]
+        out.append(f"        OpCode::{row['name']} => AllocationFailure::{variant},\n")
+    out.append("    }\n}\n\n")
+    out.append(
+        "/// Whether an `OpCode` may raise an exception: any cause its row names,\n"
+        "/// and a sized allocation's MemoryError (DCE must preserve it even when\n"
+        "/// its result is dead). A fixed allocation's failure ends the process and\n"
+        "/// raises nothing. EXHAUSTIVE over the enum.\n"
+        "#[inline]\n"
+        "pub fn opcode_raises_table(opcode: OpCode) -> bool {\n"
+        "    match opcode {\n"
+    )
+    out.append(_render_opcode_bool_arms(opcodes, raises))
     out.append("    }\n}\n\n")
 
     out.append(
@@ -284,7 +304,7 @@ def _render_rs_unformatted(data: dict) -> str:
         "    };\n"
         "    // Impurity does not imply throwing. Project the same authority\n"
         "    // used by exception consumers instead of inheriting a preset floor.\n"
-        "    effects.nothrow = !opcode_may_throw_table(opcode);\n"
+        "    effects.nothrow = !opcode_raises_table(opcode);\n"
         "    effects.may_call_python = opcode_may_call_python_table(opcode);\n"
         "    effects\n}\n\n"
     )
@@ -527,10 +547,6 @@ def _render_rs_unformatted(data: dict) -> str:
             "immediate_tag_test",
             "A test that a boxed word is an immediate (inline int, bool or float word).",
         ),
-        (
-            "memory_error_only_throw",
-            "An operation whose only exception is a MemoryError from its own allocation.",
-        ),
     ):
         out.append(
             f"/// {description}\n"
@@ -622,18 +638,6 @@ def _render_rs_unformatted(data: dict) -> str:
         "    match opcode {\n"
     )
     out.append(_render_opcode_bool_arms(opcodes, i64_shift_count_guards))
-    out.append("    }\n}\n\n")
-
-    literal_materializations = list(data.get("literal_materialization_opcodes", []))
-    out.append(
-        "/// Whether an opcode materializes a source code constant whose only\n"
-        "/// failure, allocation, is not Python-observable: DCE removes it when\n"
-        "/// nothing reads its result. EXHAUSTIVE over OpCode.\n"
-        "#[inline]\n"
-        "pub fn opcode_is_literal_materialization_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, literal_materializations))
     out.append("    }\n}\n\n")
 
     exception_label_attrs = list(data.get("exception_label_attr_opcodes", []))
@@ -1383,12 +1387,54 @@ def _render_opcode_result_arity_arms(opcodes: list[dict]) -> str:
     return "".join(lines)
 
 
+def _render_allocation_failure_enum() -> str:
+    variants = "".join(
+        f"    {variant},\n" for variant in ALLOCATION_FAILURE_VALUES.values()
+    )
+    return (
+        "/// What an allocation failure does (verified-subset contract, \"Allocation\n"
+        "/// failure\"): `None`, the operation allocates nothing; `Fixed`, every size\n"
+        "/// it allocates is known at compile time and a failure ends the process\n"
+        "/// with a diagnostic; `Sized`, a size depends on run-time values and a\n"
+        "/// failure raises MemoryError.\n"
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+        "pub enum AllocationFailure {\n"
+        f"{variants}"
+        "}\n\n"
+    )
+
+
+def _render_copy_kind_allocation_facts(data: dict) -> str:
+    """A preserved Copy carrier's allocation failure, and whether it raises."""
+    allocation = data.get("copy_kind_allocation_failure", {})
+    return _wire.fact(
+        data,
+        "copy_kind_allocation_failure_table",
+        "AllocationFailure",
+        {
+            kind: f"AllocationFailure::{ALLOCATION_FAILURE_VALUES[failure]}"
+            for kind, failure in allocation.items()
+        },
+        "AllocationFailure::Sized",
+        doc="What an allocation failure of this Copy carrier does.",
+    ) + _wire.fact(
+        data,
+        "copy_kind_raises_table",
+        "bool",
+        dict.fromkeys(data.get("nothrow_copy_kinds", []), "false"),
+        "true",
+        doc=(
+            "Whether this Copy carrier may raise. A nothrow carrier's allocations "
+            "are none or fixed (validated)."
+        ),
+    )
+
+
 def _render_observation_kind_predicates(data: dict) -> str:
-    return "".join(
+    return _render_copy_kind_allocation_facts(data) + "".join(
         _wire.boolean(data, name, data.get(table, []))
         for name, table in (
             ("copy_kind_is_callback_free_table", "callback_free_copy_kinds"),
-            ("copy_kind_is_nothrow_table", "nothrow_copy_kinds"),
             ("copy_kind_is_binding_release_table", "binding_release_copy_kinds"),
             (
                 "simpleir_kind_requires_async_work_poll_after",

@@ -7,7 +7,7 @@ from .registration import frontend_kinds_for_wire_kind
 from .runtime_requirements import (
     registered_runtime_kinds as _simpleir_registered_runtime_kinds,
 )
-from .schema import _FRONTEND_EFFECT_VALUES
+from .schema import _FRONTEND_EFFECT_VALUES, opcode_raises
 
 
 def _frontend_effect_from_opcode(row: dict) -> str:
@@ -89,7 +89,7 @@ def _validate_frontend_tables(data: dict, opcodes: list[dict]) -> None:
         missing operator subclass is a generation-time FAILURE (the task-#27
         lesson that the hand augassign map silently omitted 7 inplace kinds).
     """
-    may_throw_ops = {r["name"] for r in opcodes if r["may_throw"]}
+    may_throw_ops = {r["name"] for r in opcodes if opcode_raises(r)}
     opcode_names = {r["name"] for r in opcodes}
 
     # -- [[frontend_raising_kind]] ------------------------------------------
@@ -334,9 +334,13 @@ def _validate_frontend_tables(data: dict, opcodes: list[dict]) -> None:
         "MODULE_GET_ATTR": True,
         "SETATTR_GENERIC_OBJ": True,
         "PHI": False,
-        "CONST_STR": True,
-        "CONST_BYTES": True,
-        "CONST_BIGINT": True,
+        # A literal allocates a fixed size: its failure ends the process.
+        "CONST_STR": False,
+        "CONST_BYTES": False,
+        "CONST_BIGINT": False,
+        "TUPLE_NEW": False,
+        # Hashing a key can raise.
+        "DICT_NEW": True,
         "LOAD_VAR": False,
         "STORE_VAR": False,
     }

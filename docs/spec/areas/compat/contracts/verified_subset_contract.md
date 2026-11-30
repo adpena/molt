@@ -98,12 +98,28 @@ program stored (`x = float("nan"); x in [x]` is `True`, as in CPython).
 Differential tests compare these values and do not assert CPython's identity of
 immutable numbers.
 
-### Allocation failure of proven allocations
+### Allocation failure
 
-Allocation failure of a proven allocation-only operation (a class instance
-whose layout and initializer the closed world proved,
-`memory_error_only_throw_opcodes`) may surface as `MemoryError` at the point
-where Molt materializes the object, not at its source position.
+Molt splits allocation failure into two effects by size class. The class is a
+typed fact: `allocation_failure` on each operation in
+`runtime/molt-ir/src/tir/op_kinds.toml` and on each runtime entry in
+`runtime/runtime_abi.toml`.
+
+- **Fixed size.** The size is known when the program is compiled: an object
+  of a proven class, a tuple, list, dict or slice literal, a boxed int, a
+  str, bytes or int literal. Such an allocation raises nothing. If it fails,
+  the process ends with one diagnostic that names the kind and the size
+  (`molt: fatal error: out of memory allocating a tuple of 2 items`), then
+  aborts (SIGABRT natively, a trap on wasm32). No `except MemoryError` handler, `finally` block or finalizer
+  runs.
+- **Size-dependent.** The size comes from a run-time value: `bytearray(n)`,
+  sequence repetition, str and bytes built from run-time lengths, reads sized
+  at run time, container growth. Such an allocation raises `MemoryError`
+  before it allocates, as CPython does.
+
+An allocation never runs Python code or a collection inline. Crossing a
+collection threshold only schedules the collection, which runs at the next
+async-work poll.
 
 ## Test projection
 

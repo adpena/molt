@@ -438,8 +438,8 @@ impl Context {
 /// releases each instance). A copy that publishes or mutates is not one.
 fn re_executable_copy(op: &TirOp) -> bool {
     use crate::tir::op_kinds_generated::{
-        copy_kind_is_callback_free_table, copy_kind_is_nothrow_table,
-        copy_kind_mints_owned_alias_ref_table,
+        copy_kind_is_callback_free_table, copy_kind_mints_owned_alias_ref_table,
+        copy_kind_raises_table,
     };
     no_heap_alias_source(op).is_some()
         || (op.opcode == OpCode::Copy
@@ -448,7 +448,7 @@ fn re_executable_copy(op: &TirOp) -> bool {
             && op.origin.is_some_and(|kind| {
                 copy_kind_mints_owned_alias_ref_table(kind)
                     && copy_kind_is_callback_free_table(kind)
-                    && copy_kind_is_nothrow_table(kind)
+                    && !copy_kind_raises_table(kind)
             }))
 }
 

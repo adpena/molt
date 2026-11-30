@@ -752,18 +752,18 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
             f"effects.rs still carries stale effect lane {stale}"
         )
 
-    # The generated may_throw / side_effecting tables embed the table's booleans.
+    # The generated raise / side_effecting tables embed the table's facts.
     all_opcodes_block = rendered.split("pub const ALL_OPCODES")[1].split(
-        "fn opcode_may_throw_table"
+        "fn opcode_raises_table"
     )[0]
-    may_block = rendered.split("fn opcode_may_throw_table")[1].split(
+    may_block = rendered.split("fn opcode_raises_table")[1].split(
         "fn opcode_is_side_effecting_table"
     )[0]
     side_block = rendered.split("fn opcode_is_side_effecting_table")[1].split(
         "fn opcode_effects_table"
     )[0]
     effects_block = rendered.split("fn opcode_effects_table")[1]
-    assert "effects.nothrow = !opcode_may_throw_table(opcode);" in effects_block
+    assert "effects.nothrow = !opcode_raises_table(opcode);" in effects_block
     effect_const = {
         "pure": "OPCODE_EFFECTS_PURE",
         "pure_may_throw": "OPCODE_EFFECTS_PURE_MAY_THROW",
@@ -771,13 +771,14 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
     }
     for row in data["opcode"]:
         name = row["name"]
-        mt = "true" if row["may_throw"] else "false"
+        raises = row["may_throw"] or row["allocation_failure"] == "sized"
+        mt = "true" if raises else "false"
         se = "true" if row["side_effecting"] else "false"
         assert f"OpCode::{name}," in all_opcodes_block, (
             f"ALL_OPCODES entry for {name} missing"
         )
         assert f"OpCode::{name} => {mt}," in may_block, (
-            f"opcode_may_throw arm for {name} missing/incorrect"
+            f"opcode_raises arm for {name} missing/incorrect"
         )
         assert f"OpCode::{name} => {se}," in side_block, (
             f"opcode_is_side_effecting arm for {name} missing/incorrect"
@@ -795,43 +796,17 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
         assert opcodes[callback_read]["purity"] == "impure"
         assert opcodes[callback_read].get("may_access_arbitrary_heap", True) is True
 
+    # A local-impure opcode (impure, no arbitrary-heap access) touches only
+    # memory it owns or its operands, so it can never run Python code.
     local_impure = {
-        "Alloc",
-        "BuildList",
-        "BuildSlice",
-        "BuildTuple",
-        "CheckException",
-        "ExceptionPending",
-        # Reads the thread's pending-work word; writes nothing.
-        "AsyncWorkPending",
-        # Reads one exact packed buffer and pending exception state.
-        "TryBuffer2dLoadI64",
-        # Writes one exact packed cell after all guards have passed.
-        "TryBuffer2dStoreI64",
-        # Lease admission and access touch only their exact buffer.
-        "TryAcquirePackedBuffer2d",
-        "LoadPackedBuffer2d",
-        "StorePackedBuffer2d",
-        "FrameRegionAdmits",
-        "ProbeInlineField",
-        "FrameEntryAdmits",
-        "StringLiteralCellReady",
-        # Stores a location id in the frame record, not in a heap object.
-        "FrameSetLocation",
-        # Reserve an activation-local identity word and sample its current value.
-        "SplicedFrameSlot",
-        "SplicedFrameObserved",
-        "FunctionDefaultsVersion",
-        "StackAlloc",
-        # A planned class allocation runs no Python and reads no heap (S1).
-        "ObjectAllocPlanned",
-    }
-    assert {
         name
         for name, row in opcodes.items()
         if row["purity"] == "impure"
         and row.get("may_access_arbitrary_heap", True) is False
-    } == local_impure
+    }
+    assert local_impure, "the table names local-impure opcodes"
+    for name in local_impure:
+        assert not opcodes[name]["may_call_python"], name
     assert "pub fn opcode_may_access_arbitrary_heap" not in rendered
     assert "pub may_access_arbitrary_heap: bool" in rendered
 
@@ -1042,23 +1017,20 @@ def test_call_sites_share_effect_authority() -> None:
         "Is",
     ):
         assert not rows[name]["may_call_python"], name
-    assert data["callback_free_copy_kinds"] == [
-        "binding_alias",
-        "call_async",
-        "exception_new_builtin_one",
-        "guard_bool",
-        "guard_float",
-        "guard_int",
-        "guard_layout",
-        "guard_none",
-        "guard_str",
-        "line",
-        "list_reverse_slice",
-        "missing",
-        "nop",
-        "print_newline",
-        "tuple_new",
-    ]
+    # A callback-free carrier runs no Python: it is never a call (whose
+    # return polls for work), never a release of a binding (which may run a
+    # finalizer), and never a carrier of a first-class opcode other than Copy.
+    callback_free = set(data["callback_free_copy_kinds"])
+    assert callback_free, "the table names callback-free carriers"
+    assert not callback_free & set(data["async_work_poll_after_kinds"])
+    assert not callback_free & set(data["binding_release_copy_kinds"])
+    mapper = {
+        spelling: row.get("mapper_opcode")
+        for row in data["kind"]
+        for spelling in [row["canonical"], *row.get("aliases", [])]
+    }
+    for kind in callback_free:
+        assert mapper.get(kind, "Copy") == "Copy", kind
     for kind in ("trace_enter_slot", "trace_exit"):
         assert kind not in data["classifier_inert_marker"]
         assert kind in data["classifier_transparent_alias"]
@@ -1646,9 +1618,27 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
         "BoxVal": "box_val",
         "UnboxVal": "unbox_val",
     }
-    assert {
+    # An attr-result rule reads a result type the op names in an attribute:
+    # a class allocation names its class, a call its callee's return type,
+    # a preserved carrier its original kind. Each rule's opcodes have exactly
+    # that shape, read from the table.
+    attr_rows = {
         row["opcode"]: row["rule"] for row in data["type_refine_attr_result_type_rules"]
-    } == expected_attr_rows
+    }
+    rows = {row["name"]: row for row in data["opcode"]}
+    layouts = {row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]}
+    call_ops = {name for name in rows if name.startswith("Call") and name != "CallargsPushMethodReceiver"}
+    assert set(attr_rows) <= set(rows)
+    for opcode, rule in attr_rows.items():
+        assert rows[opcode]["result_arity"] in {"one", "variable"}, opcode
+        if rule == "object_class_definition":
+            assert layouts.get(opcode) == "class_missing", opcode
+        elif rule == "call_return_type":
+            assert opcode in call_ops, opcode
+        else:
+            assert (rule, opcode) == ("copy_original_kind", "Copy"), opcode
+    for opcode, rule in expected_attr_rows.items():
+        assert attr_rows.get(opcode) == rule, opcode
     assert {
         row["opcode"]: row["rule"] for row in data["type_refine_operand_type_rules"]
     } == expected_operand_rows
@@ -3605,18 +3595,20 @@ def test_image_heap_exposure_diagnostics_do_not_admit_rc_elision() -> None:
 def test_boxed_allocation_layout_is_one_exhaustive_generated_authority() -> None:
     gen = _gen()
     data = gen.load_table()
-    assert data["boxed_allocation_layout_rules"] == [
-        {"opcode": "Alloc", "rule": "raw_zeroed"},
-        {"opcode": "ObjectNewBound", "rule": "class_missing"},
-        {"opcode": "ObjectAllocPlanned", "rule": "class_missing"},
-    ]
+    # A boxed-layout opcode allocates one fresh object (an escape root with
+    # one result) of a fixed size; a class layout takes its class operand.
+    rows = {row["name"]: row for row in data["opcode"]}
+    layouts = {row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]}
+    assert layouts, "the table names boxed-layout allocations"
+    for opcode, rule in layouts.items():
+        assert rows[opcode]["result_arity"] == "one", opcode
+        assert opcode in data["escape_alloc_site_opcodes"], opcode
+        assert rows[opcode]["allocation_failure"] == "fixed", opcode
+        assert rule in {"raw_zeroed", "class_missing"}, opcode
     table_name = "opcode_boxed_allocation_layout_rule_table"
     body = gen.render_rs(data).split(f"fn {table_name}", 1)[1].split("\n}", 1)[0]
-    expected = {
-        "Alloc": "RawZeroed",
-        "ObjectNewBound": "ClassMissing",
-        "ObjectAllocPlanned": "ClassMissing",
-    }
+    variant = {"raw_zeroed": "RawZeroed", "class_missing": "ClassMissing"}
+    expected = {opcode: variant[rule] for opcode, rule in layouts.items()}
     for row in data["opcode"]:
         name = row["name"]
         assert (
@@ -3660,18 +3652,16 @@ def test_escape_alloc_sites_delegate_to_generated_table() -> None:
     rendered = gen.render_rs(data)
     escape_analysis = _read_rs_module_cluster(tir_path("passes/escape_analysis.rs"))
 
-    expected = {
-        "Alloc",
-        "StackAlloc",
-        "ObjectNewBound",
-        "ObjectAllocPlanned",
-        "BuildList",
-        "BuildDict",
-        "BuildTuple",
-        "BuildSet",
-        "AllocTask",
-    }
-    assert set(data["escape_alloc_site_opcodes"]) == expected
+    # An escape alloc site's one result is a fresh allocation: it allocates
+    # (a heap allocation names its failure class; a stack slot allocates no
+    # heap memory) and borrows its operands.
+    rows = {row["name"]: row for row in data["opcode"]}
+    expected = set(data["escape_alloc_site_opcodes"])
+    assert expected, "the table names escape alloc sites"
+    for opcode in expected:
+        assert rows[opcode]["result_arity"] == "one", opcode
+        assert rows[opcode]["operand_ownership"] == "all_borrowed", opcode
+        assert rows[opcode]["allocation_failure"] != "none" or opcode == "StackAlloc", opcode
 
     table_block = rendered.split("fn opcode_is_escape_alloc_site_table")[1].split(
         "fn opcode_is_polyhedral_loop_header_table"
@@ -7661,3 +7651,103 @@ def test_planned_allocation_carries_its_wire_kind(tmp_path: Path) -> None:
     )
     with pytest.raises(gen.OpKindTableError, match="wire_kind"):
         gen.load_table(bad)
+
+
+# ---------------------------------------------------------------------------
+# Allocation failure (verified-subset contract, "Allocation failure").
+# ---------------------------------------------------------------------------
+
+
+def test_allocation_failure_projects_one_raise_fact_per_opcode() -> None:
+    """A sized allocation raises MemoryError, so its op raises; a fixed one
+    ends the process, so only the row's other causes make the op raise. The
+    generated tables carry exactly that, for every opcode."""
+    gen = _gen()
+    data = gen.load_table()
+    rendered = gen.render_rs(data)
+    failure_block = rendered.split("fn opcode_allocation_failure_table")[1].split(
+        "\n}\n", 1
+    )[0]
+    raises_block = rendered.split("fn opcode_raises_table")[1].split("\n}\n", 1)[0]
+    variant = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
+    for row in data["opcode"]:
+        name, failure = row["name"], row["allocation_failure"]
+        assert f"OpCode::{name} => AllocationFailure::{variant[failure]}," in failure_block
+        raises = row["may_throw"] or failure == "sized"
+        if failure == "sized":
+            assert row["may_throw"], f"{name}: a sized allocation raises"
+        assert f"OpCode::{name} => {'true' if raises else 'false'}," in raises_block
+    assert "_ =>" not in failure_block and "_ =>" not in raises_block
+
+
+def test_frontend_checks_follow_the_raise_fact() -> None:
+    """The frontend emits a check after an op exactly when its opcode raises:
+    a raising row maps to a raising opcode, a skipped row (not control flow)
+    to one that raises nothing."""
+    data = _gen().load_table()
+    rows = {row["name"]: row for row in data["opcode"]}
+
+    def raises(name: str) -> bool:
+        row = rows[name]
+        return row["may_throw"] or row["allocation_failure"] == "sized"
+
+    for row in data["frontend_raising_kind"]:
+        if "opcode" in row:
+            assert raises(row["opcode"]), row["kind"]
+    for row in data["frontend_check_exception_skip"]:
+        if "opcode" in row and not row.get("control_flow", False):
+            assert not raises(row["opcode"]), row["kind"]
+
+
+def test_nothrow_copy_carriers_state_their_allocation_class() -> None:
+    """A carrier that raises nothing allocates nothing or a fixed size; an
+    unlisted carrier is sized, so it may raise."""
+    data = _gen().load_table()
+    allocation = data["copy_kind_allocation_failure"]
+    for kind in data["nothrow_copy_kinds"]:
+        assert allocation.get(kind, "sized") in {"none", "fixed"}, kind
+    rendered = _gen().render_rs(data)
+    table = rendered.split("fn copy_kind_allocation_failure_table")[1].split("\n}\n", 1)[0]
+    # Exhaustive over the wire kinds: every unlisted kind is sized.
+    assert "_ =>" not in table
+    assert "=> AllocationFailure::Sized," in table
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["sized_without_throw", "missing_class", "nothrow_sized_carrier"],
+)
+def test_allocation_failure_validation_is_fail_loud(tmp_path: Path, mutation: str) -> None:
+    gen = _gen()
+    source = TABLE.read_text(encoding="utf-8")
+    if mutation == "sized_without_throw":
+        text = _mutate_opcode_field(
+            source, "Is", 'allocation_failure = "none"', 'allocation_failure = "sized"'
+        )
+        message = "requires may_throw = true"
+    elif mutation == "missing_class":
+        text = _mutate_opcode_field(source, "Is", 'allocation_failure = "none"\n', "")
+        message = "'allocation_failure' must be one of"
+    else:
+        text, count = re.subn(r"tuple_new = \"fixed\"", 'tuple_new = "sized"', source)
+        assert count == 1
+        message = "a sized allocation raises MemoryError"
+    table = tmp_path / "op_kinds.toml"
+    table.write_text(text, encoding="utf-8")
+    with pytest.raises(gen.OpKindTableError, match=message):
+        gen.load_table(table)
+
+
+def test_the_c_api_dict_builder_stays_sized() -> None:
+    """The C API's dict builder takes a run-time count, so its failure raises
+    MemoryError; compiled literals call their own fixed entry."""
+    import tomllib
+
+    manifest = tomllib.loads(
+        (ROOT / "runtime" / "runtime_abi.toml").read_text(encoding="utf-8")
+    )
+    declared = {
+        row["name"]: row.get("allocation_failure", "sized") for row in manifest["import"]
+    }
+    assert declared["dict_from_pairs"] == "sized"
+    assert declared["dict_literal"] == "fixed"

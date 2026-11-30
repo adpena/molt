@@ -1763,12 +1763,12 @@ pub extern "C" fn attached_molt_dict_update_missing(_context: u64, _arg0: u64, _
     molt_dict_update_missing(_arg0, _arg1, _arg2)
 }
 pub fn molt_dict_update_missing(value: u64, _: u64, _: u64) -> u64 { value }
-#[export_name = "molt_dict_from_pairs@EXECUTION_SUFFIX@"]
-pub unsafe extern "C" fn attached_molt_dict_from_pairs(_context: u64, _arg0: *const u64, _arg1: *const u64, _arg2: u64) -> u64 {
+#[export_name = "molt_dict_literal@EXECUTION_SUFFIX@"]
+pub unsafe extern "C" fn attached_molt_dict_literal(_context: u64, _arg0: *const u64, _arg1: *const u64, _arg2: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
-    unsafe { molt_dict_from_pairs(_arg0, _arg1, _arg2) }
+    unsafe { molt_dict_literal(_arg0, _arg1, _arg2) }
 }
-pub unsafe fn molt_dict_from_pairs(keys: *const u64, values: *const u64, len: u64) -> u64 {
+pub unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u64 {
     let result = hash_new();
     if EXCEPTION_PENDING_RECORD.pending != 0 { return result; }
     for index in 0..len as usize {

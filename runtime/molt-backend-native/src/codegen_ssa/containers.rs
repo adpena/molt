@@ -190,7 +190,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 let values = b.word_to_address(values);
                 b.set_name(values, "dict_values_ptr");
                 let args = [keys, values, b.word_value(count)];
-                construct(b, RuntimeFn::DictFromPairs, &args, name)
+                construct(b, RuntimeFn::DictLiteral, &args, name)
             });
         self.bind_constructed(b, op, word);
     }
@@ -599,10 +599,7 @@ mod tests {
         expected.extend(key(&[OBJECT, inline(3)]));
         assert_eq!(
             run.results,
-            [Value::Word(literal_word(
-                RuntimeFn::DictFromPairs,
-                &expected
-            ))]
+            [Value::Word(literal_word(RuntimeFn::DictLiteral, &expected))]
         );
         let none = (0x7ff8 << 48) | (3 << 48);
         let run = build(
@@ -645,38 +642,64 @@ mod tests {
         );
     }
 
+    /// A literal whose opcode allocates a fixed size lowers only through
+    /// runtime entries whose allocation is fixed (or that allocate nothing):
+    /// the op raises nothing, so no entry it calls may raise MemoryError.
     #[test]
-    fn a_failed_operand_box_skips_the_constructor() {
-        let run = build(
-            OpCode::BuildList,
-            Build::Literal,
-            &[OBJECT, 1 << 50],
-            1,
-            true,
-            Some(false),
-        );
-        assert_eq!(
-            run.results,
-            [Value::Word(literal_word(
-                RuntimeFn::ListFromValues,
-                &key(&[OBJECT, HEAP_INT])
-            ))]
-        );
-        assert_eq!(run.refcounts, [(RefcountOperation::Release, HEAP_INT)]);
-        let run = build(
-            OpCode::BuildList,
-            Build::Literal,
-            &[OBJECT, 1 << 50],
-            1,
-            true,
-            Some(true),
-        );
-        assert_eq!(run.results, [Value::Word(NONE_WORD)]);
-        assert_eq!(
-            run.runtime_calls,
-            [RuntimeFn::IntFromI64],
-            "no constructor call"
-        );
+    fn a_fixed_literal_lowers_only_through_fixed_runtime_entries() {
+        use molt_ir::tir::op_kinds_generated::{
+            AllocationFailure, opcode_allocation_failure_table,
+        };
+        for (opcode, inputs) in [
+            (OpCode::BuildList, vec![OBJECT, 1 << 50]),
+            (OpCode::BuildTuple, vec![OBJECT, 1 << 50]),
+            (OpCode::BuildDict, vec![OBJECT, 1 << 50]),
+            (OpCode::BuildSlice, vec![OBJECT, 1 << 50]),
+        ] {
+            assert_eq!(
+                opcode_allocation_failure_table(opcode),
+                AllocationFailure::Fixed
+            );
+            let run = build(opcode, Build::Literal, &inputs, 1, true, Some(false));
+            assert!(!run.runtime_calls.is_empty(), "{opcode:?}");
+            for call in run.runtime_calls {
+                assert_ne!(
+                    call.allocation_failure(),
+                    AllocationFailure::Sized,
+                    "{opcode:?} calls {}",
+                    call.symbol()
+                );
+            }
+        }
+    }
+
+    /// Boxing a full-range int operand and building a list literal are
+    /// fixed-size allocations: under a model where every sized allocation
+    /// fails, neither fails, and the constructor runs.
+    #[test]
+    fn a_fixed_operand_box_and_literal_never_fail() {
+        for fail_allocation in [false, true] {
+            let run = build(
+                OpCode::BuildList,
+                Build::Literal,
+                &[OBJECT, 1 << 50],
+                1,
+                true,
+                Some(fail_allocation),
+            );
+            assert_eq!(
+                run.results,
+                [Value::Word(literal_word(
+                    RuntimeFn::ListFromValues,
+                    &key(&[OBJECT, HEAP_INT])
+                ))]
+            );
+            assert_eq!(run.refcounts, [(RefcountOperation::Release, HEAP_INT)]);
+            assert_eq!(
+                run.runtime_calls,
+                [RuntimeFn::IntFromI64, RuntimeFn::ListFromValues]
+            );
+        }
     }
 
     /// The preserved container op `kind` (a `Copy` with that origin) over
@@ -773,10 +796,7 @@ mod tests {
         expected.extend(key(&[inline(1), inline(3)]));
         assert_eq!(
             run.results,
-            [Value::Word(literal_word(
-                RuntimeFn::DictFromPairs,
-                &expected
-            ))]
+            [Value::Word(literal_word(RuntimeFn::DictLiteral, &expected))]
         );
     }
 

@@ -516,8 +516,17 @@ pub(crate) fn molt_int_from_i64_attached_body(_py: &crate::PyToken<'_>, value: i
     // truncated mod 2^47 — a latent silent-integer miscompile that was
     // unreachable while the carrier chains only admitted inline-proven
     // values, and detonated the moment full-range raw carriers landed.
+    // An int from an i64 has a fixed size: a failed allocation ends the
+    // process (`fatal_allocation_failure`), so boxing never raises.
     crate::with_attached_entry_nopanic!(_py, _py, {
-        crate::builtins::numbers::int_bits_from_i128(_py, value as i128)
+        let bits = crate::builtins::numbers::int_bits_from_i128(_py, value as i128);
+        if obj_from_bits(bits).is_none() {
+            crate::object::fatal_allocation_failure(
+                crate::object::AllocationKind::Int,
+                std::mem::size_of::<i64>(),
+            );
+        }
+        bits
     })
 }
 

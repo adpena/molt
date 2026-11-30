@@ -109,9 +109,6 @@ enum OpRole {
     RenderStr,
     /// The fused `int(str(e))`: `int(str(a))` through the round-trip arm.
     RenderedInt,
-    /// A raw int boxed: inline in the window, else restart (a heap int is
-    /// the only boxing that can fail).
-    GuardedBox,
     /// Materialize and restart `H2` here.
     Observer,
     /// The try's deferred level is popped here in the source: the clone,
@@ -548,9 +545,6 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
         return Err(Refusal::Budget);
     }
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-    // A home store raises only when it boxes a full-range raw int; the
-    // frame-home authority answers that from the representation facts.
-    let repr = crate::representation_facts::analyze_representations(func);
     let unbased = unbased_flags(func);
     let nones: HashSet<ValueId> = func
         .blocks
@@ -630,7 +624,6 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 &nones,
                 &unbased,
                 &exact,
-                &repr,
                 exception,
                 position == 0 && block_id == site.continuation,
             );
@@ -662,9 +655,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 OpRole::FoldBool(value) => {
                     constants.extend(op.results.iter().map(|&result| (result, value)));
                 }
-                OpRole::Observer | OpRole::RenderedInt | OpRole::GuardedBox
-                    if !facts.replayable =>
-                {
+                OpRole::Observer | OpRole::RenderedInt if !facts.replayable => {
                     return Err(Refusal::ObserverAfterEffect(
                         first_effect,
                         (op.opcode, op.origin),
@@ -927,7 +918,6 @@ fn classify(
     nones: &HashSet<ValueId>,
     unbased: &HashSet<ValueId>,
     exact: &HashMap<ValueId, TirType>,
-    repr: &HashMap<ValueId, molt_ir::repr::Repr>,
     exception: &VirtualException,
     handler_entry: bool,
 ) -> OpRole {
@@ -1043,21 +1033,12 @@ fn classify(
     if uses_virtual {
         return OpRole::Observer;
     }
-    if op.opcode == OpCode::BoxVal
-        && !op.has_nothrow_proof()
-        && op.results.len() == 1
-        && let [raw] = op.operands[..]
-        && matches!(exact.get(&raw), Some(TirType::I64))
-    {
-        return OpRole::GuardedBox;
-    }
     // A home store releases the variable's previous binding, which is also a
-    // live-in SSA value or an immediate: the release rule covers it.
+    // live-in SSA value or an immediate: the release rule covers it. Boxing a
+    // raw int into the home allocates a fixed size: it raises nothing.
     // `missing` reads the canonical singleton the runtime publishes at start
     // (the deleted-binding marker `del e` leaves): it neither raises nor calls.
     if is_origin(op, OpKind::FrameHomeStore)
-        && (op.has_nothrow_proof()
-            || !crate::tir::passes::frame_home_placement::boxes_heap_int(op, repr))
         || is_origin(op, OpKind::FrameHomeClear)
         || is_origin(op, OpKind::Missing) && op.operands.is_empty()
     {
@@ -1297,82 +1278,6 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                     );
                     new_blocks.push(cold);
                     stats.ops_added += 1;
-                }
-                OpRole::GuardedBox => {
-                    let raw = map(&op.operands[0], &value_map);
-                    let result = map(&op.results[0], &value_map);
-                    let bounds = [
-                        molt_ir::tir::numeric_facts::INLINE_INT47_LO,
-                        molt_ir::tir::numeric_facts::INLINE_INT47_HI,
-                    ]
-                    .map(|bound| {
-                        let value = fresh_typed(func, TirType::I64);
-                        let mut constant = TirOp::new(OpCode::ConstInt, vec![], vec![value]);
-                        constant.inherit_source_from(op);
-                        constant.attrs.insert("value".into(), AttrValue::Int(bound));
-                        (constant, value)
-                    });
-                    let above = fresh_typed(func, TirType::Bool);
-                    let below = fresh_typed(func, TirType::Bool);
-                    let [(lo_op, lo), (hi_op, hi)] = bounds;
-                    let mut ge = TirOp::new(OpCode::Ge, vec![raw, lo], vec![above]);
-                    ge.inherit_source_from(op);
-                    ge.mark_nothrow_proof();
-                    let mut le = TirOp::new(OpCode::Le, vec![raw, hi], vec![below]);
-                    le.inherit_source_from(op);
-                    le.mark_nothrow_proof();
-                    let upper = func.fresh_block();
-                    let inline = func.fresh_block();
-                    let heap = func.fresh_block();
-                    current.ops.extend([lo_op, hi_op, ge]);
-                    current.terminator = Terminator::CondBranch {
-                        cond: above,
-                        then_block: upper,
-                        then_args: vec![],
-                        else_block: heap,
-                        else_args: vec![],
-                    };
-                    let finished = std::mem::replace(
-                        &mut current,
-                        TirBlock {
-                            id: inline,
-                            args: vec![],
-                            ops: Vec::new(),
-                            terminator: Terminator::Unreachable,
-                        },
-                    );
-                    new_blocks.push(finished);
-                    new_blocks.push(TirBlock {
-                        id: upper,
-                        args: vec![],
-                        ops: vec![le],
-                        terminator: Terminator::CondBranch {
-                            cond: below,
-                            then_block: inline,
-                            then_args: vec![],
-                            else_block: heap,
-                            else_args: vec![],
-                        },
-                    });
-                    let mut boxed = TirOp::new(OpCode::BoxInlineInt, vec![raw], vec![result]);
-                    boxed.inherit_source_from(op);
-                    boxed.mark_nothrow_proof();
-                    current.ops.push(boxed);
-                    let mut cold = TirBlock {
-                        id: heap,
-                        args: Vec::new(),
-                        ops: Vec::new(),
-                        terminator: Terminator::Unreachable,
-                    };
-                    materialize(
-                        func,
-                        site,
-                        &mut cold,
-                        operand_param,
-                        &restart_args,
-                        &mut new_blocks,
-                    );
-                    new_blocks.push(cold);
                 }
                 OpRole::Observer => {
                     materialize(

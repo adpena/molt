@@ -65,9 +65,10 @@
 //! where the closed program can write the activation through a frame proxy.
 //! Those homes stay current at each compiled rebinding.
 //!
-//! The pass also records the nothrow proof on every `frame_home_store` that
-//! boxes nothing: a home write raises only when it boxes a full-range raw int
-//! into its home (HF-866). Check elimination then deletes the check after it.
+//! A home write raises nothing: boxing a full-range raw int into its home is
+//! a fixed-size allocation (verified-subset contract, "Allocation failure"),
+//! so `frame_home_store` is a nothrow carrier and check elimination deletes
+//! the check after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,8 +127,9 @@ pub(crate) fn is_home_store(op: &TirOp) -> bool {
 }
 
 /// Whether the store publishes a boxed view of a full-range raw int: the box
-/// may be a new heap int, allocated into the home. Both lowerers choose the
-/// boxed view from the same representation facts.
+/// may be a new heap int, allocated into the home (a fixed-size allocation,
+/// which raises nothing). Both lowerers choose the boxed view from the same
+/// representation facts.
 pub(crate) fn boxes_heap_int(op: &TirOp, repr: &Representation) -> bool {
     op.operands
         .first()
@@ -136,39 +138,6 @@ pub(crate) fn boxes_heap_int(op: &TirOp, repr: &Representation) -> bool {
             .results
             .first()
             .is_some_and(|&result| !repr_of(repr, result).is_raw_i64_carrier())
-}
-
-/// Record the nothrow proof on every home store that boxes nothing.
-fn prove_nothrow(func: &mut TirFunction, repr: &Representation) -> usize {
-    let mut proven = 0;
-    for block in func.blocks.values_mut() {
-        for op in &mut block.ops {
-            if is_home_store(op) && !op.has_nothrow_proof() && !boxes_heap_int(op, repr) {
-                op.mark_nothrow_proof();
-                proven += 1;
-            }
-        }
-    }
-    proven
-}
-
-/// Record the nothrow proof on every home store that boxes nothing. It runs
-/// before check elimination, so the checks after those stores are gone when
-/// placement runs: a check is a reader of the location word.
-pub fn prove_home_writes_nothrow(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "frame_home_nothrow",
-        ..Default::default()
-    };
-    if func.blocks.values().any(|block| {
-        block
-            .ops
-            .iter()
-            .any(|op| is_home_store(op) && !op.has_nothrow_proof())
-    }) {
-        stats.attrs_changed += prove_nothrow(func, &representation(func));
-    }
-    stats
 }
 
 /// Place `func`'s frame-record writes (its homes and its location word).
@@ -213,21 +182,13 @@ pub fn run(
     let after = representation(func);
     // A written value must still own no reference under the facts of the
     // rewritten body, or the write would adopt a reference it was never
-    // given; and a store proven nothrow must still box nothing, since its
-    // check is gone. Restore the body if the facts moved.
-    // An owned write takes its own reference by design (drop insertion runs
-    // after it).
-    let moved = (bindings == Bindings::Unowned
+    // given. Restore the body if the facts moved. An owned write takes its
+    // own reference by design (drop insertion runs after it).
+    let moved = bindings == Bindings::Unowned
         && !plan
             .written_values()
             .chain(carried)
-            .all(|value| repr_of(&after, value).carrier_refcount_is_noop()))
-        || func.blocks.values().any(|block| {
-            block
-                .ops
-                .iter()
-                .any(|op| is_home_store(op) && op.has_nothrow_proof() && boxes_heap_int(op, &after))
-        });
+            .all(|value| repr_of(&after, value).carrier_refcount_is_noop());
     if moved {
         *func = snapshot;
         return PassStats {
@@ -315,55 +276,6 @@ impl HomeBindings {
     /// A slot past the returned slice was never stored: it is unbound.
     pub(crate) fn before(&self, block: BlockId, index: usize) -> Option<&[HomeBinding]> {
         self.before.get(&block)?.get(index).map(|slots| &**slots)
-    }
-}
-
-/// The handler a failure block placement built continues to: `block` writes
-/// only frame homes or the location word and branches, directly or under a
-/// carried binding's flag, to the handler with the parameters it received.
-pub(crate) fn failure_handler(func: &TirFunction, block: BlockId) -> Option<BlockId> {
-    let writes_only = |bid: BlockId| {
-        func.blocks[&bid]
-            .ops
-            .iter()
-            .all(|op| is_home_store(op) || op.opcode == OpCode::FrameSetLocation)
-    };
-    let cold = func.blocks.get(&block)?;
-    if !writes_only(block) {
-        return None;
-    }
-    let forwards = |args: &[ValueId]| {
-        args.len() == cold.args.len() && args.iter().zip(&cold.args).all(|(a, p)| *a == p.id)
-    };
-    match &cold.terminator {
-        Terminator::Branch { target, args } if forwards(args) => Some(*target),
-        Terminator::CondBranch {
-            then_block,
-            then_args,
-            else_block,
-            else_args,
-            ..
-        } if then_args.is_empty() && forwards(else_args) && writes_only(*then_block) => {
-            match &func.blocks[then_block].terminator {
-                Terminator::Branch { target, args } if target == else_block && forwards(args) => {
-                    Some(*else_block)
-                }
-                Terminator::Branch { .. }
-                | Terminator::CondBranch { .. }
-                | Terminator::Switch { .. }
-                | Terminator::StateDispatch { .. }
-                | Terminator::Return { .. }
-                | Terminator::Unwind
-                | Terminator::Unreachable => None,
-            }
-        }
-        Terminator::Branch { .. }
-        | Terminator::CondBranch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::StateDispatch { .. }
-        | Terminator::Return { .. }
-        | Terminator::Unwind
-        | Terminator::Unreachable => None,
     }
 }
 
@@ -1355,17 +1267,7 @@ impl<'a> Planner<'a> {
             }
             // A `line` publication writes the location word, not a home.
             if op.origin != Some(OpKind::Line) && op_observer(op, &self.exact).is_some() {
-                match self.cold_failure_check(bid, index, op) {
-                    // An observer runs only when the op fails, and its check
-                    // follows it: the homes are written on the check's
-                    // exceptional edge, as CPython's frame shows them at the
-                    // failure, and the normal path stays stale.
-                    Some(check) => {
-                        let mut failed = state.clone();
-                        self.write_all(&mut failed, Point::ExceptionEdge(bid, check), &mut events);
-                    }
-                    None => self.write_all(&mut state, at, &mut events),
-                }
+                self.write_all(&mut state, at, &mut events);
             }
         }
         if let Some(points) = before {
@@ -1392,26 +1294,6 @@ impl<'a> Planner<'a> {
             index += 1;
         });
         edges
-    }
-
-    /// The index of the check that observes `op`'s only failure, when that
-    /// failure is a proven allocation's or a literal's MemoryError
-    /// (`op_failure_is_unobservable`), the op runs no Python and reads no
-    /// frame, and the next op is a targeted, non-poll check: a frame observer
-    /// can then run only on that check's exceptional edge.
-    fn cold_failure_check(&self, bid: BlockId, index: usize, op: &TirOp) -> Option<usize> {
-        let effects = super::effects::op_effects_with_types(op, &self.exact);
-        if effects.may_call_python
-            || !super::effects::op_failure_is_unobservable(op)
-            || super::frame_elision::op_reads_frame(op)
-        {
-            return None;
-        }
-        let check = self.func.blocks[&bid].ops.get(index + 1)?;
-        (check.opcode == OpCode::CheckException
-            && !check.is_async_work_poll()
-            && dominators::exception_transfer_target(check, &self.labels).is_some())
-        .then_some(index + 1)
     }
 
     /// Whether a poll's block may split: the structured-loop metadata the
@@ -1529,7 +1411,6 @@ fn home_write(slot: usize, value: ValueId) -> TirOp {
     let mut op = TirOp::new(OpCode::Copy, vec![value], vec![]);
     op.origin = Some(OpKind::FrameHomeStore);
     op.attrs.insert("value".into(), AttrValue::Int(slot as i64));
-    op.mark_nothrow_proof();
     op
 }
 

@@ -124,8 +124,9 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
         ),
     );
     let mut body = vec![
+        // A planned allocation is fixed-size: it raises nothing, so no
+        // check follows it.
         quiet_allocation(ValueId(5), ValueId(10)),
-        check(),
         const_int(7, ValueId(11)),
         field_store(ValueId(10), ValueId(11), 0),
         home_store(ValueId(10), 1),
@@ -161,7 +162,6 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
 
 /// Owned placement, then this pass, as the drop phase runs them.
 fn place_and_virtualize(func: &mut TirFunction) -> PassStats {
-    frame_home_placement::prove_home_writes_nothrow(func);
     frame_home_placement::run(func, &mut AnalysisManager::new(), true, Bindings::Owned);
     run(func)
 }
@@ -188,40 +188,27 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
             .any(|op| op.opcode == OpCode::StoreAttr)
     );
     // Every allocation left sits right before the home write it feeds, with
-    // its field stored first.
-    let unwinding = unwinding_blocks(&func);
-    let (mut normal, mut unwound) = (0, 0);
+    // its field stored first and no check: a fixed allocation raises nothing.
+    let mut materialized = 0;
     for block in func.blocks.values() {
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::ObjectAllocPlanned {
                 continue;
             }
+            materialized += 1;
             let object = op.results[0];
-            let mut next = index + 1;
-            if unwinding.contains(&block.id) {
-                // An exception is already unwinding here: no check of its own.
-                unwound += 1;
-            } else {
-                // Its failure raises to the handler, as the original
-                // allocation's did, not through placement's failure block.
-                normal += 1;
-                assert_eq!(block.ops[next].opcode, OpCode::CheckException);
-                assert_eq!(
-                    block.ops[next].attrs.get("value"),
-                    Some(&AttrValue::Int(HANDLER_LABEL))
-                );
-                next += 1;
-            }
-            let store = &block.ops[next];
+            let store = &block.ops[index + 1];
             assert_eq!(store.plain_typed_slot_store(), Some((object, 0)));
             assert!(store.has_nothrow_proof() && store.has_callback_free_proof());
-            let write = &block.ops[next + 1];
+            let write = &block.ops[index + 2];
             assert!(frame_home_placement::is_home_store(write));
             assert_eq!(write.operands, vec![object]);
         }
     }
-    assert!(normal > 0, "the poll's cold path materializes the object");
-    assert!(unwound > 0, "the failure path shows the previous binding");
+    assert!(
+        materialized > 0,
+        "the poll's cold path materializes the object"
+    );
     // The header carries the field and raw flags, not the object.
     let header = &func.blocks[&BlockId(1)];
     assert!(
@@ -294,7 +281,6 @@ fn diamond(writes: [Vec<TirOp>; 3]) -> TirFunction {
         condition,
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),
         quiet_allocation(ValueId(5), ValueId(10)),
-        check(),
         const_int(7, ValueId(11)),
         field_store(ValueId(10), ValueId(11), 0),
     ];

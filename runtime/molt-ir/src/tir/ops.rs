@@ -4,6 +4,16 @@ use super::types::TirType;
 use super::values::ValueId;
 use crate::ir::ParameterCustody;
 
+/// A container an op builds fresh from its operands
+/// ([`TirOp::fresh_container`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshContainer<'a> {
+    /// A tuple of these items, in order.
+    Tuple(&'a [ValueId]),
+    /// A dict of these alternating keys and values, in insertion order.
+    Dict(&'a [ValueId]),
+}
+
 /// Dialect namespace for operations (MLIR-style).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum Dialect {
@@ -1237,6 +1247,28 @@ impl TirOp {
     pub fn mark_callback_free_proof(&mut self) {
         self.attrs
             .insert(CALLBACK_FREE_PROOF_ATTR.into(), AttrValue::Bool(true));
+    }
+
+    /// The container this op builds fresh from its operands, when it does:
+    /// the typed constructor and the frontend's preserved carrier (a `Copy`
+    /// with origin `tuple_new` or `dict_new`) lower alike, so this is the
+    /// one recognizer for both spellings.
+    #[inline]
+    pub fn fresh_container(&self) -> Option<FreshContainer<'_>> {
+        if self.results.len() != 1 {
+            return None;
+        }
+        match (self.opcode, self.origin) {
+            (OpCode::BuildTuple, _) | (OpCode::Copy, Some(crate::OpKind::TupleNew)) => {
+                Some(FreshContainer::Tuple(&self.operands))
+            }
+            (OpCode::BuildDict, _) | (OpCode::Copy, Some(crate::OpKind::DictNew))
+                if self.operands.len() % 2 == 0 =>
+            {
+                Some(FreshContainer::Dict(&self.operands))
+            }
+            _ => None,
+        }
     }
 
     /// Whether this planned allocation carries the module phase's proof that

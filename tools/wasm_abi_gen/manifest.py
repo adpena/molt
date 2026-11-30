@@ -1052,6 +1052,30 @@ def runtime_import_effects(data: dict) -> dict[str, str]:
     return effects
 
 
+#: What an allocation failure inside a runtime entry does (op_kinds.toml's
+#: `allocation_failure`; verified-subset contract, "Allocation failure").
+#: Absent: "sized", a failure raises MemoryError. "fixed": every size the
+#: entry allocates is known when compiled code calls it, and a failure ends
+#: the process with a diagnostic (`object::fatal_allocation_failure`).
+RUNTIME_IMPORT_ALLOCATION_FAILURE = {"fixed": "Fixed", "sized": "Sized"}
+
+
+def runtime_import_allocation_failure(data: dict) -> dict[str, str]:
+    """The declared `allocation_failure` of each [[import]] row, by symbol."""
+    declared_by_symbol: dict[str, str] = {}
+    for entry in data["import"]:
+        declared = entry.get("allocation_failure")
+        if declared is None:
+            continue
+        if declared not in RUNTIME_IMPORT_ALLOCATION_FAILURE:
+            raise WasmAbiManifestError(
+                f"import {entry['name']!r} has invalid allocation_failure {declared!r}; "
+                f"expected one of {sorted(RUNTIME_IMPORT_ALLOCATION_FAILURE)}"
+            )
+        declared_by_symbol[_runtime_export_name_or_raise(entry)] = declared
+    return declared_by_symbol
+
+
 def runtime_fn_specs(data: dict) -> list[dict]:
     """One typed identity per runtime entry compiled code may call.
 
@@ -1143,8 +1167,16 @@ def runtime_fn_specs(data: dict) -> list[dict]:
             raise WasmAbiManifestError(
                 f"boxed call {symbol!r} runs Python semantics; it keeps the impure floor"
             )
+    allocation = runtime_import_allocation_failure(data)
+    for symbol in allocation:
+        if symbol not in rows:
+            raise WasmAbiManifestError(
+                f"runtime entry {symbol!r} declares allocation_failure but has no "
+                "RuntimeFn identity"
+            )
     for symbol, row in rows.items():
         row["effects"] = effects.get(symbol)
+        row["allocation_failure"] = allocation.get(symbol, "sized")
         row["release_observer"] = None
     for entry in _intrinsic_declarations():
         # An intrinsic is a RuntimeFn row when compiled code can name it.

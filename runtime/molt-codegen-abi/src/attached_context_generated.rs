@@ -1283,6 +1283,7 @@ macro_rules! attached_symbol {
     ("molt_dict_getitem_borrowed") => { "molt_dict_getitem_borrowed__molt_context_66fa900595616b00" };
     ("molt_dict_items") => { "molt_dict_items__molt_context_66fa900595616b00" };
     ("molt_dict_keys") => { "molt_dict_keys__molt_context_66fa900595616b00" };
+    ("molt_dict_literal") => { "molt_dict_literal__molt_context_66fa900595616b00" };
     ("molt_dict_new") => { "molt_dict_new__molt_context_66fa900595616b00" };
     ("molt_dict_pop") => { "molt_dict_pop__molt_context_66fa900595616b00" };
     ("molt_dict_pop_method") => { "molt_dict_pop_method__molt_context_66fa900595616b00" };

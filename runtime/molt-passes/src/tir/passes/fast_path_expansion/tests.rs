@@ -1198,14 +1198,18 @@ fn replacing_an_op_that_cannot_raise_adds_no_exception_source() {
 fn replacing_an_op_that_may_raise_keeps_its_exception_source() {
     let (mut func, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
     run(&mut func);
-    for opcode in [OpCode::BoxVal, OpCode::CallRuntime] {
-        let (_, op) = &ops(&func, opcode)[0];
-        assert!(!op.has_nothrow_proof());
-        assert!(crate::tir::passes::effects::op_may_throw_with_types(
-            op,
-            &func.value_types
-        ));
-    }
+    let (_, call) = &ops(&func, OpCode::CallRuntime)[0];
+    assert!(!call.has_nothrow_proof());
+    assert!(crate::tir::passes::effects::op_may_throw_with_types(
+        call,
+        &func.value_types
+    ));
+    // Boxing allocates a fixed size: it raises nothing, proof or not.
+    let (_, boxed) = &ops(&func, OpCode::BoxVal)[0];
+    assert!(!crate::tir::passes::effects::op_may_throw_with_types(
+        boxed,
+        &func.value_types
+    ));
 }
 
 /// `total < 100` where `total` is an exact int of unknown size (a boxed

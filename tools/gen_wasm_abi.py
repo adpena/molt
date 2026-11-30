@@ -55,6 +55,7 @@ from tools.wasm_abi_gen.execution_context import (  # noqa: E402
 from tools.wasm_abi_gen import render_python as _render_python  # noqa: E402
 from tools.wasm_abi_gen import runtime_callables as _runtime_callables  # noqa: E402
 from tools.wasm_abi_gen.manifest import (  # noqa: E402
+    RUNTIME_IMPORT_ALLOCATION_FAILURE,
     RUNTIME_IMPORT_EFFECTS,
     RUNTIME_RETURN_CONTRACTS,
     WasmAbiManifestError,
@@ -444,6 +445,8 @@ def render_runtime_fn_rs(data: dict) -> str:
         "    pub form: RuntimeCallForm,\n",
         "    pub effects: RuntimeEffects,\n",
         "    pub release_observer: Option<RuntimeReleaseObserver>,\n",
+        "    /// What an allocation failure inside the entry does.\n",
+        "    pub allocation_failure: crate::tir::op_kinds_generated::AllocationFailure,\n",
         "}\n\n",
         "/// A boxed call: a `RuntimeFn` whose form is `Boxed`, with its result binding.\n",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
@@ -538,6 +541,13 @@ def render_runtime_fn_rs(data: dict) -> str:
             "    pub const fn release_observer(self) -> Option<RuntimeReleaseObserver> {\n",
             "        self.abi().release_observer\n",
             "    }\n",
+            "    /// What an allocation failure inside the entry does: `Fixed` ends\n",
+            "    /// the process, `Sized` raises MemoryError.\n",
+            "    pub const fn allocation_failure(\n",
+            "        self,\n",
+            "    ) -> crate::tir::op_kinds_generated::AllocationFailure {\n",
+            "        self.abi().allocation_failure\n",
+            "    }\n",
             "    pub const fn boxed_abi(self) -> Option<RuntimeBoxedAbi> {\n",
             "        match self.abi().form {\n",
             "            RuntimeCallForm::Boxed(result) => Some(RuntimeBoxedAbi { function: self, result }),\n",
@@ -615,7 +625,9 @@ def render_runtime_fn_rs(data: dict) -> str:
             f"callable: {_callable_facts(callables, keys, polls, spec)}, "
             f"result: RuntimeReturnContract::{result}, form: {form}, "
             f"effects: RuntimeEffects::{RUNTIME_IMPORT_EFFECTS.get(spec['effects'], 'Impure')}, "
-            f"release_observer: {_release_observer_literal(spec['release_observer'])}"
+            f"release_observer: {_release_observer_literal(spec['release_observer'])}, "
+            "allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::"
+            f"{RUNTIME_IMPORT_ALLOCATION_FAILURE[spec['allocation_failure']]}"
             " },\n"
         )
     lines.append("];\n\n")

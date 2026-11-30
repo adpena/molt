@@ -194,8 +194,7 @@ impl<'a> Sources<'a> {
                     }
                 }
                 Origin::TupleOfRanges => {
-                    if !(op.opcode == OpCode::BuildTuple
-                        || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew)))
+                    if !matches!(op.fresh_container(), Some(crate::tir::ops::FreshContainer::Tuple(_)))
                         || op.results != [value]
                         || op.operands.is_empty()
                     {
@@ -266,8 +265,7 @@ pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId>
             match forwarded_python_value_source(op) {
                 Some(source) => value = source,
                 None => {
-                    let tuple = op.opcode == OpCode::BuildTuple
-                        || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew));
+                    let tuple = matches!(op.fresh_container(), Some(crate::tir::ops::FreshContainer::Tuple(_)));
                     return (tuple && op.results == [value]).then_some(op);
                 }
             }
@@ -297,8 +295,7 @@ pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId>
             return op
                 .builtin_call()
                 .is_some_and(|call| call.wire_kind == OpKind::RangeNew)
-                || op.opcode == OpCode::BuildTuple
-                || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew));
+                || matches!(op.fresh_container(), Some(crate::tir::ops::FreshContainer::Tuple(_)));
         }
         false
     };

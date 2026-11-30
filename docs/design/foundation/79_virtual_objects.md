@@ -33,8 +33,14 @@ function can reach a set of SSA values, allocated only where something can obser
 
 1. **Allocation effects.** A planned class allocation is its own operation with allocation-only
    effects (`ObjectAllocPlanned`, family Z slice S1): it reads no arbitrary heap and runs no Python
-   code. Its one failure is `MemoryError`, which the frame model already treats as unobservable
-   for literal materialization (`op_failure_is_unobservable`).
+   code. As built (V4 slice 1, owner decision 2026-11-30), its size is fixed when it is compiled,
+   so it raises nothing: allocation failure splits into two typed effects
+   (`allocation_failure` in `op_kinds.toml` and `runtime_abi.toml`; verified-subset contract,
+   "Allocation failure"). A fixed-size allocation (a planned instance, a tuple, list, dict or
+   slice literal, a boxed int, a literal constant) ends the process with one diagnostic; a
+   size-dependent one raises `MemoryError`. `memory_error_only_throw_opcodes`,
+   `literal_materialization_opcodes` and `op_failure_is_unobservable` are deleted, and with them
+   placement's cold failure checks: a fixed allocation is no reader and has no check.
 2. **Field stores that cannot raise.** A fixed-offset store releases the field's previous value;
    it can run code only if that value can finalize. A store into an object this function
    allocated, before the object escapes, releases a value the function itself stored (or the
@@ -73,11 +79,8 @@ function can reach a set of SSA values, allocated only where something can obser
    later write of a published object reuses it. A merge of published and unpublished paths
    carries the object, or `None`, in a block parameter. A write after that merge tests the
    parameter and allocates only on `None`. A field access after a possible publication, and an
-   exception edge that merges the two states, refuse the candidate. A
-   materialization repeats the allocation's check, retargeted through placement's failure block
-   to the handler it continues to; on a path an exception edge enters it takes no check, as the
-   pending exception is the one that unwinds. A body with handlers is refused until a
-   materialization knows each point's region (the next slice). Spliced frames
+   exception edge that merges the two states, refuse the candidate. A materialization is a
+   fixed allocation and takes no check (V4 slice 1). A body with handlers is still refused. Spliced frames
    (`spliced_frame.rs`) and `local_raise_transfer::virtualize` use the object as an escape until
    they list a virtual object as its field values (Graal's `VirtualObjectState`).
 
