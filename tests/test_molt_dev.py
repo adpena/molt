@@ -15787,3 +15787,95 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
     assert head == (published if state == "clean" else base)
     if state == "dirty":
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
+
+
+def test_presubmit_runs_added_and_changed_differential_programs() -> None:
+    """A changed differential program runs before the push, on native and
+    LLVM, as one try-run gate; a deleted one and other paths do not (2026-11-30:
+    a lane landed a new differential that failed on every backend)."""
+    from tools import molt_dev_policy
+
+    present = {
+        "tests/differential/basic/new_case.py",
+        "tests/differential/stdlib/changed_case.py",
+    }
+    touched = [
+        "tests/differential/basic/new_case.py",
+        "tests/differential/stdlib/changed_case.py",
+        "tests/differential/basic/deleted_case.py",
+        "tests/differential/basic/README.md",
+        "tests/test_other.py",
+        "src/molt/frontend/lowering.py",
+    ]
+    programs = molt_dev_policy.changed_differential_programs(
+        touched, present.__contains__
+    )
+    assert programs == (
+        "tests/differential/basic/new_case.py",
+        "tests/differential/stdlib/changed_case.py",
+    )
+    gate = molt_dev_policy.changed_differential_gate(programs)
+    assert gate.try_run
+    assert gate.command[:2] == ("python", "tests/molt_diff.py")
+    assert gate.command[gate.command.index("--target") + 1] == "native,llvm"
+    assert gate.command[-2:] == programs
+    assert set(molt_dev_policy.DIFFERENTIAL_TOOLCHAINS) <= set(gate.toolchains)
+    assert molt_dev_policy.changed_differential_programs(["tools/x.py"], bool) == ()
+
+
+def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> None:
+    """Stop the line: each red test must be named by a gate the precheck ran,
+    by node or by file; anything else is reported as uncovered."""
+    from tools import molt_dev_policy
+
+    red = (
+        "tests/test_a.py::test_one",
+        "tests/test_b.py::test_two",
+        "tests/test_c.py::test_three[param]",
+    )
+    gates = [
+        molt_dev_policy.SelectedGate(
+            command=("python", "-m", "pytest", "tests/test_a.py::test_one"),
+            toolchains=("python",),
+        ),
+        molt_dev_policy.SelectedGate(
+            command=("python", "-m", "pytest", "-q", "tests/test_b.py"),
+            toolchains=("python",),
+        ),
+        molt_dev_policy.SelectedGate(command="python tools/check.py", toolchains=()),
+    ]
+    assert molt_dev_policy.uncovered_red_tests(red, gates) == (
+        "tests/test_c.py::test_three[param]",
+    )
+    assert molt_dev_policy.uncovered_red_tests((), gates) == ()
+
+
+def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from tools import molt_dev_queue as queue
+
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    paths = SimpleNamespace(evidence=evidence)
+
+    def record(name: str, status: str, finished: str, failing: list[str]) -> None:
+        (evidence / f"{name}.postsubmit-result.json").write_text(
+            json.dumps(
+                {
+                    "schema": queue.POSTSUBMIT_SCHEMA,
+                    "status": status,
+                    "finished_at": finished,
+                    "commit": name,
+                    "failing_tests": failing,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    assert queue.main_red_failures(paths) == ()
+    record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
+    assert queue.main_red_failures(paths) == ("tests/test_x.py::test_y",)
+    record("b", "green", "2026-11-30T02:00:00+00:00", [])
+    assert queue.main_red_failures(paths) == ()
