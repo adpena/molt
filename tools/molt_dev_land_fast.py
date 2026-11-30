@@ -436,6 +436,11 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
+    from tools.molt_dev_queue import main_health_report, queue_paths
+
+    health = main_health_report(queue_paths(repo))
+    if health is not None:
+        _warn(health)
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
     # The last complete receipt of this run: a later attempt reruns only the
     # try-run gates main's move since its base can affect.
