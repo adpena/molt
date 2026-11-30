@@ -270,10 +270,10 @@ fn tuple_scalarize_fib_swap() {
 }
 
 // -----------------------------------------------------------------------
-// Test: Tuple used elsewhere -> NOT scalarized (escapes)
+// Test: an escaping tuple stays, and its unpack still reads its items
 // -----------------------------------------------------------------------
 #[test]
-fn tuple_scalarize_escaping_tuple_not_eliminated() {
+fn tuple_scalarize_escaping_tuple_is_kept_and_its_unpack_reads_its_items() {
     let mut func = TirFunction::new(
         "escape".into(),
         vec![TirType::I64, TirType::I64],
@@ -287,34 +287,56 @@ fn tuple_scalarize_escaping_tuple_not_eliminated() {
     let call_result = func.fresh_value(); // 5
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-
-    // BuildTuple
     entry.ops.push(make_op(
         OpCode::BuildTuple,
         vec![ValueId(0), ValueId(1)],
         vec![tuple_val],
     ));
-
-    // Unpack
     entry
         .ops
         .push(make_unpack_sequence(tuple_val, vec![new_a, new_b], 2));
-
-    // Also pass the tuple to a function call (second use -> escapes)
+    // A second use: the tuple escapes to a call.
     entry
         .ops
         .push(make_op(OpCode::Call, vec![tuple_val], vec![call_result]));
-
     entry.terminator = Terminator::Return {
         values: vec![new_a],
     };
 
     let stats = run_tuple_scalarize(&mut func);
 
-    // Should NOT scalarize because tuple_val has 2 uses.
-    assert_eq!(stats.values_changed, 0);
-    assert_eq!(stats.ops_removed, 0);
-    assert_eq!(stats.ops_added, 0);
+    // A tuple is immutable: the unpack reads its items, and the tuple stays
+    // for the call.
+    assert_eq!(stats.values_changed, 1);
+    assert_eq!(stats.ops_removed, 1);
+    let entry = &func.blocks[&func.entry_block];
+    assert!(
+        entry
+            .ops
+            .iter()
+            .all(|op| op.opcode != OpCode::UnpackSequence)
+    );
+    let copies: Vec<_> = entry
+        .ops
+        .iter()
+        .filter(|op| op.opcode == OpCode::Copy)
+        .map(|op| (op.operands.clone(), op.results.clone()))
+        .collect();
+    assert_eq!(
+        copies,
+        vec![
+            (vec![ValueId(0)], vec![new_a]),
+            (vec![ValueId(1)], vec![new_b])
+        ]
+    );
+    assert_eq!(
+        entry
+            .ops
+            .iter()
+            .filter(|op| op.opcode == OpCode::BuildTuple)
+            .count(),
+        1
+    );
 }
 
 // -----------------------------------------------------------------------

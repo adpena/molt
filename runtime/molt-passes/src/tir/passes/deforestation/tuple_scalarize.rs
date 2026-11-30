@@ -1,285 +1,168 @@
-//! Tuple scalarization (boxing-elimination) sub-pass.
-//!
-//! Eliminates intermediate tuples that are built and immediately unpacked
-//! (`a, b = b, a + b`). See the module-level docs on [`super`].
+//! Tuple scalarization (boxing-elimination) sub-pass: an unpack of a tuple
+//! the function builds reads its items (`a, b = b, a + b`; `rv = (i, None);
+//! a, b = rv`), and a tuple whose only use is that unpack goes too.
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::super::PassStats;
 use super::super::ownership_lattice_min::Replacements;
-use crate::tir::blocks::{BlockId, Terminator};
+use super::super::value_identity::{
+    build_forwarding_map, forwarded_python_value_source, resolve_copy,
+};
+use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+use crate::tir::ops::{Dialect, FreshContainer, OpCode, TirOp};
 use crate::tir::values::ValueId;
 
-// ---------------------------------------------------------------------------
-// Tuple Scalarization (Boxing Elimination)
-// ---------------------------------------------------------------------------
-//
-// Eliminates intermediate tuples that are built and immediately unpacked.
-//
-// ```python
-// a, b = b, a + b     # Fibonacci swap
-// ```
-//
-// Before scalarization:
-//   %tuple = BuildTuple(%b, %a_plus_b)
-//   (%new_a, %new_b) = UnpackSequence(%tuple)
-//
-// After scalarization:
-//   %new_a = Copy(%b)
-//   %new_b = Copy(%a_plus_b)
-//
-// The BuildTuple + unpack_sequence pair is pure overhead: a heap allocation
-// created and immediately destroyed.  Scalarization replaces this with
-// direct SSA value copies -- zero allocation.  Each unpacked result keeps
-// the reference the unpack gave it: its copy is an owned alias of the
-// element unless the element is a raw carrier, so rebinding one name never
-// ends the other's reference (`ownership_lattice_min::Replacements`,
-// design 20 §1.2).
-//
-// Safety conditions:
-// 1. The BuildTuple result must not escape (used only by the unpack op).
-// 2. The unpack element count must match the BuildTuple operand count.
-// 3. Both ops must be in the same block (ensures no intervening control flow).
-
-/// A matched BuildTuple + unpack_sequence pair eligible for scalarization.
+/// How one `UnpackSequence` of a function-built tuple is rewritten.
 #[derive(Debug)]
 struct TupleScalarizeCandidate {
-    /// Block containing both ops.
+    /// Block containing the unpack.
     block_id: BlockId,
-    /// Index of the BuildTuple op within the block.
-    build_idx: usize,
-    /// Index of the first-class UnpackSequence op within the block.
+    /// Index of the UnpackSequence op within the block.
     unpack_idx: usize,
-    /// Operands of the BuildTuple (the element values being packed).
+    /// Index of the tuple's constructor in the same block, when the unpack is
+    /// the tuple's only use: the constructor goes too.
+    build_idx: Option<usize>,
+    /// The tuple's items, in order.
     tuple_elements: Vec<ValueId>,
-    /// Results of the unpack_sequence (the unpacked target values).
+    /// The results of the unpack (the unpacked target values).
     unpack_results: Vec<ValueId>,
 }
 
-/// Eliminate intermediate tuples that are built and immediately unpacked.
+/// Unpacking a tuple the function builds reads its items.
 ///
-/// Scans every block for `BuildTuple` ops whose result is used exactly once
-/// by a first-class `UnpackSequence` in the same block. When the element counts
-/// match, both ops are replaced with direct `Copy` ops connecting tuple elements
-/// to unpack targets; each keeps its unpacked result's own reference.
+/// A tuple is immutable, and its constructor (`BuildTuple`, or the
+/// frontend's `tuple_new` carrier: `TirOp::fresh_container`) fixes its
+/// items, so an `UnpackSequence` whose operand is that tuple, through
+/// copies and home-store views, and whose target count matches yields the
+/// items in order: it runs no Python and raises nothing. Each unpacked
+/// result becomes an owned alias of its item (each keeps the reference the
+/// unpack gave it). Other uses of the tuple do not matter. When the unpack
+/// is the tuple's only use and both sit in one block, the constructor goes
+/// too (the copies take its place); otherwise the tuple stays for its other
+/// uses and the copies take the unpack's place.
 pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "tuple_scalarize",
         ..Default::default()
     };
-
-    // Phase 1: Build a use-count map for all values.
-    // Count uses in both ops and terminators.
+    let mut tuples: HashMap<ValueId, (BlockId, usize, Vec<ValueId>)> = HashMap::default();
+    for (&bid, block) in &func.blocks {
+        for (index, op) in block.ops.iter().enumerate() {
+            if let Some(FreshContainer::Tuple(items)) = op.fresh_container() {
+                tuples.insert(op.results[0], (bid, index, items.to_vec()));
+            }
+        }
+    }
+    if tuples.is_empty() {
+        return stats;
+    }
+    let forwarding = build_forwarding_map(func, forwarded_python_value_source);
     let mut use_counts: HashMap<ValueId, usize> = HashMap::default();
-
     for block in func.blocks.values() {
         for op in &block.ops {
             for &operand in &op.operands {
                 *use_counts.entry(operand).or_insert(0) += 1;
             }
         }
-        // Count terminator uses.
-        match &block.terminator {
-            Terminator::Branch { args, .. } => {
-                for v in args {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
+        block.terminator.for_each_direct_value(|value| {
+            *use_counts.entry(value).or_insert(0) += 1;
+        });
+        block.terminator.for_each_edge(|_, args| {
+            for &value in args {
+                *use_counts.entry(value).or_insert(0) += 1;
             }
-            Terminator::CondBranch {
-                cond,
-                then_args,
-                else_args,
-                ..
-            } => {
-                *use_counts.entry(*cond).or_insert(0) += 1;
-                for v in then_args {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
-                for v in else_args {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
-            }
-            Terminator::Return { values } => {
-                for v in values {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
-            }
-            Terminator::Switch {
-                value,
-                cases,
-                default_args,
-                ..
-            } => {
-                *use_counts.entry(*value).or_insert(0) += 1;
-                for (_, _, args) in cases {
-                    for v in args {
-                        *use_counts.entry(*v).or_insert(0) += 1;
-                    }
-                }
-                for v in default_args {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
-            }
-            // `StateDispatch` has no condition value; only its per-edge args.
-            Terminator::StateDispatch {
-                cases,
-                default_args,
-                ..
-            } => {
-                for (_, _, args) in cases {
-                    for v in args {
-                        *use_counts.entry(*v).or_insert(0) += 1;
-                    }
-                }
-                for v in default_args {
-                    *use_counts.entry(*v).or_insert(0) += 1;
-                }
-            }
-            Terminator::Unwind | Terminator::Unreachable => {}
-        }
+        });
     }
 
-    // Phase 2: Find scalarization candidates.
-    // A candidate is a BuildTuple whose single-result value is used exactly
-    // once, and that single use is an unpack_sequence in the same block with
-    // matching element count.
     let mut candidates: Vec<TupleScalarizeCandidate> = Vec::new();
-
     for (&bid, block) in &func.blocks {
-        // Index BuildTuple results in this block for quick lookup.
-        // Map from result ValueId -> (op index, operands).
-        let mut build_tuples: HashMap<ValueId, (usize, Vec<ValueId>)> = HashMap::default();
-
-        for (i, op) in block.ops.iter().enumerate() {
-            if op.opcode == OpCode::BuildTuple && op.results.len() == 1 {
-                let tuple_val = op.results[0];
-                build_tuples.insert(tuple_val, (i, op.operands.clone()));
-            }
-        }
-
-        if build_tuples.is_empty() {
-            continue;
-        }
-
-        // Scan for unpack_sequence ops that consume a locally-built tuple.
-        for (i, op) in block.ops.iter().enumerate() {
+        for (index, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::UnpackSequence {
                 continue;
             }
-
-            // unpack_sequence has exactly one operand (the tuple) and N results.
-            if op.operands.len() != 1 {
+            let [operand] = op.operands[..] else {
                 continue;
-            }
-
-            let tuple_val = op.operands[0];
-
-            // Check if this tuple was built in the same block.
-            let (build_idx, tuple_elements) = match build_tuples.get(&tuple_val) {
-                Some(entry) => (entry.0, &entry.1),
-                None => continue,
             };
-
-            // Check that the tuple value is used exactly once (by this unpack).
-            // This guarantees the tuple doesn't escape.
-            let count = use_counts.get(&tuple_val).copied().unwrap_or(0);
-            if count != 1 {
+            let root = resolve_copy(&forwarding, operand);
+            let Some((build_block, build_idx, items)) = tuples.get(&root) else {
+                continue;
+            };
+            if items.len() != op.results.len() {
                 continue;
             }
-
-            // Check element count match.
-            if tuple_elements.len() != op.results.len() {
-                continue;
-            }
-
-            // The BuildTuple must come before the unpack in the same block.
-            if build_idx >= i {
-                continue;
-            }
-
+            let whole = root == operand
+                && *build_block == bid
+                && *build_idx < index
+                && use_counts.get(&root).copied() == Some(1);
             candidates.push(TupleScalarizeCandidate {
                 block_id: bid,
-                build_idx,
-                unpack_idx: i,
-                tuple_elements: tuple_elements.to_vec(),
+                unpack_idx: index,
+                build_idx: whole.then_some(*build_idx),
+                tuple_elements: items.clone(),
                 unpack_results: op.results.clone(),
             });
         }
     }
-
     if candidates.is_empty() {
         return stats;
     }
 
-    // Phase 3: Apply scalarization. Reconstruct each block from its original
-    // indices in one pass. Mutating in place candidate-by-candidate is not
-    // index-stable when pairs interleave (Build A, Build B, Unpack A, Unpack B):
-    // replacing one pair shifts both absolute indices of the other pair.
-    // A replaced result keeps the owner it had (design 20 §1.2).
+    // Reconstruct each block from its original indices in one pass:
+    // mutating candidate by candidate is not index-stable. A replaced result
+    // keeps the owner it had (design 20 §1.2).
     let mut owners = Replacements::new(func);
     let mut by_block: HashMap<BlockId, Vec<TupleScalarizeCandidate>> = HashMap::default();
-    for c in candidates {
-        by_block.entry(c.block_id).or_default().push(c);
+    for candidate in candidates {
+        by_block.entry(candidate.block_id).or_default().push(candidate);
     }
-
     for (bid, block_candidates) in by_block {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.blocks.get_mut(&bid).expect("candidate block");
         let mut replacements: HashMap<usize, Vec<TirOp>> = HashMap::default();
-        let mut removed_unpacks: HashSet<usize> = HashSet::default();
-
+        let mut removed: HashSet<usize> = HashSet::default();
         for candidate in block_candidates {
             owners.record(&block.ops[candidate.unpack_idx]);
-            // Build replacement Copy ops for each element.
-            let copy_ops: Vec<TirOp> = candidate
+            let source_span = block.ops[candidate.unpack_idx].source_span;
+            let copies: Vec<TirOp> = candidate
                 .tuple_elements
                 .iter()
-                .zip(candidate.unpack_results.iter())
-                .map(|(&src, &dst)| TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: vec![src],
-                    results: vec![dst],
-                    attrs: AttrDict::default(),
-                    source_span: None,
+                .zip(&candidate.unpack_results)
+                .map(|(&item, &result)| {
+                    let mut copy = TirOp::new(OpCode::Copy, vec![item], vec![result]);
+                    copy.dialect = Dialect::Molt;
+                    copy.source_span = source_span;
+                    copy
                 })
                 .collect();
-
-            let n_copies = copy_ops.len();
-            assert!(
-                replacements.insert(candidate.build_idx, copy_ops).is_none(),
-                "a BuildTuple cannot back multiple scalarization candidates"
-            );
-            assert!(
-                removed_unpacks.insert(candidate.unpack_idx),
-                "an UnpackSequence cannot belong to multiple candidates"
-            );
-            stats.ops_removed += 2;
-            stats.ops_added += n_copies;
+            stats.ops_added += copies.len();
             stats.values_changed += 1;
+            match candidate.build_idx {
+                Some(build_idx) => {
+                    assert!(
+                        replacements.insert(build_idx, copies).is_none(),
+                        "a constructor backs one whole-tuple candidate"
+                    );
+                    removed.insert(candidate.unpack_idx);
+                    stats.ops_removed += 2;
+                }
+                None => {
+                    replacements.insert(candidate.unpack_idx, copies);
+                    stats.ops_removed += 1;
+                }
+            }
         }
-
-        let replacement_op_count: usize = replacements.values().map(Vec::len).sum();
-        let original_ops = std::mem::take(&mut block.ops);
-        let removed_op_count = replacements.len() + removed_unpacks.len();
-        debug_assert!(removed_op_count <= original_ops.len());
-        block
-            .ops
-            .reserve(original_ops.len() - removed_op_count + replacement_op_count);
-        for (idx, op) in original_ops.into_iter().enumerate() {
-            if let Some(copy_ops) = replacements.remove(&idx) {
-                block.ops.extend(copy_ops);
-            } else if !removed_unpacks.contains(&idx) {
+        let original = std::mem::take(&mut block.ops);
+        block.ops.reserve(original.len());
+        for (index, op) in original.into_iter().enumerate() {
+            if let Some(copies) = replacements.remove(&index) {
+                block.ops.extend(copies);
+            } else if !removed.contains(&index) {
                 block.ops.push(op);
             }
         }
         debug_assert!(replacements.is_empty());
     }
     owners.finish(func, None);
-
     stats
 }

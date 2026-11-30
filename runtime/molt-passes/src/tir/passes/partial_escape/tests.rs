@@ -478,3 +478,65 @@ fn func_with_load_after_write(load: TirOp) {
     assert_eq!(stats.ops_removed, 0, "{stats:?}");
     assert_eq!(all_allocations(&func), vec![(BlockId(0), ValueId(10))]);
 }
+
+/// A quiet fresh tuple (V4): `while True: t = (7, None); <poll>`. Its
+/// fields are its constructor operands; the loop's normal path builds
+/// nothing, and each home write that remains rebuilds the tuple from the
+/// current fields right before it.
+#[test]
+fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
+    let mut func = point_loop(vec![]);
+    let mut tuple = copy(OpKind::TupleNew, vec![ValueId(11), ValueId(5)], vec![ValueId(10)]);
+    tuple.mark_release_unobservable();
+    func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
+        const_int(7, ValueId(11)),
+        tuple,
+        home_store(ValueId(10), 1),
+        poll(),
+    ];
+    func.value_types.insert(ValueId(5), TirType::None);
+    let stats = place_and_virtualize(&mut func);
+    assert!(stats.ops_removed > 0, "{stats:?}");
+    let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
+    assert!(
+        !func.blocks[&BlockId(2)].ops.iter().any(is_tuple),
+        "the loop's normal path builds no tuple: {:?}",
+        func.blocks[&BlockId(2)].ops
+    );
+    let mut rebuilt = 0;
+    for block in func.blocks.values() {
+        for (index, op) in block.ops.iter().enumerate() {
+            if !is_tuple(op) {
+                continue;
+            }
+            rebuilt += 1;
+            // The current fields: the loop's own values, or the header
+            // parameters that carry them to the exit.
+            assert_eq!(op.operands.len(), 2, "{op:?}");
+            let write = &block.ops[index + 1];
+            assert!(frame_home_placement::is_home_store(write));
+            assert_eq!(write.operands, op.results);
+        }
+    }
+    assert!(rebuilt > 0, "a cold path rebuilds the tuple for its reader");
+}
+
+/// A tuple that reaches a call stays on the heap.
+#[test]
+fn a_tuple_passed_to_a_call_stays_on_the_heap() {
+    let mut func = point_loop(vec![]);
+    let mut tuple = copy(OpKind::TupleNew, vec![ValueId(11), ValueId(5)], vec![ValueId(10)]);
+    tuple.mark_release_unobservable();
+    let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
+    call.attrs
+        .insert("s_value".into(), AttrValue::Str("work".into()));
+    func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
+        const_int(7, ValueId(11)),
+        tuple,
+        home_store(ValueId(10), 1),
+        call,
+        poll(),
+    ];
+    let stats = place_and_virtualize(&mut func);
+    assert_eq!(stats.ops_removed, 0);
+}

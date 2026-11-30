@@ -34,7 +34,7 @@ use molt_ir::runtime_fn_generated::{RuntimeFn, RuntimeReleaseObserver};
 use molt_ir::{ClassId, FunctionIR, ModuleRegistryIR, PartitionReleaseObservers};
 
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, FreshContainer, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -308,7 +308,63 @@ pub fn run(
             }
         }
     }
+    // A tuple or dict cannot be weakly referenced, so only a global
+    // lifetime observer makes its release observable.
+    if facts.every_class.is_none() {
+        for func in &mut module.functions {
+            outcome.marked += mark_quiet_containers(func);
+        }
+    }
     outcome
+}
+
+/// Mark every fresh tuple and dict of `func` whose release runs no code:
+/// each item, key and value releases no code (an exact builtin scalar or a
+/// quiet object), and each dict key hashes and compares without code. A
+/// tuple of quiet tuples is quiet too (a fixed point). Returns how many.
+fn mark_quiet_containers(func: &mut TirFunction) -> usize {
+    let mut marked = 0;
+    loop {
+        let quiet = release_unobservable_instances(func);
+        let types = &func.value_types;
+        let mut found: Vec<(crate::tir::blocks::BlockId, usize)> = Vec::new();
+        for (&bid, block) in &func.blocks {
+            for (index, op) in block.ops.iter().enumerate() {
+                if op.release_is_unobservable() {
+                    continue;
+                }
+                let releases = |value: &ValueId| release_runs_no_code(types, &quiet, *value);
+                let ok = match op.fresh_container() {
+                    Some(FreshContainer::Tuple(items)) => items.iter().all(releases),
+                    Some(FreshContainer::Dict(pairs)) => {
+                        pairs.iter().all(releases)
+                            && pairs.iter().step_by(2).all(|key| {
+                                types.get(key).is_some_and(|ty| {
+                                    crate::tir::op_semantics::hashes_without_code(
+                                        &ty.semantic_type(),
+                                    )
+                                })
+                            })
+                    }
+                    None => false,
+                };
+                if ok {
+                    found.push((bid, index));
+                }
+            }
+        }
+        if found.is_empty() {
+            return marked;
+        }
+        marked += found.len();
+        for (bid, index) in found {
+            func.blocks
+                .get_mut(&bid)
+                .expect("found block")
+                .ops[index]
+                .mark_release_unobservable();
+        }
+    }
 }
 
 /// Whether releasing any value of exact type `ty` runs no code: an exact

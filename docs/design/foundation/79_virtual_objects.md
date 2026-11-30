@@ -83,6 +83,19 @@ function can reach a set of SSA values, allocated only where something can obser
    fixed allocation and takes no check (V4 slice 1). A body with handlers is still refused. Spliced frames
    (`spliced_frame.rs`) and `local_raise_transfer::virtualize` use the object as an escape until
    they list a virtual object as its field values (Graal's `VirtualObjectState`).
+   As built (V4, 2026-11-30), a fresh tuple or dict (`TirOp::fresh_container`: `BuildTuple`,
+   `BuildDict` and the frontend's `tuple_new`/`dict_new` carriers, one recognizer) is a second
+   allocation kind in the same lattice, dataflow and builder: its fields are its constructor
+   operands, nothing stores into it, and a materialization reruns the constructor over the
+   current fields. Fact 1 marks it quiet when no global lifetime observer exists (neither can be
+   weakly referenced), every item, key and value releases no code, and every dict key is an exact
+   scalar that hashes without code. An owned alias (`binding_alias`, an inlined callee's parameter
+   binding) is another name of the object. Before placement, an `UnpackSequence` of a fresh tuple
+   whose count matches reads its items (`deforestation::tuple_scalarize`), whatever else uses the
+   tuple, so the unpack is no reader. Still refused (V4d, next): an object that reaches a return, a
+   call or a store into another object. Those uses will become materialization points once the
+   publication state carries the published object itself, as this part describes, in place of
+   the `bool` V3 built.
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).

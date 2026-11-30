@@ -1271,21 +1271,24 @@ impl TirOp {
         }
     }
 
-    /// Whether this planned allocation carries the module phase's proof that
-    /// releasing its instance is unobservable (design 79, fact 1).
+    /// Whether this allocation carries the module phase's proof that
+    /// releasing it is unobservable (design 79, fact 1): a planned instance
+    /// of a quiet class, or a fresh tuple or dict whose release runs no code.
     #[inline]
     pub fn release_is_unobservable(&self) -> bool {
-        self.opcode == OpCode::ObjectAllocPlanned
+        (self.opcode == OpCode::ObjectAllocPlanned || self.fresh_container().is_some())
             && matches!(
                 self.attrs.get(RELEASE_UNOBSERVABLE_ATTR),
                 Some(AttrValue::Bool(true))
             )
     }
 
-    /// Record that releasing this planned allocation's instance is
-    /// unobservable. Only the release-observability module pass calls it.
+    /// Record that releasing this allocation is unobservable. Only the
+    /// release-observability module pass calls it.
     pub fn mark_release_unobservable(&mut self) {
-        debug_assert_eq!(self.opcode, OpCode::ObjectAllocPlanned);
+        debug_assert!(
+            self.opcode == OpCode::ObjectAllocPlanned || self.fresh_container().is_some()
+        );
         self.attrs
             .insert(RELEASE_UNOBSERVABLE_ATTR.into(), AttrValue::Bool(true));
     }

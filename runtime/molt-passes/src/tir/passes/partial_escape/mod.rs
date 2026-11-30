@@ -1,18 +1,22 @@
 //! Partial escape analysis with materialization (design 79, part 4; HF-682).
 //!
 //! A planned allocation of a quiet class (fact 1: its release, and every
-//! release of what its fields hold, runs no code) becomes a set of SSA field
-//! values when every use of the object is one this pass understands:
+//! release of what its fields hold, runs no code), or a quiet fresh tuple or
+//! dict (`TirOp::fresh_container`, V4: its fields are its constructor
+//! operands and nothing stores into it), becomes a set of SSA field values
+//! when every use of the object is one this pass understands:
 //!
 //! * a fixed-offset store proven to run on its inline path (the fresh-store
 //!   proof, part 2) replaces a field value;
 //! * a fixed-offset load of a known field becomes an owned alias of the value;
-//! * a copy names the same object;
+//! * a copy or an owned alias (`binding_alias`) names the same object;
 //! * an edge passes the object to a block parameter every edge of which
 //!   passes the same web of objects or `None` (a header carrying a lazy home
 //!   binding, part 3): the parameter becomes one parameter per field;
 //! * a frame home write is a materialization point: the object is allocated
-//!   there, its fields stored in layout order, and the write takes it.
+//!   there (an instance with its fields stored in layout order, a tuple or
+//!   dict by its constructor over the current fields), and the write takes
+//!   it.
 //!
 //! Owned placement (part 3) runs first and leaves home writes only where a
 //! reader runs, so an object whose writes are all cold is allocated only on
@@ -118,11 +122,24 @@ enum Use {
     Materialize,
 }
 
+/// What a virtual allocation is, and how a materialization rebuilds it.
+enum Kind {
+    /// A planned instance of a quiet class: fields are fixed-offset words; a
+    /// proven store replaces one; a materialization allocates the class and
+    /// stores each field (`attrs` are the allocation's).
+    Instance {
+        class: ValueId,
+        attrs: crate::tir::ops::AttrDict,
+    },
+    /// A fresh tuple or dict (`TirOp::fresh_container`): fields are its
+    /// constructor operands by position, and nothing stores into it; a
+    /// materialization reruns the constructor over the current fields.
+    Constructor { template: TirOp },
+}
+
 /// A candidate allocation's analysis, before any rewrite.
 struct Plan {
-    class: ValueId,
-    /// The allocation op's attributes, which each materialization keeps.
-    attrs: crate::tir::ops::AttrDict,
+    kind: Kind,
     span: Option<(u32, u32)>,
     /// Web block parameters: block -> parameter indices.
     params: BTreeMap<BlockId, Vec<usize>>,
@@ -162,7 +179,8 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                     .enumerate()
                     .filter(|(_, op)| {
                         op.release_is_unobservable()
-                            && super::typed_slot_access::boxed_allocation_layout(op).is_some()
+                            && (super::typed_slot_access::boxed_allocation_layout(op).is_some()
+                                || op.fresh_container().is_some())
                     })
                     .map(move |(index, _)| (bid, index))
             })
@@ -191,11 +209,25 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 
 fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str> {
     let allocation_op = &func.blocks[&site.0].ops[site.1];
-    let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op)
-        .ok_or("no fixed layout")?;
-    let root = layout.result;
-    let [class] = allocation_op.operands[..] else {
-        return Err("allocation shape");
+    let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op);
+    let (root, kind) = match (layout, allocation_op.fresh_container()) {
+        (Some(layout), _) => {
+            let [class] = allocation_op.operands[..] else {
+                return Err("allocation shape");
+            };
+            let kind = Kind::Instance {
+                class,
+                attrs: allocation_op.attrs.clone(),
+            };
+            (layout.result, kind)
+        }
+        (None, Some(_)) => (
+            allocation_op.results[0],
+            Kind::Constructor {
+                template: allocation_op.clone(),
+            },
+        ),
+        (None, None) => return Err("no fixed layout"),
     };
     // A materialization may sit in another exception region than the
     // allocation; region facts per point are the next slice.
@@ -283,7 +315,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 if in_web(target)
                     && !in_web(op.operands[1])
                     && op.has_nothrow_proof()
-                    && layout.admits_field_offset(offset)
+                    && layout.is_some_and(|layout| layout.admits_field_offset(offset))
                 {
                     offsets.insert(offset);
                     uses.insert((bid, index), Use::Store);
@@ -292,7 +324,9 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 return Err("a store publishes the object or is not proven fresh");
             }
             if let Some((target, offset)) = op.plain_typed_slot_load() {
-                if !layout.admits_field_offset(offset) || !in_web(target) {
+                if !layout.is_some_and(|layout| layout.admits_field_offset(offset))
+                    || !in_web(target)
+                {
                     return Err("a load outside the layout");
                 }
                 uses.insert((bid, index), Use::Load);
@@ -305,7 +339,13 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 uses.insert((bid, index), Use::Materialize);
                 continue;
             }
-            if super::value_identity::copy_value_source(op).is_some() {
+            // A copy, or an owned alias (`binding_alias`, an inlined
+            // callee's parameter binding): another name of the object. A
+            // virtual object owns no reference, so the alias's +1 has
+            // nothing to take.
+            if super::value_identity::copy_value_source(op).is_some()
+                || super::value_identity::forwarded_python_value_source(op).is_some()
+            {
                 uses.insert((bid, index), Use::Copy);
                 continue;
             }
@@ -335,10 +375,23 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
     // Field values along the CFG: a must analysis over the web's roots.
     let order = crate::tir::dominators::executable_reverse_postorder(func);
     let preds = crate::tir::dominators::build_pred_map(func);
-    let missing: Fields = offsets
-        .iter()
-        .map(|&offset| (offset, Field::Missing))
-        .collect();
+    // The fields at the allocation: an instance's words are missing; a
+    // constructor's are its operands.
+    let initial: Fields = match &kind {
+        Kind::Instance { .. } => offsets
+            .iter()
+            .map(|&offset| (offset, Field::Missing))
+            .collect(),
+        Kind::Constructor { template } => {
+            offsets.extend(0..template.operands.len() as i64);
+            template
+                .operands
+                .iter()
+                .enumerate()
+                .map(|(index, &value)| (index as i64, Field::Value(value)))
+                .collect()
+        }
+    };
     let mut exits: HashMap<BlockId, HashMap<ValueId, Fields>> = HashMap::default();
     let mut handler_states: HashMap<BlockId, Vec<HashMap<ValueId, Fields>>> = HashMap::default();
     let mut fields_at: BTreeMap<(BlockId, usize), Fields> = BTreeMap::new();
@@ -391,7 +444,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 }
                 match uses.get(&(bid, index)) {
                     Some(Use::Allocation) => {
-                        state.insert(root, missing.clone());
+                        state.insert(root, initial.clone());
                     }
                     Some(Use::Store) => {
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
@@ -479,24 +532,29 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
     {
         return Err("every write already sits with the allocation");
     }
-    // The class must be available at every materialization.
-    let doms = crate::tir::dominators::compute_dominator_tree(func, &preds);
-    let class_block = func
-        .blocks
-        .iter()
-        .find_map(|(&bid, block)| {
-            (block.args.iter().any(|arg| arg.id == class)
-                || block.ops.iter().any(|op| op.results.contains(&class)))
-            .then_some(bid)
-        })
-        .ok_or("the class has no definition")?;
-    for &(bid, _) in uses
-        .iter()
-        .filter(|(_, use_)| **use_ == Use::Materialize)
-        .map(|(site, _)| site)
-    {
-        if bid != class_block && !doms.dominates(class_block, bid) {
-            return Err("the class does not dominate a materialization");
+    // An instance's class must be available at every materialization (a
+    // constructor's operands are its fields, whose values the dataflow
+    // above proved available there).
+    if let Kind::Instance { class, .. } = &kind {
+        let class = *class;
+        let doms = crate::tir::dominators::compute_dominator_tree(func, &preds);
+        let class_block = func
+            .blocks
+            .iter()
+            .find_map(|(&bid, block)| {
+                (block.args.iter().any(|arg| arg.id == class)
+                    || block.ops.iter().any(|op| op.results.contains(&class)))
+                .then_some(bid)
+            })
+            .ok_or("the class has no definition")?;
+        for &(bid, _) in uses
+            .iter()
+            .filter(|(_, use_)| **use_ == Use::Materialize)
+            .map(|(site, _)| site)
+        {
+            if bid != class_block && !doms.dominates(class_block, bid) {
+                return Err("the class does not dominate a materialization");
+            }
         }
     }
     let mut params: BTreeMap<BlockId, Vec<usize>> = BTreeMap::new();
@@ -515,8 +573,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
     }
     let publication = publications(func, &labels, &uses, &object, root, &edge_roots)?;
     Ok(Plan {
-        class,
-        attrs: allocation_op.attrs.clone(),
+        kind,
         span: allocation_op.source_span,
         params,
         param_fields,
@@ -1213,7 +1270,7 @@ fn object_root(plan: &Plan, write: &TirOp) -> ValueId {
     }
 }
 
-/// Emit the allocation and its field stores, in layout order; returns the
+/// Emit the allocation and its fields, in layout order; returns the
 /// object. The allocation is fixed-size: it raises nothing, so it needs no
 /// check, on a normal path or with an exception pending.
 fn materialize(
@@ -1224,24 +1281,47 @@ fn materialize(
     stats: &mut PassStats,
 ) -> ValueId {
     let object = func.fresh_value();
-    func.value_types.insert(object, TirType::DynBox);
-    let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![plan.class], vec![object]);
-    allocation.attrs = plan.attrs.clone();
-    allocation.source_span = plan.span;
-    ops.push(allocation);
-    for (&offset, &field) in fields {
-        let Field::Value(value) = field else {
-            continue;
-        };
-        let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![]);
-        store.origin = Some(OpKind::Store);
-        store.attrs.insert("value".into(), AttrValue::Int(offset));
-        // A fresh instance's in-order first store over the missing word.
-        store.mark_nothrow_proof();
-        store.mark_callback_free_proof();
-        store.source_span = plan.span;
-        ops.push(store);
+    match &plan.kind {
+        Kind::Instance { class, attrs } => {
+            func.value_types.insert(object, TirType::DynBox);
+            let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
+            allocation.attrs = attrs.clone();
+            allocation.source_span = plan.span;
+            ops.push(allocation);
+            for (&offset, &field) in fields {
+                let Field::Value(value) = field else {
+                    continue;
+                };
+                let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![]);
+                store.origin = Some(OpKind::Store);
+                store.attrs.insert("value".into(), AttrValue::Int(offset));
+                // A fresh instance's in-order first store over the missing word.
+                store.mark_nothrow_proof();
+                store.mark_callback_free_proof();
+                store.source_span = plan.span;
+                ops.push(store);
+            }
+            stats.ops_added += 1 + fields.len();
+        }
+        Kind::Constructor { template } => {
+            let ty = func
+                .value_types
+                .get(&plan.root)
+                .cloned()
+                .unwrap_or(TirType::DynBox);
+            func.value_types.insert(object, ty);
+            let mut construct = template.clone();
+            construct.operands = fields
+                .values()
+                .map(|field| match field {
+                    Field::Value(value) => *value,
+                    Field::Missing => unreachable!("a constructor's fields are its operands"),
+                })
+                .collect();
+            construct.results = vec![object];
+            ops.push(construct);
+            stats.ops_added += 1;
+        }
     }
-    stats.ops_added += 1 + fields.len();
     object
 }
