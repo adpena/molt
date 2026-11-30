@@ -662,7 +662,7 @@ def test_overlap_uses_directory_identity_for_alias_ancestry(
         "CARGO_HOME",
         "RUSTUP_HOME",
         "VIRTUAL_ENV",
-        "SCCACHE_DIR",
+        "KACHE_CACHE_DIR",
         "cargo",
         "rustc",
         "rustup",
@@ -1166,22 +1166,6 @@ def test_supervisor_intermediates_are_external_but_executable_cas_stays_canonica
     ).as_dict()
     assert Path(reference["path"]).is_relative_to(metadata / "custody-cas")
     assert Path(reference["path"]).read_bytes() == binary.read_bytes()
-
-
-def test_external_supervisor_rejects_known_impossible_sccache_socket_prefix(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        guarded_execution, "os", SimpleNamespace(name="posix", fsencode=os.fsencode)
-    )
-    target = tmp_path / ("long-supervisor-store-" * 7) / "target"
-    target.mkdir(parents=True)
-    with pytest.raises(ValueError, match="shorter --cargo-output-root"):
-        guarded_execution._supervisor_build_environment(
-            {"TMPDIR": "/" + "x" * 108, "RUSTC_WRAPPER": "/usr/bin/sccache"},
-            target=target,
-            external_placement=True,
-        )
 
 
 def test_cache_payload_capacity_and_roles_follow_root_but_identity_and_metadata_do_not(
