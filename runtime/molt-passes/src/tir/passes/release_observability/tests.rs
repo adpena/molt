@@ -174,3 +174,25 @@ fn run_marks_planned_allocations_of_quiet_classes_and_their_views() {
     );
     assert!(!ops[2].release_is_unobservable());
 }
+
+#[test]
+fn an_exact_class_alone_does_not_prove_a_release_runs_no_code() {
+    let (int, union, instance, quiet_instance) = (ValueId(1), ValueId(2), ValueId(3), ValueId(4));
+    let types: HashMap<ValueId, TirType> = [
+        (int, TirType::I64),
+        (union, TirType::Union(vec![TirType::I64, TirType::None])),
+        (instance, class(POINT)),
+        (quiet_instance, class(POINT)),
+    ]
+    .into_iter()
+    .collect();
+    let quiet: HashSet<ValueId> = [quiet_instance].into_iter().collect();
+    assert!(release_runs_no_code(&types, &quiet, int));
+    assert!(release_runs_no_code(&types, &quiet, union));
+    assert!(
+        !release_runs_no_code(&types, &quiet, instance),
+        "its fields may finalize"
+    );
+    assert!(release_runs_no_code(&types, &quiet, quiet_instance));
+    assert!(!release_runs_no_code(&types, &quiet, ValueId(9)));
+}

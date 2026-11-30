@@ -471,7 +471,7 @@ impl FreshStoreFacts<'_> {
     }
 
     fn release_is_finalizer_free(&self, value: ValueId) -> bool {
-        self.types.contains_key(&value) || self.quiet.contains(&value)
+        super::release_observability::release_runs_no_code(self.types, &self.quiet, value)
     }
 
     /// Whether the operation can run code that reaches a fresh instance: a

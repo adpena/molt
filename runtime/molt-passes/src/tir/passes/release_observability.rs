@@ -311,6 +311,31 @@ pub fn run(
     outcome
 }
 
+/// Whether releasing `value` runs no code: an exact builtin scalar owns no
+/// finalizer, and a quiet instance (`quiet`, from
+/// [`release_unobservable_instances`]) releases only quiet values. An exact
+/// class type alone proves nothing: its fields may hold a finalizer.
+pub(crate) fn release_runs_no_code(
+    types: &HashMap<ValueId, TirType>,
+    quiet: &HashSet<ValueId>,
+    value: ValueId,
+) -> bool {
+    fn builtin_scalar(ty: &TirType) -> bool {
+        match ty.semantic_type() {
+            TirType::I64
+            | TirType::BigInt
+            | TirType::Bool
+            | TirType::F64
+            | TirType::Str
+            | TirType::None => true,
+            // A join of builtin scalars (`with_builtin_scalar_joins`).
+            TirType::Union(members) => members.iter().all(builtin_scalar),
+            _ => false,
+        }
+    }
+    quiet.contains(&value) || types.get(&value).is_some_and(builtin_scalar)
+}
+
 /// The values of `func` that name an instance whose release is unobservable,
 /// through identity forwarding (copies and home-store views).
 pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<ValueId> {

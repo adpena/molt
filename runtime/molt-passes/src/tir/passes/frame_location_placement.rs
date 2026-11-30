@@ -304,7 +304,7 @@ pub(super) fn binding_releases(
             slot_transfer(
                 op,
                 slots,
-                |value| types.contains_key(&value) || quiet.contains(&value),
+                |value| super::release_observability::release_runs_no_code(types, &quiet, value),
                 true,
             )
         }
