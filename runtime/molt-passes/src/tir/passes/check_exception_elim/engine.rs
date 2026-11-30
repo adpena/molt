@@ -53,7 +53,7 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
     let raise = RaiseFacts::from_scalar_facts(facts);
     // A store into a fresh instance cannot raise (design 79, part 2): record
     // the proof once, so every later reader sees it (HF-866).
-    for (bid, index) in fresh_stores {
+    for ((bid, index), proof) in fresh_stores {
         let op = &mut func
             .blocks
             .get_mut(&bid)
@@ -61,6 +61,10 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
             .ops[index];
         if !op.has_nothrow_proof() {
             op.mark_nothrow_proof();
+            stats.facts_changed += 1;
+        }
+        if proof.callback_free && !op.has_callback_free_proof() {
+            op.mark_callback_free_proof();
             stats.facts_changed += 1;
         }
     }

@@ -779,6 +779,10 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
                 }
             }
         }),
+        // A release drop insertion placed for a quiet value runs no code.
+        pass("quiet_releases", OpsOnly, |f, _am, _tti| {
+            passes::release_observability::prove_quiet_releases(f)
+        }),
         pass("block_arg_prune_post_drop", Cfg, |f, _am, _tti| {
             let mut stats = passes::block_arg_prune::run(f);
             stats.name = "block_arg_prune_post_drop";
@@ -1124,7 +1128,8 @@ mod tests {
     }
 
     /// The RC drop-insertion pipeline (round-7) runs the two design-20 passes,
-    /// materialized tuple field forwarding and block-argument cleanup, then the home-store
+    /// materialized tuple field forwarding, the quiet-release proofs and
+    /// block-argument cleanup, then the home-store
     /// nothrow proofs, the check elimination they enable, frame-home
     /// placement, then frame-location
     /// placement, which must see final types and inserted releases. It is a
@@ -1140,6 +1145,7 @@ mod tests {
                 "drop_insertion",
                 "refcount_elim_post",
                 "materialized_tuple_fields",
+                "quiet_releases",
                 "block_arg_prune_post_drop",
                 "frame_home_nothrow",
                 "check_exception_elim_post_drop",

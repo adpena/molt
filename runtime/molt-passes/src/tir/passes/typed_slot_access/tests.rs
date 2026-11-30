@@ -503,6 +503,10 @@ fn check(func: &mut TirFunction) {
 }
 
 fn fresh_sites(func: &TirFunction) -> BTreeSet<AccessSite> {
+    fresh_proofs(func).into_keys().collect()
+}
+
+fn fresh_proofs(func: &TirFunction) -> BTreeMap<AccessSite, FreshStoreProof> {
     let types = crate::tir::type_refine::extract_exact_scalar_map(func);
     fresh_store_nothrow_sites(func, &types)
 }
@@ -569,6 +573,15 @@ fn a_stored_instance_and_one_passed_elsewhere_are_no_longer_fresh() {
     assert!(!sites.contains(&into_inner));
     assert!(sites.contains(&overwrite));
     assert!(!sites.contains(&after_release));
+    let proofs = fresh_proofs(&func);
+    assert!(
+        proofs[&publish].callback_free,
+        "the missing word releases nothing"
+    );
+    assert!(
+        !proofs[&overwrite].callback_free,
+        "the published instance's release may finalize"
+    );
 }
 
 #[test]

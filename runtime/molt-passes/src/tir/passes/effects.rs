@@ -50,25 +50,25 @@ pub(crate) fn op_effects_with_types(
     if crate::tir::call_targets::gpu_runtime_result_type_for_op(op).is_some() {
         effects.may_call_python = false;
     }
-    // Exact builtin scalars cannot own user finalizers. Use the generated
-    // release projection so DeleteVar's name/metadata operand is never released.
+    // Exact builtin scalars cannot own user finalizers; an exact class type
+    // alone proves nothing, since its fields may (a quiet instance's release
+    // carries the callback-free proof). Use the generated release projection
+    // so DeleteVar's name/metadata operand is never released.
     use crate::tir::op_kinds_generated::{
         ExplicitReleaseOperands, opcode_explicit_release_operands_table,
+    };
+    let releases_no_code = |value: &ValueId| {
+        value_types
+            .get(value)
+            .is_some_and(super::release_observability::type_releases_no_code)
     };
     let released = opcode_explicit_release_operands_table(op.opcode, op.operands.len());
     let release_neutral = match released {
         ExplicitReleaseOperands::None => false,
         ExplicitReleaseOperands::All => {
-            !op.operands.is_empty()
-                && op
-                    .operands
-                    .iter()
-                    .all(|value| value_types.contains_key(value))
+            !op.operands.is_empty() && op.operands.iter().all(releases_no_code)
         }
-        ExplicitReleaseOperands::One(index) => op
-            .operands
-            .get(index)
-            .is_some_and(|value| value_types.contains_key(value)),
+        ExplicitReleaseOperands::One(index) => op.operands.get(index).is_some_and(releases_no_code),
     };
     if release_neutral {
         effects.may_call_python = false;

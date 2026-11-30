@@ -311,57 +311,155 @@ pub fn run(
     outcome
 }
 
-/// Whether releasing `value` runs no code: an exact builtin scalar owns no
-/// finalizer, and a quiet instance (`quiet`, from
-/// [`release_unobservable_instances`]) releases only quiet values. An exact
-/// class type alone proves nothing: its fields may hold a finalizer.
+/// Whether releasing any value of exact type `ty` runs no code: an exact
+/// builtin scalar, or a join of them, owns no finalizer. An exact class type
+/// alone proves nothing: its fields may hold a finalizer. Effect classifiers
+/// that see only types read this; a quiet instance's release carries the
+/// callback-free proof instead ([`prove_quiet_releases`]).
+pub(crate) fn type_releases_no_code(ty: &TirType) -> bool {
+    match ty.semantic_type() {
+        TirType::I64
+        | TirType::BigInt
+        | TirType::Bool
+        | TirType::F64
+        | TirType::Str
+        | TirType::None => true,
+        // A join of builtin scalars (`with_builtin_scalar_joins`).
+        TirType::Union(members) => members.iter().all(type_releases_no_code),
+        _ => false,
+    }
+}
+
+/// Whether releasing `value` runs no code: its exact type releases no code
+/// ([`type_releases_no_code`]), or it holds a quiet instance (`quiet`, from
+/// [`release_unobservable_instances`]).
 pub(crate) fn release_runs_no_code(
     types: &HashMap<ValueId, TirType>,
     quiet: &HashSet<ValueId>,
     value: ValueId,
 ) -> bool {
-    fn builtin_scalar(ty: &TirType) -> bool {
-        match ty.semantic_type() {
-            TirType::I64
-            | TirType::BigInt
-            | TirType::Bool
-            | TirType::F64
-            | TirType::Str
-            | TirType::None => true,
-            // A join of builtin scalars (`with_builtin_scalar_joins`).
-            TirType::Union(members) => members.iter().all(builtin_scalar),
-            _ => false,
-        }
-    }
-    quiet.contains(&value) || types.get(&value).is_some_and(builtin_scalar)
+    quiet.contains(&value) || types.get(&value).is_some_and(type_releases_no_code)
 }
 
-/// The values of `func` that name an instance whose release is unobservable,
-/// through identity forwarding (copies and home-store views).
+/// The values of `func` that hold an instance whose release is unobservable,
+/// or `None`: identity forwarding (copies and home-store views) and block
+/// parameters every edge of which passes such a value or `None` (an optimistic
+/// join, as `with_builtin_scalar_joins` admits builtin scalars). A carried
+/// home binding is such a parameter (design 79, part 3).
 pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<ValueId> {
-    let mut roots = HashSet::default();
+    let mut quiet = HashSet::default();
+    let mut nones = HashSet::default();
     for op in func.blocks.values().flat_map(|block| &block.ops) {
-        if op.release_is_unobservable()
-            && let [result] = op.results.as_slice()
-        {
-            roots.insert(*result);
+        if let [result] = op.results.as_slice() {
+            if op.release_is_unobservable() {
+                quiet.insert(*result);
+            } else if op.opcode == OpCode::ConstNone {
+                nones.insert(*result);
+            }
         }
     }
-    if roots.is_empty() {
-        return roots;
+    if quiet.is_empty() {
+        return quiet;
     }
     let object_of = super::value_identity::build_forwarding_map(
         func,
         super::value_identity::forwarded_python_value_source,
     );
-    let mut values = roots.clone();
+    let root = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
+    // Every block parameter's incoming arguments, by root.
+    let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    for block in func.blocks.values() {
+        block.terminator.for_each_edge(|target, args| {
+            if let Some(params) = func.blocks.get(&target).map(|t| &t.args) {
+                for (param, &arg) in params.iter().zip(args) {
+                    inputs.entry(param.id).or_default().push(root(arg));
+                }
+            }
+        });
+    }
+    // A handler's parameters arrive on exception edges too: never admitted.
+    let handlers = crate::tir::type_refine::handler_entry_blocks(func);
+    let mut joins: HashSet<ValueId> = func
+        .blocks
+        .values()
+        .filter(|block| !handlers.contains(&block.id))
+        .flat_map(|block| block.args.iter().map(|arg| arg.id))
+        .filter(|param| inputs.contains_key(param))
+        .collect();
+    loop {
+        let refuted: Vec<ValueId> = joins
+            .iter()
+            .copied()
+            .filter(|join| {
+                !inputs[join].iter().all(|input| {
+                    input == join
+                        || quiet.contains(input)
+                        || nones.contains(input)
+                        || joins.contains(input)
+                })
+            })
+            .collect();
+        if refuted.is_empty() {
+            break;
+        }
+        for join in refuted {
+            joins.remove(&join);
+        }
+    }
+    // A join of `None`s alone holds no instance; it is a builtin scalar.
+    quiet.extend(joins.into_iter().filter(|join| {
+        inputs[join]
+            .iter()
+            .any(|input| !nones.contains(input) && input != join)
+    }));
+    let mut values = quiet.clone();
     values.extend(
         object_of
             .iter()
-            .filter(|(_, root)| roots.contains(root))
+            .filter(|(_, source)| quiet.contains(source))
             .map(|(&value, _)| value),
     );
     values
+}
+
+/// Record the callback-free proof on every reference-count release of a
+/// value whose release runs no code (`release_runs_no_code`), after drop
+/// insertion placed them: a frame observer cannot run there, so a lazy home
+/// need not be current (design 79, part 3).
+pub fn prove_quiet_releases(func: &mut TirFunction) -> super::PassStats {
+    let mut stats = super::PassStats {
+        name: "quiet_releases",
+        ..Default::default()
+    };
+    let quiet = release_unobservable_instances(func);
+    if quiet.is_empty() {
+        return stats;
+    }
+    use crate::tir::op_kinds_generated::{
+        ExplicitReleaseOperands, opcode_explicit_release_operands_table,
+    };
+    let types = crate::tir::type_refine::extract_exact_scalar_map(func);
+    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+        if op.has_callback_free_proof() || op.is_async_work_poll() {
+            continue;
+        }
+        let quiet_release = |value: &ValueId| release_runs_no_code(&types, &quiet, *value);
+        let proven = match opcode_explicit_release_operands_table(op.opcode, op.operands.len()) {
+            ExplicitReleaseOperands::None => false,
+            ExplicitReleaseOperands::All => {
+                !op.operands.is_empty() && op.operands.iter().all(quiet_release)
+            }
+            ExplicitReleaseOperands::One(index) => {
+                op.operands.get(index).is_some_and(quiet_release)
+            }
+        };
+        // Only an op whose sole callback is that release is callback-free.
+        if proven && op.opcode == OpCode::DecRef {
+            op.mark_callback_free_proof();
+            stats.attrs_changed += 1;
+        }
+    }
+    stats
 }
 
 #[cfg(test)]

@@ -196,3 +196,87 @@ fn an_exact_class_alone_does_not_prove_a_release_runs_no_code() {
     assert!(release_runs_no_code(&types, &quiet, quiet_instance));
     assert!(!release_runs_no_code(&types, &quiet, ValueId(9)));
 }
+
+#[test]
+fn a_release_of_an_exact_class_may_run_code_until_proven_quiet() {
+    let mut module = module_with(|func| {
+        let point = planned(func, POINT);
+        let other = planned(func, OTHER);
+        push(func, op(OpCode::DecRef, vec![point], vec![]));
+        push(func, op(OpCode::DecRef, vec![other], vec![]));
+    });
+    let class_fields = fields(&[
+        (POINT, Ok(vec![Some(TirType::I64)])),
+        (OTHER, Ok(vec![Some(TirType::DynBox)])),
+    ]);
+    run(&mut module, None, &class_fields);
+    let func = &mut module.functions[0];
+    let types = crate::tir::type_refine::extract_exact_scalar_map(func);
+    let entry = func.entry_block;
+    for index in [2, 3] {
+        let release = &func.blocks[&entry].ops[index];
+        assert!(
+            super::super::effects::op_effects_with_types(release, &types).may_call_python,
+            "an exact class type alone proves no quiet release"
+        );
+    }
+    let stats = prove_quiet_releases(func);
+    assert_eq!(stats.attrs_changed, 1);
+    let ops = &func.blocks[&entry].ops;
+    assert!(ops[2].has_callback_free_proof());
+    assert!(!super::super::effects::op_effects_with_types(&ops[2], &types).may_call_python);
+    assert!(!ops[3].has_callback_free_proof(), "its field may finalize");
+}
+
+#[test]
+fn a_parameter_every_edge_of_which_passes_a_quiet_instance_or_none_is_quiet() {
+    let mut module = module_with(|_| {});
+    let func = &mut module.functions[0];
+    let point = planned(func, POINT);
+    let none = func.fresh_value();
+    push(func, op(OpCode::ConstNone, vec![], vec![none]));
+    let unknown = func.fresh_value();
+    let (joined, mixed) = (func.fresh_value(), func.fresh_value());
+    let target = func.fresh_block();
+    let entry = func.entry_block;
+    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+        target,
+        args: vec![point, point],
+    };
+    let other = func.fresh_block();
+    func.blocks.insert(
+        other,
+        crate::tir::blocks::TirBlock {
+            id: other,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target,
+                args: vec![none, unknown],
+            },
+        },
+    );
+    func.blocks.insert(
+        target,
+        crate::tir::blocks::TirBlock {
+            id: target,
+            args: vec![
+                crate::tir::values::TirValue {
+                    id: joined,
+                    ty: TirType::DynBox,
+                },
+                crate::tir::values::TirValue {
+                    id: mixed,
+                    ty: TirType::DynBox,
+                },
+            ],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        },
+    );
+    let class_fields = fields(&[(POINT, Ok(vec![Some(TirType::I64)]))]);
+    run(&mut module, None, &class_fields);
+    let quiet = release_unobservable_instances(&module.functions[0]);
+    assert!(quiet.contains(&joined));
+    assert!(!quiet.contains(&mixed), "one edge passes an unknown value");
+}

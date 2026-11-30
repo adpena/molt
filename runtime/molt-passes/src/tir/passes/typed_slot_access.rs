@@ -367,6 +367,14 @@ pub fn analyze(
 // Fresh-object stores (design 79, part 2; HF-866)
 // ---------------------------------------------------------------------------
 
+/// What a fresh-instance store is proven to do (design 79, parts 2 and 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreshStoreProof {
+    /// The overwritten word's release runs no code: the store runs no Python
+    /// code either (`TirOp::mark_callback_free_proof`).
+    pub callback_free: bool,
+}
+
 /// What a function knows about one class instance it allocated, until code
 /// that could reach the instance runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,8 +500,13 @@ impl FreshStoreFacts<'_> {
         !proven_release
     }
 
-    /// Apply one operation; returns whether it is a store proven not to raise.
-    fn transfer(&self, site: AccessSite, op: &TirOp, fresh: &mut FreshObjects) -> bool {
+    /// Apply one operation; returns the proof of a store proven not to raise.
+    fn transfer(
+        &self,
+        site: AccessSite,
+        op: &TirOp,
+        fresh: &mut FreshObjects,
+    ) -> Option<FreshStoreProof> {
         use crate::tir::ops::OpCode;
         if let Some((target, offset)) = op.plain_typed_slot_store() {
             let root = self.object(target);
@@ -506,7 +519,7 @@ impl FreshStoreFacts<'_> {
                 if !object.in_order(offset) || stored_object == root {
                     fresh.remove(&root);
                     fresh.remove(&stored_object);
-                    return false;
+                    return None;
                 }
                 let old_release_free = object.old_release_is_finalizer_free(offset);
                 object
@@ -519,7 +532,9 @@ impl FreshStoreFacts<'_> {
                 if !old_release_free {
                     fresh.clear();
                 }
-                return true;
+                return Some(FreshStoreProof {
+                    callback_free: old_release_free,
+                });
             }
         }
         if let Some((target, offset)) = op.plain_typed_slot_load()
@@ -528,7 +543,7 @@ impl FreshStoreFacts<'_> {
                 .is_some_and(|object| object.present.contains_key(&offset))
         {
             // A present word's read retains it and runs nothing.
-            return false;
+            return None;
         }
         if self.runs_code(site, op) {
             fresh.clear();
@@ -546,7 +561,7 @@ impl FreshStoreFacts<'_> {
         {
             fresh.insert(self.object(allocation.result), FreshObject::new(allocation));
         }
-        false
+        None
     }
 
     /// Walk one block from `fresh`, reporting each edge's facts to `edge` and
@@ -556,7 +571,7 @@ impl FreshStoreFacts<'_> {
         bid: BlockId,
         fresh: &mut FreshObjects,
         edge: &mut dyn FnMut(BlockId, &FreshObjects),
-        sites: &mut BTreeSet<AccessSite>,
+        sites: &mut BTreeMap<AccessSite, FreshStoreProof>,
     ) {
         let block = &self.func.blocks[&bid];
         for (index, op) in block.ops.iter().enumerate() {
@@ -575,8 +590,8 @@ impl FreshStoreFacts<'_> {
                     edge(handler, &handed);
                 }
             }
-            if self.transfer((bid, index), op, fresh) {
-                sites.insert((bid, index));
+            if let Some(proof) = self.transfer((bid, index), op, fresh) {
+                sites.insert((bid, index), proof);
             }
         }
         // An instance passed along an edge has a second name there.
@@ -605,8 +620,8 @@ impl FreshStoreFacts<'_> {
 pub fn fresh_store_nothrow_sites(
     func: &TirFunction,
     types: &HashMap<ValueId, crate::tir::types::TirType>,
-) -> BTreeSet<AccessSite> {
-    let mut sites = BTreeSet::new();
+) -> BTreeMap<AccessSite, FreshStoreProof> {
+    let mut sites = BTreeMap::new();
     if !has_candidates(func) {
         return sites;
     }
@@ -630,7 +645,7 @@ pub fn fresh_store_nothrow_sites(
     entry.insert(func.entry_block, FreshObjects::new());
     let mut pending = vec![func.entry_block];
     let mut enqueued: HashSet<BlockId> = HashSet::default();
-    let mut scratch = BTreeSet::new();
+    let mut scratch = BTreeMap::new();
     while let Some(bid) = pending.pop() {
         enqueued.remove(&bid);
         let mut fresh = entry[&bid].clone();
