@@ -32,6 +32,16 @@ use super::checked_results::CheckedResults;
 use super::result_inference::infer_result_facts_with_attrs;
 
 fn exact_or_bottom(ty: TirType) -> TirType {
+    // A machine-word int and a heap int are one Python type: their join is
+    // an exact `int` of any size (a counter that starts at `operator_index`'s
+    // result and steps by a small constant, for example).
+    if let TirType::Union(members) = &ty
+        && members
+            .iter()
+            .all(|member| matches!(member, TirType::I64 | TirType::BigInt))
+    {
+        return TirType::BigInt;
+    }
     if ty == TirType::Never
         || comparison_scalar_domain(&ty).is_some()
         || matches!(ty, TirType::Class(_))
@@ -745,6 +755,56 @@ mod builtin_join_tests {
     use super::*;
     use crate::tir::ops::AttrValue;
     use crate::tir::values::TirValue;
+
+    /// entry: s = operator_index(p); br h(s); h(i): n = i + 1; br h(n). The
+    /// counter joins a heap int with machine-word sums: an exact int.
+    #[test]
+    fn a_counter_joining_heap_and_machine_ints_is_an_exact_int() {
+        let mut func = TirFunction::new(
+            "counter".into(),
+            vec![TirType::DynBox],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let param = func.blocks[&func.entry_block].args[0].id;
+        let start = func.fresh_value();
+        let counter = func.fresh_value();
+        let one = func.fresh_value();
+        let next = func.fresh_value();
+        let header = func.fresh_block();
+        let entry = func.entry_block;
+        let mut index = TirOp::new(OpCode::Copy, vec![param], vec![start]);
+        index.origin = Some(molt_ir::OpKind::OperatorIndex);
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![index];
+        block.terminator = Terminator::Branch {
+            target: header,
+            args: vec![start],
+        };
+        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
+        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        func.blocks.insert(
+            header,
+            TirBlock {
+                id: header,
+                args: vec![TirValue {
+                    id: counter,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![
+                    one_op,
+                    TirOp::new(OpCode::Add, vec![counter, one], vec![next]),
+                ],
+                terminator: Terminator::Branch {
+                    target: header,
+                    args: vec![next],
+                },
+            },
+        );
+        let exact = extract_exact_scalar_map(&func);
+        assert_eq!(exact.get(&start), Some(&TirType::BigInt));
+        assert_eq!(exact.get(&counter), Some(&TirType::BigInt));
+    }
 
     /// entry: br h(None); h(slot): v = iter item; br h(v) ... the slot joins
     /// None with an exact int; a second join also takes an opaque parameter.
