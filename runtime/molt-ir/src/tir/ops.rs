@@ -1,3 +1,4 @@
+use super::op_kinds_generated::ProofKind;
 use crate::deterministic_hash::HashMap;
 
 use super::types::TirType;
@@ -601,38 +602,6 @@ pub const ASYNC_WORK_POLL_ATTR: &str = "async_work_poll";
 /// LocationId that an Origin check's cold edge stores before capture
 /// (call_anatomy.md, "Location publication cost", M1).
 pub const FRAME_LOCATION_ATTR: &str = "frame_location";
-/// Proof carried into final TIR: every integer result of this op fits the
-/// inline-int47 window. The late lowering stage records it before it splits
-/// blocks, because the range analysis that found the proof reads loop shape
-/// and the split hides that shape from a later run.
-pub const INLINE_INT_PROOF_ATTR: &str = "inline_int_proof";
-/// Proof carried into final TIR: the exact integer result of this op lies in
-/// i64, so the machine op on raw operands cannot wrap. Checked integer loop
-/// versioning records it on an add or multiply whose bounded operands it
-/// proved in the fast loop, where it would otherwise emit an overflow check.
-pub const I64_EXACT_PROOF_ATTR: &str = "i64_exact_proof";
-/// Proof carried into final TIR: this op cannot raise. The late lowering
-/// stage records it on the ops that replace an op which could not raise (an
-/// add of two exact ints), whose exception check is already gone; frame-home
-/// placement records it on a home store that boxes nothing. Every raise
-/// classifier reads it (HF-866).
-pub const NOTHROW_PROOF_ATTR: &str = "nothrow_proof";
-/// Proof carried through TIR: this op runs no Python code. Its only callback
-/// was releasing a value, and that value's release runs no code: a store's
-/// old field word or a reference count's object is an exact builtin scalar
-/// or an instance whose release is unobservable (design 79, part 3). Every
-/// effect classifier reads it, as it reads the nothrow proof.
-pub const CALLBACK_FREE_PROOF_ATTR: &str = "callback_free_proof";
-/// Proof carried through TIR on a planned class allocation: releasing the
-/// instance is unobservable. The class has no finalizer, and the closed program
-/// forms no weak reference to its instances and observes no lifetimes
-/// (design 79, "Facts this design needs", 1). The module phase records it.
-pub const RELEASE_UNOBSERVABLE_ATTR: &str = "release_unobservable";
-/// Proof carried through TIR: the exact scalar family or class of this op's
-/// result. Records the result of closed-world call analysis, or preserves a
-/// proof when a rewrite replaces the original producer.
-pub const EXACT_RESULT_PROOF_ATTR: &str = "exact_result_proof";
-const EXACT_RESULT_RANGE_ATTR: &str = "exact_result_range";
 const CHECKED_CALL_RESULT_ATTR: &str = "checked_call_result";
 pub(super) const CHECKED_INVOCATION_ATTR: &str = "checked_invocation";
 /// The linker symbol of a `NativeSymbolAddr` or `CallNative`: a source
@@ -1159,39 +1128,18 @@ impl TirOp {
         }
     }
 
-    /// Whether this op carries the late stage's proof that its integer results
-    /// fit the inline-int47 window.
+    /// Whether this op carries the flag proof `kind` (HF-1029). Only the
+    /// passes the `[[proof]]` table names as producers record a proof, and the
+    /// checked build asserts each one at the op with its runtime witness.
     #[inline]
-    pub fn has_inline_int_proof(&self) -> bool {
-        matches!(
-            self.attrs.get(INLINE_INT_PROOF_ATTR),
-            Some(AttrValue::Bool(true))
-        )
+    pub fn has_proof(&self, kind: ProofKind) -> bool {
+        matches!(self.attrs.get(kind.attr()), Some(AttrValue::Bool(true)))
     }
 
-    /// Record that every integer result of this op fits the inline-int47
-    /// window. Only a pass with the proof in hand may call it: the late
-    /// lowering stage, and poll strip mining for the chunk refill it guards.
-    pub fn mark_inline_int_proof(&mut self) {
-        self.attrs
-            .insert(INLINE_INT_PROOF_ATTR.into(), AttrValue::Bool(true));
-    }
-
-    /// Whether this op carries the proof that its exact integer result lies in
-    /// i64 (a machine op on raw operands cannot wrap).
-    #[inline]
-    pub fn has_i64_exact_proof(&self) -> bool {
-        matches!(
-            self.attrs.get(I64_EXACT_PROOF_ATTR),
-            Some(AttrValue::Bool(true))
-        )
-    }
-
-    /// Record that the exact integer result of this op lies in i64. Only a
-    /// pass holding a range proof over the op's operands may call it.
-    pub fn mark_i64_exact_proof(&mut self) {
-        self.attrs
-            .insert(I64_EXACT_PROOF_ATTR.into(), AttrValue::Bool(true));
+    /// Record the flag proof `kind` on this op. Only a pass holding the proof
+    /// may call it.
+    pub fn mark_proof(&mut self, kind: ProofKind) {
+        self.attrs.insert(kind.attr().into(), AttrValue::Bool(true));
     }
 
     /// Whether this operation is also the canonical pending-call/eval-breaker
@@ -1206,61 +1154,9 @@ impl TirOp {
         )
     }
 
-    /// Whether this op carries the late stage's proof that it cannot raise.
-    #[inline]
-    pub fn has_nothrow_proof(&self) -> bool {
-        matches!(
-            self.attrs.get(NOTHROW_PROOF_ATTR),
-            Some(AttrValue::Bool(true))
-        )
-    }
-
-    /// Record that this op cannot raise. Only a pass that proves it from final
-    /// facts may call it: the late lowering stage, on an op that replaces one
-    /// which could not raise, and frame-home placement, on a home store.
-    pub fn mark_nothrow_proof(&mut self) {
-        self.attrs
-            .insert(NOTHROW_PROOF_ATTR.into(), AttrValue::Bool(true));
-    }
-
-    /// Whether this op carries the proof that it runs no Python code.
-    #[inline]
-    pub fn has_callback_free_proof(&self) -> bool {
-        matches!(
-            self.attrs.get(CALLBACK_FREE_PROOF_ATTR),
-            Some(AttrValue::Bool(true))
-        )
-    }
-
-    /// Record that this op runs no Python code. Only a pass that proves every
-    /// release the op performs runs no code may call it.
-    pub fn mark_callback_free_proof(&mut self) {
-        self.attrs
-            .insert(CALLBACK_FREE_PROOF_ATTR.into(), AttrValue::Bool(true));
-    }
-
-    /// Whether this planned allocation carries the module phase's proof that
-    /// releasing its instance is unobservable (design 79, fact 1).
-    #[inline]
-    pub fn release_is_unobservable(&self) -> bool {
-        self.opcode == OpCode::ObjectAllocPlanned
-            && matches!(
-                self.attrs.get(RELEASE_UNOBSERVABLE_ATTR),
-                Some(AttrValue::Bool(true))
-            )
-    }
-
-    /// Record that releasing this planned allocation's instance is
-    /// unobservable. Only the release-observability module pass calls it.
-    pub fn mark_release_unobservable(&mut self) {
-        debug_assert_eq!(self.opcode, OpCode::ObjectAllocPlanned);
-        self.attrs
-            .insert(RELEASE_UNOBSERVABLE_ATTR.into(), AttrValue::Bool(true));
-    }
-
     /// The exact type proved for this op's result.
     pub fn exact_result_proof(&self) -> Option<TirType> {
-        match self.attrs.get(EXACT_RESULT_PROOF_ATTR)? {
+        match self.attrs.get(ProofKind::ExactResult.attr())? {
             AttrValue::Int(0) => Some(TirType::I64),
             AttrValue::Int(1) => Some(TirType::BigInt),
             AttrValue::Int(2) => Some(TirType::Bool),
@@ -1288,21 +1184,25 @@ impl TirOp {
             _ => return false,
         };
         if *ty != TirType::I64 {
-            self.attrs.remove(EXACT_RESULT_RANGE_ATTR);
+            self.attrs.remove(ProofKind::ExactResultRange.attr());
         }
-        self.attrs.insert(EXACT_RESULT_PROOF_ATTR.into(), encoded);
+        self.attrs
+            .insert(ProofKind::ExactResult.attr().into(), encoded);
         true
     }
 
     pub fn clear_exact_result_proof(&mut self) -> bool {
-        let had_range = self.attrs.remove(EXACT_RESULT_RANGE_ATTR).is_some();
-        self.attrs.remove(EXACT_RESULT_PROOF_ATTR).is_some() || had_range
+        let had_range = self
+            .attrs
+            .remove(ProofKind::ExactResultRange.attr())
+            .is_some();
+        self.attrs.remove(ProofKind::ExactResult.attr()).is_some() || had_range
     }
 
     /// The finite interval of an exact integer call result on success.
     /// The caller must still prove that the value is available at its use.
     pub fn exact_result_range(&self) -> Option<super::numeric_facts::IntRange> {
-        let AttrValue::IntRange(range) = self.attrs.get(EXACT_RESULT_RANGE_ATTR)? else {
+        let AttrValue::IntRange(range) = self.attrs.get(ProofKind::ExactResultRange.attr())? else {
             return None;
         };
         (range.lo <= range.hi
@@ -1322,13 +1222,14 @@ impl TirOp {
                     && self.exact_result_proof() == Some(TirType::I64)
             })
             .map(AttrValue::IntRange);
-        if self.attrs.get(EXACT_RESULT_RANGE_ATTR) == encoded.as_ref() {
+        if self.attrs.get(ProofKind::ExactResultRange.attr()) == encoded.as_ref() {
             return false;
         }
         if let Some(encoded) = encoded {
-            self.attrs.insert(EXACT_RESULT_RANGE_ATTR.into(), encoded);
+            self.attrs
+                .insert(ProofKind::ExactResultRange.attr().into(), encoded);
         } else {
-            self.attrs.remove(EXACT_RESULT_RANGE_ATTR);
+            self.attrs.remove(ProofKind::ExactResultRange.attr());
         }
         true
     }

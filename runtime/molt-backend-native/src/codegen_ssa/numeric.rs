@@ -8,6 +8,7 @@
 //! so a machine `add` selected on the type alone would wrap and then truncate
 //! to 47 bits when boxed.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::OpKind;
 
 use super::builder::{
@@ -103,7 +104,7 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
         // whose operand ranges checked integer loop versioning proved (a
         // bounded accumulator in its fast loop).
         let exact = plan.is_full_deopt_int(result)
-            && (op.has_i64_exact_proof()
+            && (op.has_proof(ProofKind::I64Exact)
                 || (matches!(name, OpKind::Add | OpKind::Sub)
                     && inline_safe_operand(plan, &lhs)
                     && inline_safe_operand(plan, &rhs)));

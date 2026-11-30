@@ -1,4 +1,5 @@
 use crate::tir::function::TirFunction;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
@@ -59,12 +60,12 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
             .get_mut(&bid)
             .expect("fresh-store analysis names live blocks")
             .ops[index];
-        if !op.has_nothrow_proof() {
-            op.mark_nothrow_proof();
+        if !op.has_proof(ProofKind::Nothrow) {
+            op.mark_proof(ProofKind::Nothrow);
             stats.facts_changed += 1;
         }
-        if proof.callback_free && !op.has_callback_free_proof() {
-            op.mark_callback_free_proof();
+        if proof.callback_free && !op.has_proof(ProofKind::CallbackFree) {
+            op.mark_proof(ProofKind::CallbackFree);
             stats.facts_changed += 1;
         }
     }
@@ -84,7 +85,7 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
                 stats.values_changed += 1;
             }
             if raise.guarded_raise_disproven(&op) {
-                op.mark_nothrow_proof();
+                op.mark_proof(ProofKind::Nothrow);
                 stats.facts_changed += 1;
             }
             match op.opcode {
@@ -108,7 +109,7 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
                     if transfer == PendingTransfer::Preserve
                         && raise.exact_types_disprove_raise(&op)
                     {
-                        op.mark_nothrow_proof();
+                        op.mark_proof(ProofKind::Nothrow);
                         stats.facts_changed += 1;
                     }
                     new_ops.push(op);

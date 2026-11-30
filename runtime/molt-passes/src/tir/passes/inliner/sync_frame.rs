@@ -4,6 +4,7 @@
 //! slot is the frontend's localsplus index, independent of the inlined body's
 //! new value numbers.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -153,7 +154,7 @@ impl SyncFrame {
                     }
                     // Module inlining precedes the pass that records this
                     // proof. Query the same representation rule lazily.
-                    if !op.has_nothrow_proof()
+                    if !op.has_proof(ProofKind::Nothrow)
                         && frame_home_placement::boxes_heap_int(
                             op,
                             carriers.get_or_insert_with(|| {

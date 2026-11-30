@@ -57,7 +57,7 @@
 //! counter and the loop's back edges, and with them a bounded-step
 //! accumulator (`total += i & 7`). Selection reads those ranges: an op whose
 //! exact result they place inside i64 takes no overflow check; it carries
-//! the proof (`TirOp::mark_i64_exact_proof`), and codegen emits the plain
+//! the proof (`TirOp::mark_proof(ProofKind::I64Exact)`), and codegen emits the plain
 //! machine op on its full-range raw carrier. A subtraction has no checked
 //! form, so it is selected only with that proof (`i * 3 - (i >> 1)`).
 //!
@@ -71,6 +71,7 @@
 //! the loop unchanged. `MOLT_CHECKED_INT_LOOPS_STATS=1` reports each
 //! versioned and refused loop to stderr and as a debug artifact.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::repr::Repr;
 use std::cell::OnceCell;
@@ -375,7 +376,7 @@ impl LoopRewrite {
                     .get_mut(&block)
                     .expect("selected block exists")
                     .ops[index]
-                    .mark_i64_exact_proof();
+                    .mark_proof(ProofKind::I64Exact);
             }
             for (block, index) in selection.unchecked {
                 uncheck(func, block, index);
@@ -492,7 +493,7 @@ impl InvariantGuard {
             func.value_types.insert(inline, TirType::Bool);
             let next = func.fresh_block();
             let mut test = TirOp::new(OpCode::IsInlineInt, vec![boxed], vec![inline]);
-            test.mark_nothrow_proof();
+            test.mark_proof(ProofKind::Nothrow);
             let block = func.blocks.entry(test_block).or_insert_with(|| TirBlock {
                 id: test_block,
                 args: vec![],
@@ -511,7 +512,7 @@ impl InvariantGuard {
         }
         let mut unbox = self.unbox_ops();
         for op in &mut unbox {
-            op.mark_nothrow_proof();
+            op.mark_proof(ProofKind::Nothrow);
         }
         let added = 2 * self.payloads.len();
         func.blocks.insert(
@@ -1248,7 +1249,7 @@ fn uncheck(func: &mut TirFunction, block: BlockId, index: usize) -> Option<Value
     let op = &mut block.ops[index];
     op.opcode = plain;
     op.results.truncate(1);
-    op.mark_i64_exact_proof();
+    op.mark_proof(ProofKind::I64Exact);
     Some(flag)
 }
 
@@ -1282,7 +1283,7 @@ fn version(
             .get_mut(&block)
             .expect("selected block exists")
             .ops[index]
-            .mark_i64_exact_proof();
+            .mark_proof(ProofKind::I64Exact);
     }
     // An earlier versioning's check the ranges now discharge: its clone keeps
     // the check, and its flag leaves the fast loop.

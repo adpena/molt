@@ -3,6 +3,7 @@
 //! run Python, replace the owner's backing, or finish an already-committed
 //! store. Only the entry can acquire a new view.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::BTreeMap;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -632,7 +633,7 @@ fn guard_checked_arithmetic(
         }
         let raw = fresh(func, TirType::I64);
         let mut decode = TirOp::new(OpCode::UnboxInlineInt, vec![boxed], vec![raw]);
-        decode.mark_nothrow_proof();
+        decode.mark_proof(ProofKind::Nothrow);
         projections.push(decode);
         checks.push((boxed, raw));
         *operand = raw;
@@ -654,7 +655,7 @@ fn guard_checked_arithmetic(
     };
     let fits = fresh(func, TirType::Bool);
     let mut narrow = TirOp::new(OpCode::UnboxInlineInt, vec![wide], vec![result]);
-    narrow.mark_nothrow_proof();
+    narrow.mark_proof(ProofKind::Nothrow);
     func.blocks.insert(
         accepted,
         TirBlock {
@@ -867,7 +868,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
             vec![backing, row, col],
             vec![data, stride, hit],
         );
-        acquire.mark_i64_exact_proof();
+        acquire.mark_proof(ProofKind::I64Exact);
         ops.push(acquire);
         let id = func.fresh_block();
         func.blocks.insert(

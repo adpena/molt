@@ -25,9 +25,10 @@
 //! greatest fixed point, so a class may hold its own instances).
 //!
 //! The result is recorded once, on each planned allocation of a quiet class
-//! (`TirOp::release_is_unobservable`), and every consumer reads it from there:
+//! (`TirOp::has_proof(ProofKind::ReleaseUnobservable)`), and every consumer reads it from there:
 //! M2.1's binding releases and the fresh-store analysis.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::function_table::FunctionRowKind;
 use molt_ir::runtime_fn_generated::{RuntimeFn, RuntimeReleaseObserver};
@@ -286,7 +287,7 @@ pub fn run(
             let Some(class) = allocation_class(op) else {
                 continue;
             };
-            if op.release_is_unobservable() {
+            if op.has_proof(ProofKind::ReleaseUnobservable) {
                 continue;
             }
             if super::escape_analysis::op_result_defines_del(op) {
@@ -297,7 +298,7 @@ pub fn run(
             }
             match verdicts.get(&class) {
                 Some(Ok(())) => {
-                    op.mark_release_unobservable();
+                    op.mark_proof(ProofKind::ReleaseUnobservable);
                     outcome.marked += 1;
                 }
                 Some(Err(reason)) => outcome.refusals.push(format!("{}: {reason}", func.name)),
@@ -351,7 +352,7 @@ pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<Valu
     let mut nones = HashSet::default();
     for op in func.blocks.values().flat_map(|block| &block.ops) {
         if let [result] = op.results.as_slice() {
-            if op.release_is_unobservable() {
+            if op.has_proof(ProofKind::ReleaseUnobservable) {
                 quiet.insert(*result);
             } else if op.opcode == OpCode::ConstNone {
                 nones.insert(*result);
@@ -440,7 +441,7 @@ pub fn prove_quiet_releases(func: &mut TirFunction) -> super::PassStats {
     };
     let types = crate::tir::type_refine::extract_exact_scalar_map(func);
     for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
-        if op.has_callback_free_proof() || op.is_async_work_poll() {
+        if op.has_proof(ProofKind::CallbackFree) || op.is_async_work_poll() {
             continue;
         }
         let quiet_release = |value: &ValueId| release_runs_no_code(&types, &quiet, *value);
@@ -455,7 +456,7 @@ pub fn prove_quiet_releases(func: &mut TirFunction) -> super::PassStats {
         };
         // Only an op whose sole callback is that release is callback-free.
         if proven && op.opcode == OpCode::DecRef {
-            op.mark_callback_free_proof();
+            op.mark_proof(ProofKind::CallbackFree);
             stats.attrs_changed += 1;
         }
     }

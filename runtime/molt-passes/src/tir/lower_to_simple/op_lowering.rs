@@ -1,4 +1,5 @@
 use crate::ir::OpIR;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
@@ -261,7 +262,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             // backend dispatch can use typed container facts.
             opir.set_cold(|cold| cold.container_type = attr_str(&op.attrs, "container_type"));
             // Propagate BCE proof so codegen can skip bounds checks.
-            opir.bce_safe = attr_bool(&op.attrs, "bce_safe");
+            opir.bce_safe = attr_bool(&op.attrs, ProofKind::BoundsChecked.attr());
             Some(opir)
         }
         OpCode::StoreIndex => {
@@ -272,7 +273,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     kind,
                     args: Some(operand_args(op)),
                     out, // Propagate BCE proof so codegen can skip bounds checks.
-                    bce_safe: attr_bool(&op.attrs, "bce_safe"),
+                    bce_safe: attr_bool(&op.attrs, ProofKind::BoundsChecked.attr()),
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {

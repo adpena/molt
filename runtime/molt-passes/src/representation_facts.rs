@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::repr::Repr;
@@ -976,7 +977,7 @@ fn raw_i64_full_deopt_values_for_with_types(
             // Checked integer loop versioning proved the exact result in
             // i64: the machine op computes it, and it boxes through the
             // full-range path.
-            if op.has_i64_exact_proof() {
+            if op.has_proof(ProofKind::I64Exact) {
                 seed.extend(op.results.iter().copied().filter(|&result| {
                     is_raw_i64_semantic_candidate(value_types, result)
                         && !inline_safe_values.contains(&result)
@@ -1156,7 +1157,7 @@ fn raw_i64_safe_value_seed(
             // The late lowering stage proved these results before it split
             // blocks. A fresh range analysis cannot see the loop through the
             // split, and a value's range does not change when its block does.
-            if op.has_inline_int_proof() {
+            if op.has_proof(ProofKind::InlineInt) {
                 seed.extend(
                     op.results
                         .iter()

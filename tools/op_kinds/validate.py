@@ -1039,6 +1039,7 @@ def load_table(table_path: Path = TABLE) -> dict:
     _validate_explicit_release_operands(data, {row["name"]: row for row in opcodes})
 
     _validate_terminators(data)
+    _validate_proofs(data)
 
     from .primitive_effects import comparison_warning_pairs
 
@@ -2599,6 +2600,67 @@ def _validate_source_call_kinds(data: dict, valid_spellings: dict[str, str]) -> 
                     f"source_call_kind {kind}: 'callable_operand' must be 0, "
                     f"got {callable_operand!r}"
                 )
+
+
+# The runtime witnesses the checked build profile can insert (HF-1029). A proof
+# kind must name one; each has one molt_codegen_abi generator.
+PROOF_WITNESSES = (
+    "no_pending_exception",
+    "python_entry_count_unchanged",
+    "result_type_matches",
+    "result_in_range",
+    "result_fits_inline_int",
+    "no_overflow",
+    "release_unobservable",
+    "index_in_bounds",
+    "class_word_stable",
+    "field_word_present",
+)
+
+
+def _validate_proofs(data: dict) -> None:
+    """Structurally validate ``[[proof]]`` rows (HF-1029).
+
+    Every proof kind names its TIR attribute, its claim and its runtime witness.
+    A kind without a witness is refused: a pass may only record a proof the
+    checked build can assert at the op.
+    """
+    rows = data.get("proof", [])
+    if not isinstance(rows, list) or not rows:
+        raise OpKindTableError("[[proof]] must be a non-empty array of tables")
+    names: set[str] = set()
+    attrs: set[str] = set()
+    for row in rows:
+        unknown = set(row) - {"name", "attr", "claim", "witness"}
+        if unknown:
+            raise OpKindTableError(
+                f"[[proof]] row has unknown keys {sorted(unknown)}: {row}"
+            )
+        name, attr, claim, witness = (
+            row.get("name"),
+            row.get("attr"),
+            row.get("claim"),
+            row.get("witness"),
+        )
+        if not (isinstance(name, str) and name[:1].isupper() and name.isidentifier()):
+            raise OpKindTableError(
+                f"[[proof]] name must be a CamelCase identifier: {row}"
+            )
+        if not (isinstance(attr, str) and attr.isidentifier() and attr == attr.lower()):
+            raise OpKindTableError(
+                f"[[proof]] {name}: attr must be a snake_case identifier"
+            )
+        if not (isinstance(claim, str) and claim.strip()):
+            raise OpKindTableError(f"[[proof]] {name}: claim is required")
+        if witness not in PROOF_WITNESSES:
+            raise OpKindTableError(
+                f"[[proof]] {name}: witness {witness!r} is not one of {PROOF_WITNESSES}; "
+                "a proof without a runtime witness cannot be recorded (HF-1029)"
+            )
+        if name in names or attr in attrs:
+            raise OpKindTableError(f"[[proof]] duplicate name or attr: {name} / {attr}")
+        names.add(name)
+        attrs.add(attr)
 
 
 def _validate_absorbing_kinds(data: dict, mapper_spellings: dict[str, str]) -> None:

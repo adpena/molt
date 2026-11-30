@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::BlockId;
@@ -101,7 +102,7 @@ impl RaiseFacts {
     /// only as DynBox, and the verifier rejected the check this pass had
     /// removed).
     pub(crate) fn exact_types_disprove_raise(&self, op: &TirOp) -> bool {
-        !op.has_nothrow_proof()
+        !op.has_proof(ProofKind::Nothrow)
             && !op.is_async_work_poll()
             && op_may_throw_with_types(op, &HashMap::default())
             && !op_may_raise(&self.value_types, &self.const_ints, op)
@@ -112,7 +113,7 @@ impl RaiseFacts {
     /// shift count). The caller records the proof on the op, so every reader
     /// of op effects (frame observers, home placement) sees it (HF-866).
     pub(crate) fn guarded_raise_disproven(&self, op: &TirOp) -> bool {
-        !op.has_nothrow_proof()
+        !op.has_proof(ProofKind::Nothrow)
             && op_may_throw_with_types(op, &self.value_types)
             && guards_disprove_raise(&self.value_types, &self.const_ints, op)
     }
