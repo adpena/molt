@@ -16,7 +16,7 @@ pub(crate) mod custody;
 #[cfg(test)]
 pub(crate) mod differential;
 pub(crate) mod direct;
-mod exception_levels;
+mod exception_coordinates;
 pub(crate) mod frame;
 pub(crate) mod function;
 pub(crate) mod globals;
