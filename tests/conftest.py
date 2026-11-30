@@ -848,6 +848,13 @@ def pytest_configure(config: pytest.Config) -> None:
     # environment never depends on the host's kache pin or store; the
     # compiler-cache tests select kache explicitly (tests/kache_test_support.py).
     os.environ.setdefault("MOLT_RUST_COMPILER_CACHE", "off")
+    # A test build compiles one-shot unless the test selects the daemon. Each
+    # distinct build configuration otherwise starts its own persistent daemon
+    # that idles for 30 minutes and leaves the guard's process group: a
+    # 114-file session left 7,500 of them alive (2026-11-29), and the flood
+    # of fresh executables stalled the host's launch assessment. Daemon tests
+    # set MOLT_BACKEND_DAEMON=1 themselves.
+    os.environ.setdefault("MOLT_BACKEND_DAEMON", "0")
     _SESSION_ENVIRONMENT.clear()
     _SESSION_ENVIRONMENT.update(os.environ)
 
