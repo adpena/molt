@@ -91,7 +91,7 @@ pub fn dump_ir_ops(func_ir: &FunctionIR, mode: &str) {
         if let Some(val) = op.value {
             detail.push(format!("value={val}"));
         }
-        if let Some(val) = op.f_value {
+        if let Some(val) = op.cold().f_value {
             detail.push(format!("f_value={val}"));
         }
         if let Some(val) = &op.s_value {

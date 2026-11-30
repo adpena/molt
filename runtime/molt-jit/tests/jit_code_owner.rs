@@ -178,12 +178,14 @@ fn program() -> SimpleIR {
                 OpIR {
                     out: Some("result".to_string()),
                     args: Some(vec!["payload".to_string()]),
-                    native_callable_export: Some("native_probe.execute".to_string()),
-                    native_callable_binding: Some("direct_symbol".to_string()),
-                    native_callable_abi: Some("molt.object_call_v1".to_string()),
-                    native_callable_symbol: Some(SYMBOL.to_string()),
                     ..op(molt_ir::OpKind::InvokeFfi)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.native_callable_export = Some("native_probe.execute".to_string());
+                    cold.native_callable_binding = Some("direct_symbol".to_string());
+                    cold.native_callable_abi = Some("molt.object_call_v1".to_string());
+                    cold.native_callable_symbol = Some(SYMBOL.to_string());
+                }),
                 OpIR {
                     args: Some(vec!["result".to_string()]),
                     ..op(molt_ir::OpKind::Ret)
