@@ -336,16 +336,18 @@ pub(crate) fn notify_pending_calls() {
     raw_errno::set(saved);
 }
 
-/// Ask the GIL holder to hand the GIL over at its next poll (CPython
-/// `SET_GIL_DROP_REQUEST`). Called by a waiter that does not hold the GIL;
-/// the admission window keeps the runtime's eval breaker alive for the store.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn notify_gil_drop_request() {
-    with_admitted_state(|signal| {
-        signal
-            .pending_work
-            .request(crate::state::pending_work::PendingWorkKind::GilDropRequest);
-    });
+/// Run `record` inside the notifier admission window without a signal state:
+/// a producer that reaches another thread's word (`state::thread_state`).
+/// Whoever releases that word waits for the window to empty first.
+pub(crate) fn admit_notifier(record: impl FnOnce()) {
+    ASYNC_WORK_NOTIFIERS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    record();
+    ASYNC_WORK_NOTIFIERS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Wait until every admitted notifier has left (`quiesce_admitted_notifications`).
+pub(crate) fn quiesce_notifiers() {
+    quiesce_admitted_notifications();
 }
 
 /// Wait until every notifier admitted before the caller's withdrawal has left.

@@ -698,8 +698,11 @@ impl GcRuntimeState {
         let count0 = self.counts[0].load(AtomicOrdering::Relaxed) as i64;
         if threshold0 != 0 && count0 > threshold0 {
             self.pending.store(1, AtomicOrdering::Release);
-            self.pending_work
-                .request(crate::state::pending_work::PendingWorkKind::GarbageCollection);
+            // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
+            crate::state::thread_state::request_on_current(
+                crate::state::pending_work::PendingWorkKind::GarbageCollection,
+                &self.pending_work,
+            );
         }
     }
 

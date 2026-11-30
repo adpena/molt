@@ -4087,6 +4087,26 @@ pub unsafe extern "C" fn PyErr_SetInterruptEx(signum: c_int) -> c_int {
     unsafe { (crate::hooks::hooks_or_stubs().set_interrupt)(signum) }
 }
 
+/// CPython `PyThreadState_SetAsyncExc`: raise `exc` (a class or an instance;
+/// NULL clears) in the thread whose ident is `id` at its next eval-breaker
+/// poll. Returns the number of thread states modified. An object with no Molt
+/// identity modifies none. Requires the GIL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyThreadState_SetAsyncExc(
+    id: std::os::raw::c_ulong,
+    exc: *mut PyObject,
+) -> c_int {
+    let exception_bits = if exc.is_null() {
+        0
+    } else {
+        match crate::bridge::GLOBAL_BRIDGE.molt_handle_for_pyobj(exc) {
+            Some(handle) => handle.bits(),
+            None => return 0,
+        }
+    };
+    unsafe { (crate::hooks::hooks_or_stubs().set_async_exc)(id as u64, exception_bits) }
+}
+
 /// CPython `PyErr_SetInterrupt`: `PyErr_SetInterruptEx(SIGINT)`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyErr_SetInterrupt() {

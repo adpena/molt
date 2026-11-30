@@ -1521,6 +1521,12 @@ pub struct RuntimeHooks {
     /// Async-signal-safe and callable without an attached thread state.
     /// Returns -1 for an out-of-range signal number, otherwise 0.
     pub set_interrupt: unsafe extern "C" fn(signum: std::os::raw::c_int) -> std::os::raw::c_int,
+    /// CPython `PyThreadState_SetAsyncExc`: store `exception_bits` (a borrowed
+    /// Molt object, or 0 to clear) as the asynchronous exception of the thread
+    /// whose ident is `thread_id`. Returns the number of thread states
+    /// modified (0 or 1). Requires the GIL.
+    pub set_async_exc:
+        unsafe extern "C" fn(thread_id: u64, exception_bits: u64) -> std::os::raw::c_int,
     /// CPython `PyOS_InterruptOccurred`: on the registered main thread, consume
     /// a recorded SIGINT delivery. Returns 1 when one was recorded.
     pub interrupt_occurred: unsafe extern "C" fn() -> std::os::raw::c_int,
@@ -2848,6 +2854,12 @@ unsafe extern "C" fn stub_check_signals() -> std::os::raw::c_int {
 unsafe extern "C" fn stub_set_interrupt(signum: std::os::raw::c_int) -> std::os::raw::c_int {
     if signum < 1 { -1 } else { 0 }
 }
+unsafe extern "C" fn stub_set_async_exc(
+    _thread_id: u64,
+    _exception_bits: u64,
+) -> std::os::raw::c_int {
+    0
+}
 unsafe extern "C" fn stub_interrupt_occurred() -> std::os::raw::c_int {
     0
 }
@@ -3078,6 +3090,7 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     gc_is_enabled: stub_gc_is_enabled,
     check_signals: stub_check_signals,
     set_interrupt: stub_set_interrupt,
+    set_async_exc: stub_set_async_exc,
     interrupt_occurred: stub_interrupt_occurred,
     notify_pending_calls: stub_notify_pending_calls,
     sequence_check: stub_sequence_check,

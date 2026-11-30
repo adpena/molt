@@ -13,6 +13,9 @@ pub(crate) enum PendingWorkKind {
     /// A thread waited a switch interval for the GIL (CPython
     /// `_PY_GIL_DROP_REQUEST_BIT`); the holder's next poll hands it over.
     GilDropRequest = 16,
+    /// A thread holds an asynchronous exception (CPython
+    /// `_PY_ASYNC_EXCEPTION_BIT`); `AsyncExceptions` owns the entries.
+    AsyncException = 32,
 }
 
 /// One aligned word, shared by a runtime's producers and lent to compiled code
