@@ -15850,6 +15850,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
     assert molt_dev_policy.uncovered_red_tests((), gates) == ()
 
 
+def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
+    """2026-11-30: a docs-only landing was refused because main was red on
+    tests it does not select, while the repair that turned main green needed
+    the same tests to run. The selection now adds them as one try-run pytest
+    gate, so the landing runs them instead of being refused."""
+    from tools import molt_dev_policy
+
+    red = ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
+    gate = molt_dev_policy.red_test_gate(molt_dev_policy.uncovered_red_tests(red, []))
+    assert gate.try_run and gate.pytest
+    assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
+
+
 def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:
     import json
     from types import SimpleNamespace
