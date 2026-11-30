@@ -128,43 +128,13 @@ imports no other Molt module, and a test keeps it and the recorder out of the
 key. `molt.build_record` is the recorder: the ledger, the key, the record, the
 check and trimming. Only `molt build` imports it.
 
-**Native JSON results.** Ordinary native binary JSON requests use this same
-record and dependency closure, with JSON retained in the request key. Their
-successful result owner reports frozen native build facts, original emission
-provenance and the promised binary/archive/stub/runtime identities. The archive,
-stub and runtime identities are captured before linking and verified again after
-finalization and after build cleanup; later observations never replace those
-expectations. Compiler and final-binary observations must agree with the
-canonical publication observation. Plain builds do not capture these identities. Detached result validation compares
-current content with the original expected SHA-256 through the existing host
-file-digest cache, under the one content identity. Result validation batches
-cache publication across its artifact family. Root claims and product-store
-renewals retain selections but never substitute for this content check or
-change the expected digest.
-
-The existing artifacts-root, checkout-state and product-store admission
-owners report their actual selections into the same ledger. JSON reuse reacquires
-these claims in producer order before validating artifacts and holds scope claims
-through result emission. Root identity binds the physical directory and resolved
-coordinate, not its changing mtime. Product generations renew through the existing
-`record_use` path, including uses whose renewal is throttled; a hit performs no
-product retention sweep. The result cannot infer custody from an archive parent.
-When a managed Cargo target starts vacant, the build records the claim in
-acquisition order and captures the final directory identity under the same
-lifetime lease. Only this output placement can materialize during recording.
-Existing directories retain their original identities, and a change to the
-resolved coordinate refuses reuse.
-
-A reused result reports `cache.hit_tier = "build-record"` and `link.skipped = true`.
-It retains `emission_origin` unchanged as the original archive's provenance and
-keeps `compiled_with_verified = false`; it does not claim another compiler or
-linker execution. Backend/function cache paths and daemon observations are omitted
-because this invocation did not consult them. The canonical result owner rebuilds
-the success envelope and message. Nonempty warnings, process output, diagnostic
-results, auxiliary external-native artifact families and incomplete toolchain
-observations refuse JSON recording. Existing proof-bearing and unsupported request
-exclusions remain unchanged. Missing, replaced or retargeted promised artifacts
-require a build; JSON replay never returns a stale path as a current result.
+**JSON requests are not recorded.** A `--json` build always runs the
+pipeline. The JSON record machinery (typed native and WASM results, root and
+product-store claims, their replay) served only this reuse and was deleted on
+2026-11-29 so that the record has one plain schema the native launcher reads
+(HF-250 design, decision D2). JSON reuse returns with the Rust driver (HF-982);
+the `--json` builders (`wrapper_build`, the repl, contract preparation, the
+batch server) never reached the launcher.
 
 **Python startup.** [CPython's site hook](https://github.com/python/cpython/blob/v3.12.15/Lib/site.py)
 runs before the user command. Molt's existing hook classifies test invocations
@@ -367,19 +337,10 @@ to another coordinate, invalidates the record. Output directories and artifact
 claims are created only by the existing build layout, never by record checking.
 This adds one small selection record and bounded path checks; the existing
 source, tool, environment, output-token and racy-input checks remain unchanged.
-Eligible native JSON requests retain their typed result through this same record.
-The native link captures the exact archive, stub and runtime generations before
-linking, including the runtime and stdlib images selected by a host dev build.
-The result reacquires the product claims for shared images and checks their
-identities before replaying the same artifact fields. The resolved codegen
-backend is part of the intermediates identity, so an LLVM build cannot replace
-the archive promised by a Cranelift result. If replay acquires the artifacts
-root before discovering an edit, the rebuild reports the held claim to its new
-record. Its first unchanged successor can then reuse that record.
 Diagnostic requests still execute the pipeline because they require fresh
 measurements; unsupported additional result families also retain that path.
 
-**WASM product families.** Text and JSON requests for the default `wasm` target,
+**WASM product families.** Requests for the default `wasm` target,
 including split deployment, record through the same output selector. The
 deployment plan supplies every published role, including loader assets, target
 features, optional bundle and optimizer evidence, and the final-link receipt.
@@ -425,7 +386,7 @@ runtime inputs derive, and its retention ledger is rewritten on every use.
 Measurements: [user_compile_latency.md](user_compile_latency.md).
 
 **Refusals.** No record for targets other than native and the default `wasm`
-target, for WASM JSON or precompile requests,
+target, for JSON or WASM precompile requests,
 or for requests that request unrecorded additional products or measurements
 (diagnostics, IR, native linked output, snapshots, audit logs), BOLT,
 file-naming inputs whose loaders do not report (type facts, PGO profiles,

@@ -832,7 +832,7 @@ def test_release_and_deployment_python_tools_are_exact_hash_locked() -> None:
         "deployment": pyproject["dependency-groups"]["deployment"],
     }
     expected_names = {
-        "build": {"setuptools", "wheel"},
+        "build": {"setuptools", "setuptools-rust", "wheel"},
         "release": {"auditwheel", "build", "delocate", "setuptools", "wheel"},
         "deployment": {"modal"},
     }
@@ -2258,14 +2258,16 @@ def test_candidate_matrix_builds_one_collision_free_signed_index(
     publish = tmp_path / "publish"
     manifest = release_authority.assemble_index(**release_inputs, output=publish)
     artifacts = manifest["artifacts"]
-    assert len(artifacts) == 25
-    assert len({artifact["filename"] for artifact in artifacts}) == 25
+    # Four per target (bundle, worker, platform wheel, consumer evidence); the
+    # package wheel is never published (HF-250).
+    assert len(artifacts) == 24
+    assert len({artifact["filename"] for artifact in artifacts}) == 24
     assert all((publish / artifact["filename"]).is_file() for artifact in artifacts)
     # 24 artifacts, the evidence archive, and the H0 manifest and attestation.
-    assert len((publish / "SHA256SUMS").read_text(encoding="utf-8").splitlines()) == 28
+    assert len((publish / "SHA256SUMS").read_text(encoding="utf-8").splitlines()) == 27
     sbom = json.loads((publish / "release.spdx.json").read_text(encoding="utf-8"))
     assert sbom["spdxVersion"] == "SPDX-2.3"
-    assert len(sbom["files"]) == 28
+    assert len(sbom["files"]) == 27
     expected_targets = {
         "linux-x86-64": "linux-x86_64",
         "linux-aarch64": "linux-aarch64",

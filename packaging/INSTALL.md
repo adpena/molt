@@ -64,9 +64,14 @@ Install a platform wheel downloaded from a release with
 has no PyPI publication step for the planned `pip install molt` registry route.
 A platform wheel installs this same distribution (compiler, runtime cells and signed source
 manifest) into the environment's `share/molt/distribution`; the `molt`
-command uses it directly without uv or Rust. On other platforms pip selects
-the pure-Python wheel, whose CLI requires `MOLT_SOURCE_ROOT` to name a Molt
-source checkout; it never adopts a nearby checkout implicitly.
+command is the bundle's native launcher, which runs the environment's own
+interpreter and uses that distribution directly without uv or Rust. Install
+into an environment that keeps its interpreter beside its scripts (a virtual
+environment, conda, or a system Python): `pip install --user` puts `molt` in
+a scripts directory with no interpreter, and the launcher refuses it with a
+message to use a virtual environment. There is
+no pure-Python wheel: a platform without a platform wheel builds Molt from a
+source checkout.
 
 Installing Molt does not register pytest plugins or take over other projects'
 test runs. Molt's repository loads its development test guard explicitly through

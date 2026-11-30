@@ -52,6 +52,8 @@ ROOT_ENTRIES: frozenset[str] = frozenset(
         "Cargo.lock",
         "pyproject.toml",
         "uv.lock",
+        # The build backend's hook that places the native launcher's Cargo target.
+        "setup.py",
         ".python-version",
         "rust-toolchain.toml",
         "clippy.toml",

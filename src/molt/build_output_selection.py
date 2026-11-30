@@ -8,6 +8,14 @@ import os
 from pathlib import Path
 
 
+def _candidate_path(output: str, *, out_dir: Path | None, project_root: Path) -> Path:
+    """The lexical coordinate a selector names, before the directory decision."""
+    path = Path(output).expanduser()
+    if not path.is_absolute():
+        path = (out_dir if out_dir is not None else project_root) / path
+    return path
+
+
 def select_output_path(
     output: str | None,
     default: Path,
@@ -18,9 +26,7 @@ def select_output_path(
     """Select a coordinate without creating directories or entering build custody."""
     if not output:
         return default
-    path = Path(output).expanduser()
-    if not path.is_absolute():
-        path = (out_dir if out_dir is not None else project_root) / path
+    path = _candidate_path(output, out_dir=out_dir, project_root=project_root)
     if output.endswith(os.sep) or (os.altsep and output.endswith(os.altsep)):
         return path / default.name
     try:
@@ -82,6 +88,21 @@ class BuildOutputSelection:
             or Path(os.path.realpath(current)) != self.resolved_path
         ):
             raise ValueError(f"output selection changed: {self.path}")
+
+    def lookups(self) -> tuple[Path, ...]:
+        """The lookups that decide this selection, for a build record.
+
+        The selector's candidate decides between a file and a directory
+        target, and the selected path decides the resolved destination. Equal
+        strict lookups of both reselect the same output (``verify``).
+        """
+        selected = (self.path,)
+        if not self.output:
+            return selected
+        candidate = _candidate_path(
+            self.output, out_dir=self.out_dir, project_root=self.project_root
+        )
+        return (candidate, *selected) if candidate != self.path else selected
 
     def publication_path(self, products: Collection[Path]) -> Path:
         # A publication can use the physical coordinate while the selector

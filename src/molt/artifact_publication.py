@@ -443,6 +443,14 @@ def _publication_directory_residue(parent: Path) -> _PublicationDirectoryResidue
     )
 
 
+def publication_residue(parent: Path) -> Path | None:
+    """The first publication journal or journal stage left in ``parent``: a
+    publication in progress or one that recovery has not yet resolved."""
+    residue = _publication_directory_residue(parent)
+    found = (*residue.journals, *residue.journal_stages)
+    return found[0] if found else None
+
+
 def _upgrade_publication_journal(payload: dict) -> dict:
     """Re-key only objects still witnessed by the old journal's exact pair.
 

@@ -14,6 +14,20 @@ fn main() {
         OsString::from("binary with spaces"),
         OsString::from("λ source"),
     ];
+    if args.get(1).and_then(|arg| arg.to_str()) == Some("-P") {
+        // Environment mode: the interpreter beside the launcher runs the CLI
+        // module with the working directory kept off `sys.path`.
+        assert_eq!(
+            args.len(),
+            4 + expected_guest.len(),
+            "launcher argv: {args:?}"
+        );
+        assert_eq!(args[2].to_str(), Some("-m"));
+        assert_eq!(args[3].to_str(), Some("molt.cli"));
+        assert_eq!(&args[4..], &expected_guest);
+        println!("environment-ok");
+        std::process::exit(24);
+    }
     assert_eq!(
         args.len(),
         6 + expected_guest.len(),

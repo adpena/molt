@@ -46,6 +46,8 @@ jobs:
       - name: Setup project Python dependencies
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           sync: "true"
           sync-frozen: "true"
           sync-groups: dev

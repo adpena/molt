@@ -49,6 +49,9 @@ _LOCK_INPUTS: tuple[tuple[str, ...], ...] = (
     ("dependency-groups",),
     ("tool", "uv"),
 )
+# `[tool.uv]` keys that only decide when uv rebuilds the project itself, which
+# `--no-install-project` never installs: editing them keeps the directory.
+_PROJECT_BUILD_ONLY_UV_KEYS = frozenset({"cache-keys"})
 # One child prints the facts a receipt or a release record needs about the
 # interpreter, so no consumer probes it again.
 _IDENTITY_PROBE = (
@@ -171,6 +174,13 @@ def lock_digest(checkout: Path) -> str:
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise UvEnvironmentError(f"cannot read the lock inputs: {exc}") from exc
     declared = {".".join(path): _table_entry(pyproject, path) for path in _LOCK_INPUTS}
+    uv_settings = declared["tool.uv"]
+    if isinstance(uv_settings, Mapping):
+        declared["tool.uv"] = {
+            key: value
+            for key, value in uv_settings.items()
+            if key not in _PROJECT_BUILD_ONLY_UV_KEYS
+        }
     digest = hashlib.sha256(lock)
     digest.update(canonical_json_sha256(declared).encode("ascii"))
     return digest.hexdigest()
