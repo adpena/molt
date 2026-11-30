@@ -425,17 +425,19 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
                     .chain([
                         OpIR {
                             args: Some(vec!["value".into(); argc]),
-                            // CALL after a method load always adopts.
-                            argument_custody: (kind == OpKind::CallLoadedMethod)
-                                .then(|| vec![molt_ir::ParameterCustody::Transferred; argc]),
                             out: bound.then(|| "result".into()),
                             s_value: target.map(str::to_string),
-                            native_callable_export: native_abi.map(|_| "native.probe".into()),
-                            native_callable_binding: native_abi.map(|_| "direct_symbol".into()),
-                            native_callable_symbol: native_abi.map(|_| "native_probe".into()),
-                            native_callable_abi: native_abi.map(str::to_string),
                             ..OpIR::new(kind)
-                        },
+                        }
+                        .with_cold(|cold| {
+                            cold.argument_custody = (kind == OpKind::CallLoadedMethod)
+                                .then(|| vec![molt_ir::ParameterCustody::Transferred; argc]);
+                            cold.native_callable_export = native_abi.map(|_| "native.probe".into());
+                            cold.native_callable_binding =
+                                native_abi.map(|_| "direct_symbol".into());
+                            cold.native_callable_symbol = native_abi.map(|_| "native_probe".into());
+                            cold.native_callable_abi = native_abi.map(str::to_string);
+                        }),
                         OpIR {
                             args: Some(vec![if bound { "result" } else { "value" }.into()]),
                             ..OpIR::new(OpKind::Ret)
@@ -811,8 +813,7 @@ fn ordinary_task_initialization_is_guarded_before_payload_or_cancellation() {
                             ..OpIR::new(OpKind::ConstNone)
                         },
                         OpIR {
-                            out: Some("task".into()),
-                            // alloc_task_operands: the function, then the payload.
+                            out: Some("task".into()), // alloc_task_operands: the function, then the payload.
                             args: Some(if op_kind == OpKind::AllocTask {
                                 vec!["task_function".into(), "arg".into()]
                             } else {
@@ -820,9 +821,12 @@ fn ordinary_task_initialization_is_guarded_before_payload_or_cancellation() {
                             }),
                             value: Some(64),
                             s_value: Some("task_allocation_poll".into()),
-                            task_kind: (op_kind == OpKind::AllocTask).then(|| task_kind.into()),
                             ..OpIR::new(op_kind)
-                        },
+                        }
+                        .with_cold(|cold| {
+                            cold.task_kind =
+                                (op_kind == OpKind::AllocTask).then(|| task_kind.into());
+                        }),
                         OpIR {
                             args: Some(vec!["task".into()]),
                             ..OpIR::new(OpKind::Ret)
@@ -923,9 +927,11 @@ fn native_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                         args: (kind == OpKind::AllocTask).then(|| vec!["task_function".into()]),
                         s_value: Some(symbol.into()),
                         value: Some(16),
-                        task_kind: (kind == OpKind::AllocTask).then(|| "future".into()),
                         ..OpIR::new(kind)
-                    },
+                    }
+                    .with_cold(|cold| {
+                        cold.task_kind = (kind == OpKind::AllocTask).then(|| "future".into());
+                    }),
                     OpIR {
                         args: Some(vec!["task".into()]),
                         ..OpIR::new(OpKind::Ret)
@@ -996,9 +1002,11 @@ fn task_guard_carries_non_entry_owned_cleanup_to_its_merge() {
                             args: Some(vec!["task_function".into()]),
                             value: Some(i64::from(GENERATOR_CONTROL_BYTES)),
                             s_value: Some("task_guard_cleanup_poll".into()),
-                            task_kind: Some("generator".into()),
                             ..OpIR::new(OpKind::AllocTask)
-                        },
+                        }
+                        .with_cold(|cold| {
+                            cold.task_kind = Some("generator".into());
+                        }),
                         OpIR {
                             out: Some("result_task".into()),
                             args: Some(if guarded_is_alloc {
@@ -1009,9 +1017,11 @@ fn task_guard_carries_non_entry_owned_cleanup_to_its_merge() {
                             value: guarded_is_alloc
                                 .then_some(i64::from(GENERATOR_CONTROL_BYTES) + 8),
                             s_value: Some("task_guard_cleanup_poll".into()),
-                            task_kind: guarded_is_alloc.then(|| "generator".into()),
                             ..OpIR::new(guarded_kind)
-                        },
+                        }
+                        .with_cold(|cold| {
+                            cold.task_kind = guarded_is_alloc.then(|| "generator".into());
+                        }),
                         OpIR {
                             args: Some(vec!["result_task".into()]),
                             ..OpIR::new(OpKind::Ret)
@@ -1092,9 +1102,11 @@ fn dynamic_br_if_releases_non_entry_owner_on_both_successors() {
                         args: Some(vec!["task_function".into()]),
                         value: Some(i64::from(GENERATOR_CONTROL_BYTES)),
                         s_value: Some("dynamic_br_if_cleanup_poll".into()),
-                        task_kind: Some("generator".into()),
                         ..OpIR::new(OpKind::AllocTask)
-                    },
+                    }
+                    .with_cold(|cold| {
+                        cold.task_kind = Some("generator".into());
+                    }),
                     OpIR {
                         args: Some(vec!["condition".into()]),
                         ..OpIR::new(OpKind::IncRef)
@@ -2305,11 +2317,15 @@ fn class_statement_identity_imports_its_stable_slot_binding() {
     };
     const STATEMENT: &str = "class:m:P";
     let layout_ops = || {
-        let named = |kind: OpKind, args: &[&str], out: &str| OpIR {
-            args: Some(args.iter().map(|arg| (*arg).into()).collect()),
-            class_definition: Some(STATEMENT.into()),
-            out: Some(out.into()),
-            ..OpIR::new(kind)
+        let named = |kind: OpKind, args: &[&str], out: &str| {
+            OpIR {
+                args: Some(args.iter().map(|arg| (*arg).into()).collect()),
+                out: Some(out.into()),
+                ..OpIR::new(kind)
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some(STATEMENT.into());
+            })
         };
         let field = |mut op: OpIR| {
             op.s_value = Some("x".into());
@@ -2520,12 +2536,14 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
         ops.extend([
             OpIR {
                 args: Some(vec!["object".into(), "version".into()]),
-                class_definition: Some("class:m:P".into()),
                 s_value: Some("x".into()),
                 value: Some(0),
                 out: Some("field".into()),
                 ..OpIR::new(OpKind::GuardedFieldGet)
-            },
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:P".into());
+            }),
             OpIR {
                 value: Some(1),
                 ..OpIR::new(OpKind::CheckException)

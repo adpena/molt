@@ -171,7 +171,7 @@ pub fn collect_app_callable_requirements(functions: &[FunctionIR]) -> AppCallabl
             {
                 requirements.intrinsic_names.insert(name.to_owned());
             }
-            if let Some(name) = &op.runtime_symbol {
+            if let Some(name) = &op.cold().runtime_symbol {
                 requirements.intrinsic_names.insert(name.clone());
             }
             let is_global_lookup = op.kind == molt_ir::OpKind::ModuleGetGlobal

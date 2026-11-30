@@ -235,9 +235,9 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
             typed_provider.ops = vec![
                 crate::ir::OpIR {
                     out: Some("exact_value".to_string()),
-                    f_value: Some(1.25),
                     ..crate::ir::OpIR::new(OpKind::ConstFloat)
-                },
+                }
+                .with_cold(|cold| cold.f_value = Some(1.25)),
                 crate::ir::OpIR {
                     args: Some(vec!["exact_value".to_string()]),
                     ..crate::ir::OpIR::new(OpKind::Ret)

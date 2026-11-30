@@ -1727,7 +1727,7 @@ fn split_keeps_entry_custody_on_the_stub_and_moves_transferred_bindings() {
         stub.ops
             .iter()
             .filter(|op| op.kind == molt_ir::OpKind::CallInternal)
-            .all(|call| call.argument_custody.is_none()),
+            .all(|call| call.cold().argument_custody.is_none()),
         "a chunk call adopts nothing"
     );
     for chunk in &chunks {

@@ -132,10 +132,26 @@ def wsl_text(output: str | bytes) -> str:
     return output.replace("\x00", "")
 
 
-def wsl_service_unreachable(stderr: str | bytes) -> bool:
-    """Whether wsl.exe failed to reach the WSL service, before the command ran."""
-    text = wsl_text(stderr)
-    return any(code in text for code in _WSL_SERVICE_CONNECT_ERRORS)
+def wsl_service_unreachable(stderr: str | bytes, stdout: str | bytes = "") -> bool:
+    """Whether wsl.exe failed to reach the WSL service, before the command ran.
+
+    wsl.exe writes its own messages in UTF-16, and over SSH they arrive on
+    stdout (2026-11-30: every WSAETIMEDOUT that ended a farm landing came on
+    stdout, so a stderr-only test never retried). The command's own output is
+    UTF-8, so only the UTF-16 form proves wsl.exe itself failed; a command that
+    prints the code is never rerun.
+    """
+    texts = [
+        output.decode("utf-8", errors="replace")
+        if isinstance(output, bytes)
+        else output
+        for output in (stderr, stdout)
+    ]
+    return any(
+        "\x00".join(code) in text
+        for code in _WSL_SERVICE_CONNECT_ERRORS
+        for text in texts
+    )
 
 
 def _guarded_run(
@@ -780,12 +796,13 @@ class SSHTransport(Transport):
             if (
                 result.returncode == 0
                 or delay is None
-                or not wsl_service_unreachable(result.stderr)
+                or not wsl_service_unreachable(result.stderr, result.stdout)
             ):
                 return result
             print(
                 f"{self.host.name}: the WSL service did not answer "
-                f"({wsl_text(result.stderr).strip()[:200]}); retrying in {delay} s",
+                f"({wsl_text(result.stderr + result.stdout).strip()[:200]}); "
+                f"retrying in {delay} s",
                 file=sys.stderr,
             )
             time.sleep(delay)
@@ -811,7 +828,7 @@ class SSHTransport(Transport):
         )
         if result.returncode:
             raise RuntimeError(
-                f"{self.host.name}: WSL root command failed: {wsl_text(result.stderr)} {result.stdout}"
+                f"{self.host.name}: WSL root command failed: {wsl_text(result.stderr)} {wsl_text(result.stdout)}"
             )
         return result.stdout.strip()
 
@@ -826,7 +843,7 @@ class SSHTransport(Transport):
             result = self._wsl_run("bash", "-s", input=script + "\n", timeout=timeout)
             if result.returncode:
                 raise RuntimeError(
-                    f"{self.host.name}: WSL command failed: {wsl_text(result.stderr)} {result.stdout}"
+                    f"{self.host.name}: WSL command failed: {wsl_text(result.stderr)} {wsl_text(result.stdout)}"
                 )
             return result.stdout.strip()
         if self.host.shell == "powershell":

@@ -94,12 +94,16 @@ mod tests {
                 functions: vec![FunctionIR {
                     return_abi: crate::FunctionReturnAbi::Void,
                     name: "float_wire".into(),
-                    ops: vec![OpIR {
-                        kind: crate::OpKind::ConstFloat,
-                        f_value: Some(value),
-                        out: Some("result".into()),
-                        ..crate::OpIR::new(crate::OpKind::ConstFloat)
-                    }],
+                    ops: vec![
+                        OpIR {
+                            kind: crate::OpKind::ConstFloat,
+                            out: Some("result".into()),
+                            ..crate::OpIR::new(crate::OpKind::ConstFloat)
+                        }
+                        .with_cold(|cold| {
+                            cold.f_value = Some(value);
+                        }),
+                    ],
                     ..FunctionIR::default()
                 }],
                 profile: None,
@@ -114,7 +118,7 @@ mod tests {
             );
             let streamed = BackendIrDocument::from_ndjson_reader(ndjson.as_bytes()).unwrap();
             for document in [manual, typed, streamed] {
-                let actual = document.ir.functions[0].ops[0].f_value.unwrap();
+                let actual = document.ir.functions[0].ops[0].cold().f_value.unwrap();
                 if value.is_nan() {
                     assert!(actual.is_nan()); // JSON names NaN, not its binary payload.
                 } else {
@@ -130,7 +134,7 @@ mod tests {
             let op: OpIR =
                 serde_json::from_str(&format!(r#"{{"kind":"const_float","f_value":{token}}}"#))
                     .unwrap();
-            assert_eq!(op.f_value.unwrap().to_bits(), expected.to_bits());
+            assert_eq!(op.cold().f_value.unwrap().to_bits(), expected.to_bits());
         }
         for source in [
             r#"{"kind":"const_float"}"#,
@@ -139,6 +143,7 @@ mod tests {
             assert!(
                 serde_json::from_str::<OpIR>(source)
                     .unwrap()
+                    .cold()
                     .f_value
                     .is_none()
             );

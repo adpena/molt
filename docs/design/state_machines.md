@@ -85,14 +85,15 @@ writes `run.json` before any remote work; `collect` reads the worker's
 | `COLLECTED` | terminal receipt digest-checked; evidence extracted locally (terminal) |
 | `VANISHED` | the worker is gone and published no terminal receipt (terminal) |
 | `ABANDONED` | start failed before any launch was attempted (terminal) |
+| `CANCELLED` | its owner stopped it; the worker tree was stopped (terminal) |
 
 ### Transition table (`RUN_TRANSITIONS`)
 
-| From \ To | LAUNCHED | COLLECTED | VANISHED | ABANDONED |
-| --- | --- | --- | --- | --- |
-| PREPARING | launch acknowledged | lost acknowledgement, terminal found | - | preparation failed |
-| LAUNCHED | - | terminal found | worker gone, no terminal | - |
-| COLLECTED, VANISHED, ABANDONED | - | - | - | - |
+| From \ To | LAUNCHED | COLLECTED | VANISHED | ABANDONED | CANCELLED |
+| --- | --- | --- | --- | --- | --- |
+| PREPARING | launch acknowledged | lost acknowledgement, terminal found | - | preparation failed | - |
+| LAUNCHED | - | terminal found | worker gone, no terminal | - | `cancel` stopped the worker tree |
+| COLLECTED, VANISHED, ABANDONED, CANCELLED | - | - | - | - | - |
 
 ### Invariants
 
@@ -106,6 +107,13 @@ writes `run.json` before any remote work; `collect` reads the worker's
    terminal receipt (`PREPARING -> COLLECTED`).
 5. `TerminalStatus` (`success`, `failure`, `infrastructure`) is the one
    vocabulary of `terminal.json` and the remote landing `receipt.json`.
+6. A collector holds the run's `collector.lock` while it waits; the OS frees
+   it when the collector exits by any path. `cancel` takes the same lease, so a
+   run with a live collector cannot be cancelled from outside it. A landing
+   driver stopped by SIGINT, SIGTERM or SIGHUP cancels its run; the sweep in
+   `start()` cancels a launched run whose lease is free (its collector died
+   by SIGKILL). Only the recorded worker and its descendants, each matched to
+   its start stamp before every signal, are stopped.
 
 ### Findings
 

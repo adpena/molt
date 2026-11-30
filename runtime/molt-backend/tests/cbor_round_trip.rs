@@ -72,20 +72,20 @@ fn test_cbor_nan_infinity_round_trip() {
             params: vec![],
             ops: vec![
                 OpIR {
-                    f_value: Some(f64::NAN),
                     out: Some("v0".to_string()),
                     ..OpIR::new(molt_ir::OpKind::ConstFloat)
-                },
+                }
+                .with_cold(|cold| cold.f_value = Some(f64::NAN)),
                 OpIR {
-                    f_value: Some(f64::INFINITY),
                     out: Some("v1".to_string()),
                     ..OpIR::new(molt_ir::OpKind::ConstFloat)
-                },
+                }
+                .with_cold(|cold| cold.f_value = Some(f64::INFINITY)),
                 OpIR {
-                    f_value: Some(f64::NEG_INFINITY),
                     out: Some("v2".to_string()),
                     ..OpIR::new(molt_ir::OpKind::ConstFloat)
-                },
+                }
+                .with_cold(|cold| cold.f_value = Some(f64::NEG_INFINITY)),
             ],
             param_types: None,
             source_file: None,
@@ -109,7 +109,7 @@ fn test_cbor_nan_infinity_round_trip() {
     let ops = &decoded.functions[0].ops;
     assert_eq!(ops.len(), 3);
     // NaN != NaN, so check with is_nan()
-    assert!(ops[0].f_value.unwrap().is_nan());
-    assert_eq!(ops[1].f_value.unwrap(), f64::INFINITY);
-    assert_eq!(ops[2].f_value.unwrap(), f64::NEG_INFINITY);
+    assert!(ops[0].cold().f_value.unwrap().is_nan());
+    assert_eq!(ops[1].cold().f_value.unwrap(), f64::INFINITY);
+    assert_eq!(ops[2].cold().f_value.unwrap(), f64::NEG_INFINITY);
 }
