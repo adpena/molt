@@ -57,6 +57,7 @@ pub(super) fn splice_call_site(
 ) -> Option<BlockId> {
     let block_id = site.block;
     let op_index = site.op_index;
+    let split_polls = activations.split_polls;
 
     let (mut call_args, call_result, call_span, captured_callable, first_parameter) = {
         let block = &caller.blocks[&block_id];
@@ -236,7 +237,7 @@ pub(super) fn splice_call_site(
     let cloned = clone_function_body_with_fresh_ids(callee, caller, &parameter_values);
     let observed = observable.as_ref().map(|site| {
         let function = held_callable.expect("an observable activation holds its function");
-        site.rewrite(caller, callee, &cloned, function)
+        site.rewrite(caller, callee, &cloned, function, split_polls)
     });
 
     // Split the caller block. Take the original block out, partition its ops.
@@ -380,6 +381,9 @@ pub(super) fn splice_call_site(
     );
 
     caller.move_loop_terminator(block_id, cont_block_id);
+    if let Some(exits) = observed {
+        exits.split_polls(caller);
+    }
     Some(cont_block_id)
 }
 

@@ -1287,3 +1287,72 @@ fn a_frame_entering_callee_needs_its_function_object_and_a_framed_caller() {
         );
     }
 }
+
+#[test]
+fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    // The callee's post-call check also services pending work.
+    let mut callee = framed_callee("target");
+    let call_check = callee
+        .blocks
+        .values_mut()
+        .flat_map(|block| &mut block.ops)
+        .filter(|op| op.opcode == OpCode::CheckException)
+        .nth(1)
+        .expect("the post-call check");
+    assert!(call_check.mark_async_work_poll());
+    let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
+    let mut activations = Activations::default();
+    activations.split_polls = true;
+    splice_call_site(&mut caller, &callee, &sites[0], &mut activations)
+        .expect("a describable frame splices observably");
+    crate::tir::verify::verify_function(&caller).unwrap();
+
+    // One block tests for pending work; its taken arm links the frame state
+    // around the poll, and the other arm keeps a work-free Origin check.
+    let test = caller
+        .blocks
+        .values()
+        .find(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| op.opcode == OpCode::AsyncWorkPending)
+        })
+        .expect("the pending-work test");
+    let Terminator::CondBranch {
+        then_block,
+        else_block,
+        ..
+    } = test.terminator
+    else {
+        panic!("the test branches");
+    };
+    let service = &caller.blocks[&then_block].ops;
+    assert!(
+        service
+            .iter()
+            .any(|op| op.runtime == Some(RuntimeFn::SplicedFrameLink))
+    );
+    assert!(service.iter().any(|op| op.is_async_work_poll()));
+    assert!(
+        service
+            .last()
+            .is_some_and(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
+    );
+    let fast = &caller.blocks[&else_block].ops;
+    assert!(
+        fast.iter()
+            .all(|op| !op.is_async_work_poll() && op.runtime != Some(RuntimeFn::SplicedFrameLink))
+    );
+    assert!(fast.iter().any(|op| op.opcode == OpCode::CheckException
+        && op.exception_edge_kind()
+            == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin)));
+    // The cost test ignores the service arm's bracket; the bracket around
+    // the callee's call that may run Python remains on the hot path.
+    let first = 0;
+    assert_eq!(
+        crate::tir::passes::spliced_frame::hot_observer_bracket(&caller, first).map(|p| p.opcode),
+        Some(OpCode::Call)
+    );
+}

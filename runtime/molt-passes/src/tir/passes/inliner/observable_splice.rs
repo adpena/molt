@@ -47,6 +47,40 @@ pub(super) struct ObservableExits {
     pub(super) ordinary: HashMap<BlockId, Level>,
     /// The cloned exits that leave with an exception pending.
     pub(super) exceptional: HashSet<BlockId>,
+    /// The polls to split once the exits are wired, in rewrite order.
+    pub(super) polls: Vec<PollSplit>,
+}
+
+/// One poll of the spliced body that services its work on a cold arm: the
+/// arm links the activation's frame state around the poll, so a signal
+/// handler there sees the inlined frame; the arm with no work pending keeps
+/// only the poll's exception observation, with its own Origin frame state.
+pub(super) struct PollSplit {
+    pub(super) block: BlockId,
+    /// The poll's position in `block`.
+    pub(super) index: usize,
+    pub(super) service: Vec<TirOp>,
+    pub(super) fast: Vec<TirOp>,
+}
+
+impl ObservableExits {
+    /// Split each recorded poll (`async_work_poll::split_pending_work`). Runs
+    /// after the exits are wired: a split moves its block's tail and
+    /// terminator into a fresh block. Later polls of a block split first, so
+    /// each earlier position stays valid.
+    pub(super) fn split_polls(self, caller: &mut TirFunction) {
+        let mut polls = self.polls;
+        polls.sort_by_key(|poll| (poll.block, std::cmp::Reverse(poll.index)));
+        for poll in polls {
+            crate::tir::passes::async_work_poll::split_pending_work(
+                caller,
+                poll.block,
+                poll.index,
+                poll.service,
+                poll.fast,
+            );
+        }
+    }
 }
 
 impl ObservableSite {
@@ -101,6 +135,7 @@ impl ObservableSite {
         callee: &TirFunction,
         cloned: &ClonedCallee,
         function: ValueId,
+        split_polls: bool,
     ) -> ObservableExits {
         let mut labels = LabelAllocator::for_function(caller);
         let caller_targets = exception_label_to_block(caller);
@@ -112,6 +147,7 @@ impl ObservableSite {
         let mut callee_blocks: Vec<BlockId> = callee.blocks.keys().copied().collect();
         callee_blocks.sort_unstable_by_key(|&block| (block != callee.entry_block, block));
         let mut activation: Option<(ValueId, ValueId)> = None;
+        let mut polls = Vec::new();
         for source in callee_blocks {
             let target = cloned.block_map[&source];
             let ops = std::mem::take(&mut caller.blocks.get_mut(&target).expect("clone").ops);
@@ -174,6 +210,27 @@ impl ObservableSite {
                     }
                     let failure = exception_transfer_target(&op, &caller_targets)
                         .expect("a cloned check keeps its cloned target");
+                    // On the arm with no work pending the poll is only its
+                    // exception observation: an Origin keeps an unlinked
+                    // frame state on its cold edge, an Unwind none.
+                    let fast = (polled && split_polls).then(|| {
+                        let mut observe = op.clone();
+                        observe.clear_async_work_poll();
+                        if origin {
+                            let cold = origin_cold_block(
+                                caller,
+                                std::slice::from_ref(&state),
+                                failure,
+                                op.operands.clone(),
+                                span,
+                            );
+                            let label = labels.fresh();
+                            observe.attrs.insert("value".into(), AttrValue::Int(label));
+                            cold_blocks.push((cold, label));
+                        }
+                        observe
+                    });
+                    let placeholder = fast.is_some().then(|| op.clone());
                     let cold = if polled {
                         linked_origin_block(caller, 1, origin, failure, op.operands.clone(), span)
                     } else {
@@ -189,7 +246,18 @@ impl ObservableSite {
                     let mut check = op;
                     check.attrs.insert("value".into(), AttrValue::Int(label));
                     cold_blocks.push((cold, label));
-                    if polled {
+                    if let (Some(fast), Some(placeholder)) = (fast, placeholder) {
+                        let (mut service, exit) = bracket_ops(caller, &[state], span);
+                        service.push(check);
+                        service.extend(exit);
+                        polls.push(PollSplit {
+                            block: target,
+                            index: rewritten.len(),
+                            service,
+                            fast: vec![fast],
+                        });
+                        rewritten.push(placeholder);
+                    } else if polled {
                         let (enter, exit) = bracket_ops(caller, &[state], span);
                         rewritten.extend(enter);
                         rewritten.push(check);
@@ -226,6 +294,7 @@ impl ObservableSite {
                 .iter()
                 .map(|block| cloned.block_map[block])
                 .collect(),
+            polls,
         }
     }
 }

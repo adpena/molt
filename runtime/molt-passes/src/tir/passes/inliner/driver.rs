@@ -248,6 +248,7 @@ pub fn run_inliner(
     // Prepared activations serve every caller: a callee is final before any
     // caller splices it.
     let mut activations = Activations::default();
+    activations.split_polls = tti.supports_pending_call_eval_breaker_poll();
 
     // Walk bottom-up over the SCC condensation: callees before callers.
     for scc in call_graph.bottom_up_order() {
@@ -534,7 +535,7 @@ pub fn run_inliner(
                     }
                 }
                 if let Some((original, original_stats)) = unspliced.as_ref()
-                    && let Some(point) = super::super::spliced_frame::observer_bracket(
+                    && let Some(point) = super::super::spliced_frame::hot_observer_bracket(
                         &module.functions[caller_idx],
                         original.next_value,
                     )

@@ -72,6 +72,9 @@ pub(super) struct Activations {
     rewritten_reads: HashSet<(BlockId, usize)>,
     pub(super) capture: ParameterCapture,
     prepared: HashMap<(FunctionId, Vec<Binding>), Option<TirFunction>>,
+    /// The target lowers `AsyncWorkPending`, so an observable splice services
+    /// a poll's work on a cold arm and keeps its frame state there.
+    pub(super) split_polls: bool,
 }
 
 /// What a caller, read before its first splice, guarantees about the values
