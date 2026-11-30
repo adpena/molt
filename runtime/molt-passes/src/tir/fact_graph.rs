@@ -948,10 +948,14 @@ mod tests {
 
     #[test]
     fn inline_reason_diagnostics_cover_the_typed_authority() {
-        use crate::tir::call_facts::InlineWhyNot;
+        use crate::tir::call_facts::{FrameStateRefusal, InlineWhyNot};
 
         for (reason, expected) in [
             (InlineWhyNot::ExecutionContext, "WhyNot(ExecutionContext)"),
+            (
+                InlineWhyNot::FrameState(FrameStateRefusal::HomeCell),
+                "WhyNot(FrameState(HomeCell))",
+            ),
             (InlineWhyNot::CodegenPartition, "WhyNot(CodegenPartition)"),
             (InlineWhyNot::Recursive, "WhyNot(Recursive)"),
             (InlineWhyNot::HasHandlers, "WhyNot(HasHandlers)"),

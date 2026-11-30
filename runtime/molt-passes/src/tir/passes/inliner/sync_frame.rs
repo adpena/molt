@@ -11,6 +11,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
 use crate::tir::blocks::{BlockId, Terminator};
+use crate::tir::call_facts::FrameStateRefusal;
 use crate::tir::dominators::{
     exception_label_to_block, exception_transfer_target, terminator_successors,
 };
@@ -51,45 +52,60 @@ impl SyncFrame {
 
     /// Snapshot the original, singly assigned homes in the function's SSA
     /// coordinates. A consumer proves how to recover each view in its caller.
-    pub(super) fn analyze(func: &TirFunction) -> Option<Self> {
-        if func.execution_context != ExecutionContextPolicy::Local
-            || func.frame_locals_exposed()
-            || func.has_state_machine()
-            || func.has_exception_handlers()
-            || func.is_codegen_partition()
-        {
-            return None;
+    /// A refusal names why no observer point can be described.
+    pub(super) fn analyze(func: &TirFunction) -> Result<Self, FrameStateRefusal> {
+        use FrameStateRefusal as R;
+        match func.execution_context {
+            ExecutionContextPolicy::Local => {}
+            ExecutionContextPolicy::Inherited => return Err(R::Inherited),
+            ExecutionContextPolicy::None => return Err(R::EntryMarker),
         }
-        let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
+        if func.frame_locals_exposed() {
+            return Err(R::FrameLocalsExposed);
+        }
+        if func.has_state_machine() {
+            return Err(R::StateMachine);
+        }
+        if func.has_exception_handlers() {
+            return Err(R::Handlers);
+        }
+        if func.is_codegen_partition() {
+            return Err(R::CodegenPartition);
+        }
+        let entry = func
+            .blocks
+            .get(&func.entry_block)
+            .and_then(|block| block.ops.first())
+            .ok_or(R::EntryMarker)?;
         if !is_marker(entry, OpKind::TraceEnterSlot)
             || !entry.operands.is_empty()
             || !entry.results.is_empty()
         {
-            return None;
+            return Err(R::EntryMarker);
         }
         let Some(AttrValue::Int(entry_value)) = entry.attrs.get("value") else {
-            return None;
+            return Err(R::EntryMarker);
         };
-        let shape = FrameEntryKind::from_entry_value(*entry_value).shape()?;
-        if shape.entry_value() != *entry_value {
-            return None;
-        }
+        let shape = FrameEntryKind::from_entry_value(*entry_value)
+            .shape()
+            .filter(|shape| shape.entry_value() == *entry_value)
+            .ok_or(R::EntryMarker)?;
         let mut written = HashSet::default();
         let mut carriers = None;
         for (&id, block) in &func.blocks {
             for (at, op) in block.ops.iter().enumerate() {
                 if is_marker(op, OpKind::TraceEnterSlot) && (id != func.entry_block || at != 0) {
-                    return None;
+                    return Err(R::EntryMarker);
                 }
                 if op.origin == Some(OpKind::FrameHomeStore) {
-                    let slot = frame_location_placement::home_slot(op)?;
+                    let slot = frame_location_placement::home_slot(op).ok_or(R::HomeStore)?;
                     if slot >= shape.homes as usize
                         || op.opcode != OpCode::Copy
                         || op.operands.len() != 1
                         || op.results.len() != 1
                         || !written.insert(slot)
                     {
-                        return None;
+                        return Err(R::HomeStore);
                     }
                     // Module inlining precedes the pass that records this
                     // proof. Query the same representation rule lazily.
@@ -101,24 +117,25 @@ impl SyncFrame {
                             }),
                         )
                     {
-                        return None;
+                        return Err(R::HeapIntHome);
                     }
                 }
-                if matches!(
-                    op.origin,
-                    Some(
-                        OpKind::FrameHomeLoad
-                            | OpKind::FrameHomeClear
-                            | OpKind::FrameHomeTake
-                            | OpKind::FrameHomeCell
-                            | OpKind::FrameHomePrivateCell
-                            | OpKind::FrameLocalsSet
-                            | OpKind::FrameContextSet
-                    )
-                ) || frame_location_placement::direct_frame_runtime(op)
-                    || spliced_frame::is_spliced_frame_call(op)
-                {
-                    return None;
+                let refusal = match op.origin {
+                    Some(OpKind::FrameHomeLoad) => Some(R::HomeLoad),
+                    Some(OpKind::FrameHomeClear) => Some(R::HomeClear),
+                    Some(OpKind::FrameHomeTake) => Some(R::HomeTake),
+                    Some(OpKind::FrameHomeCell) => Some(R::HomeCell),
+                    Some(OpKind::FrameHomePrivateCell) => Some(R::HomePrivateCell),
+                    Some(OpKind::FrameLocalsSet) => Some(R::LocalsSet),
+                    Some(OpKind::FrameContextSet) => Some(R::ContextSet),
+                    _ if frame_location_placement::direct_frame_runtime(op) => {
+                        Some(R::FrameRuntime)
+                    }
+                    _ if spliced_frame::is_spliced_frame_call(op) => Some(R::NestedSplice),
+                    _ => None,
+                };
+                if let Some(refusal) = refusal {
+                    return Err(refusal);
                 }
             }
         }
@@ -136,7 +153,7 @@ impl SyncFrame {
         let mut queue = VecDeque::from([func.entry_block]);
         let mut points = HashMap::default();
         while let Some(id) = queue.pop_front() {
-            let block = func.blocks.get(&id)?;
+            let block = func.blocks.get(&id).ok_or(R::Liveness)?;
             let mut state = incoming[&id].clone();
             let mut row = Vec::with_capacity(block.ops.len());
             for (at, op) in block.ops.iter().enumerate() {
@@ -156,7 +173,7 @@ impl SyncFrame {
                         || spliced_frame::may_observe_frames(op, &exact))
                     && op.opcode != OpCode::FrameSetLocation
                 {
-                    return None;
+                    return Err(R::UnknownState);
                 }
                 row.push(state.live.then(|| FramePoint {
                     location,
@@ -165,12 +182,12 @@ impl SyncFrame {
                 }));
                 if is_marker(op, OpKind::TraceEnterSlot) {
                     if state.live {
-                        return None;
+                        return Err(R::Liveness);
                     }
                     state.live = true;
                 } else if exit {
                     if !state.live || !op.operands.is_empty() || !op.results.is_empty() {
-                        return None;
+                        return Err(R::Liveness);
                     }
                     state.live = false;
                     state.homes = Some(Rc::from([]));
@@ -178,11 +195,16 @@ impl SyncFrame {
                     state.published = false;
                 } else if op.origin == Some(OpKind::FrameHomeStore) {
                     if !state.live {
-                        return None;
+                        return Err(R::Liveness);
                     }
-                    let key = i64::try_from(frame_location_placement::home_slot(op)?).ok()?;
-                    let mut homes = state.homes.as_ref()?.to_vec();
-                    let index = homes.binary_search_by_key(&key, |&(slot, _)| slot).err()?;
+                    let key = frame_location_placement::home_slot(op)
+                        .and_then(|slot| i64::try_from(slot).ok())
+                        .ok_or(R::HomeStore)?;
+                    let mut homes = state.homes.as_ref().ok_or(R::UnknownState)?.to_vec();
+                    let index = homes
+                        .binary_search_by_key(&key, |&(slot, _)| slot)
+                        .err()
+                        .ok_or(R::HomeStore)?;
                     homes.insert(index, (key, op.results[0]));
                     state.homes = Some(Rc::from(homes));
                     state.published = false;
@@ -190,18 +212,18 @@ impl SyncFrame {
                     if !state.live
                         || !matches!(op.attrs.get("value"), Some(AttrValue::Int(value)) if *value >= 0)
                     {
-                        return None;
+                        return Err(R::Liveness);
                     }
                     state.had_location = true;
                     state.published = false;
                 } else if check {
-                    let target = exception_transfer_target(op, &labels)?;
-                    let kind = op.exception_edge_kind()?;
+                    let target = exception_transfer_target(op, &labels).ok_or(R::Liveness)?;
+                    let kind = op.exception_edge_kind().ok_or(R::Liveness)?;
                     let mut failure = state.clone();
                     failure.had_location |= op.frame_location().is_some();
                     failure.published |=
                         kind == ExceptionEdgeKind::Origin || op.is_async_work_poll();
-                    merge(target, failure, &mut incoming, &mut queue)?;
+                    merge(target, failure, &mut incoming, &mut queue).ok_or(R::Liveness)?;
                     // An asynchronous handler may have materialized the
                     // check's own location on its normal continuation.
                     state.had_location |= op.is_async_work_poll() && op.frame_location().is_some();
@@ -211,17 +233,17 @@ impl SyncFrame {
                 && (block.terminator.exits_activation()
                     || frame_elision::terminator_observer(&block.terminator, &exact).is_some())
             {
-                return None;
+                return Err(R::LiveExit);
             }
             if matches!(block.terminator, Terminator::StateDispatch { .. }) {
-                return None;
+                return Err(R::StateDispatch);
             }
             for target in terminator_successors(&block.terminator) {
-                merge(target, state.clone(), &mut incoming, &mut queue)?;
+                merge(target, state.clone(), &mut incoming, &mut queue).ok_or(R::Liveness)?;
             }
             points.insert(id, row);
         }
-        Some(Self { points })
+        Ok(Self { points })
     }
 }
 
@@ -323,11 +345,18 @@ mod tests {
             crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
             AttrValue::Bool(true),
         );
-        assert!(SyncFrame::analyze(&func).is_none());
+        assert_eq!(
+            SyncFrame::analyze(&func).err(),
+            Some(FrameStateRefusal::FrameLocalsExposed)
+        );
         func.attrs
             .remove(crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR);
+        // An entry whose shape has no homes leaves the store out of shape.
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));
-        assert!(SyncFrame::analyze(&func).is_none());
+        assert_eq!(
+            SyncFrame::analyze(&func).err(),
+            Some(FrameStateRefusal::HomeStore)
+        );
     }
 }

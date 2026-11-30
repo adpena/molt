@@ -575,10 +575,12 @@ fn call_facts_reports_shared_partition_and_frame_inline_reasons() {
             molt_ir::ExecutionContextPolicy::None,
             InlineWhyNot::CodegenPartition,
         ),
+        // A frame-entering leaf without its entry marker has no describable
+        // frame state.
         (
             false,
             molt_ir::ExecutionContextPolicy::Local,
-            InlineWhyNot::ExecutionContext,
+            InlineWhyNot::FrameState(crate::tir::call_facts::FrameStateRefusal::EntryMarker),
         ),
     ] {
         let (caller, result) = func_calling("a", TirType::None, &["b"], 0);

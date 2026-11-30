@@ -1082,39 +1082,43 @@ pub(crate) struct MoltFileState {
     pub(crate) backend: Mutex<Option<MoltFileBackend>>,
     #[cfg(windows)]
     pub(crate) crt_fd: Mutex<Option<i64>>,
-    /// The backend wraps a descriptor that the host owns, not this state.
-    /// WASI has no `dup`, so standard streams wrap the host's own fds 0-2;
-    /// releasing the state must leave them open, as CPython's
-    /// `closefd=False` standard streams do.
+    /// The backend wraps a descriptor that this state borrows: a WASI
+    /// standard stream (WASI has no `dup`, so it wraps the host's fds 0-2) or
+    /// a descriptor passed to `open(fd, closefd=False)`. Releasing the state
+    /// leaves the descriptor open, as CPython's `FileIO` does.
     pub(crate) host_descriptor: bool,
 }
 
 impl Drop for MoltFileState {
     fn drop(&mut self) {
-        if !self.host_descriptor {
-            // Explicit close consumes this same owner. Failed construction may
-            // retire the state before a Python handle can perform that close.
-            #[cfg(windows)]
+        // Explicit close consumes this same owner. Failed construction may
+        // retire the state before a Python handle can perform that close.
+        #[cfg(windows)]
+        {
+            let fd = match self.crt_fd.get_mut() {
+                Ok(fd) => fd.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(fd) = fd
+                && !self.host_descriptor
             {
-                let fd = match self.crt_fd.get_mut() {
-                    Ok(fd) => fd.take(),
-                    Err(poisoned) => poisoned.into_inner().take(),
-                };
-                if let Some(fd) = fd {
-                    unsafe {
-                        libc::close(fd as libc::c_int);
-                    }
+                unsafe {
+                    libc::close(fd as libc::c_int);
                 }
             }
-            return;
+            // The File owns a private duplicate of the descriptor's OS handle
+            // (`file_from_fd`), so it drops with this state either way.
         }
-        let backend = match self.backend.get_mut() {
-            Ok(backend) => backend.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        };
-        if let Some(MoltFileBackend::File(file)) = backend {
-            // Release the wrapper without closing the host's descriptor.
-            std::mem::forget(file);
+        #[cfg(not(windows))]
+        if self.host_descriptor {
+            let backend = match self.backend.get_mut() {
+                Ok(backend) => backend.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(MoltFileBackend::File(file)) = backend {
+                // Release the wrapper without closing the borrowed descriptor.
+                std::mem::forget(file);
+            }
         }
     }
 }

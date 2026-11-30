@@ -338,7 +338,7 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
 
 #[test]
 fn inline_classification_owns_context_and_partition_restrictions() {
-    use crate::tir::call_facts::{InlineEligibility, InlineWhyNot};
+    use crate::tir::call_facts::{FrameStateRefusal, InlineEligibility, InlineWhyNot};
     for tti in [
         TargetInfo::native_release_fast(),
         TargetInfo::llvm_release_fast(),
@@ -358,9 +358,11 @@ fn inline_classification_owns_context_and_partition_restrictions() {
                 partition,
                 InlineEligibility::WhyNot(InlineWhyNot::CodegenPartition),
             ),
+            // A frame-entering body with no frame entry marker has no
+            // describable frame state.
             (
                 framed,
-                InlineEligibility::WhyNot(InlineWhyNot::ExecutionContext),
+                InlineEligibility::WhyNot(InlineWhyNot::FrameState(FrameStateRefusal::EntryMarker)),
             ),
         ] {
             let m = module(vec![callee]);
