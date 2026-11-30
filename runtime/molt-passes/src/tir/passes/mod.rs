@@ -46,6 +46,7 @@ mod native_iterator;
 pub mod ownership_lattice_min;
 pub(crate) mod packed_region;
 pub mod pair_unpack;
+pub mod partial_escape;
 pub mod poll_strip_mining;
 pub mod polyhedral;
 pub mod range_devirt;

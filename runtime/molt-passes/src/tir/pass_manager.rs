@@ -783,6 +783,26 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
                 }
             }
         }),
+        // A quiet allocation whose only uses are field accesses and the
+        // home writes placement left on cold paths becomes field values,
+        // allocated only where a write materializes it (design 79, part 4).
+        pass("partial_escape", Cfg, |f, _am, tti| {
+            if target_uses_tir_drop_insertion(tti) {
+                let mut stats = passes::partial_escape::run(f);
+                // A virtualized allocation's check observes nothing now: it
+                // goes, and so does the failure path placement gave it.
+                if stats.ops_removed > 0 {
+                    let cleanup = passes::check_exception_elim::run_post_drop(f);
+                    stats.ops_removed += cleanup.ops_removed;
+                }
+                stats
+            } else {
+                PassStats {
+                    name: "partial_escape",
+                    ..Default::default()
+                }
+            }
+        }),
         pass("drop_insertion", Cfg, |f, am, tti| {
             if target_uses_tir_drop_insertion(tti) {
                 passes::drop_insertion::run(f, am)
@@ -1185,6 +1205,7 @@ mod tests {
                 "poll_strip_mining",
                 "check_exception_elim_pre_drop",
                 "frame_home_placement_owned",
+                "partial_escape",
                 "drop_insertion",
                 "refcount_elim_post",
                 "materialized_tuple_fields",
@@ -1260,6 +1281,7 @@ mod tests {
                 "poll_strip_mining",
                 "check_exception_elim_pre_drop",
                 "frame_home_placement_owned",
+                "partial_escape",
                 "drop_insertion",
                 "block_arg_prune_post_drop",
                 "check_exception_elim_post_drop",

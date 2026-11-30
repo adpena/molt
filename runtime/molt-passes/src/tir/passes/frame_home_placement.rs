@@ -318,6 +318,43 @@ impl HomeBindings {
     }
 }
 
+/// The handler a failure block placement built continues to: `block` writes
+/// only frame homes or the location word and branches, directly or under a
+/// carried binding's flag, to the handler with the parameters it received.
+pub(crate) fn failure_handler(func: &TirFunction, block: BlockId) -> Option<BlockId> {
+    let writes_only = |bid: BlockId| {
+        func.blocks[&bid]
+            .ops
+            .iter()
+            .all(|op| is_home_store(op) || op.opcode == OpCode::FrameSetLocation)
+    };
+    let cold = func.blocks.get(&block)?;
+    if !writes_only(block) {
+        return None;
+    }
+    let forwards = |args: &[ValueId]| {
+        args.len() == cold.args.len() && args.iter().zip(&cold.args).all(|(a, p)| *a == p.id)
+    };
+    match &cold.terminator {
+        Terminator::Branch { target, args } if forwards(args) => Some(*target),
+        Terminator::CondBranch {
+            then_block,
+            then_args,
+            else_block,
+            else_args,
+            ..
+        } if then_args.is_empty() && forwards(else_args) && writes_only(*then_block) => {
+            match &func.blocks[then_block].terminator {
+                Terminator::Branch { target, args } if target == else_block && forwards(args) => {
+                    Some(*else_block)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// A synchronous body that links its own record. A stateful body keeps its
 /// bindings in its task, and a codegen partition writes its parent's homes.
 fn eligible(func: &TirFunction) -> bool {
