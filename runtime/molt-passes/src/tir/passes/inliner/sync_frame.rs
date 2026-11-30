@@ -16,7 +16,6 @@ use crate::tir::dominators::{
     exception_label_to_block, exception_transfer_target, terminator_successors,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::{
     frame_elision, frame_home_placement, frame_location_placement, spliced_frame,
@@ -216,13 +215,22 @@ impl SyncFrame {
                     }
                     state.had_location = true;
                     state.published = false;
+                } else if op.runtime == Some(RuntimeFn::ExceptionTracePrepend) {
+                    // An explicit raise captured this activation at its own
+                    // location: the exit the raise transports to retires an
+                    // already published frame, as an Origin edge's does.
+                    state.published = true;
                 } else if check {
                     let target = exception_transfer_target(op, &labels).ok_or(R::Liveness)?;
-                    let kind = op.exception_edge_kind().ok_or(R::Liveness)?;
+                    op.exception_edge_kind().ok_or(R::Liveness)?;
                     let mut failure = state.clone();
                     failure.had_location |= op.frame_location().is_some();
-                    failure.published |=
-                        kind == ExceptionEdgeKind::Origin || op.is_async_work_poll();
+                    // Every exceptional edge carries an exception that already
+                    // holds this activation's entry: an Origin (CPython's error
+                    // event) or a poll captures it here, and an Unwind (the
+                    // exception_unwind event) forwards one an earlier Origin or
+                    // explicit raise of this activation captured.
+                    failure.published = true;
                     merge(target, failure, &mut incoming, &mut queue).ok_or(R::Liveness)?;
                     // An asynchronous handler may have materialized the
                     // check's own location on its normal continuation.
@@ -358,5 +366,60 @@ mod tests {
             SyncFrame::analyze(&func).err(),
             Some(FrameStateRefusal::HomeStore)
         );
+    }
+
+    /// `raiser(p)`: an Unwind edge at location 7 and an explicit raise at
+    /// location 8 both reach the exceptional exit, whose reaching location is
+    /// therefore unknown.
+    fn raiser() -> TirFunction {
+        let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+            "return_abi": "value", "name": "raiser", "execution_context": "local",
+            "params": ["p"], "param_types": ["Any"], "ops": [
+                {"kind":"trace_enter_slot","s_value":"raiser","value":1},
+                {"kind":"check_exception","exception_edge":"origin","value":9},
+                {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
+                {"kind":"frame_set_location","value":7},
+                {"kind":"call","s_value":"step","args":["home"],"out":"r"},
+                {"kind":"check_exception","exception_edge":"unwind","value":9},
+                {"kind":"frame_set_location","value":8},
+                {"kind":"call","s_value":"molt_exception_trace_prepend","args":["home"],"out":"t"},
+                {"kind":"raise","args":["home"]},
+                {"kind":"label","value":9},{"kind":"trace_exit"},
+                {"kind":"ret_void","unwind":true}
+            ]
+        }))
+        .unwrap();
+        let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+            if op.attrs.get("s_value")
+                == Some(&AttrValue::Str("molt_exception_trace_prepend".into()))
+            {
+                op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
+            }
+        }
+        func
+    }
+
+    #[test]
+    fn an_exit_reached_only_by_captured_exceptions_needs_no_final_state() {
+        // An Unwind edge forwards an exception this activation already
+        // captured, and an explicit raise captures it at its own location, so
+        // the exit retires a published frame: no location is reconstructed.
+        let func = raiser();
+        let frame = SyncFrame::analyze(&func).expect("every path into the exit is published");
+        let exits: Vec<bool> = func
+            .blocks
+            .values()
+            .flat_map(|block| {
+                block
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .map(move |(at, op)| (block.id, at, op))
+            })
+            .filter(|(_, _, op)| is_marker(op, OpKind::TraceExit))
+            .map(|(block, at, _)| frame.point(block, at).unwrap().published)
+            .collect();
+        assert_eq!(exits, [true]);
     }
 }

@@ -275,10 +275,22 @@ pub(crate) fn finish_op(identity: ValueId) -> TirOp {
     ops.pop().unwrap()
 }
 
-/// Whether a callback or poll may first expose a frame from the current splice.
-pub(crate) fn has_observer_bracket(func: &TirFunction, first_new_value: u32) -> bool {
+/// An operation a splice's frame state still brackets: a callback or poll
+/// there may first expose the spliced frame. A refused splice names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ObserverPoint {
+    pub(crate) opcode: OpCode,
+    pub(crate) origin: Option<molt_ir::OpKind>,
+    pub(crate) runtime: Option<RuntimeFn>,
+}
+
+/// The first operation, in block order, at which a callback or poll may first
+/// expose a frame from the current splice (values from `first_new_value` on).
+pub(crate) fn observer_bracket(func: &TirFunction, first_new_value: u32) -> Option<ObserverPoint> {
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-    func.blocks.values().any(|block| {
+    let mut blocks: Vec<&TirBlock> = func.blocks.values().collect();
+    blocks.sort_unstable_by_key(|block| block.id);
+    blocks.into_iter().find_map(|block| {
         let mut linked = false;
         for op in &block.ops {
             match op.runtime {
@@ -288,11 +300,17 @@ pub(crate) fn has_observer_bracket(func: &TirFunction, first_new_value: u32) -> 
                 Some(RuntimeFn::SplicedFramePop | RuntimeFn::SplicedFrameCaptureOrigin) => {
                     linked = false;
                 }
-                _ if linked && may_observe_frames(op, &exact) => return true,
+                _ if linked && may_observe_frames(op, &exact) => {
+                    return Some(ObserverPoint {
+                        opcode: op.opcode,
+                        origin: op.origin,
+                        runtime: op.runtime,
+                    });
+                }
                 _ => {}
             }
         }
-        false
+        None
     })
 }
 

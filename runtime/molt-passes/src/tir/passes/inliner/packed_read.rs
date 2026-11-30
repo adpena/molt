@@ -446,8 +446,9 @@ mod tests {
         assert_eq!(plan.origins[2].snapshot.homes, [(0, 1), (1, 2), (2, 0)]);
         assert_eq!(plan.retirement.1.location, Some(4));
 
-        // Recognizing the constituent read never authorizes an observable
-        // leaf to take the ordinary body-splicing path by itself.
+        // The read's frame is describable, so the leaf itself is eligible;
+        // the driver keeps a recognized packed read out of the ordinary
+        // splice so its composed wrapper still names the call.
         let module = crate::tir::function::TirModule::decode_spelled("m", vec![func.clone()]);
         let graph = crate::tir::call_graph::CallGraph::build(&module);
         let summaries = crate::tir::passes::ip_summary::ModuleSummaries::compute(&module, &graph);
@@ -459,9 +460,7 @@ mod tests {
                 &summaries,
                 &crate::tir::target_info::TargetInfo::native_release_fast(),
             ),
-            crate::tir::call_facts::InlineEligibility::WhyNot(
-                crate::tir::call_facts::InlineWhyNot::ExecutionContext
-            ),
+            crate::tir::call_facts::InlineEligibility::Eligible,
         );
 
         let mut annotated = func.clone();

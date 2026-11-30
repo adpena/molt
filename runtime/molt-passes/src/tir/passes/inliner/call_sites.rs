@@ -118,6 +118,39 @@ impl InlineSiteUses {
     }
 }
 
+/// A callee that raises explicitly, called where the post-call check hands
+/// its exception to a handler of this caller (a block that opens with the
+/// handler's `try_end`). Splicing makes that raise local to its handler, the
+/// round trip [`local_raise_transfer`](super::super::local_raise_transfer)
+/// turns into a branch (HF-906), instead of a publish, an unwind through the
+/// call boundary and a pending read.
+pub(super) fn raises_into_caller_handler(
+    caller: &TirFunction,
+    block: crate::tir::blocks::BlockId,
+    call_index: usize,
+    callee: &TirFunction,
+) -> bool {
+    let Some(check) = caller.blocks[&block].ops.get(call_index + 1) else {
+        return false;
+    };
+    if check.opcode != OpCode::CheckException {
+        return false;
+    }
+    let labels = crate::tir::dominators::exception_label_to_block(caller);
+    let Some(target) = crate::tir::dominators::exception_transfer_target(check, &labels) else {
+        return false;
+    };
+    let opens_handler = caller.blocks[&target]
+        .ops
+        .first()
+        .is_some_and(|op| op.opcode == OpCode::TryEnd);
+    opens_handler
+        && callee
+            .blocks
+            .values()
+            .any(|body| body.ops.iter().any(|op| op.opcode == OpCode::Raise))
+}
+
 /// REFCOUNT guard: returns true if any of the call's argument values is the
 /// result of an `IncRef` in the <=2 ops immediately before the `Call`. Such a
 /// site hands the callee an *owned* argument (the `IncRef` balances a `DecRef`

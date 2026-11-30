@@ -14,7 +14,7 @@
 use molt_ir::{FunctionId, FunctionSet};
 
 use super::super::call_graph::CallGraph;
-use super::super::function::TirModule;
+use super::super::function::{TirFunction, TirModule};
 use super::super::types::TirType;
 
 /// The interprocedural summary of a single function.
@@ -23,7 +23,8 @@ pub struct FunctionSummary {
     /// True iff the function makes no call of any kind (the
     /// [`CallGraph::leaf_functions`] predicate). A leaf cannot recurse.
     pub is_leaf: bool,
-    /// Total number of TIR ops across all blocks — the size input a cost model
+    /// The number of TIR ops a splice moves into a caller ([`spliced_op_count`])
+    /// — the size input a cost model
     /// (S2 [`crate::tir::target_info::TargetInfo::inline_budget`]) compares
     /// against the inline budget. Excludes terminators (which the inline cost
     /// model also excludes).
@@ -31,6 +32,19 @@ pub struct FunctionSummary {
     /// The function's declared return type. The IPSCCP / return-type
     /// backpropagation seed for call sites.
     pub return_type: TirType,
+}
+
+/// The ops of `func` a splice moves into its caller: every op except the
+/// activation's own frame bookkeeping (its entry and exit markers and location
+/// publications), which the observable splice drops because the inlined
+/// activation owns no frame record (spliced_frames.md 4.5). A frameless
+/// function has no such op, so its count is its op total.
+pub(crate) fn spliced_op_count(func: &TirFunction) -> usize {
+    func.blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| !super::frame_elision::is_record_bookkeeping(op))
+        .count()
 }
 
 /// All function summaries for a module, indexed by `FunctionId`.
@@ -47,7 +61,7 @@ impl ModuleSummaries {
         for (&id, func) in module.ids.iter().zip(&module.functions) {
             summaries[id.index()] = Some(FunctionSummary {
                 is_leaf: !call_graph.makes_any_call(id),
-                op_count: func.blocks.values().map(|block| block.ops.len()).sum(),
+                op_count: spliced_op_count(func),
                 return_type: func.return_type.clone(),
             });
         }
@@ -204,5 +218,32 @@ mod tests {
         let cg = CallGraph::build(&m);
         let summaries = ModuleSummaries::compute(&m, &cg);
         assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn spliced_size_excludes_the_activation_frame_bookkeeping() {
+        let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+            "return_abi": "value", "name": "framed", "execution_context": "local",
+            "params": ["p"], "param_types": ["Any"], "ops": [
+                {"kind":"trace_enter_slot","s_value":"framed","value":1},
+                {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
+                {"kind":"frame_set_location","value":7},
+                {"kind":"call","s_value":"inspect","args":["home"],"out":"r"},
+                {"kind":"frame_set_location","value":4},
+                {"kind":"trace_exit"},{"kind":"ret","args":["r"]}
+            ]
+        }))
+        .unwrap();
+        let func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let total: usize = func.blocks.values().map(|block| block.ops.len()).sum();
+        // The entry and exit markers and both publications go with the
+        // frame record; the home store and the call reach the caller.
+        assert_eq!(spliced_op_count(&func), total - 4);
+        let module = module(vec![func]);
+        let summaries = ModuleSummaries::compute(&module, &CallGraph::build(&module));
+        assert_eq!(
+            summaries.get(molt_ir::FunctionId(0)).unwrap().op_count,
+            total - 4
+        );
     }
 }
