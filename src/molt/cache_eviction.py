@@ -30,7 +30,6 @@ from molt.default_paths import (
     SYNTAX_FACTS_DIRECTORY,
     syntax_facts_store_root,
     RETIRED_CACHE_LOCK_NAMES,
-    HOT_STATE_MIN_FREE_BYTES,
     RETIRED_LOCK_MIN_IDLE_S,
     hot_state,
     build_artifacts_entry,
@@ -1191,7 +1190,7 @@ def _prune_locked(
             return budget_limit is not None and size > budget_limit
 
         # The hot-state root (HF-942) has its own cap and keeps its volume at
-        # least HOT_STATE_MIN_FREE_BYTES free: under that pressure its own
+        # least its record's reserve free: under that pressure its own
         # entries go first by last use, as kache trims to its cap.
         hot = hot_state(cache_root.parent)
         hot_bytes = (
@@ -1210,7 +1209,7 @@ def _prune_locked(
             if hot_bytes > hot.budget_bytes:
                 return True
             try:
-                return _hot_volume_free(hot.root) < HOT_STATE_MIN_FREE_BYTES
+                return _hot_volume_free(hot.root) < hot.reserve_bytes
             except OSError:
                 return False
 
