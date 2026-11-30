@@ -82,8 +82,12 @@ def test_each_new_source_marker_invalidates_ancestor_project_selection(
     selection = BuildOutputSelection.capture(
         str(output), output, out_dir=None, project_root=tmp_path
     )
-    assert build_record.write_record(record, "00" * 32, ledger, output=selection) is None
-    assert isinstance(build_record.check(record, "00" * 32), build_record.BuildRecordHit)
+    assert (
+        build_record.write_record(record, "00" * 32, ledger, output=selection) is None
+    )
+    assert isinstance(
+        build_record.check(record, "00" * 32), build_record.BuildRecordHit
+    )
 
     # All parent directories already existed when the root was selected;
     # adding only this leaf changes which project's configuration is used.

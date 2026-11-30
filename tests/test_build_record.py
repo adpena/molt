@@ -12,8 +12,10 @@ import stat
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,10 +24,13 @@ from molt.build_output_selection import BuildOutputSelection
 from molt.input_report import BuildOutputRole
 from molt.process_birth import current_process_started_ns
 
+if TYPE_CHECKING:
+    from molt.build_record_schema_generated import BuildRecord
+
 KEY = "a1" * 32
 
 
-def _decoded(record: Path):
+def _decoded(record: Path) -> BuildRecord:
     import msgspec
 
     from molt import build_record_schema_generated as schema
@@ -33,7 +38,7 @@ def _decoded(record: Path):
     return msgspec.msgpack.decode(record.read_bytes(), type=schema.BuildRecord)
 
 
-def _rewrite_raw(record: Path, mutate) -> None:
+def _rewrite_raw(record: Path, mutate: Callable[[list[object]], list[object]]) -> None:
     """Rewrite the record's raw MessagePack value (arrays of fields)."""
     import msgspec
 
@@ -368,10 +373,10 @@ def test_reported_output_selection_uses_the_existing_worker_fact_protocol(
     assert worker_ledger.output_selections[BuildOutputRole.PRIMARY] == selection
 
 
-def test_a_path_node_before_its_parent_misses(tmp_path):
+def test_a_path_node_before_its_parent_misses(tmp_path: Path) -> None:
     _source, _tool, _output, record = _fixture(tmp_path)
 
-    def forward_parent(value):
+    def forward_parent(value: list[object]) -> list[object]:
         nodes = value[2]
         nodes[0] = [len(nodes) - 1, nodes[0][1]]
         return value
@@ -380,10 +385,10 @@ def test_a_path_node_before_its_parent_misses(tmp_path):
     assert isinstance(build_record.check(record, KEY), str)
 
 
-def test_another_schema_digest_is_no_record(tmp_path):
+def test_another_schema_digest_is_no_record(tmp_path: Path) -> None:
     _source, _tool, _output, record = _fixture(tmp_path)
 
-    def other_schema(value):
+    def other_schema(value: list[object]) -> list[object]:
         value[0] = bytes(32)
         return value
 
@@ -1543,7 +1548,9 @@ def test_a_removed_temporary_file_adds_no_input(
 
 
 @pytest.mark.parametrize("payload", [None, False, True, 0, 1.5, "text", [], [1, {}]])
-def test_non_record_values_miss_without_failing_builds(tmp_path, payload):
+def test_non_record_values_miss_without_failing_builds(
+    tmp_path: Path, payload: object
+) -> None:
     import msgspec
 
     _source, _tool, output, record = _fixture(tmp_path)
@@ -1559,7 +1566,7 @@ def test_non_record_values_miss_without_failing_builds(tmp_path, payload):
 def test_malformed_record_collections_miss_without_raising(tmp_path, field, value):
     _source, _tool, output, record = _fixture(tmp_path)
 
-    def replace(raw):
+    def replace(raw: list[object]) -> list[object]:
         raw[field] = value
         return raw
 
@@ -1567,7 +1574,7 @@ def test_malformed_record_collections_miss_without_raising(tmp_path, field, valu
     assert isinstance(build_record.check(record, KEY), str)
 
 
-def test_excessively_nested_record_misses(tmp_path):
+def test_excessively_nested_record_misses(tmp_path: Path) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
     record.write_bytes(b"\x91" * 2_000 + b"\x00")
     assert isinstance(build_record.check(record, KEY), str)
@@ -2422,7 +2429,7 @@ def test_checksum_validation_survives_aging_and_equal_metadata(
 def test_unknown_file_validation_mode_refuses_record(tmp_path, mode):
     _source, _tool, output, record = _fixture(tmp_path)
 
-    def replace(raw):
+    def replace(raw: list[object]) -> list[object]:
         raw[8][0][2] = mode
         return raw
 
@@ -2433,7 +2440,7 @@ def test_unknown_file_validation_mode_refuses_record(tmp_path, mode):
 def test_missing_file_validation_mode_refuses_record(tmp_path):
     _source, _tool, output, record = _fixture(tmp_path)
 
-    def drop(raw):
+    def drop(raw: list[object]) -> list[object]:
         raw[8][0].pop()
         return raw
 
@@ -2599,7 +2606,9 @@ def test_paths_inside_an_output_stage_directory_are_publication_custody(
 
 
 @pytest.mark.parametrize("namespace", ["v11", "v18"])
-def test_legacy_build_record_is_a_cold_miss_without_rewriting_it(tmp_path, namespace):
+def test_legacy_build_record_is_a_cold_miss_without_rewriting_it(
+    tmp_path: Path, namespace: str
+) -> None:
     _source, _tool, output, record = _fixture(tmp_path)
     root = record.parent.parent.parent
     legacy = root / namespace / record.parent.name / record.with_suffix(".json").name
