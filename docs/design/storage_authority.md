@@ -611,3 +611,89 @@ since a copied environment carries stale absolute paths), and the former root
 is reported for retirement once idle. Every reserve consumer (build and scratch
 admission, the pressure trigger, compile-cache retention and the disk guard)
 reads the record, not the constant.
+
+## Artifact-level retirement and typed storage settings (owner direction, 2026-11-30)
+
+Owner direction: automatic retirement happens at the build-artifact level;
+the storage settings are streamlined, standardized and typed.
+
+**Findings (2026-11-30).**
+
+- Retirement works per location, not per artifact. About twelve paths retire
+  state, each with its own policy:
+  - `disk_guard` `gc`, `ensure_free` and `retire_environments`;
+  - `cache_eviction`;
+  - `uv_environment.retire_unused`;
+  - `molt_dev_storage` `trim`, `retire_idle_controllers` and `retire_regenerable`;
+  - `build_record.trim_if_due`;
+  - `trunk_loop.retire_terminal_runs`;
+  - `molt_dev_queue.retire_old_records`;
+  - `molt_cache_prune`;
+  - kache's own collector.
+
+  They find candidates by path globs (`lane-*`, `codex-*`, `sess-*`,
+  `cargo-target-*`) or by records kept under one root. Rebinding the artifact
+  root to `/Volumes/VertigoDataTier/MoltRoot` hid every farm run recorded under
+  the former root. `retire_terminal_runs` then had nothing to retire, and
+  molt-gate refused every build for disk.
+- Admission refuses and never reclaims. Reclamation runs daily, so a full
+  volume stops work until the next pass or an operator.
+- A farm host has no collector over its own disk. The Mac retires farm runs
+  from its own records.
+- Settings are spread out:
+  - About 40 of the 815 `MOLT_*` variables cover storage, in eight units (GB,
+    MB, bytes, KB, days, hours, minutes, seconds).
+  - Some are duplicate pairs (`MOLT_BACKEND_TIR_CACHE_DISK_MB` and `_BYTES`).
+  - Three booleans encode one choice (`MOLT_PREFER_`, `MOLT_REQUIRE_` and
+    `MOLT_USE_EXTERNAL_ARTIFACTS`).
+  - Some are stale (`MOLT_USE_SCCACHE` beside kache).
+  - Thresholds are code constants in five modules: the 50 GiB hot reserve, the
+    140 GiB hot budget, 25 GiB build admission, the 20 GiB external floor, the
+    25 GB high-water and 40 GB target marks, and the 40 GiB kache budget.
+
+**Design.** One primitive, one collector, one settings type.
+
+1. **Artifact record.** Every byte Molt writes belongs to one artifact with a
+   typed identity:
+   - a kind, from a closed enum generated from one table;
+   - a key;
+   - the volume it lives on;
+   - an owner lease (checkout, lane, run or none);
+   - a retention class (regenerable, durable evidence or user);
+   - its size and last use.
+
+   The producer writes the record when it publishes. Consumers touch last use
+   through one call. Records live in an index on the artifact's own volume and
+   host, so a rebind or another host can never orphan them.
+2. **One collector and one policy.** The collector retires an artifact that no
+   lease holds when its owner is gone, it has been idle past its class's
+   horizon, or its volume is over budget (least recently used first). It runs
+   on three triggers:
+   - an admission shortfall: reclaim, measure again, then admit, or refuse
+     and name the record that blocked;
+   - lane retirement: the lane's artifacts retire with the lane;
+   - a periodic pass.
+
+   The same code runs on every host, the farm included.
+3. **Typed settings.** One `StorageSettings` schema per host profile, using
+   `ByteSize` and `Duration` types with one unit each. It loads from one TOML
+   table, validates environment overrides, and generates its documentation.
+   Duplicate and stale variables retire with their last consumer.
+
+Prior art (recalled, not re-surveyed):
+
+- Nix garbage-collection roots: live leases protect what they reach.
+- Cargo's global cache tracker: last use recorded in SQLite, then `cargo clean gc`.
+- Bazel's disk-cache garbage collection.
+- uv's `cache prune`.
+
+**Slices.**
+
+1. The settings type, with the thresholds migrated into it and no behavior
+   change. Duplicate variables are deleted.
+2. The artifact index, written at publish for the large kinds: Cargo targets,
+   Python environments, product generations and farm runs.
+3. The collector with reclaim on admission. The path-glob candidate sets
+   retire.
+4. The farm runs the same collector on its own volume. The Mac-side record
+   dependence is deleted.
