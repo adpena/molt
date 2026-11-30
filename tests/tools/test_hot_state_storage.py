@@ -24,17 +24,19 @@ def _fresh_hot_states(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(default_paths, "_HOT_STATES", {})
 
 
-def _bind(artifact: Path, root: Path, budget: int = 1 << 20) -> None:
+def _bind(
+    artifact: Path, root: Path, budget: int = 1 << 20, reserve: int | None = None
+) -> None:
     root.mkdir(parents=True, exist_ok=True)
+    record: dict[str, object] = {
+        "schema": default_paths.HOT_STATE_SCHEMA,
+        "root": str(root),
+        "budget_bytes": budget,
+    }
+    if reserve is not None:
+        record["reserve_bytes"] = reserve
     (artifact / default_paths.HOT_STATE_RECORD).write_text(
-        json.dumps(
-            {
-                "schema": default_paths.HOT_STATE_SCHEMA,
-                "root": str(root),
-                "budget_bytes": budget,
-            }
-        ),
-        encoding="utf-8",
+        json.dumps(record), encoding="utf-8"
     )
 
 
@@ -609,3 +611,102 @@ def test_cache_retention_trims_the_hot_root_when_its_volume_is_low(
     free[0] = default_paths.HOT_STATE_MIN_FREE_BYTES - 1
     cache_eviction._prune_locked(cache, **kwargs)
     assert not blob.exists() and outside.exists()
+
+
+def test_a_record_states_the_reserve_its_volume_keeps(tmp_path: Path) -> None:
+    """A shared home keeps the 50 GiB floor; a dedicated build volume (owner
+    2026-11-30, the MoltHot APFS volume) states its own reserve."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _bind(shared, tmp_path / "hot-shared")
+    state = default_paths.hot_state(shared)
+    assert state is not None
+    assert state.reserve_bytes == default_paths.HOT_STATE_MIN_FREE_BYTES
+
+    dedicated = tmp_path / "dedicated"
+    dedicated.mkdir()
+    _bind(dedicated, tmp_path / "hot-dedicated", reserve=10 * 1024**3)
+    state = default_paths.hot_state(dedicated)
+    assert state is not None and state.reserve_bytes == 10 * 1024**3
+
+    negative = tmp_path / "negative"
+    negative.mkdir()
+    _bind(negative, tmp_path / "hot-negative", reserve=-1)
+    with pytest.raises(ValueError):
+        default_paths.hot_state(negative)
+
+
+def test_hot_outputs_require_the_record_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import disk_capacity
+
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    hot = tmp_path / "hot"
+    reserve = 60 * 1024**3
+    _bind(artifact, hot, reserve=reserve)
+    env = {"MOLT_EXT_ROOT": str(artifact)}
+    physical_free = {hot: reserve - 1, artifact: reserve}
+    monkeypatch.setattr(disk_capacity, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(
+        disk_capacity, "_default_measure_free_bytes", physical_free.__getitem__
+    )
+    with pytest.raises(disk_capacity.DiskCapacityError) as failure:
+        disk_capacity.require_build_capacity([hot / "warm"], env=env)
+    (probe,) = failure.value.diagnostic["probes"]
+    assert probe["required_bytes"] == reserve
+    physical_free[hot] = reserve
+    assert disk_capacity.require_build_capacity([hot / "warm"], env=env).probes[0].ready
+
+
+def test_rebind_moves_the_record_to_a_dedicated_volume(tmp_path: Path) -> None:
+    from tools import molt_dev_storage as storage
+    from tools.driver_errors import DriverError
+
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    former = tmp_path / "former"
+    _bind(artifact, former)
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    devices = {artifact: 1, volume: 2}
+    total = {volume: 150 * 1024**3}
+    reserve = 10 * 1024**3
+
+    with pytest.raises(DriverError):
+        storage.rebind_hot_state(
+            artifact,
+            volume,
+            reserve_bytes=reserve,
+            apply=True,
+            device_of=lambda path: 1,
+            total_bytes_of=total.__getitem__,
+        )
+    rows = storage.rebind_hot_state(
+        artifact,
+        volume,
+        reserve_bytes=reserve,
+        apply=False,
+        device_of=devices.__getitem__,
+        total_bytes_of=total.__getitem__,
+    )
+    assert [row["action"] for row in rows] == ["rebindable", "former-root"]
+    state = default_paths.hot_state(artifact)
+    assert state is not None and state.root == former, "a dry run writes nothing"
+
+    storage.rebind_hot_state(
+        artifact,
+        volume,
+        reserve_bytes=reserve,
+        apply=True,
+        device_of=devices.__getitem__,
+        total_bytes_of=total.__getitem__,
+    )
+    state = default_paths.hot_state(artifact)
+    assert state is not None
+    assert state.root.parent == volume / "Molt" / "hot-state" and state.root.is_dir()
+    assert state.reserve_bytes == reserve
+    assert state.budget_bytes == min(
+        storage.HOT_STATE_BUDGET_BYTES, total[volume] - reserve
+    )

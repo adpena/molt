@@ -5,7 +5,7 @@ from __future__ import annotations
 from molt.typed_cache import typed_cache
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import os
@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
     import ctypes
+
+    from molt.default_paths import HotState
 
 
 _GIB = 1024**3
@@ -305,7 +307,7 @@ def _default_measure_free_bytes(path: Path) -> int:
 
 def hot_state_under_pressure(artifact_root: Path, env: Mapping[str, str]) -> bool:
     """Cheap raw-space trigger for maintenance of an existing hot mirror."""
-    from molt.default_paths import HOT_STATE_MIN_FREE_BYTES, hot_state
+    from molt.default_paths import hot_state
 
     hot = hot_state(artifact_root)
     if hot is None or not hot.root.is_dir():
@@ -314,7 +316,7 @@ def hot_state_under_pressure(artifact_root: Path, env: Mapping[str, str]) -> boo
         free = _default_measure_free_bytes(hot.root)
     except OSError:
         return False
-    return free < max(HOT_STATE_MIN_FREE_BYTES, minimum_headroom_bytes(env))
+    return free < max(hot.reserve_bytes, minimum_headroom_bytes(env))
 
 
 @typed_cache(maxsize=None)
@@ -493,9 +495,10 @@ _SCRATCH_REMEDY = (
 )
 
 
-def _hot_headroom_root(
+def _hot_headroom(
     env: Mapping[str, str] | None, artifact_root: Path | None
-) -> Path | None:
+) -> HotState | None:
+    """The bound hot root, resolved, with the reserve its volume keeps."""
     from molt.default_paths import configured_artifact_root_text, hot_state
 
     if artifact_root is None:
@@ -504,7 +507,7 @@ def _hot_headroom_root(
             return None
         artifact_root = Path(configured).expanduser().resolve()
     hot = hot_state(artifact_root)
-    return hot.root.resolve() if hot is not None else None
+    return None if hot is None else replace(hot, root=hot.root.resolve())
 
 
 def require_build_capacity(
@@ -522,7 +525,7 @@ def require_build_capacity(
         purpose="build",
         remedy=_BUILD_REMEDY,
         measure_free_bytes=measure_free_bytes,
-        raw_headroom_root=_hot_headroom_root(env, artifact_root),
+        hot=_hot_headroom(env, artifact_root),
     )
 
 
@@ -546,7 +549,7 @@ def require_scratch_capacity(
         purpose="scratch",
         remedy=_SCRATCH_REMEDY,
         measure_free_bytes=measure_free_bytes,
-        raw_headroom_root=_hot_headroom_root(env, artifact_root),
+        hot=_hot_headroom(env, artifact_root),
     )
 
 
@@ -694,7 +697,7 @@ def _require_capacity(
     purpose: str,
     remedy: str,
     measure_free_bytes: FreeSpaceMeasurement | None,
-    raw_headroom_root: Path | None = None,
+    hot: HotState | None = None,
 ) -> DiskCapacityReceipt:
     """Require ``required_bytes`` free on the filesystem of every path.
 
@@ -731,17 +734,13 @@ def _require_capacity(
         resolution_failures,
         key=lambda probe: _path_sort_key(probe.requested_path),
     )
-    from molt.default_paths import HOT_STATE_MIN_FREE_BYTES
-
     for resolved in sorted(resolved_paths.values(), key=_path_sort_key):
-        on_hot_root = raw_headroom_root is not None and resolved.is_relative_to(
-            raw_headroom_root
-        )
+        on_hot_root = hot is not None and resolved.is_relative_to(hot.root)
         probes.append(
             _measure_capacity(
                 resolved,
-                max(required_bytes, HOT_STATE_MIN_FREE_BYTES)
-                if on_hot_root
+                max(required_bytes, hot.reserve_bytes)
+                if on_hot_root and hot is not None
                 else required_bytes,
                 measure_free_bytes,
                 allow_purgeable=not on_hot_root,
@@ -761,7 +760,7 @@ def _require_capacity(
             _rejection_message(purpose, remedy, rejected),
             diagnostic,
             rejected=rejected,
-            hot_root=raw_headroom_root,
+            hot_root=None if hot is None else hot.root,
         )
 
     return DiskCapacityReceipt(required_bytes=required_bytes, probes=tuple(probes))

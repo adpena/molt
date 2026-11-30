@@ -744,7 +744,23 @@ python tools/molt_dev.py storage migrate --repo /primary/checkout --dry-run \
   --legacy-temp-root /original/host/temp
 ```
 
-Review every `keep`/`live-lock` row before approving `--apply`. Unknown preimages,
+Review every `keep`/`live-lock` row before approving `--apply`.
+
+Hot state moves to a dedicated build volume (an APFS volume excluded from Time
+Machine; `docs/design/storage_authority.md`, "Dedicated build volume") with one
+command, dry run first:
+
+```sh
+python tools/molt_dev.py storage rebind --repo /primary/checkout \
+  --home /Volumes/MoltHot --reserve-gb 10 --dry-run
+```
+
+Run `--apply` only while no landing, gate or build is running. A running job
+keeps the root it resolved at start, and the storage-write check then refuses
+its writes there (2026-11-30: a landing's red-test gate failed 287 tests this
+way). The `--apply` run replaces the record. Then stop the kache daemon
+(`kache daemon stop`): a restart keeps the environment it started with, so it
+would keep the former store; the next Molt build starts it on the new one. Unknown preimages,
 active/referenced lanes, locked landings and recent use remain. Named replaced
 repository layouts use the same last-use collector in daily GC; historical user
 cache and host-temp inspection require explicit operator scope. Legacy temp

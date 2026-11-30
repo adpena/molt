@@ -1415,8 +1415,8 @@ def _legacy_temp_plan(
 
 # The hot root's cap over everything below it (disk_guard.collect counts checkout
 # targets, environments and the kache store too). Owner 2026-11-29: about 150 GB
-# of the internal disk's ~190 GB free. The pressure pass also keeps the home
-# volume at least default_paths.HOT_STATE_MIN_FREE_BYTES (50 GiB) free, which
+# of the internal disk's ~190 GB free. The pressure pass also keeps the hot
+# volume at least its record's reserve free (default_paths.HotState), which
 # binds first when the disk fills from elsewhere.
 HOT_STATE_BUDGET_BYTES = 140 * 1024**3
 
@@ -1483,6 +1483,79 @@ def provision_hot_state(
             "budget_bytes": HOT_STATE_BUDGET_BYTES,
         }
     ]
+
+
+def rebind_hot_state(
+    artifact: Path,
+    home: Path,
+    *,
+    reserve_bytes: int,
+    apply: bool,
+    device_of: Callable[[Path], int] = lambda path: os.stat(path).st_dev,
+    total_bytes_of: Callable[[Path], int] = lambda path: shutil.disk_usage(path).total,
+) -> list[dict[str, object]]:
+    """Bind ``artifact``'s hot state to a dedicated build volume ``home``.
+
+    A volume made for build state (a quota-bounded APFS volume excluded from
+    Time Machine, owner 2026-11-30) keeps only ``reserve_bytes`` free, not the
+    shared-home floor; the record states it. The budget is the smaller of the
+    standard cap and what the volume holds above its reserve. The record is
+    replaced atomically; the former root is reported for retirement and no
+    data moves (each consumer repopulates the new root from its own source).
+    """
+    from molt.default_paths import (
+        HOT_STATE_RECORD,
+        HOT_STATE_SCHEMA,
+        forget_hot_state,
+        hot_state,
+    )
+    from molt.file_publication import atomic_write_bytes
+
+    if reserve_bytes < 0:
+        raise DriverError("the reserve must not be negative")
+    if not home.is_dir():
+        raise DriverError(f"{home} is not a mounted directory")
+    if device_of(home) == device_of(artifact):
+        raise DriverError(
+            f"{home} is on the artifact volume; hot state belongs on another volume"
+        )
+    key = hashlib.sha256(str(artifact.resolve()).encode("utf-8")).hexdigest()[:16]
+    root = home / "Molt" / "hot-state" / key
+    budget = min(HOT_STATE_BUDGET_BYTES, total_bytes_of(home) - reserve_bytes)
+    if budget <= 0:
+        raise DriverError(
+            f"{home} holds nothing above a reserve of {reserve_bytes} bytes"
+        )
+    former = hot_state(artifact)
+    rows: list[dict[str, object]] = [
+        {
+            "class": "hot-state",
+            "path": str(root),
+            "action": "rebound" if apply else "rebindable",
+            "budget_bytes": budget,
+            "reserve_bytes": reserve_bytes,
+        }
+    ]
+    if former is not None and former.root != root:
+        rows.append(
+            {"class": "hot-state", "path": str(former.root), "action": "former-root"}
+        )
+    if apply:
+        root.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(
+            artifact / HOT_STATE_RECORD,
+            json.dumps(
+                {
+                    "schema": HOT_STATE_SCHEMA,
+                    "root": str(root),
+                    "budget_bytes": budget,
+                    "reserve_bytes": reserve_bytes,
+                },
+                sort_keys=True,
+            ).encode("utf-8"),
+        )
+        forget_hot_state(artifact)
+    return rows
 
 
 def migrate(
