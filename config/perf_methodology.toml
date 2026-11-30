@@ -738,10 +738,6 @@ path = "src/molt/build_output_selection.py"
 reason = "output-layout helper not reached by benchmark request normalization; measured artifact selection retains its own authority"
 
 [[mechanics]]
-path = "src/molt/build_record.py"
-reason = "build-record types not instantiated by benchmark request normalization"
-
-[[mechanics]]
 path = "src/molt/capability_policy.py"
 reason = "capability type vocabulary; the governed resolver chooses the effective input"
 
@@ -776,10 +772,6 @@ reason = "JIT runner ABI constants not reached by executable benchmark normaliza
 [[mechanics]]
 path = "src/molt/cli/product_kinds.py"
 reason = "non-build product subcommand vocabulary"
-
-[[mechanics]]
-path = "src/molt/cli/product_store.py"
-reason = "product store helpers not reached by benchmark request normalization"
 
 [[mechanics]]
 path = "src/molt/cli/source_extension_invocation.py"

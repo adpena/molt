@@ -504,7 +504,17 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             # every red test (a fix, a revert, or work on a since-repaired
             # main) is pushed.
             red = main_red_failures(queue_paths(repo))
-            missing = uncovered_red_tests(red, precheck.passed)
+            # The try run selected every uncovered red test still present
+            # (molt_dev_policy.red_test_gate); one this landing deletes is
+            # fixed by the deletion.
+            missing = tuple(
+                test
+                for test in uncovered_red_tests(red, precheck.passed)
+                if git._run(
+                    ["cat-file", "-e", f"{head}:{test.partition('::')[0]}"], check=False
+                ).returncode
+                == 0
+            )
             if missing:
                 shown = ", ".join(missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""

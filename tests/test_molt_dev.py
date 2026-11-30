@@ -11307,10 +11307,14 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
         "seconds": [1.0],
     }
     admitted = {name: {} for name in request["toolchains"]}
-    trunk_landing.admit_result({**base, "toolchains": admitted}, request)
+    trunk_landing.admit_result(
+        {**base, "toolchains": admitted}, request, config=_gate_config()
+    )
     missing = {name: {} for name in request["toolchains"] if name != "git"}
     with pytest.raises(DriverError, match="omits admitted toolchains"):
-        trunk_landing.admit_result({**base, "toolchains": missing}, request)
+        trunk_landing.admit_result(
+            {**base, "toolchains": missing}, request, config=_gate_config()
+        )
 
 
 @pytest.mark.parametrize("keep_going", [False, True])
@@ -11350,16 +11354,20 @@ def test_remote_landing_executes_selected_gates_without_publishing(
     )
     if exitcode and not keep_going:
         with pytest.raises(CandidateFailure, match="remote landing gate failed"):
-            trunk_landing.admit_result(receipt, request)
+            trunk_landing.admit_result(receipt, request, config=_gate_config())
     else:
         # A keep-going failure is admitted; its receipt names no passed gate.
-        trunk_landing.admit_result(receipt, request)
+        trunk_landing.admit_result(receipt, request, config=_gate_config())
         assert receipt["passed"] == ([] if exitcode else [0])
     assert (
         _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
         == upstream
     )
     assert _git(work, "rev-parse", "HEAD").stdout.strip() == commit
+
+
+def _gate_config() -> GateConfig:
+    return GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
 
 
 @pytest.mark.parametrize(
@@ -11403,10 +11411,10 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         "seconds": [[0.5, "python -V"], [1.0, "gate"]],
         "toolchains": {"python": {"identity": "remote"}},
     }
-    trunk_landing.admit_result(receipt, request)
+    trunk_landing.admit_result(receipt, request, config=_gate_config())
     receipt[field] = value
     with pytest.raises(DriverError):
-        trunk_landing.admit_result(receipt, request)
+        trunk_landing.admit_result(receipt, request, config=_gate_config())
 
 
 @pytest.mark.parametrize(
@@ -11505,14 +11513,18 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
     postsubmit = trunk_landing.landing_request(
         "a" * 40, "b" * 40, gates, config=config, keep_going=True
     )
-    trunk_landing.admit_result(receipt_for(postsubmit), postsubmit)
+    trunk_landing.admit_result(
+        receipt_for(postsubmit), postsubmit, config=_gate_config()
+    )
     with pytest.raises(DriverError, match="not sent"):
-        trunk_landing.admit_result(receipt_for(postsubmit, passed=[0, 5]), postsubmit)
+        trunk_landing.admit_result(
+            receipt_for(postsubmit, passed=[0, 5]), postsubmit, config=_gate_config()
+        )
     landing = trunk_landing.landing_request(
         "a" * 40, "b" * 40, gates, config=config, keep_going=False
     )
     with pytest.raises(CandidateFailure):
-        trunk_landing.admit_result(receipt_for(landing), landing)
+        trunk_landing.admit_result(receipt_for(landing), landing, config=_gate_config())
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
@@ -11549,11 +11561,59 @@ def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
         },
         "refused_toolchains": {name: "missing AArch64" for name in refused},
     }
-    trunk_landing.admit_result(receipt, request)
+    trunk_landing.admit_result(receipt, request, config=_gate_config())
     with pytest.raises(DriverError, match="names gates it was not sent"):
-        trunk_landing.admit_result({**receipt, "passed": [0, 1]}, request)
+        trunk_landing.admit_result(
+            {**receipt, "passed": [0, 1]}, request, config=_gate_config()
+        )
     with pytest.raises(DriverError, match="omits selected gates"):
-        trunk_landing.admit_result({**receipt, "deferred": []}, request)
+        trunk_landing.admit_result(
+            {**receipt, "deferred": []}, request, config=_gate_config()
+        )
+
+
+def test_a_receipt_that_defers_every_gate_is_admitted() -> None:
+    """A host that refuses one toolchain of a gate's closure defers that gate
+    and fingerprints nothing for it (molt-gate without binaryen, 2026-11-30):
+    the receipt names only the ran gates' closure, so admission compares it
+    with that closure, not the whole request's, and a deferral is reported,
+    not refused. A deferral the refusal does not explain is still refused."""
+    from tools import trunk_landing
+
+    config = _gate_config()
+    gate = SelectedGate("echo wasm", ("python", "cargo", "wasm-opt"))
+    request = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, [gate], config=config, keep_going=False
+    )
+    assert {"git", "cargo", "wasm-opt"} <= set(request["toolchains"])
+    receipt = {
+        "schema": trunk_landing.SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": "clean",
+        "request_sha256": trunk_landing.request_digest(request),
+        "status": "success",
+        "passed": [],
+        "deferred": [0],
+        "seconds": [],
+        "toolchains": {},
+        "refused_toolchains": {"wasm-opt": "binaryen is not provisioned"},
+    }
+    trunk_landing.admit_result(receipt, request, config=config)
+    with pytest.raises(DriverError, match="omits admitted toolchains"):
+        trunk_landing.admit_result(
+            {**receipt, "toolchains": {"git": {}}}, request, config=config
+        )
+    with pytest.raises(DriverError, match="other than the refused ones"):
+        trunk_landing.admit_result(
+            {**receipt, "refused_toolchains": {}}, request, config=config
+        )
+    with pytest.raises(DriverError, match="refuses toolchains it was not sent"):
+        trunk_landing.admit_result(
+            {**receipt, "refused_toolchains": {"node": "absent"}},
+            request,
+            config=config,
+        )
 
 
 def test_the_executor_defers_gates_the_host_refused(tmp_path: Path) -> None:
@@ -15848,6 +15908,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
         "tests/test_c.py::test_three[param]",
     )
     assert molt_dev_policy.uncovered_red_tests((), gates) == ()
+
+
+def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
+    """2026-11-30: a docs-only landing was refused because main was red on
+    tests it does not select, while the repair that turned main green needed
+    the same tests to run. The selection now adds them as one try-run pytest
+    gate, so the landing runs them instead of being refused."""
+    from tools import molt_dev_policy
+
+    red = ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
+    gate = molt_dev_policy.red_test_gate(molt_dev_policy.uncovered_red_tests(red, []))
+    assert gate.try_run and gate.pytest
+    assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
 
 
 def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:
