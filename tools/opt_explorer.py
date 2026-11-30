@@ -601,6 +601,7 @@ def build_facts(source: Path, function: str, out_dir: Path) -> str:
         text=True,
         check=True,
         timeout=3600,
+        encoding="utf-8",
     )
     return (result.stdout or "") + (result.stderr or "")
 
