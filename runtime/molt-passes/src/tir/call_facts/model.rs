@@ -84,10 +84,92 @@ impl CallTargetFact {
     }
 }
 
+/// Why a frame-entering callee's frame cannot be described at its observer
+/// points (`inliner::sync_frame`), so no splice can keep it observable
+/// (docs/design/foundation/spliced_frames.md 4.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameStateRefusal {
+    /// The callee's frame is inherited from its caller.
+    Inherited,
+    /// A program-wide writer may rebind the frame's locals (HF-901).
+    FrameLocalsExposed,
+    /// A generator or coroutine body.
+    StateMachine,
+    /// An exception handler region.
+    Handlers,
+    /// A codegen partition body.
+    CodegenPartition,
+    /// The entry is not one well-formed `trace_enter_slot`.
+    EntryMarker,
+    /// A home is stored twice, out of its shape or not as a plain copy.
+    HomeStore,
+    /// A home store boxes a heap integer that may fail.
+    HeapIntHome,
+    /// A `frame_home_load` reads a home back.
+    HomeLoad,
+    /// A `frame_home_clear` (`del` of a local).
+    HomeClear,
+    /// A `frame_home_take`.
+    HomeTake,
+    /// A cell home (`frame_home_cell`).
+    HomeCell,
+    /// A private cell home (`frame_home_private_cell`).
+    HomePrivateCell,
+    /// A `frame_locals_set`.
+    LocalsSet,
+    /// A `frame_context_set`.
+    ContextSet,
+    /// A direct frame runtime call (`molt_frame_*`).
+    FrameRuntime,
+    /// The body already holds a spliced frame state.
+    NestedSplice,
+    /// An observer runs where no single home set or location reaches.
+    UnknownState,
+    /// A live frame leaves through a terminator or observes there.
+    LiveExit,
+    /// A state dispatch terminator.
+    StateDispatch,
+    /// Frame entry and exit do not pair along every path.
+    Liveness,
+}
+
+impl FrameStateRefusal {
+    /// Stable diagnostic spelling owned by the typed refusal.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherited => "FrameState(Inherited)",
+            Self::FrameLocalsExposed => "FrameState(FrameLocalsExposed)",
+            Self::StateMachine => "FrameState(StateMachine)",
+            Self::Handlers => "FrameState(Handlers)",
+            Self::CodegenPartition => "FrameState(CodegenPartition)",
+            Self::EntryMarker => "FrameState(EntryMarker)",
+            Self::HomeStore => "FrameState(HomeStore)",
+            Self::HeapIntHome => "FrameState(HeapIntHome)",
+            Self::HomeLoad => "FrameState(HomeLoad)",
+            Self::HomeClear => "FrameState(HomeClear)",
+            Self::HomeTake => "FrameState(HomeTake)",
+            Self::HomeCell => "FrameState(HomeCell)",
+            Self::HomePrivateCell => "FrameState(HomePrivateCell)",
+            Self::LocalsSet => "FrameState(LocalsSet)",
+            Self::ContextSet => "FrameState(ContextSet)",
+            Self::FrameRuntime => "FrameState(FrameRuntime)",
+            Self::NestedSplice => "FrameState(NestedSplice)",
+            Self::UnknownState => "FrameState(UnknownState)",
+            Self::LiveExit => "FrameState(LiveExit)",
+            Self::StateDispatch => "FrameState(StateDispatch)",
+            Self::Liveness => "FrameState(Liveness)",
+        }
+    }
+}
+
 /// Why a callee is not eligible to inline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlineWhyNot {
+    /// The callee enters a frame that this site's splice cannot keep
+    /// observable, although its frame state is describable.
     ExecutionContext,
+    /// The callee enters a frame whose state no splice can describe.
+    FrameState(FrameStateRefusal),
     CodegenPartition,
     Recursive,
     HasHandlers,
@@ -103,6 +185,7 @@ impl InlineWhyNot {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ExecutionContext => "ExecutionContext",
+            Self::FrameState(refusal) => refusal.as_str(),
             Self::CodegenPartition => "CodegenPartition",
             Self::Recursive => "Recursive",
             Self::HasHandlers => "HasHandlers",

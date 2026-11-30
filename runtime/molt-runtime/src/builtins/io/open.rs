@@ -634,27 +634,16 @@ fn open_impl(
                 "opener only works with file path",
             );
         }
-        let effective_fd = if closefd {
-            fd_val
-        } else {
-            match dup_fd(fd_val) {
-                Some(val) => val,
-                None => {
-                    return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
-                }
-            }
-        };
-        if let Some(handle) = file_from_fd(effective_fd) {
+        // closefd=False borrows the caller's descriptor (`borrows_fd`): the
+        // handle answers it from fileno() and never closes it, as CPython's
+        // FileIO does. No private duplicate: WASI has no `dup`.
+        if let Some(handle) = file_from_fd(fd_val) {
             file = Some(handle);
             #[cfg(windows)]
             {
-                crt_fd = Some(effective_fd);
+                crt_fd = Some(fd_val);
             }
         } else {
-            #[cfg(windows)]
-            unsafe {
-                libc::close(effective_fd as libc::c_int);
-            }
             return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
         }
     } else if let Some(path) = path {
@@ -920,11 +909,12 @@ fn open_impl(
         return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
     };
 
+    let borrows_fd = fd.is_some() && !closefd;
     let state = Arc::new(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(file))),
         #[cfg(windows)]
         crt_fd: Mutex::new(crt_fd),
-        host_descriptor: false,
+        host_descriptor: borrows_fd,
     });
 
     if mode_info.append {
@@ -1027,7 +1017,7 @@ fn open_impl(
             mode_info.writable,
             false,
             closefd,
-            true,
+            !borrows_fd,
             false,
             false,
             buffer_size,
@@ -1061,7 +1051,7 @@ fn open_impl(
         mode_info.writable,
         mode_info.text,
         closefd,
-        true,
+        !borrows_fd,
         line_buffering,
         false,
         buffer_size,

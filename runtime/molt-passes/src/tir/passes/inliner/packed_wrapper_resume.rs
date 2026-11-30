@@ -11,54 +11,17 @@ use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 use super::activation::Activations;
+use super::activation_frame::{enter as push, insert, jump, release, word};
 use super::packed_splice::{ordinary_call, test_block};
 use super::packed_wrapper::{Check, PackedWrapper};
 use super::packed_wrapper_prefix::{AccessState, Prefix, Snapshot};
 use crate::tir::call_graph::StaticCallSite;
-
-fn insert(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) -> BlockId {
-    let id = func.fresh_block();
-    func.blocks.insert(
-        id,
-        TirBlock {
-            id,
-            args: vec![],
-            ops,
-            terminator,
-        },
-    );
-    id
-}
-
-fn jump(target: BlockId) -> Terminator {
-    Terminator::Branch {
-        target,
-        args: vec![],
-    }
-}
-
-fn word(func: &mut TirFunction, ty: TirType) -> ValueId {
-    let id = func.fresh_value();
-    func.value_types.insert(id, ty);
-    id
-}
-
-fn push(func: &mut TirFunction, ops: &mut Vec<TirOp>) -> ValueId {
-    let id = word(func, TirType::I64);
-    ops.push(TirOp::new(OpCode::RecursionCount, vec![], vec![]));
-    ops.push(TirOp::new(OpCode::SplicedFrameSlot, vec![], vec![id]));
-    id
-}
 
 fn snapshot(check: &Check) -> Snapshot<'_> {
     Snapshot {
         location: check.location,
         homes: &check.homes,
     }
-}
-
-fn pop() -> TirOp {
-    TirOp::new(OpCode::RecursionRelease, vec![], vec![])
 }
 
 pub(super) fn branch_on_pending(
@@ -110,26 +73,13 @@ enum ResultWord {
 
 impl Resume<'_, '_> {
     fn present(&mut self, ops: &mut Vec<TirOp>) -> ValueId {
-        if let Some(location) = self.caller_location {
-            let mut op = TirOp::new(OpCode::FrameSetLocation, vec![], vec![]);
-            op.attrs.insert("value".into(), AttrValue::Int(location));
-            ops.push(op);
-        }
-        let id = word(self.func, TirType::Bool);
-        let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![id]);
-        op.attrs.insert("value".into(), AttrValue::Bool(true));
-        ops.push(op);
-        id
+        super::activation_frame::present(self.func, self.caller_location, ops)
     }
 
     fn hold(&mut self, ops: &mut Vec<TirOp>, value: ValueId) -> ValueId {
         let held = word(self.func, TirType::DynBox);
         ops.push(owned_alias(value, held, self.span));
         held
-    }
-
-    fn release(held: ValueId) -> TirOp {
-        TirOp::new(OpCode::DelBoundary, vec![held], vec![])
     }
 
     fn poll(&mut self, mut ops: Vec<TirOp>, levels: &[Level], poll: Poll) -> BlockId {
@@ -145,7 +95,7 @@ impl Resume<'_, '_> {
         // releasing the original binding under its original physical frame.
         let (enter, exit) = spliced_frame::bracket_ops(self.func, levels, self.span);
         failed.ops.extend(enter);
-        failed.ops.push(Self::release(poll.release));
+        failed.ops.push(release(poll.release));
         failed.ops.extend(exit);
         let label = self.labels.fresh();
         self.func.label_id_map.insert(failed.id.0, label);
@@ -158,7 +108,7 @@ impl Resume<'_, '_> {
         check.set_exception_edge_kind(poll.origin);
         check.mark_async_work_poll();
         ops.push(check);
-        ops.push(Self::release(poll.release));
+        ops.push(release(poll.release));
         ops.extend(exit);
         insert(self.func, ops, jump(poll.next))
     }
@@ -171,10 +121,7 @@ impl Resume<'_, '_> {
         callable: ValueId,
         next: BlockId,
     ) -> BlockId {
-        let release = insert(self.func, vec![Self::release(callable), pop()], jump(next));
-        let retire = insert(self.func, vec![], jump(release));
-        spliced_frame::retire_if_observed_under(self.func, retire, identity, exit, callers);
-        retire
+        super::activation_frame::retire(self.func, identity, exit, callers, callable, next)
     }
 
     fn wrapper_service(
@@ -286,12 +233,12 @@ impl Resume<'_, '_> {
 
         let (service, next) =
             self.wrapper_service(vec![], scope, ready, outward, ExceptionEdgeKind::Origin);
-        let release = insert(self.func, vec![Self::release(method)], jump(next));
-        let normal = branch_on_pending(self.func, service, release);
+        let released = insert(self.func, vec![release(method)], jump(next));
+        let normal = branch_on_pending(self.func, service, released);
         let (service, next) =
             self.wrapper_service(vec![], scope, ready, outward, ExceptionEdgeKind::Unwind);
-        let release = insert(self.func, vec![Self::release(method)], jump(next));
-        let failed = branch_on_pending(self.func, service, release);
+        let released = insert(self.func, vec![release(method)], jump(next));
+        let failed = branch_on_pending(self.func, service, released);
         let normal = self.retire(
             leaf_id,
             Some(&final_leaf),
