@@ -8,6 +8,7 @@
   This is the source-level analog of MoltTIR.Semantics.EvalExpr.
 -/
 import MoltPython.Env
+import MoltPython.Spec.IntDivMod
 
 set_option autoImplicit false
 
@@ -24,9 +25,9 @@ def evalBinOp (op : BinOp) (a b : PyValue) : Option PyValue :=
   | .sub, .intVal x, .intVal y => some (.intVal (x - y))
   | .mul, .intVal x, .intVal y => some (.intVal (x * y))
   | .mod, .intVal x, .intVal y =>
-      if y == 0 then none else some (.intVal (x % y))
+      if y == 0 then none else some (.intVal (Spec.intFloorRemainder x y))
   | .floorDiv, .intVal x, .intVal y =>
-      if y == 0 then none else some (.intVal (x / y))
+      if y == 0 then none else some (.intVal (Spec.intFloorQuotient x y))
   | .pow, .intVal x, .intVal y =>
       if y < 0 then none    -- negative exponent yields float in CPython; model as error
       else some (.intVal (x ^ y.toNat))

@@ -6,6 +6,7 @@
   as opaque intrinsics that don't need expression-level semantics.
 -/
 import MoltTIR.Semantics.State
+import MoltPython.Spec.IntDivMod
 
 namespace MoltTIR
 
@@ -26,8 +27,8 @@ def evalBinOp (op : BinOp) (a b : Value) : Option Value :=
   | .add, .int x, .int y => some (.int (x + y))
   | .sub, .int x, .int y => some (.int (x - y))
   | .mul, .int x, .int y => some (.int (x * y))
-  | .mod, .int x, .int y => if y == 0 then none else some (.int (x % y))
-  | .floordiv, .int x, .int y => if y == 0 then none else some (.int (x / y))
+  | .mod, .int x, .int y => if y == 0 then none else some (.int (MoltPython.Spec.intFloorRemainder x y))
+  | .floordiv, .int x, .int y => if y == 0 then none else some (.int (MoltPython.Spec.intFloorQuotient x y))
   | .pow, .int x, .int y =>
       if y < 0 then none
       else some (.int (x ^ y.toNat))

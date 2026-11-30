@@ -1,0 +1,32 @@
+import Lean.Data.Json
+import MoltPython.Spec.IntDivMod
+
+open Lean
+open MoltPython.Spec
+
+private def response (args : Json) : Except String Json := do
+  let version ← args.getObjValAs? Nat "version"
+  if version != 1 then throw "unsupported spec version"
+  let operation ← args.getObjValAs? String "operation"
+  if operation != "int.divmod" then throw "operation is not covered by this spec"
+  let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
+  let outputs := inputs.map fun (a, b) =>
+    match intDivMod a b with
+    | .ok qr => Json.mkObj [("return", toJson qr)]
+    | .error .zeroDivision => Json.mkObj [("raise", toJson "ZeroDivisionError")]
+  return Json.mkObj [("version", toJson version), ("outputs", toJson outputs)]
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | [file] =>
+    try
+      let input ← IO.FS.readFile file
+      let output ← IO.ofExcept (Json.parse input >>= response)
+      IO.println output.compress
+      return 0
+    catch e =>
+      IO.eprintln s!"invalid Python spec request: {e}"
+      return 2
+  | _ =>
+    IO.eprintln "usage: python_spec REQUEST.json"
+    return 2

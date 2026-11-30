@@ -1,0 +1,53 @@
+# Molt executable Python specification
+
+The [verified subset contract](../docs/spec/areas/compat/contracts/verified_subset_contract.md)
+defines scope. This is an executable, growing specification of that contract,
+not a new scope policy and not an implementation of unsupported Python. The
+initial protocol exposes one exact-built-in-integer operation. Unmodeled
+behavior remains a spec or engineering obligation, not permission to reject
+a program.
+
+| Area | Semantic authority | Executed evidence on this branch | Not established |
+| --- | --- | --- | --- |
+| Exact integer floor division and remainder | [IntDivMod.lean](lean/MoltPython/Spec/IntDivMod.lean), [Python reference](https://docs.python.org/3.15/reference/expressions.html#binary-arithmetic-operations) | Signed quotient/remainder law, explicit zero divisor, CPython differential, proof that source and TIR models agree with the specification's projections | Production Rust correspondence, exception message and timing, overloaded dispatch, floats |
+| Discovery replay | [Discovery assurance](DISCOVERY_ASSURANCE.md) | Lean reachability and certificate theorem, native checker, CPython fixture graphs, Quint transition tests | Rust resolver correspondence or full Python import behavior |
+
+Source semantics own externally observable outcomes. Typed IR semantics
+consume the same definitions when the op has the same meaning; a
+lowering theorem checks the boundary. ConstFold and SCCP already consume
+the TIR evaluator, so they do not get independent integer rounding rules.
+The older Option-valued models still erase the exception identity. Do not
+use this agreement theorem as proof of the runtime exception path.
+
+Quint owns protocol/state transitions and counterexamples, not copies of
+the arithmetic. Its bounded cache model is not a second implementation
+of the Lean reachability theorem: it tests edits and reuse across steps.
+The CPython test harness is an independent oracle on controlled inputs,
+not another semantic definition. Coverage claims must link these evidence
+layers without claiming that one substitutes for another.
+
+## Run the first slice
+
+From `formal/lean`:
+
+```sh
+lake build python_spec
+printf '%s\n' '{"version":1,"operation":"int.divmod","inputs":[[7,-3],[-7,3],[6,-3],[7,0]]}' > request.json
+.lake/build/bin/python_spec request.json
+python3 ../tests/check_python_spec.py .lake/build/bin/python_spec
+```
+
+Outputs are ordered like the inputs. Each is either a quotient/remainder
+pair or the exception class. Invalid protocol versions, malformed requests,
+and unmodeled operations are rejected as request errors, not Python exceptions.
+This executable is for independent checking and development, not the
+compiler's hot path.
+
+The pinned [Broyojo model of CPython 3.15.2](https://github.com/Broyojo/python-formalization/blob/2f9a201ce72037e0fd374f21d588e81e46e99a28/lean/PyLean/LongObj/DivOps.lean)
+is a useful comparison for digit-level division. This language-level model
+uses Lean's standard integer lemmas rather than copying CPython's digit
+representation or importing the upstream repository. The next useful
+boundary is the real Rust constant and dynamic dispatch path, including
+arbitrary-precision integers and zero-divisor behavior. Record the exact
+Rust/backend revisions and keep proof checks separate from measured runtime
+and compile-time improvements.

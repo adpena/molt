@@ -4244,6 +4244,19 @@ argv = ["python3", "-B", "../tests/check_discovery_receipt_cpython.py", ".lake/b
 toolchains = ["python", "lean"]
 
 [[command]]
+id = "formal.lean.python-spec"
+family = "formal"
+cell = "linux-x86_64-formal-verification"
+tiers = ["pr", "main", "scheduled"]
+resource_class = "formal-tools"
+timeout_seconds = 360
+cache_domain = "lean"
+dependencies = ["formal.lean.receipt-build"]
+cwd = "formal/lean"
+argv = ["python3", "-B", "../tests/check_python_spec.py", ".lake/build/bin/python_spec", "--build"]
+toolchains = ["python", "lean"]
+
+[[command]]
 id = "formal.lean.sorry-baseline"
 family = "formal"
 cell = "linux-x86_64-formal-verification"
@@ -4251,7 +4264,7 @@ tiers = ["pr", "main", "scheduled"]
 resource_class = "formal-tools"
 timeout_seconds = 300
 cache_domain = "none"
-dependencies = ["formal.lean.build", "formal.lean.receipt-cli", "formal.lean.receipt-cpython"]
+dependencies = ["formal.lean.build", "formal.lean.receipt-cli", "formal.lean.receipt-cpython", "formal.lean.python-spec"]
 argv = ["python3", "tools/check_lean_sorry_count.py"]
 toolchains = ["python", "lean"]
 
