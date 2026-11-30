@@ -45,8 +45,8 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         let effects = super::super::effects::op_effects_with_types(op, exact_types);
         // A planned allocation may throw only its own MemoryError, which
         // deleting the allocation deletes with it.
-        let removable_throw = effects.nothrow
-            || crate::tir::op_kinds_generated::opcode_is_memory_error_only_throw_table(op.opcode);
+        let removable_throw =
+            effects.nothrow || super::super::effects::op_failure_is_unobservable(op);
         if removable_throw
             && !effects.may_access_arbitrary_heap
             && !finalizer_roots.contains(&root)
