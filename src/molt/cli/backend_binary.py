@@ -37,6 +37,7 @@ from molt.cli.cargo_execution import (
 )
 from molt.cli.command_runtime import _run_subprocess_captured_to_tempfiles
 from molt.cli.compiler_metadata import _compiler_clean_source_state
+from molt.cli.diagnostic_text import cargo_failure_summary
 from molt.cli.compiler_identity import (
     BackendBuildAdmission,
     CompilerIdentityError,
@@ -264,12 +265,28 @@ def _completed_process_failure_detail(
     label: str,
     process: subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes],
 ) -> str:
+    """The failed Cargo run's own diagnostic (HF-1027): its first error and
+    the failing process's termination, not the tail of its output, which is a
+    rustc command line."""
     rc = process.returncode
-    body = _process_text_tail(process.stderr) or _process_text_tail(process.stdout)
     detail = f"{label} failed (exit {rc})"
+    body = cargo_failure_summary(
+        cargo_stdout=_decoded_output(process.stdout),
+        cargo_stderr=_decoded_output(process.stderr),
+        fallback="",
+        limit=4000,
+    )
     if body:
         detail = f"{detail}:\n{body}"
     return detail
+
+
+def _decoded_output(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
 
 
 def _backend_fingerprint_path(
