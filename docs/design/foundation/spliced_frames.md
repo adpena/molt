@@ -172,8 +172,12 @@ operation's own Origin check follows the unlink and takes 4.2.
   store before the yield. A poll whose prologue publishes cells into frame slots
   (`molt_frame_cell_publish`) is refused: the slot plan cannot see that write.
 - **Inliner.** A home store (`frame_home_store`, `value` = code slot) is the binding's
-  definition. A forward reaching-definition analysis over the callee gives each observer point
-  its bindings; key = code slot (`KeySpace::CodeSlot`). A callee with cell homes
+  definition. The one binding query (`frame_home_placement::HomeBindings`, placement's own
+  forward analysis run with no store deleted) gives each observer point, per home, the SSA value
+  that holds its binding (a store's operand, or the block parameter every edge passes it in), an
+  empty home (entry before the first store, or `del`), or an unknown binding; key = code slot
+  (`KeySpace::CodeSlot`). An observer point with an unknown binding refuses as `UnknownState`;
+  a home stored more than once is described wherever one value holds it. A callee with cell homes
   (`frame_home_cell`, `frame_home_private_cell`), `frame_home_take`, `frame_home_clear` or
   `frame_locals_set` is refused until those transitions have a frame-state form.
 - **Location.** The callee's reaching publication at the point
