@@ -2557,6 +2557,10 @@ def test_default_cache_does_not_expand_unused_platform_root(
         "HOME": "~",
         "USERPROFILE": "~",
     }
+    # An installed compiler: a development checkout bound to an artifact root
+    # would select that root's cache before the platform cache home.
+    monkeypatch.setattr(DEFAULT_PATHS, "_compiler_checkout", lambda: ())
+    DEFAULT_PATHS._default_user_state_cached.cache_clear()
     assert DEFAULT_PATHS._default_molt_cache(
         environ=env, cwd=tmp_path
     ) == tmp_path / "cache" / ("Molt" if windows else "molt")
