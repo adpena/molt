@@ -1,5 +1,6 @@
 use super::*;
 use crate::tir::blocks::Terminator;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrDict, Dialect};
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -166,13 +167,13 @@ fn run_marks_planned_allocations_of_quiet_classes_and_their_views() {
     let func = &module.functions[0];
     let quiet = release_unobservable_instances(func);
     let ops = &func.blocks[&func.entry_block].ops;
-    assert!(ops[0].release_is_unobservable());
+    assert!(ops[0].has_proof(ProofKind::ReleaseUnobservable));
     assert!(quiet.contains(&ops[0].results[0]));
     assert!(
         quiet.contains(&ops[1].results[0]),
         "a copy names the same instance"
     );
-    assert!(!ops[2].release_is_unobservable());
+    assert!(!ops[2].has_proof(ProofKind::ReleaseUnobservable));
 }
 
 #[test]
@@ -223,9 +224,12 @@ fn a_release_of_an_exact_class_may_run_code_until_proven_quiet() {
     let stats = prove_quiet_releases(func);
     assert_eq!(stats.attrs_changed, 1);
     let ops = &func.blocks[&entry].ops;
-    assert!(ops[2].has_callback_free_proof());
+    assert!(ops[2].has_proof(ProofKind::CallbackFree));
     assert!(!super::super::effects::op_effects_with_types(&ops[2], &types).may_call_python);
-    assert!(!ops[3].has_callback_free_proof(), "its field may finalize");
+    assert!(
+        !ops[3].has_proof(ProofKind::CallbackFree),
+        "its field may finalize"
+    );
 }
 
 #[test]

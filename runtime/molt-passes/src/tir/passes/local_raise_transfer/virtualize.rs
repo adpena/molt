@@ -48,6 +48,7 @@ use super::*;
 use crate::tir::dominators::{
     CfgEdgePolicy, build_dom_children, build_pred_map_with, compute_dominator_tree_with,
 };
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::op_kinds_generated::{
     SimpleIrRuntimeRequirements, opcode_is_exception_handler_region_table,
     opcode_is_immediate_tag_test_table, simpleir_runtime_requirements_table,
@@ -1044,7 +1045,7 @@ fn classify(
         return OpRole::Observer;
     }
     if op.opcode == OpCode::BoxVal
-        && !op.has_nothrow_proof()
+        && !op.has_proof(ProofKind::Nothrow)
         && op.results.len() == 1
         && let [raw] = op.operands[..]
         && matches!(exact.get(&raw), Some(TirType::I64))
@@ -1056,7 +1057,7 @@ fn classify(
     // `missing` reads the canonical singleton the runtime publishes at start
     // (the deleted-binding marker `del e` leaves): it neither raises nor calls.
     if is_origin(op, OpKind::FrameHomeStore)
-        && (op.has_nothrow_proof()
+        && (op.has_proof(ProofKind::Nothrow)
             || !crate::tir::passes::frame_home_placement::boxes_heap_int(op, repr))
         || is_origin(op, OpKind::FrameHomeClear)
         || is_origin(op, OpKind::Missing) && op.operands.is_empty()
@@ -1317,10 +1318,10 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                     let [(lo_op, lo), (hi_op, hi)] = bounds;
                     let mut ge = TirOp::new(OpCode::Ge, vec![raw, lo], vec![above]);
                     ge.inherit_source_from(op);
-                    ge.mark_nothrow_proof();
+                    ge.mark_proof(ProofKind::Nothrow);
                     let mut le = TirOp::new(OpCode::Le, vec![raw, hi], vec![below]);
                     le.inherit_source_from(op);
-                    le.mark_nothrow_proof();
+                    le.mark_proof(ProofKind::Nothrow);
                     let upper = func.fresh_block();
                     let inline = func.fresh_block();
                     let heap = func.fresh_block();
@@ -1356,7 +1357,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                     });
                     let mut boxed = TirOp::new(OpCode::BoxInlineInt, vec![raw], vec![result]);
                     boxed.inherit_source_from(op);
-                    boxed.mark_nothrow_proof();
+                    boxed.mark_proof(ProofKind::Nothrow);
                     current.ops.push(boxed);
                     let mut cold = TirBlock {
                         id: heap,

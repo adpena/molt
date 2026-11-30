@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import re
 
 from tools.generator_io import rustfmt_source
@@ -94,6 +96,81 @@ def render_rs(data: dict) -> str:
         _render_rs_unformatted(data) + "\npub mod runtime_calls {\n" + contract + "}\n",
         label="op-kind Rust tables",
     )
+
+
+def _render_proof_kinds(data: dict) -> str:
+    """``ProofKind`` and ``ProofWitness`` from ``[[proof]]`` (HF-1029): every
+    proof a pass may record, its TIR attribute and its runtime witness."""
+    from tools.op_kinds.validate import PROOF_WITNESSES
+
+    rows = data["proof"]
+
+    def camel(snake: str) -> str:
+        return "".join(part.capitalize() for part in snake.split("_"))
+
+    lines = [
+        "/// A proof a pass records on an op so later passes or codegen may remove",
+        "/// work (HF-1029). Each kind has a runtime witness the checked build",
+        "/// profile asserts beside the op.",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]",
+        "pub enum ProofKind {",
+    ]
+    for row in rows:
+        lines.append(f"    /// {row['claim']}")
+        lines.append(f"    {row['name']},")
+    lines += [
+        "}",
+        "",
+        "/// The runtime check that witnesses a proof (one molt_codegen_abi generator",
+        "/// each).",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]",
+        "pub enum ProofWitness {",
+    ]
+    lines += [f"    {camel(witness)}," for witness in PROOF_WITNESSES]
+    lines += [
+        "}",
+        "",
+        "impl ProofKind {",
+        "    /// Every proof kind, in table order.",
+        "    pub const ALL: &'static [ProofKind] = &[",
+    ]
+    lines += [f"        ProofKind::{row['name']}," for row in rows]
+    lines += [
+        "    ];",
+        "",
+        "    /// The TIR attribute that carries this proof.",
+        "    pub const fn attr(self) -> &'static str {",
+        "        match self {",
+    ]
+    lines += [
+        f'            ProofKind::{row["name"]} => "{row["attr"]}",' for row in rows
+    ]
+    lines += [
+        "        }",
+        "    }",
+        "",
+        "    /// The runtime check the checked build inserts for this proof.",
+        "    pub const fn witness(self) -> ProofWitness {",
+        "        match self {",
+    ]
+    lines += [
+        f"            ProofKind::{row['name']} => ProofWitness::{camel(row['witness'])},"
+        for row in rows
+    ]
+    lines += [
+        "        }",
+        "    }",
+        "",
+        "    /// What this proof claims.",
+        "    pub const fn claim(self) -> &'static str {",
+        "        match self {",
+    ]
+    lines += [
+        f"            ProofKind::{row['name']} => {json.dumps(row['claim'])},"
+        for row in rows
+    ]
+    lines += ["        }", "    }", "}", ""]
+    return "\n".join(lines)
 
 
 def _render_rs_unformatted(data: dict) -> str:
@@ -829,6 +906,8 @@ def _render_rs_unformatted(data: dict) -> str:
             data.get("result_finalizer_source_kind", []),
         )
     )
+    out.append("\n")
+    out.append(_render_proof_kinds(data))
     out.append("\n")
     out.append(_render_result_validity(opcodes, data.get("result_validity", [])))
     out.append("\n")

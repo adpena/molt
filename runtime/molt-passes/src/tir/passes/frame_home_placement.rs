@@ -69,6 +69,7 @@
 //! boxes nothing: a home write raises only when it boxes a full-range raw int
 //! into its home (HF-866). Check elimination then deletes the check after it.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -143,8 +144,8 @@ fn prove_nothrow(func: &mut TirFunction, repr: &Representation) -> usize {
     let mut proven = 0;
     for block in func.blocks.values_mut() {
         for op in &mut block.ops {
-            if is_home_store(op) && !op.has_nothrow_proof() && !boxes_heap_int(op, repr) {
-                op.mark_nothrow_proof();
+            if is_home_store(op) && !op.has_proof(ProofKind::Nothrow) && !boxes_heap_int(op, repr) {
+                op.mark_proof(ProofKind::Nothrow);
                 proven += 1;
             }
         }
@@ -164,7 +165,7 @@ pub fn prove_home_writes_nothrow(func: &mut TirFunction) -> PassStats {
         block
             .ops
             .iter()
-            .any(|op| is_home_store(op) && !op.has_nothrow_proof())
+            .any(|op| is_home_store(op) && !op.has_proof(ProofKind::Nothrow))
     }) {
         stats.attrs_changed += prove_nothrow(func, &representation(func));
     }
@@ -223,10 +224,9 @@ pub fn run(
             .chain(carried)
             .all(|value| repr_of(&after, value).carrier_refcount_is_noop()))
         || func.blocks.values().any(|block| {
-            block
-                .ops
-                .iter()
-                .any(|op| is_home_store(op) && op.has_nothrow_proof() && boxes_heap_int(op, &after))
+            block.ops.iter().any(|op| {
+                is_home_store(op) && op.has_proof(ProofKind::Nothrow) && boxes_heap_int(op, &after)
+            })
         });
     if moved {
         *func = snapshot;
@@ -1529,7 +1529,7 @@ fn home_write(slot: usize, value: ValueId) -> TirOp {
     let mut op = TirOp::new(OpCode::Copy, vec![value], vec![]);
     op.origin = Some(OpKind::FrameHomeStore);
     op.attrs.insert("value".into(), AttrValue::Int(slot as i64));
-    op.mark_nothrow_proof();
+    op.mark_proof(ProofKind::Nothrow);
     op
 }
 

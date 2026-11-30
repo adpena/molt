@@ -6,6 +6,7 @@
 //! chooses; every other access is a borrowed runtime call. An attribute name
 //! is a borrowed immortal literal cell.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_codegen_abi as nanbox;
 use molt_codegen_abi::list_item::ItemContainers;
 use molt_codegen_abi::literal_cell::LiteralKind;
@@ -529,7 +530,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     fn index(&mut self, b: &mut B, op: &TirOp) {
         // A bounds-check-elimination proof calls the entry that skips the
         // runtime bounds check.
-        let runtime = if matches!(op.attrs.get("bce_safe"), Some(AttrValue::Bool(true))) {
+        let runtime = if matches!(
+            op.attrs.get(ProofKind::BoundsChecked.attr()),
+            Some(AttrValue::Bool(true))
+        ) {
             RuntimeFn::GetitemUnchecked
         } else {
             RuntimeFn::GetitemMethod

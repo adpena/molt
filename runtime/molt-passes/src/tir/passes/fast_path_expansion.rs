@@ -106,6 +106,7 @@
 //! Truthiness keeps the original `Bool` as its slow arm until `CallRuntime` can
 //! carry a raw-bits result through type refinement.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::cell::OnceCell;
 
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
@@ -627,7 +628,7 @@ fn record_inline_int_proofs(
             .get_mut(&block)
             .expect("the block was just scanned")
             .ops[index];
-        op.mark_inline_int_proof();
+        op.mark_proof(ProofKind::InlineInt);
         // The result fits inline and both operands are already integer
         // carriers. Carry the count proof as well: later block splitting
         // can hide the range without reintroducing any Python fallibility.
@@ -644,7 +645,7 @@ fn record_inline_int_proofs(
                 false,
             )
         {
-            op.mark_nothrow_proof();
+            op.mark_proof(ProofKind::Nothrow);
         }
     }
 }
@@ -881,7 +882,7 @@ fn expand_float_sqrt(
     let root = fresh_typed(func, TirType::F64);
     let fast_result = fresh_typed(func, TirType::DynBox);
     let mut root_box = new_op(OpCode::BoxVal, vec![root], vec![fast_result], span);
-    root_box.mark_nothrow_proof();
+    root_box.mark_proof(ProofKind::Nothrow);
     func.blocks.insert(
         fast,
         new_block(
@@ -897,7 +898,7 @@ fn expand_float_sqrt(
     if matches!(operand, NumOperand::RawFloat) {
         let word = fresh_typed(func, TirType::DynBox);
         let mut boxed = new_op(OpCode::BoxVal, vec![input], vec![word], span);
-        boxed.mark_nothrow_proof();
+        boxed.mark_proof(ProofKind::Nothrow);
         slow_ops.push(boxed);
         op.operands = vec![word];
     }
@@ -1872,11 +1873,11 @@ pub(crate) fn charge_static_calls(
 fn state_fast_arm_raise_proofs(func: &TirFunction, fast_ops: &mut [TirOp], original: &TirOp) {
     let source = original.attrs.get("exception_source").cloned();
     for fast in fast_ops.iter_mut() {
-        if fast.has_nothrow_proof() {
+        if fast.has_proof(ProofKind::Nothrow) {
             continue;
         }
         if crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow {
-            fast.mark_nothrow_proof();
+            fast.mark_proof(ProofKind::Nothrow);
         } else if let Some(source) = &source {
             fast.attrs.insert("exception_source".into(), source.clone());
         }
@@ -2044,8 +2045,8 @@ fn expand_numeric(
                 let power = fresh_typed(func, TirType::I64);
                 code.ops.push(const_int(one, 1, span));
                 let mut shift = new_op(OpCode::Shl, vec![one, payloads[1]], vec![power], span);
-                shift.mark_inline_int_proof();
-                shift.mark_nothrow_proof();
+                shift.mark_proof(ProofKind::InlineInt);
+                shift.mark_proof(ProofKind::Nothrow);
                 code.ops.push(shift);
                 payloads[1] = power;
             }
@@ -2101,8 +2102,8 @@ fn expand_numeric(
                 // The guards hold here: the count is a machine count and the
                 // value is in the inline window, so the result is too.
                 let mut shift = new_op(arm.fast, payloads.to_vec(), vec![raw], span);
-                shift.mark_inline_int_proof();
-                shift.mark_nothrow_proof();
+                shift.mark_proof(ProofKind::InlineInt);
+                shift.mark_proof(ProofKind::Nothrow);
                 code.ops.push(shift);
             }
             ArmShape::Plain => code
@@ -2115,7 +2116,7 @@ fn expand_numeric(
             let boxed_result = fresh_typed(func, TirType::DynBox);
             let mut box_op = new_op(OpCode::BoxVal, vec![raw], vec![boxed_result], span);
             if cannot_raise {
-                box_op.mark_nothrow_proof();
+                box_op.mark_proof(ProofKind::Nothrow);
             }
             // The boxed word is the op's result: an exact number stays one.
             if let Some(ty) = &exact_result {
@@ -2150,7 +2151,7 @@ fn expand_numeric(
         // As the fast arm's result box: an op on two exact numbers cannot
         // raise, so its replacement states no new exception source.
         if cannot_raise {
-            box_op.mark_nothrow_proof();
+            box_op.mark_proof(ProofKind::Nothrow);
         }
         slow_ops.push(box_op);
     }
@@ -2165,7 +2166,7 @@ fn expand_numeric(
     call.operands = words.to_vec();
     call.results = vec![slow_result];
     if cannot_raise {
-        call.mark_nothrow_proof();
+        call.mark_proof(ProofKind::Nothrow);
     }
     if let Some(ty) = &exact_result {
         call.mark_exact_result_proof(ty);

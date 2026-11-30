@@ -1,7 +1,7 @@
 //! Bounds Check Elimination (BCE) pass for TIR - Tier-0 substrate **S6** consumer.
 //!
 //! Annotates `Index` / `StoreIndex` operations that are provably
-//! bounds-check-safe by adding a `"bce_safe"` attribute (`AttrValue::Bool(true)`).
+//! bounds-check-safe by adding a `ProofKind::BoundsChecked.attr()` attribute (`AttrValue::Bool(true)`).
 //! The shared native walker selects the unchecked runtime entry for a proven
 //! read. An incorrect proof can permit an out-of-bounds access.
 //!
@@ -29,6 +29,7 @@
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrValue, OpCode};
 
 use super::PassStats;
@@ -63,7 +64,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
             }
             // Idempotent: never re-mark (and never *un*-mark): a previously
             // proven-safe op stays safe.
-            if op.attrs.contains_key("bce_safe") {
+            if op.attrs.contains_key(ProofKind::BoundsChecked.attr()) {
                 continue;
             }
             let Some(&container) = op.operands.first() else {
@@ -78,8 +79,10 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
             let proven = vr.proves_index_in_bounds_conservatively(*bid, container, index);
 
             if proven {
-                op.attrs
-                    .insert("bce_safe".to_string(), AttrValue::Bool(true));
+                op.attrs.insert(
+                    ProofKind::BoundsChecked.attr().to_string(),
+                    AttrValue::Bool(true),
+                );
                 stats.values_changed += 1;
             }
         }

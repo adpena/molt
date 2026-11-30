@@ -10,6 +10,7 @@
 //! class statements of one program whose ids collide ([`check_class_identities`]).
 
 use crate::deterministic_hash::HashMap;
+use crate::tir::op_kinds_generated::ProofKind;
 
 use sha2::{Digest, Sha256};
 
@@ -66,14 +67,11 @@ pub fn check_class_identities(functions: &[FunctionIR]) -> Result<(), String> {
     Ok(())
 }
 
-/// A positive proof that an allocation retains its class for its lifetime.
-pub const STABLE_INSTANCE_CLASS_ATTR: &str = "stable_instance_class";
-
 /// The class of a stable allocation, shared by SSA lift and type refinement.
 pub fn stable_allocation_class(attrs: &crate::tir::ops::AttrDict) -> Option<ClassId> {
     use crate::tir::ops::AttrValue;
     match (
-        attrs.get(STABLE_INSTANCE_CLASS_ATTR),
+        attrs.get(ProofKind::StableInstanceClass.attr()),
         attrs.get("class_definition"),
     ) {
         (Some(AttrValue::Bool(true)), Some(AttrValue::Str(symbol))) => {

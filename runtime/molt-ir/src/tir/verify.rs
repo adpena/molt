@@ -5,6 +5,7 @@
 //! means the function is valid.
 
 use crate::deterministic_hash::{HashMap, HashSet};
+use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::native_callable_abi::{NATIVE_CALLABLE_ABI_CHOICES, parse_native_callable_abi};
 
@@ -265,9 +266,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 Some(_) => Some(""),
                 None => None,
             };
-            if let Some(flag) = op
-                .attrs
-                .get(crate::class_identity::STABLE_INSTANCE_CLASS_ATTR)
+            if let Some(flag) = op.attrs.get(ProofKind::StableInstanceClass.attr())
                 && (!matches!(
                     op.opcode,
                     OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned

@@ -1,5 +1,6 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
+use crate::tir::op_kinds_generated::ProofKind;
 
 const HANDLER_LABEL: i64 = 9;
 
@@ -263,7 +264,7 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     assert_eq!(home_writes_in(&func, BlockId(0)), vec![(0, ValueId(1))]);
     for block in func.blocks.values() {
         for op in block.ops.iter().filter(|op| is_home_store(op)) {
-            assert!(op.has_nothrow_proof(), "{op:?}");
+            assert!(op.has_proof(ProofKind::Nothrow), "{op:?}");
         }
     }
 }
@@ -504,7 +505,7 @@ fn a_store_that_boxes_nothing_is_nothrow() {
     place(&mut func);
     let entry = &func.blocks[&BlockId(0)];
     let first = entry.ops.iter().find(|op| is_home_store(op)).unwrap();
-    assert!(first.has_nothrow_proof());
+    assert!(first.has_proof(ProofKind::Nothrow));
     let mut effects_types = HashMap::default();
     effects_types.insert(ValueId(0), TirType::DynBox);
     assert!(super::super::effects::op_effects_with_types(first, &effects_types).nothrow);
@@ -692,7 +693,7 @@ fn strip_mined_loop(for_style: bool) -> TirFunction {
             if for_style {
                 vec![store(i, Some(view), 0), const_int(1, one), {
                     let mut add = op(OpCode::Add, vec![view, one], vec![sum]);
-                    add.mark_inline_int_proof();
+                    add.mark_proof(ProofKind::InlineInt);
                     add
                 }]
             } else {
@@ -700,7 +701,7 @@ fn strip_mined_loop(for_style: bool) -> TirFunction {
                     const_int(1, one),
                     {
                         let mut add = op(OpCode::Add, vec![i, one], vec![sum]);
-                        add.mark_inline_int_proof();
+                        add.mark_proof(ProofKind::InlineInt);
                         add
                     },
                     store(sum, Some(view), 0),
@@ -839,7 +840,7 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
         "class_definition".into(),
         AttrValue::Str("class:m:Point".into()),
     );
-    op.mark_release_unobservable();
+    op.mark_proof(ProofKind::ReleaseUnobservable);
     op
 }
 
@@ -944,7 +945,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
     let mut allocation = quiet_allocation(ValueId(5), object);
     allocation
         .attrs
-        .remove(crate::tir::ops::RELEASE_UNOBSERVABLE_ATTR);
+        .remove(ProofKind::ReleaseUnobservable.attr());
     let mut func = loop_function(
         ValueId(1),
         vec![allocation, check(), store(object, None, 1), poll()],

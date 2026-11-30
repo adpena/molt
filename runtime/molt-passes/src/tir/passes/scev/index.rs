@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::LoopForestResult;
@@ -80,7 +81,7 @@ pub(super) fn build_def_index<'a>(
             // A result proven to fit the inline-int47 window is the exact sum:
             // it did not wrap.
             let nsw = matches!(op.attrs.get("no_signed_wrap"), Some(AttrValue::Bool(true)))
-                || op.has_inline_int_proof();
+                || op.has_proof(ProofKind::InlineInt);
             if op.opcode == OpCode::ConstInt
                 && let Some(AttrValue::Int(v)) = op.attrs.get("value")
             {
