@@ -297,6 +297,27 @@ reference-count eligibility, GC or free-threaded scheduling. Symbol-table
 analysis, cell rich comparison, closure tuple validation, code replacement,
 and compiled native and Wasm conformance remain open.
 
+### Function argument binding
+
+`call.bind` takes an already evaluated positional list and an ordered,
+unique-key keyword list, alongside a function's normalized parameter
+metadata. It covers positional-only, positional-or-keyword, keyword-only,
+positional and keyword defaults, and residual `*args` and `**kwargs`.
+A positional-only name does not consume a keyword with the same spelling;
+that keyword may remain in `**kwargs`. Lean proves this exclusion in the
+keyword partition, and the checker calls real CPython functions rather
+than treating a signature helper as the oracle.
+
+[PEP 570](https://peps.python.org/pep-0570/#semantic-corner-case),
+[PEP 3102](https://peps.python.org/pep-3102/#function-calling-behavior)
+and [CPython's frame initializer](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L1738)
+establish the binding rules. The corresponding Molt runtime owner is
+[frame binding](../runtime/molt-runtime/src/call/bind/frame_binding.rs).
+The adapter uses exact integers for distinct argument observations; the
+Lean binder is value-polymorphic. It reports the exception class, not
+diagnostic text, and does not model expansion, evaluation order, live
+metadata mutation, descriptor dispatch, or compiled conformance.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to

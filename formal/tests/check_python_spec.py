@@ -32,7 +32,8 @@ def main() -> None:
     checker = args.checker.resolve(strict=True)
     if args.build:
         for filename in ("check_python_expr_spec.py", "check_python_finally_spec.py",
-                         "check_python_list_spec.py", "check_python_cell_spec.py"):
+                         "check_python_list_spec.py", "check_python_cell_spec.py",
+                         "check_python_call_spec.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):

@@ -68,3 +68,23 @@ description = "Return the selected operand and skip unreached operand effects."
 model = "formal/lean/MoltPython/Semantics/EvalExpr.lean"
 checker = "formal/tests/check_python_expr_spec.py"
 next = "Run the guarded product pilot on admitted targets."
+
+[[fixtures]]
+path = "tests/differential/basic/pep570_posonly_args.py"
+sha256 = "7ee7d1edfe10b12f9925ce60799475e29812e39809eae526c5fe575f414042c4"
+
+[[fixtures.observations]]
+id = "call.positional-and-keyword-slots"
+description = "Bind evaluated arguments to declared slots, apply defaults, and reject forbidden binding with TypeError."
+model = "formal/lean/MoltPython/Spec/CallBinding.lean"
+checker = "formal/tests/check_python_call_spec.py"
+next = "Run the compiled fixture; its diagnostic text is a separate observation."
+
+[[fixtures]]
+path = "tests/differential/basic/function_call_posonly_kwonly_errors.py"
+sha256 = "bbf4bdaccffd87330eac40ed2028aab71fca5e642ff8d1e2418a0200852367a4"
+
+[[fixtures.observations]]
+id = "call.exact-diagnostics-and-metadata"
+description = "Match ordered and versioned diagnostics, live metadata and keyword-subclass effects."
+next = "Model diagnostic precedence and live metadata, distinct from argument-slot binding."
