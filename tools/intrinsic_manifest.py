@@ -213,7 +213,9 @@ def _release_observer(
     operands: list[int] = []
     for param in params:
         if param not in parameter_names:
-            raise ValueError(f"{name}: release-observer names unknown parameter {param!r}")
+            raise ValueError(
+                f"{name}: release-observer names unknown parameter {param!r}"
+            )
         operands.append(parameter_names.index(param))
     if operands != sorted(set(operands)):
         raise ValueError(f"{name}: release-observer parameters must be in order")

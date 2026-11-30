@@ -410,7 +410,7 @@ def render_runtime_fn_rs(data: dict) -> str:
         "    NothrowWrite,\n",
         "}\n\n",
         "/// How a runtime entry can make an object's release observable (design 79,\n",
-        "/// \"Facts this design needs\", 1), from the manifest's `release-observer`.\n",
+        '/// "Facts this design needs", 1), from the manifest\'s `release-observer`.\n',
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
         "pub enum RuntimeReleaseObserver {\n",
         "    /// Weakly references the listed operands; none listed: its result\n",
