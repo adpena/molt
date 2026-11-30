@@ -1465,42 +1465,79 @@ pub(crate) fn alloc_tuple_owned(_py: &PyToken<'_>, elems: &[u64]) -> *mut u8 {
 /// The class builder is a managed semantic identity: it retires in the
 /// callback-root fixed point, before builtin class metadata, not with the
 /// terminal immortal data pool.
+/// One canonical singleton's address, held as a 64-bit word on every target.
+/// Compiled code reads the missing singleton's slot with one 64-bit load
+/// through the thread record (`require_missing_word` in molt-codegen-abi), so
+/// the slot is a word, never a target pointer: on wasm32 a 4-byte pointer slot
+/// lends that load its neighbour's bytes as the high half (HF-1008).
+pub(crate) struct SingletonSlot(std::sync::atomic::AtomicU64);
+
+const _: () = assert!(std::mem::size_of::<SingletonSlot>() == 8);
+
+impl SingletonSlot {
+    const fn empty() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    fn load(&self) -> *mut u8 {
+        let bits = self.0.load(std::sync::atomic::Ordering::Acquire);
+        std::ptr::with_exposed_provenance_mut(bits as usize)
+    }
+
+    fn publish(&self, ptr: *mut u8) {
+        self.0.store(
+            ptr.expose_provenance() as u64,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Empty the slot and hand its object to the caller.
+    fn take(&self) -> *mut u8 {
+        let bits = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+        std::ptr::with_exposed_provenance_mut(bits as usize)
+    }
+
+    fn address(&self) -> u64 {
+        std::ptr::from_ref(&self.0) as u64
+    }
+}
+
 pub(crate) struct CanonicalObjectCache {
     singleton_init: std::sync::Mutex<()>,
-    empty_tuple: std::sync::atomic::AtomicPtr<u8>,
-    empty_string: std::sync::atomic::AtomicPtr<u8>,
-    empty_bytes: std::sync::atomic::AtomicPtr<u8>,
-    missing: std::sync::atomic::AtomicPtr<u8>,
-    not_implemented: std::sync::atomic::AtomicPtr<u8>,
-    ellipsis: std::sync::atomic::AtomicPtr<u8>,
+    empty_tuple: SingletonSlot,
+    empty_string: SingletonSlot,
+    empty_bytes: SingletonSlot,
+    missing: SingletonSlot,
+    not_implemented: SingletonSlot,
+    ellipsis: SingletonSlot,
     class_builder: std::sync::atomic::AtomicU64,
-    latin1_chars: [std::sync::atomic::AtomicPtr<u8>; 256],
+    latin1_chars: [SingletonSlot; 256],
     interned_strings: std::sync::Mutex<std::collections::HashMap<Box<[u8]>, usize>>,
 }
 
 impl CanonicalObjectCache {
     /// Compare an existing object to the isolate's sentinel without creating it.
     pub(crate) fn is_published_missing(&self, ptr: *mut u8) -> bool {
-        !ptr.is_null() && self.missing.load(std::sync::atomic::Ordering::Acquire) == ptr
+        !ptr.is_null() && self.missing.load() == ptr
     }
 
     /// The address of the missing singleton's slot, which compiled allocation
     /// reads through the thread record (`THREAD_RECORD_MISSING_SLOT_OFFSET`).
     pub(crate) fn missing_slot_address(&self) -> u64 {
-        std::ptr::from_ref(&self.missing) as u64
+        self.missing.address()
     }
 
     pub(crate) fn new() -> Self {
         Self {
             singleton_init: std::sync::Mutex::new(()),
-            empty_tuple: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            empty_string: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            empty_bytes: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            missing: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            not_implemented: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-            ellipsis: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            empty_tuple: SingletonSlot::empty(),
+            empty_string: SingletonSlot::empty(),
+            empty_bytes: SingletonSlot::empty(),
+            missing: SingletonSlot::empty(),
+            not_implemented: SingletonSlot::empty(),
+            ellipsis: SingletonSlot::empty(),
             class_builder: std::sync::atomic::AtomicU64::new(0),
-            latin1_chars: [const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; 256],
+            latin1_chars: [const { SingletonSlot::empty() }; 256],
             interned_strings: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -1521,11 +1558,11 @@ unsafe fn prepare_canonical_object(ptr: *mut u8, interned: bool) {
 /// fully initialized and immortal before a lock-free reader can observe it.
 fn canonical_singleton(
     py: &PyToken<'_>,
-    slot: &std::sync::atomic::AtomicPtr<u8>,
+    slot: &SingletonSlot,
     interned: bool,
     allocate: impl FnOnce() -> *mut u8,
 ) -> *mut u8 {
-    let cached = slot.load(std::sync::atomic::Ordering::Acquire);
+    let cached = slot.load();
     if !cached.is_null() {
         return cached;
     }
@@ -1540,10 +1577,10 @@ fn canonical_singleton(
             .singleton_init
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let cached = slot.load(std::sync::atomic::Ordering::Acquire);
+        let cached = slot.load();
         if cached.is_null() {
             unsafe { prepare_canonical_object(ptr, interned) };
-            slot.store(ptr, std::sync::atomic::Ordering::Release);
+            slot.publish(ptr);
             candidate.release();
             ptr
         } else {
@@ -1709,7 +1746,7 @@ pub(crate) fn clear_class_builder(py: &PyToken<'_>, state: &crate::RuntimeState)
 
 #[cfg(test)]
 pub(crate) fn canonical_singleton_allocation_probe(py: &PyToken<'_>) -> bool {
-    let slot = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let slot = SingletonSlot::empty();
     let ptr = canonical_singleton(py, &slot, false, || {
         alloc_object(py, std::mem::size_of::<MoltHeader>(), TYPE_ID_OBJECT)
     });
@@ -1725,7 +1762,7 @@ pub(crate) fn canonical_singleton_allocation_probe(py: &PyToken<'_>) -> bool {
 pub(crate) fn uncached_ascii_character_for_test(py: &PyToken<'_>) -> Option<u8> {
     runtime_state(py).canonical_objects.latin1_chars[..128]
         .iter()
-        .position(|slot| slot.load(std::sync::atomic::Ordering::Acquire).is_null())
+        .position(|slot| slot.load().is_null())
         .map(|index| index as u8)
 }
 
@@ -2683,7 +2720,7 @@ pub(crate) fn alloc_inline_bytes_with_len(
 
 fn canonical_inline_bytes(
     _py: &PyToken<'_>,
-    slot: &std::sync::atomic::AtomicPtr<u8>,
+    slot: &SingletonSlot,
     bytes: &[u8],
     kind: InlineBytesKind,
     interned: bool,
@@ -2900,12 +2937,8 @@ pub(crate) fn clear_builder_singletons(_py: &PyToken<'_>, state: &crate::Runtime
         &cache.not_implemented,
         &cache.ellipsis,
     ];
-    let singleton_ptrs = singleton_slots
-        .map(|slot| slot.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel));
-    let latin1_ptrs = cache
-        .latin1_chars
-        .each_ref()
-        .map(|slot| slot.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel));
+    let singleton_ptrs = singleton_slots.map(SingletonSlot::take);
+    let latin1_ptrs = cache.latin1_chars.each_ref().map(SingletonSlot::take);
     let mut pool = cache
         .interned_strings
         .lock()

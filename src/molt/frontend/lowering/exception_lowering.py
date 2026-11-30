@@ -18,6 +18,7 @@ from molt.frontend._types import (
     ActiveException,
     BuiltinLayout,
     AsyncContextExit,
+    HandlerLevel,
     MoltOp,
     MoltValue,
     SyncContextExit,
@@ -671,9 +672,22 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                     )
                     self._emit_context_exit(scope.context_exit)
                 else:
-                    self.emit(
-                        MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none"))
-                    )
+                    if scope.level is HandlerLevel.PUSHED:
+                        self.emit(
+                            MoltOp(
+                                kind="EXCEPTION_POP", args=[], result=MoltValue("none")
+                            )
+                        )
+                    else:
+                        # No level to pop: close the lexical region, which the
+                        # transfer leaves before its own TRY_END.
+                        self.emit(
+                            MoltOp(
+                                kind="TRY_END",
+                                args=[scope.handler_label],
+                                result=MoltValue("none"),
+                            )
+                        )
                     self._emit_raise_if_pending()
                 if scope.finalbody and not scope.finalbody_running:
                     self._emit_finalbody(scope)
@@ -859,10 +873,14 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         unbound_snapshot_try: set[str],
         prior_terminated: bool,
     ) -> None:
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        # The protected body opens no handler level: the handler pushes it on
+        # entry (HandlerLevel.LAZY), so a `try` that raises nothing makes no
+        # runtime call.
+        scope.level = HandlerLevel.LAZY
         try_exc_label = self.next_label()
         try_normal_label = self.next_label()
         try_pending_cleanup_label = self.next_label()
+        try_else_cleanup_label = self.next_label()
         try_done_label = self.next_label()
         scope.handler_label = try_exc_label
         scope.done_label = try_pending_cleanup_label
@@ -901,6 +919,11 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                 result=MoltValue("none"),
             )
         )
+        # The handler opens the level the protected body never paid for,
+        # right after its region end (a raise this function catches itself
+        # pushes it before its own region end: local_raise_transfer).
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        scope.level = HandlerLevel.PUSHED
         self.try_end_labels.pop()
         prior_suppress = self.try_suppress_depth
         self.try_suppress_depth = len(self.try_end_labels)
@@ -928,11 +951,19 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                 )
             )
             if node.orelse:
+                # The normal path never opened the level: a nonlocal exit from
+                # the else body pops none, and the path skips the pending pop.
+                scope.level = HandlerLevel.LAZY
                 normal_terminated = self._emit_guarded_body(node.orelse)
-            else:
+                scope.level = HandlerLevel.PUSHED
                 self.emit(
-                    MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none"))
+                    MoltOp(
+                        kind="JUMP",
+                        args=[try_else_cleanup_label],
+                        result=MoltValue("none"),
+                    )
                 )
+            else:
                 self.emit(
                     MoltOp(kind="JUMP", args=[try_done_label], result=MoltValue("none"))
                 )
@@ -946,6 +977,14 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             )
         )
         self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        if node.orelse and not body_terminated:
+            self.emit(
+                MoltOp(
+                    kind="LABEL",
+                    args=[try_else_cleanup_label],
+                    result=MoltValue("none"),
+                )
+            )
         terminated = normal_terminated and handlers_terminated
         if terminated:
             # Every executable entry to this cleanup already has a pending

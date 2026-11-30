@@ -1654,15 +1654,27 @@ def test_sync_try_except_splits_clean_and_pending_cleanup_lanes() -> None:
     func_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
-    pop_indices = [
-        idx for idx, op in enumerate(func_ops) if op.get("kind") == "exception_pop"
-    ]
+    kinds = [op.get("kind") for op in func_ops]
+    pop_indices = [idx for idx, kind in enumerate(kinds) if kind == "exception_pop"]
+    push_indices = [idx for idx, kind in enumerate(kinds) if kind == "exception_push"]
 
-    assert len(pop_indices) >= 2
-    assert any(func_ops[idx + 1].get("kind") == "jump" for idx in pop_indices)
+    # The protected body opens no handler level (zero-cost try): the try's
+    # first region marker has no push before it, and the clean lane pops none.
+    first_try = kinds.index("try_start")
+    assert "exception_push" not in kinds[:first_try]
+    # The handler opens the level on entry: after it closes the try's region
+    # and before it reads the pending exception. Every other push opens a
+    # guarded clause body's region.
     assert any(
-        func_ops[idx + 1].get("kind") == "check_exception" for idx in pop_indices
+        kinds[idx - 1] == "try_end" and kinds[idx + 1] == "exception_last_pending"
+        for idx in push_indices
     )
+    assert all(
+        kinds[idx + 1] in ("exception_last_pending", "try_start")
+        for idx in push_indices
+    )
+    # The pending cleanup lane pops the handler's level, then re-checks.
+    assert any(kinds[idx + 1] == "check_exception" for idx in pop_indices)
 
 
 def test_module_exception_binding_cleanup_uses_safe_delete_primitive() -> None:

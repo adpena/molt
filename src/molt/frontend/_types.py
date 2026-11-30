@@ -762,6 +762,21 @@ class LoopScope:
         return not self.body_terminated or self.continue_used
 
 
+class HandlerLevel(StrEnum):
+    """Whether a `try` scope's handler level is on the runtime stack.
+
+    A level is handler depth plus one empty handled-exception slot. Only depth
+    observes it before its handler fills the slot, so a `try` whose handler
+    opens the level costs nothing until an exception enters it (CPython's
+    `PUSH_EXC_INFO` at handler entry; HF-561, zero-cost try).
+    """
+
+    #: Pushed where the scope opened (a `with`, `finally` or guarded body).
+    PUSHED = "pushed"
+    #: Not pushed yet: the handler pushes it on entry.
+    LAZY = "lazy"
+
+
 @dataclass
 class TryScope:
     finalbody: list[ast.stmt] | None
@@ -770,6 +785,7 @@ class TryScope:
     context_exit: SyncContextExit | AsyncContextExit | None = None
     finalbody_running: bool = False
     lexical_loops: tuple[LoopScope, ...] = ()
+    level: HandlerLevel = HandlerLevel.PUSHED
 
 
 type MethodDescriptor = Literal[

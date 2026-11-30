@@ -32,18 +32,67 @@ pub(super) struct ExceptionPathInputs<'a> {
     pub(super) func: &'a TirFunction,
     label_to_block: BTreeMap<i64, BlockId>,
     raise: RaiseFacts,
+    /// The regions whose handler opens their level (`RegionLevel::Lazy`).
+    lazy_labels: BTreeSet<i64>,
+    /// The pushes that open a lazy region's level ([`lazy_regions`]).
+    level_pushes: BTreeSet<ExceptionOpPosition>,
 }
 
 impl<'a> ExceptionPathInputs<'a> {
     pub(super) fn new(func: &'a TirFunction) -> Self {
+        let label_to_block: BTreeMap<i64, BlockId> = dominators::exception_label_to_block(func)
+            .into_iter()
+            .collect();
+        let (lazy_labels, level_pushes) = lazy_regions(func, &label_to_block);
         Self {
             func,
-            label_to_block: dominators::exception_label_to_block(func)
-                .into_iter()
-                .collect(),
+            label_to_block,
             raise: RaiseFacts::of(func),
+            lazy_labels,
+            level_pushes,
         }
     }
+}
+
+/// The lazy regions (the frontend's zero-cost try: the protected body pays
+/// no level) and the pushes that open their levels. A region is lazy when its
+/// handler block opens with its `try_end L` and then an `exception_push`; a
+/// local raise into that handler (`local_raise_transfer`) pushes before its
+/// own `try_end L`. Every other push opens the next region's level.
+fn lazy_regions(
+    func: &TirFunction,
+    label_to_block: &BTreeMap<i64, BlockId>,
+) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosition>) {
+    let ends =
+        |op: &TirOp, label: i64| op.opcode == OpCode::TryEnd && label_value(op) == Some(label);
+    let mut labels = BTreeSet::new();
+    let mut pushes = BTreeSet::new();
+    for (&label, block) in label_to_block {
+        let Some(body) = func.blocks.get(block) else {
+            continue;
+        };
+        if let [end, push, ..] = body.ops.as_slice()
+            && ends(end, label)
+            && is_exception_push(push)
+        {
+            labels.insert(label);
+            pushes.insert(ExceptionOpPosition {
+                block: *block,
+                op_index: 1,
+            });
+        }
+    }
+    for (&block, body) in &func.blocks {
+        for (op_index, pair) in body.ops.windows(2).enumerate() {
+            if is_exception_push(&pair[0])
+                && label_value(&pair[1])
+                    .is_some_and(|label| labels.contains(&label) && ends(&pair[1], label))
+            {
+                pushes.insert(ExceptionOpPosition { block, op_index });
+            }
+        }
+    }
+    (labels, pushes)
 }
 
 pub(super) fn iter_ops(func: &TirFunction) -> impl Iterator<Item = (ExceptionOpPosition, &TirOp)> {
@@ -79,6 +128,10 @@ pub(super) fn is_match_ref_source(kind: molt_ir::OpKind) -> bool {
             | molt_ir::OpKind::ExceptiongroupMatch
             | molt_ir::OpKind::ExceptiongroupCombine
     )
+}
+
+fn is_exception_push(op: &TirOp) -> bool {
+    op.opcode == OpCode::Copy && matches!(original_kind(op), Some(molt_ir::OpKind::ExceptionPush))
 }
 
 fn is_exception_pop(op: &TirOp) -> bool {
@@ -151,10 +204,23 @@ pub(super) enum ExceptionRegionPhase {
     NormalClosure,
 }
 
+/// Whether a region's handler level is on the runtime stack. A `try` the
+/// frontend lowers with a lazy level (HF-561, zero-cost try) opens it only at
+/// its handler's `exception_push`; its normal closure leaves nothing to pop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum RegionLevel {
+    /// An `exception_push` opened the level with the region.
+    #[default]
+    Pushed,
+    /// No level yet: the handler pushes it on entry.
+    Lazy,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct ExceptionRegionCustody {
     pub(super) token: ExceptionRegionToken,
     pub(super) phase: ExceptionRegionPhase,
+    pub(super) level: RegionLevel,
 }
 
 /// Compile-time provenance of a possibly pending transfer, never runtime state.
@@ -227,8 +293,25 @@ impl ExceptionPathState {
         Some(next)
     }
 
-    fn after_op(&self, position: ExceptionOpPosition, op: &TirOp, raise: &RaiseFacts) -> Self {
+    fn after_op(
+        &self,
+        position: ExceptionOpPosition,
+        op: &TirOp,
+        inputs: &ExceptionPathInputs<'_>,
+    ) -> Self {
+        let raise = &inputs.raise;
         let mut next = self.clone();
+        let level_push = is_exception_push(op) && inputs.level_pushes.contains(&position);
+        if !level_push {
+            // A lazy region closed without its level owns nothing. Its
+            // closure lasts one operation: a handler prologue reached by a
+            // normal edge (the explicit exceptional exit of a terminated
+            // body) opens the level right after its `try_end L`.
+            next.regions.retain(|region| {
+                !(region.phase == ExceptionRegionPhase::NormalClosure
+                    && region.level == RegionLevel::Lazy)
+            });
+        }
         if op.opcode == OpCode::CheckException {
             next.pending_source = PendingSource::Clear;
             return next;
@@ -240,14 +323,38 @@ impl ExceptionPathState {
         if op.origin == Some(molt_ir::OpKind::ExceptionLast) && self.handler_owner().is_some() {
             next.pending_source = PendingSource::Clear;
         }
+        if level_push {
+            // A handler entering its lazy region, or a local raise about to
+            // close it and enter the handler's continuation, opens its level.
+            if let Some(region) = next
+                .regions
+                .iter_mut()
+                .rev()
+                .find(|region| region.level == RegionLevel::Lazy)
+            {
+                region.level = RegionLevel::Pushed;
+            }
+            return next;
+        }
+        if is_exception_push(op) {
+            // A push that opens a region's level precedes its `TryStart`.
+            return next;
+        }
         if op.opcode == OpCode::TryStart {
             let token = label_value(op)
                 .map(ExceptionRegionToken::Labeled)
                 .unwrap_or(ExceptionRegionToken::Anonymous(position));
+            let level = match token {
+                ExceptionRegionToken::Labeled(label) if inputs.lazy_labels.contains(&label) => {
+                    RegionLevel::Lazy
+                }
+                _ => RegionLevel::Pushed,
+            };
             if !next.contains_region(token) {
                 next.regions.push(ExceptionRegionCustody {
                     token,
                     phase: ExceptionRegionPhase::Active,
+                    level,
                 });
             }
             return next;
@@ -272,7 +379,9 @@ impl ExceptionPathState {
                 // Closing lexical scopes does not pop runtime custody.
                 // Keep their chronological order until exception_pop. An end
                 // marker for an entered handler or an already-popped region
-                // must not manufacture another runtime owner.
+                // must not manufacture another runtime owner. A lazy region
+                // that never opened its level owns nothing once closed (see
+                // the top of this function).
                 for region in &mut next.regions[index..] {
                     if region.phase == ExceptionRegionPhase::Active {
                         region.phase = ExceptionRegionPhase::NormalClosure;
@@ -472,7 +581,7 @@ fn collect_state_resume_stacks_once(
     let ExceptionPathInputs {
         func,
         label_to_block,
-        raise,
+        ..
     } = inputs;
     let mut queue = VecDeque::new();
     queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
@@ -525,7 +634,7 @@ fn collect_state_resume_stacks_once(
                     });
             }
         }
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, inputs);
         for (succ, succ_state) in op_exception_successors_with_state(
             label_to_block,
             anonymous_destinations,
@@ -594,7 +703,7 @@ pub(super) fn reachable_region_pops(
     let ExceptionPathInputs {
         func,
         label_to_block,
-        raise,
+        ..
     } = inputs;
     let mut queue = VecDeque::new();
     for state in producer_states
@@ -650,7 +759,7 @@ pub(super) fn reachable_region_pops(
             continue;
         }
         let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, inputs);
         for (succ, succ_state) in op_exception_successors_with_state(
             label_to_block,
             anonymous_destinations,
@@ -675,7 +784,7 @@ pub(super) fn path_states_before(
     let ExceptionPathInputs {
         func,
         label_to_block,
-        raise,
+        ..
     } = inputs;
     let mut queue = VecDeque::new();
     queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
@@ -707,7 +816,7 @@ pub(super) fn path_states_before(
         }
         let op = &tir_block.ops[op_index];
         let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, inputs);
         for (succ, succ_state) in op_exception_successors_with_state(
             label_to_block,
             anonymous_destinations,
@@ -735,7 +844,7 @@ pub(super) fn lexical_handlers_before(
     let ExceptionPathInputs {
         func,
         label_to_block,
-        raise,
+        ..
     } = inputs;
     let mut queue = VecDeque::new();
     queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
@@ -767,7 +876,7 @@ pub(super) fn lexical_handlers_before(
         }
         let op = &tir_block.ops[op_index];
         let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, inputs);
         for (succ, succ_state) in op_exception_successors_with_state(
             label_to_block,
             anonymous_destinations,
@@ -791,7 +900,7 @@ pub(super) fn event_sources_before(
     let ExceptionPathInputs {
         func,
         label_to_block,
-        raise,
+        ..
     } = inputs;
     let mut queue = VecDeque::new();
     queue.push_back((func.entry_block, 0usize, ExceptionPathState::default()));
@@ -825,7 +934,7 @@ pub(super) fn event_sources_before(
                 .or_default()
                 .insert(state.pending_source);
         }
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, inputs);
         // Custody intentionally considers every physical exception edge. Event
         // provenance instead excludes edges with no possible pending producer;
         // fabricating an error here would manufacture mixed-source joins.
@@ -853,11 +962,7 @@ pub fn exception_pop_owner_states(
     let inputs = ExceptionPathInputs::new(func);
     let (state_resume_stacks, _, anonymous_destinations) =
         super::exception_region_path_authority(&inputs)?;
-    let ExceptionPathInputs {
-        label_to_block,
-        raise,
-        ..
-    } = &inputs;
+    let ExceptionPathInputs { label_to_block, .. } = &inputs;
     let mut queue = VecDeque::new();
     queue.push_back((
         func.entry_block,
@@ -902,7 +1007,7 @@ pub fn exception_pop_owner_states(
         }
         let op = &tir_block.ops[op_index];
         let pos = ExceptionOpPosition { block, op_index };
-        let next_state = state.after_op(pos, op, raise);
+        let next_state = state.after_op(pos, op, &inputs);
         for (succ, succ_state) in op_exception_successors_with_state(
             label_to_block,
             &anonymous_destinations,

@@ -5,7 +5,9 @@ frame again, so a finalizer that the release runs sees the caller on top. A
 callee whose body cannot raise and runs no Python code drops its frame record;
 its one object parameter is then released at its last use, which no program
 can tell apart from the return. Two object parameters keep their release
-order.
+order. An inlined callee that keeps its frame observable releases its
+bindings at its exit in the target's slot order (first to last before 3.14,
+last to first after), a body local included.
 """
 
 import sys
@@ -27,6 +29,12 @@ def two(first, second, n):
     return n * 2
 
 
+def with_local(left, right, n):
+    middle = Noisy("middle")
+    print("body", n)
+    return n * 3
+
+
 class Box:
     def __init__(self, k):
         self.k = k
@@ -43,6 +51,11 @@ def plain_leaf():
 def ordered_pair():
     r = two(Noisy("first"), Noisy("second"), 4)
     print("after two", r)
+
+
+def ordered_locals():
+    r = with_local(Noisy("left"), Noisy("right"), 5)
+    print("after with_local", r)
 
 
 def method_temporary():
@@ -62,5 +75,6 @@ def method_in_loop():
 
 plain_leaf()
 ordered_pair()
+ordered_locals()
 method_temporary()
 method_in_loop()
