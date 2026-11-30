@@ -353,12 +353,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             b.set(missing, zero);
             let has_fields = compare_immediate(b, NotEqual, fields, 0);
             b.if_then(has_fields, |b| {
-                let lent = compare_immediate(b, NotEqual, words.missing_slot, 0);
-                b.require(lent);
-                let singleton = b.load_word(words.missing_slot, 0);
-                let created = compare_immediate(b, NotEqual, singleton, 0);
-                b.require(created);
-                let bits = b.or(singleton, QNAN | TAG_PTR);
+                let bits = require_missing_word(b, words.missing_slot);
                 b.set(missing, bits);
             });
             // Admission is decided before anything is allocated, so a refusal
@@ -741,6 +736,43 @@ pub fn generate_builtin_type<B: FrameBuilder>(
             b.require(lent);
             b.retain(object_class);
             b.set(result, object_class);
+        },
+        |b| {
+            let value = cold(b);
+            b.set(result, value);
+        },
+    );
+    b.get(result)
+}
+
+/// The missing singleton's boxed word, read through the thread record's
+/// `MissingSlot` word; refuses (`require`) while the record lends no slot or
+/// the runtime has not created the singleton. The singleton is immortal, so
+/// the word carries no reference.
+fn require_missing_word<B: FrameBuilder>(b: &mut B, missing_slot: B::Word) -> B::Word {
+    use WordComparison::*;
+    let lent = compare_immediate(b, NotEqual, missing_slot, 0);
+    b.require(lent);
+    let singleton = b.load_word(missing_slot, 0);
+    let created = compare_immediate(b, NotEqual, singleton, 0);
+    b.require(created);
+    b.or(singleton, QNAN | TAG_PTR)
+}
+
+/// The missing sentinel (`missing`), unowned: the singleton the thread
+/// record lends (`ThreadRecordWord::MissingSlot`), else what `cold` answers
+/// (`molt_missing`). Neither arm moves a reference: the singleton is
+/// immortal, and `molt_missing`'s retain of it is a no-op.
+pub fn generate_missing<B: FrameBuilder>(
+    b: &mut B,
+    missing_slot: B::Word,
+    cold: impl FnOnce(&mut B) -> B::Word,
+) -> B::Word {
+    let result = b.local();
+    b.attempt(
+        |b| {
+            let bits = require_missing_word(b, missing_slot);
+            b.set(result, bits);
         },
         |b| {
             let value = cold(b);

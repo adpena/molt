@@ -222,6 +222,17 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         self.bind_owned(b, op, b.word_value(word));
     }
 
+    /// The missing sentinel (`missing`): the shared singleton read
+    /// (`SiteBody::Missing`), whose miss is `molt_missing`. The singleton is
+    /// immortal, so its word binds unowned and no reference moves.
+    pub(crate) fn missing_sentinel(&mut self, b: &mut B, op: &TirOp) {
+        let admission = b.refcount_admission();
+        let word = b.site(SiteBody::Missing, &[b.word_value(admission)]);
+        if let Some(&result) = op.results.first() {
+            self.bind(result, word, HeldCarrier::Boxed);
+        }
+    }
+
     fn probe_inline_field(&mut self, b: &mut B, op: &TirOp) {
         let offset = match op.attrs.get("value") {
             Some(AttrValue::Int(offset)) => i32::try_from(*offset)

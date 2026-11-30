@@ -8,6 +8,7 @@ use molt_codegen_abi::list_item::{
     ItemContainers, ListLocking, generate_list_append, generate_list_item_get,
     generate_list_item_set,
 };
+use molt_codegen_abi::tee_step::generate_tee_next;
 
 fn list_item_builder<'a, 'b>(
     builder: &'a mut FunctionBuilder<'b>,
@@ -54,6 +55,20 @@ pub(crate) fn emit_iter_step(
 ) -> Value {
     let mut b = list_item_builder(builder, sites);
     generate_iter_step(&mut b, iterator, out, ListLocking::BUILD, |b| {
+        cold(&mut *b.words.builder)
+    })
+}
+
+/// `next(reader)` on a proven tee reader: the shared step, whose miss calls
+/// `cold` (`molt_next_builtin`).
+pub(crate) fn emit_tee_next(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    reader: Value,
+    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    let mut b = list_item_builder(builder, sites);
+    generate_tee_next(&mut b, reader, ListLocking::BUILD, |b| {
         cold(&mut *b.words.builder)
     })
 }

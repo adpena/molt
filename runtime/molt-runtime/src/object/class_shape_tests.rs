@@ -189,9 +189,7 @@ fn native_iterator_cursor_is_not_managed_field_or_dictionary_storage() {
                 value
             );
             let ptr = obj_from_bits(reader).as_ptr().unwrap();
-            let cursor = ptr
-                .cast::<molt_runtime_core::itertools_tee::TeeCursor>()
-                .read();
+            let cursor = ptr.cast::<molt_codegen_abi::tee_step::TeeCursor>().read();
             assert_eq!(cursor.index, 1);
             let class = object_class_bits(ptr);
             let class_ptr = obj_from_bits(class).as_ptr().unwrap();
@@ -206,9 +204,7 @@ fn native_iterator_cursor_is_not_managed_field_or_dictionary_storage() {
                 field_storage::with_instance_fields(py, ptr, class_ptr, |fields| fields.len());
             assert_eq!(fields, 0);
             field_storage::reset(py, ptr);
-            let after = ptr
-                .cast::<molt_runtime_core::itertools_tee::TeeCursor>()
-                .read();
+            let after = ptr.cast::<molt_codegen_abi::tee_step::TeeCursor>().read();
             assert_eq!(after.block_bits, cursor.block_bits);
             assert_eq!(after.index, cursor.index);
             let block_ptr = obj_from_bits(cursor.block_bits).as_ptr().unwrap();

@@ -45,6 +45,7 @@ from tools.generator_io import (  # noqa: E402
 from tools.intrinsic_manifest import (  # noqa: E402
     IntrinsicEntry,
     parse_intrinsic_manifest,
+    rust_intrinsic_default,
 )
 from tools.public_objects import (  # noqa: E402
     PublicObjectIdentity,
@@ -999,7 +1000,7 @@ def _render_generated_rs(
         lines.append(f'        name: "{entry.name}",\n')
         lines.append(f'        symbol: "{entry.symbol}",\n')
         lines.append(f"        arity: {entry.arity},\n")
-        defaults = ", ".join(entry.defaults)
+        defaults = ", ".join(map(rust_intrinsic_default, entry.defaults))
         lines.append(f"        defaults: &[{defaults}],\n")
         public = (
             "Some(super::public_objects_generated::PublicObjectId::"
@@ -1129,6 +1130,15 @@ def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
     lines.append("INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {\n")
     for entry in entries:
         lines.append(f'    "{entry.name}": ("{entry.symbol}", {entry.arity}),\n')
+    lines.append("}\n\n")
+    lines.append(
+        "# Each intrinsic's concrete trailing positional defaults, as Python\n"
+        "# values (manifest defaults; None, bool or int).\n"
+        "INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {\n"
+    )
+    for entry in entries:
+        if entry.defaults:
+            lines.append(f'    "{entry.name}": {entry.defaults!r},\n')
     lines.append("}\n\n")
     lines.append(
         "# Declarations whose Python binder must run before the raw entry.\n"

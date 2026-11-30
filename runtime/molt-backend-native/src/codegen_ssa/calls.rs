@@ -572,7 +572,34 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         {
             self.spliced_frame_call(b, op, function);
         } else if let Some(abi) = runtime_target.and_then(RuntimeFn::boxed_abi) {
-            self.boxed_runtime_call(b, op, abi);
+            if abi.function == RuntimeFn::NextBuiltin
+                && self.runtime.contains(abi.function)
+                && matches!(
+                    op.attrs
+                        .get(crate::tir::passes::tee_readers::INLINE_TEE_STEP),
+                    Some(AttrValue::Bool(true))
+                )
+            {
+                // A proven tee reader steps inline (`molt_codegen_abi::
+                // tee_step`); its miss is this same entry.
+                let admission = b.refcount_admission();
+                let admission = b.word_value(admission);
+                self.runtime_call(
+                    b,
+                    op,
+                    CallTarget::Site(SiteBody::TeeNext),
+                    &[
+                        RuntimeArg::Operand(op.operands[0]),
+                        RuntimeArg::Operand(op.operands[1]),
+                        RuntimeArg::Word(admission),
+                    ],
+                    ResultCustody::Boxed(abi.result),
+                    "tee_next",
+                    abi.symbol(),
+                );
+            } else {
+                self.boxed_runtime_call(b, op, abi);
+            }
         } else if let Some(function) =
             runtime_target.filter(|function| function.form() == RuntimeCallForm::RawCall)
         {

@@ -806,6 +806,32 @@ fn builtin_object_reads_the_lent_class() {
 }
 
 #[test]
+fn the_missing_sentinel_reads_the_lent_singleton() {
+    let run = |m: &mut Machine, slot: u64| {
+        generate_missing(m, slot, |m| {
+            m.events.push(Event::Cold);
+            COLD
+        })
+    };
+    let mut m = Machine::default();
+    m.write_word(MISSING_SLOT, 0, MISSING);
+    assert_eq!(run(&mut m, MISSING_SLOT), boxed(MISSING));
+    assert!(
+        m.events.is_empty(),
+        "the immortal singleton moves no reference"
+    );
+    // A record that lends no slot, and a slot before the runtime creates the
+    // singleton: the runtime.
+    let mut m = Machine::default();
+    assert_eq!(run(&mut m, 0), COLD);
+    assert_eq!(m.events, std::vec![Event::Cold]);
+    let mut m = Machine::default();
+    m.write_word(MISSING_SLOT, 0, 0);
+    assert_eq!(run(&mut m, MISSING_SLOT), COLD);
+    assert_eq!(m.events, std::vec![Event::Cold]);
+}
+
+#[test]
 fn only_the_last_plainly_admitted_reference_frees_inline() {
     // The oracle: the refcount site's own window (`inline_refcount`), which
     // sends every release it does not decide to this slow call.

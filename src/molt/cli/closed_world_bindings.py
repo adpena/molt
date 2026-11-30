@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
-from molt._intrinsic_symbols import INTRINSIC_SIGNATURES
+from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
 from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
 from molt.compiler_analysis.python_import_redirects import ImportRedirects
@@ -656,6 +656,7 @@ class ClosedWorldBinder:
             for op in ops
             if op.get("kind") == "module_new" and isinstance(op.get("out"), str)
         }
+        inserted: dict[int, list[dict[str, Any]]] = {}
         callers = {
             op["args"][0]: op
             for op in ops
@@ -704,20 +705,41 @@ class ClosedWorldBinder:
                     f"{user}:{line} {module}.{name}: generic call: {reason}"
                 )
                 continue
+            # Trailing parameters the call omits take the intrinsic's own
+            # defaults: a builtin's defaults are fixed, so the direct entry
+            # receives the values CPython's binding would.
+            defaults = _omitted_defaults(intrinsic, len(call["args"]) - 1)
+            assert defaults is not None, "the site reason admitted the arity"
+            constants = [
+                _default_constant(value, f"{call['out']}__default{index}")
+                for index, value in enumerate(defaults)
+            ]
+            # The load runs before the arguments; the constants run nothing.
             replaced[id(op)] = None
+            inserted[id(op)] = constants
             direct = {
                 key: value
                 for key, value in call.items()
                 if key not in {"kind", "args", "argument_custody"}
             }
             direct.update(
-                {"kind": "call", "s_value": intrinsic, "args": list(call["args"][1:])}
+                {
+                    "kind": "call",
+                    "s_value": intrinsic,
+                    "args": [
+                        *call["args"][1:],
+                        *(constant["out"] for constant in constants),
+                    ],
+                }
             )
             replaced[id(call)] = direct
-        rewritten = [
-            replaced.get(id(op), op) if id(op) in replaced else op for op in ops
-        ]
-        return {**func, "ops": [op for op in rewritten if op is not None]}
+        rewritten: list[dict[str, Any]] = []
+        for op in ops:
+            rewritten.extend(inserted.get(id(op), ()))
+            new = replaced.get(id(op), op) if id(op) in replaced else op
+            if new is not None:
+                rewritten.append(new)
+        return {**func, "ops": rewritten}
 
     def _runtime_call_candidates(
         self, user: str, func: Mapping[str, Any]
@@ -764,8 +786,14 @@ class ClosedWorldBinder:
         own_modules: set[str],
     ) -> str | None:
         signature = _intrinsic_signature(intrinsic)
-        if signature is None or signature[1] != len(call["args"]) - 1:
-            return f"the call does not pass {intrinsic}'s exact positional arity"
+        if (
+            signature is None
+            or _omitted_defaults(intrinsic, len(call["args"]) - 1) is None
+        ):
+            return (
+                f"the call does not pass {intrinsic}'s positional arity "
+                "(its trailing defaults may complete it)"
+            )
         out = attribute.get("out")
         if not isinstance(out, str) or uses[out] != 1:
             return "the loaded attribute has another use"
@@ -801,6 +829,29 @@ class ClosedWorldBinder:
         if binding is None:
             return "the receiver is not a read of a module global"
         return self._receiver(user, binding, module)
+
+
+def _omitted_defaults(
+    intrinsic: str, passed: int
+) -> tuple[int | bool | None, ...] | None:
+    """The defaults an intrinsic call passing `passed` positional arguments
+    omits, or None when no suffix of its manifest defaults completes it."""
+    signature = _intrinsic_signature(intrinsic)
+    if signature is None:
+        return None
+    defaults = INTRINSIC_DEFAULTS.get(intrinsic, ())
+    missing = signature[1] - passed
+    if missing < 0 or missing > len(defaults):
+        return None
+    return defaults[len(defaults) - missing :]
+
+
+def _default_constant(value: int | bool | None, out: str) -> dict[str, Any]:
+    if value is None:
+        return {"kind": "const_none", "out": out}
+    if isinstance(value, bool):
+        return {"kind": "const_bool", "value": value, "out": out}
+    return {"kind": "const", "value": value, "out": out}
 
 
 def _receiver_binding(

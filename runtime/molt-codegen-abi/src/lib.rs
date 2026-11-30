@@ -42,6 +42,7 @@ pub mod module_ready;
 pub mod object_lifecycle;
 pub mod static_cell;
 pub mod task_site;
+pub mod tee_step;
 #[cfg(test)]
 mod test_machine;
 pub mod thread_record;
