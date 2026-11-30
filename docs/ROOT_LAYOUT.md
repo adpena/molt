@@ -18,6 +18,7 @@ Root is reserved for:
 - top-level manifests and lockfiles
   - `Cargo.toml`, `Cargo.lock`
   - `pyproject.toml`, `uv.lock`
+  - `setup.py` (places the native `molt` launcher's Cargo target for the build backend)
 - top-level project docs
   - `README.md`
   - `AGENTS.md`

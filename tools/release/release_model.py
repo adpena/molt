@@ -206,6 +206,8 @@ def validate_artifact_record(
         raise ValueError("release artifact metadata is invalid")
     name, platform, arch = (record[key] for key in ("name", "platform", "arch"))
     if name == "molt-wheel" and (platform, arch) == ("any", "any"):
+        # The package wheel: a candidate input every platform wheel projects,
+        # never published (its `molt` command would be no launcher; HF-250).
         wheel_name, wheel_version, _, tags = parse_wheel_filename(record["filename"])
         if (
             wheel_name != "molt"
@@ -325,8 +327,6 @@ def validate_release_manifest(value: object) -> dict[str, Any]:
         for target in line.targets()
         for name in ("molt", "molt-worker", "molt-wheel", "molt-consumer-evidence")
     }
-    if line is ReleaseLine.STABLE:
-        expected.add(("molt-wheel", "any", "any"))
     if not isinstance(artifacts, list) or len(artifacts) != len(expected):
         raise ValueError("release manifest artifact matrix is incomplete")
     names: list[str] = []

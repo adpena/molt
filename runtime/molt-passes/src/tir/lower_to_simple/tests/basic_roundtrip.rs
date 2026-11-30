@@ -316,9 +316,11 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
                 kind: molt_ir::OpKind::ModuleGetAttr,
                 args: Some(vec!["module".into(), "name".into()]),
                 out: Some("callable".into()),
-                runtime_symbol: Some("molt_getframe".into()),
                 ..OpIR::new(molt_ir::OpKind::ModuleGetAttr)
-            },
+            }
+            .with_cold(|cold| {
+                cold.runtime_symbol = Some("molt_getframe".into());
+            }),
             OpIR {
                 kind: molt_ir::OpKind::CallInternal,
                 s_value: Some("module_chunk".into()),
@@ -338,7 +340,10 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::ModuleGetAttr)
         .expect("module callable read must round-trip");
-    assert_eq!(callable.runtime_symbol.as_deref(), Some("molt_getframe"));
+    assert_eq!(
+        callable.cold().runtime_symbol.as_deref(),
+        Some("molt_getframe")
+    );
     let call = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::CallInternal)
@@ -363,12 +368,14 @@ fn named_builtin_encoding_survives_repeated_tir_roundtrips() {
                 OpIR {
                     kind: molt_ir::OpKind::BuiltinFunc,
                     s_value: Some(symbol.into()),
-                    builtin_name: Some(builtin_name.into()),
                     value: Some(arity),
                     args: Some(vec!["name".into()]),
                     out: Some("callable".into()),
                     ..OpIR::new(molt_ir::OpKind::BuiltinFunc)
-                },
+                }
+                .with_cold(|cold| {
+                    cold.builtin_name = Some(builtin_name.into());
+                }),
                 OpIR {
                     kind: molt_ir::OpKind::Ret,
                     args: Some(vec!["callable".into()]),
@@ -385,7 +392,7 @@ fn named_builtin_encoding_survives_repeated_tir_roundtrips() {
                 .find(|op| op.kind == molt_ir::OpKind::BuiltinFunc)
                 .unwrap();
             assert_eq!(builtin.s_value.as_deref(), Some(symbol));
-            assert_eq!(builtin.builtin_name.as_deref(), Some(builtin_name));
+            assert_eq!(builtin.cold().builtin_name.as_deref(), Some(builtin_name));
             assert_eq!(builtin.value, Some(arity));
             assert_eq!(builtin.args.as_ref().map(Vec::len), Some(1));
             crate::validate_simple_ir(&crate::ir::SimpleIR {
@@ -413,10 +420,12 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
             OpIR {
                 args: Some(vec!["callable".into(), "arg".into()]),
                 out: Some("answer".into()),
-                runtime_candidate: Some(candidate),
-                argument_custody: Some(vec![Transferred; 2]),
                 ..OpIR::new(molt_ir::OpKind::CallFunc)
-            },
+            }
+            .with_cold(|cold| {
+                cold.runtime_candidate = Some(candidate);
+                cold.argument_custody = Some(vec![Transferred; 2]);
+            }),
             OpIR {
                 args: Some(vec!["answer".into()]),
                 ..OpIR::new(molt_ir::OpKind::Ret)
@@ -453,17 +462,21 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
 #[test]
 fn source_call_argument_custody_survives_tir_roundtrip() {
     use molt_ir::ParameterCustody::{Borrowed, Transferred};
-    let guarded = |out: &str, custody: Option<Vec<molt_ir::ParameterCustody>>| OpIR {
-        kind: molt_ir::OpKind::CallGuarded,
-        args: Some(vec![
-            "callable".into(),
-            "receiver".into(),
-            "argument".into(),
-        ]),
-        s_value: Some("target".into()),
-        argument_custody: custody,
-        out: Some(out.into()),
-        ..OpIR::new(molt_ir::OpKind::CallGuarded)
+    let guarded = |out: &str, custody: Option<Vec<molt_ir::ParameterCustody>>| {
+        OpIR {
+            kind: molt_ir::OpKind::CallGuarded,
+            args: Some(vec![
+                "callable".into(),
+                "receiver".into(),
+                "argument".into(),
+            ]),
+            s_value: Some("target".into()),
+            out: Some(out.into()),
+            ..OpIR::new(molt_ir::OpKind::CallGuarded)
+        }
+        .with_cold(|cold| {
+            cold.argument_custody = custody;
+        })
     };
     let load = |callable: &str, self_or_null: &str| OpIR {
         kind: molt_ir::OpKind::LoadMethod,
@@ -473,18 +486,21 @@ fn source_call_argument_custody_survives_tir_roundtrip() {
         out: Some(self_or_null.into()),
         ..OpIR::new(molt_ir::OpKind::LoadMethod)
     };
-    let loaded_call =
-        |callable: &str, self_or_null: &str, out: &str, custody: Option<Vec<_>>| OpIR {
+    let loaded_call = |callable: &str, self_or_null: &str, out: &str, custody: Option<Vec<_>>| {
+        OpIR {
             kind: molt_ir::OpKind::CallLoadedMethod,
             args: Some(vec![
                 callable.into(),
                 self_or_null.into(),
                 "argument".into(),
             ]),
-            argument_custody: custody,
             out: Some(out.into()),
             ..OpIR::new(molt_ir::OpKind::CallLoadedMethod)
-        };
+        }
+        .with_cold(|cold| {
+            cold.argument_custody = custody;
+        })
+    };
     let func = FunctionIR {
         return_abi: molt_ir::FunctionReturnAbi::Void,
         name: "caller".into(),
@@ -537,7 +553,7 @@ fn source_call_argument_custody_survives_tir_roundtrip() {
                 molt_ir::OpKind::CallGuarded | molt_ir::OpKind::CallLoadedMethod
             )
         })
-        .map(|op| op.argument_custody)
+        .map(|op| op.cold().argument_custody.clone())
         .collect::<Vec<_>>();
     assert_eq!(lowered, expected);
 }
@@ -566,21 +582,25 @@ fn every_runtime_requirement_carrier_survives_tir_roundtrip() {
             }
             _ => vec!["module".into(), "name".into()],
         };
-        ops.push(OpIR {
-            kind: (*kind),
-            args: Some(args),
-            out: Some(format!("result_{index}")),
-            s_value: match *kind {
-                molt_ir::OpKind::GetAttrGenericObj => Some("_getframe".into()),
-                molt_ir::OpKind::CallClassCandidate => Some("py.m.C.__init__".into()),
-                _ => None,
-            },
-            class_definition: (*kind == molt_ir::OpKind::CallClassCandidate)
-                .then(|| "class:m:C".into()),
-            value: (*kind == molt_ir::OpKind::BuiltinFunc).then_some(1),
-            runtime_requirement_bits: all_requirements,
-            ..OpIR::new(*kind)
-        });
+        ops.push(
+            OpIR {
+                kind: (*kind),
+                args: Some(args),
+                out: Some(format!("result_{index}")),
+                s_value: match *kind {
+                    molt_ir::OpKind::GetAttrGenericObj => Some("_getframe".into()),
+                    molt_ir::OpKind::CallClassCandidate => Some("py.m.C.__init__".into()),
+                    _ => None,
+                },
+                value: (*kind == molt_ir::OpKind::BuiltinFunc).then_some(1),
+                runtime_requirement_bits: all_requirements,
+                ..OpIR::new(*kind)
+            }
+            .with_cold(|cold| {
+                cold.class_definition =
+                    (*kind == molt_ir::OpKind::CallClassCandidate).then(|| "class:m:C".into());
+            }),
+        );
     }
     ops.push(OpIR {
         kind: molt_ir::OpKind::RetVoid,
@@ -610,12 +630,16 @@ fn every_runtime_symbol_carrier_survives_tir_roundtrip() {
     let mut ops = carrier_kinds
         .iter()
         .enumerate()
-        .map(|(index, kind)| OpIR {
-            kind: (*kind),
-            args: Some(vec!["module".into(), "name".into()]),
-            out: Some(format!("result_{index}")),
-            runtime_symbol: Some("molt_getframe".into()),
-            ..OpIR::new(*kind)
+        .map(|(index, kind)| {
+            OpIR {
+                kind: (*kind),
+                args: Some(vec!["module".into(), "name".into()]),
+                out: Some(format!("result_{index}")),
+                ..OpIR::new(*kind)
+            }
+            .with_cold(|cold| {
+                cold.runtime_symbol = Some("molt_getframe".into());
+            })
         })
         .collect::<Vec<_>>();
     ops.push(OpIR {
@@ -637,7 +661,7 @@ fn every_runtime_symbol_carrier_survives_tir_roundtrip() {
             .find(|op| op.kind == kind)
             .unwrap_or_else(|| panic!("symbol carrier {kind} must survive TIR"));
         assert_eq!(
-            op.runtime_symbol.as_deref(),
+            op.cold().runtime_symbol.as_deref(),
             Some("molt_getframe"),
             "{kind}"
         );
@@ -776,7 +800,7 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
     let state_targets = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
-        .and_then(|op| op.state_targets.as_ref())
+        .and_then(|op| op.cold().state_targets.as_ref())
         .expect("state dispatch must transport its saved-state/control-label map");
     assert_eq!(state_targets.as_slice(), &[(5, 91)], "{ops:?}");
     assert_eq!(next.value, Some(state_targets[0].1), "{ops:?}");
@@ -787,6 +811,7 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
         .iter_mut()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
         .unwrap()
+        .cold_mut()
         .state_targets = Some(vec![]);
     let error = molt_ir::ir_schema::validate_state_dispatch(&omitted).unwrap_err();
     assert!(
@@ -1676,10 +1701,12 @@ fn loaded_method_receiver_prefix_preserves_ownership_through_roundtrip() {
             OpIR {
                 kind: molt_ir::OpKind::CallBind,
                 args: Some(vec!["callable".into(), "builder".into()]),
-                argument_custody: Some(vec![molt_ir::ParameterCustody::Transferred; 2]),
                 out: Some("result".into()),
                 ..OpIR::new(molt_ir::OpKind::CallBind)
-            },
+            }
+            .with_cold(|cold| {
+                cold.argument_custody = Some(vec![molt_ir::ParameterCustody::Transferred; 2]);
+            }),
             OpIR {
                 kind: molt_ir::OpKind::Ret,
                 args: Some(vec!["result".into()]),
@@ -1713,6 +1740,6 @@ fn loaded_method_receiver_prefix_preserves_ownership_through_roundtrip() {
             .find(|op| op.kind == molt_ir::OpKind::CallargsPushMethodReceiver)
             .unwrap();
         assert_eq!(prefix.args.as_ref().unwrap().len(), 2);
-        assert!(prefix.out.is_none() && prefix.argument_custody.is_none());
+        assert!(prefix.out.is_none() && prefix.cold().argument_custody.is_none());
     }
 }

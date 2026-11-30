@@ -267,7 +267,7 @@ pub fn validate_module_slots(
         for (op_index, op) in function.ops.iter().enumerate() {
             // A static cell names a block the registry sizes (call_anatomy.md
             // 4.5a): its module is cell-eligible and the cell is in bounds.
-            let cell_module = match (op.kind, &op.global_slot) {
+            let cell_module = match (op.kind, &op.cold().global_slot) {
                 (crate::OpKind::StaticCellBase, _) => Some((op.s_value.as_deref(), 0)),
                 (_, Some(slot)) if slot.cell => Some((Some(slot.module.as_str()), slot.index)),
                 _ => None,
@@ -659,214 +659,10 @@ pub fn write_function_ir_contract(
         .map_err(|error| format!("FunctionIR contract serialization failed: {error}"))
 }
 
-fn bool_is_false(value: &bool) -> bool {
-    !*value
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct OpIR {
-    #[serde(deserialize_with = "deserialize_wire_kind")]
-    pub kind: crate::OpKind,
-    pub value: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exception_edge: Option<crate::tir::op_kinds_generated::ExceptionEdgeKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exception_source: Option<crate::tir::op_kinds_generated::ExceptionEdgeKind>,
-    /// A value-less return that propagates the pending exception.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
-    pub unwind: bool,
-    /// LocationId an Origin check's taken edge (and a poll's service path)
-    /// stores before capture. Only the frame-location placement pass sets it,
-    /// and only on an Origin check that one publication reaches.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_location: Option<i64>,
-    /// Exact saved-state -> control-label projection of TIR StateDispatch.
-    /// Only state_switch carries it. Empty Some is an explicit empty map;
-    /// None belongs to source IR before the canonical CFG/SSA lift.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state_targets: Option<Vec<(i64, i64)>>,
-    #[serde(default, with = "float_transport")]
-    pub f_value: Option<f64>,
-    pub s_value: Option<String>,
-    pub bytes: Option<Vec<u8>>,
-    pub var: Option<String>,
-    pub args: Option<Vec<String>>,
-    pub out: Option<String>,
-    /// Rejected compiler-placement input. Retained at the transport boundary
-    /// solely so validation diagnoses unproved arena custody instead of silently
-    /// ignoring the requested lifetime change. No optimizer mints this field.
-    #[serde(default)]
-    pub arena_eligible: Option<bool>,
-    /// When true on an `object_new_bound` op, the instance's class defines a
-    /// `__del__` finalizer (directly or via its MRO, excluding `object`). The
-    /// frontend resolves this statically. Escape analysis keeps finalizer-bearing
-    /// instances heap-allocated: destruction callbacks can retain or resurrect
-    /// the instance, so noncapture alone does not prove scoped storage safe.
-    /// All boxed class allocations retain ordinary IncRef/DecRef ownership.
-    #[serde(default)]
-    pub defines_del: Option<bool>,
-    /// Named-local fact (#58 ordering keystone): the op's result is bound to
-    /// a plain function-local NAME. CPython holds a named local in the frame
-    /// until `del`/rebinding/scope exit; an unnamed expression temp dies at
-    /// the statement. The ownership-lattice release deferral consumes this to
-    /// defer ONLY named finalizer-sensitive values to the scope boundary.
-    #[serde(default)]
-    pub bound_local: Option<bool>,
-    /// A `closure_store` the coroutine frame split places where a spilled
-    /// value dies: it releases the value's slot, as CPython drops a frame
-    /// value at its last use. No reload reads what it stores.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_slot_release: Option<bool>,
-    /// The private frame offset where a pending await persists its operand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub await_slot: Option<u32>,
-    pub task_kind: Option<String>,
-    /// Immutable task-frame payload size, in bytes, authored together with
-    /// `task_kind` by `func_new` / `func_new_closure`.
-    pub task_closure_size: Option<i64>,
-    /// A closure-free task factory with only positional parameters and a final
-    /// vararg slot. Integration packs excess positional arguments into it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_vararg_slot: Option<u32>,
-    pub container_type: Option<String>,
-    pub native_callable_export: Option<String>,
-    pub native_callable_binding: Option<String>,
-    pub native_callable_symbol: Option<String>,
-    pub native_callable_abi: Option<String>,
-    /// Python builtin or runtime intrinsic name consumed by `builtin_func`.
-    /// `s_value` remains the executable runtime symbol; this field names the
-    /// metadata/default authority used by `molt_func_new_builtin_named`.
-    pub builtin_name: Option<String>,
-    /// Canonical runtime callable provenance resolved by the frontend from a
-    /// statically known module attribute/import. Target admission checks this
-    /// acquisition fact before source generation; it does not imply execution.
-    pub runtime_symbol: Option<String>,
-    /// Program slot symbol of one class statement (HF-220). A class stamp or
-    /// layout operation uses it to resolve the class's code slot. An
-    /// init-dominated cell read uses it to identify the one class it loads.
-    pub class_definition: Option<String>,
-    /// The closed program has no writer of an instance's `__class__`. Only
-    /// such an allocation can supply a class type valid throughout SSA life.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
-    pub stable_instance_class: bool,
-    /// On a `class_set_definition`: the attributes an instance of exactly
-    /// this class reads and writes at fixed field offsets, as `(name,
-    /// offset)` pairs, when no code can change the class's layout (the
-    /// frontend's exact-receiver rule, `_exact_field_slots`). TIR turns an
-    /// attribute access on a receiver it proves exactly this class into the
-    /// field load or store (`exact_receiver_fields`). No other kind carries it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact_field_slots: Option<Vec<(String, i64)>>,
-    /// Ordinary lookup on this exact class selects the function being created.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact_method: Option<crate::class_identity::ExactMethod>,
-    /// The members this `load_super_method` selects on exact receivers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub super_owners: Option<crate::class_identity::SuperOwners>,
-    /// Generated target-admission requirement bits for conservative acquisition
-    /// provenance that is not an executable runtime/link symbol.
-    #[serde(default)]
-    pub runtime_requirement_bits: SimpleIrRuntimeRequirementBits,
-    /// Direct-call marker paired with `ExecutionContextPolicy::Inherited` on
-    /// the callee; the backend must thread its active context at this call site.
-    #[serde(default)]
-    pub passes_execution_context: bool,
-    /// The runtime entry this call executes: decoded once from `s_value` at TIR
-    /// ingest (`call_targets::ingest_runtime_target`) and carried by every
-    /// TIR-to-SimpleIR projection. Backends read only this field (HF-821 B1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime: Option<crate::runtime_fn_generated::RuntimeFn>,
-    /// A possible identity of the captured callable of an owned positional call.
-    /// The runtime must admit the live object before bypassing Python binding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_candidate: Option<crate::runtime_fn_generated::RuntimeFn>,
-    /// Role-preserving eval-breaker marker for observations that cannot use the
-    /// established `async_work_poll` CheckException wire alias. A marked
-    /// `exception_finally_pending_observer` polls before returning the pending
-    /// object to the existing finally-replacement arbitration.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
-    pub async_work_poll: bool,
-    /// Operand custody of a source Python call instruction, aligned with
-    /// `args` (design 20 §1.6). The instruction adopts each `Transferred`
-    /// operand on both continuations, whether or not a callee runs. Absent
-    /// means every operand is borrowed; present, it names every operand and
-    /// at least one transfer. Generated `[[source_call_kind]]` rows admit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argument_custody: Option<Vec<ParameterCustody>>,
-    /// Transitional semantic hint preserved on the transport surface for
-    /// compatibility consumers. The canonical representation contract lives in
-    /// TIR/LIR, not this field.
-    pub type_hint: Option<String>,
-    /// Stable source operation index for backend inline-cache site identity.
-    /// This is assigned by the SimpleIR -> TIR lift and transported back
-    /// through TIR -> SimpleIR so backends do not reconstruct IC identity from
-    /// their local stream order.
-    pub source_op_idx: Option<i64>,
-    /// Column offset (0-based) for traceback caret annotations.
-    /// Carried by `line` ops from the frontend AST node's `col_offset`.
-    pub col_offset: Option<i64>,
-    /// End column offset (0-based) for traceback caret annotations.
-    pub end_col_offset: Option<i64>,
-    /// Source line number (1-based) for structural source-site attribution.
-    /// Frontend JSON annotates executable ops from the active `line` marker;
-    /// the SimpleIR -> TIR lift preserves it as the TIR source-site authority.
-    pub source_line: Option<i64>,
-    /// When true, the bounds-check elimination pass has proven this index
-    /// operation is in-range.  Codegen can skip the runtime bounds check
-    /// and emit a straight-line element access.
-    pub bce_safe: Option<bool>,
-    /// The module global slot this read or store names (call_anatomy.md
-    /// 4.5): slot `index` of `module`'s layout in the module registry. Only
-    /// the generated `GLOBAL_SLOT_KINDS` carry it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub global_slot: Option<GlobalSlotRef>,
-    /// The compiled method site a method load, or the call that consumes its
-    /// loaded pair, belongs to (call_anatomy.md 4.5 "Methods"): the site's
-    /// index within its function, which names the site's record. Only the
-    /// generated `METHOD_SITE_KINDS` carry it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub method_site: Option<u32>,
-    /// A `call_guarded` whose callee integration proved to be the function
-    /// object of its target's one `func_new` (HF-846 slice 2): the read of an
-    /// init-dominated InitOnce cell stored once from that `func_new`, with an
-    /// exact positional call of a positional-only signature and matching
-    /// entry custody. The late lowering enters the target directly, without
-    /// the admission call or the code guard. The frontend proves the same of
-    /// a method call on an exact receiver (design 78, 3.8): the callee is the
-    /// `load_method` of a plain function of a namespace-closed class, or the
-    /// `load_super_method` of a zero-argument `super()` the frontend resolved
-    /// (5.9 B). On either load the flag says the selection runs no code and
-    /// cannot fail, so a load nothing reads is dead.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
-    pub proven_target: bool,
-    /// A closure-free `func_new` with fixed positional parameters.
-    /// Integration uses it to prove exact synchronous calls and stateful
-    /// task allocations. An exact positional call binds nothing.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
-    pub direct_shape: bool,
-    /// The parameter shape of the def a `func_new` or `func_new_closure`
-    /// creates (HF-670): TIR binds keyword calls of that function against it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub python_signature: Option<crate::call_binding::PythonSignature>,
-    /// A `call_keywords`'s keyword identifiers in source order (HF-670); its
-    /// last `len()` argument operands are their values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keyword_names: Option<crate::call_binding::KeywordNames>,
-    /// An `object_new_bound` whose class layout proves the instance plan
-    /// (frontend `class_model.release_plan`, HF-202): the field word count.
-    /// The allocation compiles the plan word in
-    /// (`molt_codegen_abi::object_lifecycle::plain_instance_plan`) and
-    /// neither loads nor tests the class's plan.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_plan: Option<u16>,
-    /// The compiled function a function-reference op names (HF-847 slice 1):
-    /// an index into its document's `functions`. Decode moves the wire
-    /// `s_value` here (`function_table::resolve_function_references`); after
-    /// decode no op names a callee by spelling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callee: Option<crate::FunctionId>,
-}
+// `OpIR` and `OpCold` are generated from `runtime/molt-ir/op_fields.toml`
+// (`tools/gen_op_fields.py`).
+mod op_fields_generated;
+pub use op_fields_generated::{OpCold, OpIR};
 
 /// One module global slot: the owning module's registry name and the slot's
 /// index in that module's layout. Module identity stays symbolic until final
@@ -921,63 +717,11 @@ impl OpIR {
     }
 
     pub fn new(kind: crate::OpKind) -> Self {
-        Self {
-            kind,
-            value: Default::default(),
-            exception_source: None,
-            unwind: false,
-            frame_location: None,
-            exception_edge: kind
-                .is_exception_check()
-                .then_some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin),
-            state_targets: Default::default(),
-            f_value: Default::default(),
-            s_value: Default::default(),
-            bytes: Default::default(),
-            var: Default::default(),
-            args: Default::default(),
-            out: Default::default(),
-            arena_eligible: Default::default(),
-            defines_del: Default::default(),
-            bound_local: Default::default(),
-            frame_slot_release: Default::default(),
-            await_slot: None,
-            task_kind: Default::default(),
-            task_closure_size: Default::default(),
-            task_vararg_slot: None,
-            container_type: Default::default(),
-            native_callable_export: Default::default(),
-            native_callable_binding: Default::default(),
-            native_callable_symbol: Default::default(),
-            native_callable_abi: Default::default(),
-            builtin_name: Default::default(),
-            runtime_symbol: Default::default(),
-            class_definition: Default::default(),
-            stable_instance_class: false,
-            exact_field_slots: Default::default(),
-            runtime_candidate: None,
-            exact_method: Default::default(),
-            super_owners: Default::default(),
-            runtime_requirement_bits: Default::default(),
-            passes_execution_context: Default::default(),
-            runtime: None,
-            async_work_poll: Default::default(),
-            argument_custody: Default::default(),
-            type_hint: Default::default(),
-            source_op_idx: Default::default(),
-            col_offset: Default::default(),
-            end_col_offset: Default::default(),
-            source_line: Default::default(),
-            bce_safe: Default::default(),
-            global_slot: None,
-            method_site: None,
-            proven_target: false,
-            direct_shape: false,
-            python_signature: None,
-            keyword_names: None,
-            release_plan: None,
-            callee: None,
-        }
+        let mut op = Self::with_defaults(kind);
+        op.exception_edge = kind
+            .is_exception_check()
+            .then_some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
+        op
     }
 }
 
@@ -1309,7 +1053,7 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
                 let Some(symbol) = op.s_value.as_deref() else {
                     continue;
                 };
-                if op.argument_custody.is_some()
+                if op.cold().argument_custody.is_some()
                     && crate::runtime_fn_generated::runtime_boxed_abi(symbol, arity).is_some()
                 {
                     return Err(format!(
@@ -1329,6 +1073,7 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
             );
             for position in 0..arity {
                 let operand = op
+                    .cold()
                     .argument_custody
                     .as_ref()
                     .and_then(|custody| custody.get(position))
@@ -1386,7 +1131,7 @@ fn validate_source_call_forms(func: &FunctionIR) -> Result<(), String> {
         }
         for (op_index, op) in func.ops.iter().enumerate() {
             let (Some(custody), Some(callable)) = (
-                op.argument_custody.as_deref(),
+                op.cold().argument_custody.as_deref(),
                 kind_source_call_callable_operand(op.kind),
             ) else {
                 continue;
@@ -1489,9 +1234,12 @@ impl OpIR {
         requirements = requirements.union(SimpleIrRuntimeRequirements::from_bits(
             self.runtime_requirement_bits,
         )?);
-        for symbol in [self.runtime_symbol.as_deref(), self.builtin_name.as_deref()]
-            .into_iter()
-            .flatten()
+        for symbol in [
+            self.cold().runtime_symbol.as_deref(),
+            self.cold().builtin_name.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             requirements = requirements.union(simpleir_runtime_symbol_requirements_table(symbol));
         }
@@ -2117,13 +1865,17 @@ mod json_parse_tests {
             return_abi: crate::FunctionReturnAbi::Void,
             name: "float_contract".to_string(),
             params: vec!["x".to_string()],
-            ops: vec![OpIR {
-                kind: crate::OpKind::ConstFloat,
-                f_value: Some(value),
-                bytes: Some(vec![0, 1, 127, 128, 255]),
-                out: Some("value".to_string()),
-                ..crate::OpIR::new(crate::OpKind::ConstFloat)
-            }],
+            ops: vec![
+                OpIR {
+                    kind: crate::OpKind::ConstFloat,
+                    bytes: Some(vec![0, 1, 127, 128, 255]),
+                    out: Some("value".to_string()),
+                    ..crate::OpIR::new(crate::OpKind::ConstFloat)
+                }
+                .with_cold(|cold| {
+                    cold.f_value = Some(value);
+                }),
+            ],
             param_types: Some(vec!["float".to_string()]),
             source_file: Some("float_contract.py".to_string()),
             is_extern: false,
@@ -2159,7 +1911,10 @@ mod json_parse_tests {
                     .strip_prefix(b"molt-function-ir-contract-v7\0")
                     .expect("versioned contract");
                 let decoded: FunctionIR = rmp_serde::from_slice(payload).expect("decode contract");
-                assert_eq!(decoded.ops[0].f_value.unwrap().to_bits(), value.to_bits());
+                assert_eq!(
+                    decoded.ops[0].cold().f_value.unwrap().to_bits(),
+                    value.to_bits()
+                );
                 assert_eq!(contract_bytes(&decoded), first);
 
                 let ir = SimpleIR {
@@ -2176,7 +1931,11 @@ mod json_parse_tests {
                 let document = super::BackendIrDocument::from_msgpack_reader(&mut wire.as_slice())
                     .expect("real binary document boundary");
                 assert_eq!(
-                    document.ir.functions[0].ops[0].f_value.unwrap().to_bits(),
+                    document.ir.functions[0].ops[0]
+                        .cold()
+                        .f_value
+                        .unwrap()
+                        .to_bits(),
                     value.to_bits()
                 );
                 first
@@ -2518,11 +2277,8 @@ mod json_parse_tests {
         let op = OpIR {
             kind: crate::OpKind::Nop,
             exception_edge: None,
-            exception_source: None,
             unwind: false,
-            frame_location: None,
             value: Some(7),
-            f_value: Some(1.25),
             s_value: Some("symbol".to_string()),
             bytes: Some(vec![0, 127, 255]),
             var: Some("source".to_string()),
@@ -2532,52 +2288,57 @@ mod json_parse_tests {
             defines_del: Some(true),
             bound_local: Some(false),
             frame_slot_release: Some(true),
-            await_slot: Some(16),
-            task_kind: Some("coroutine".to_string()),
-            task_closure_size: Some(48),
-            task_vararg_slot: Some(0),
-            state_targets: Some(vec![(0, 17), (3, 23)]),
-            container_type: Some("list".to_string()),
-            native_callable_export: Some("export".to_string()),
-            native_callable_binding: Some("binding".to_string()),
-            native_callable_symbol: Some("symbol".to_string()),
-            native_callable_abi: Some("molt".to_string()),
-            builtin_name: Some("len".to_string()),
-            runtime_symbol: Some("molt_len".to_string()),
-            class_definition: Some("class:module:Owner".to_string()),
-            exact_field_slots: None,
             stable_instance_class: false,
-            runtime_candidate: None,
-            exact_method: None,
-            super_owners: None,
             runtime_requirement_bits: 3,
             passes_execution_context: true,
             proven_target: true,
             direct_shape: true,
-            python_signature: None,
-            keyword_names: None,
-            release_plan: Some(2),
             callee: Some(crate::FunctionId(3)),
             runtime: None,
             async_work_poll: true,
-            argument_custody: Some(vec![
-                super::ParameterCustody::Borrowed,
-                super::ParameterCustody::Transferred,
-            ]),
             type_hint: Some("int".to_string()),
             source_op_idx: Some(12),
             col_offset: Some(13),
             end_col_offset: Some(14),
             source_line: Some(15),
             bce_safe: Some(true),
-            global_slot: Some(super::GlobalSlotRef {
+            cold: None,
+        }
+        .with_cold(|cold| {
+            cold.exception_source = None;
+            cold.frame_location = None;
+            cold.f_value = Some(1.25);
+            cold.await_slot = Some(16);
+            cold.task_kind = Some("coroutine".to_string());
+            cold.task_closure_size = Some(48);
+            cold.task_vararg_slot = Some(0);
+            cold.state_targets = Some(vec![(0, 17), (3, 23)]);
+            cold.container_type = Some("list".to_string());
+            cold.native_callable_export = Some("export".to_string());
+            cold.native_callable_binding = Some("binding".to_string());
+            cold.native_callable_symbol = Some("symbol".to_string());
+            cold.native_callable_abi = Some("molt".to_string());
+            cold.builtin_name = Some("len".to_string());
+            cold.runtime_symbol = Some("molt_len".to_string());
+            cold.class_definition = Some("class:module:Owner".to_string());
+            cold.exact_field_slots = None;
+            cold.runtime_candidate = None;
+            cold.exact_method = None;
+            cold.python_signature = None;
+            cold.keyword_names = None;
+            cold.release_plan = Some(2);
+            cold.argument_custody = Some(vec![
+                super::ParameterCustody::Borrowed,
+                super::ParameterCustody::Transferred,
+            ]);
+            cold.global_slot = Some(super::GlobalSlotRef {
                 module: "demo".to_string(),
                 index: 4,
                 cell: false,
                 init_once: false,
-            }),
-            method_site: Some(6),
-        };
+            });
+            cold.method_site = Some(6);
+        });
 
         let encoded = serde_json::to_value(&op).expect("serialize OpIR transport");
         let decoded: OpIR =
@@ -2638,8 +2399,11 @@ mod json_parse_tests {
         )
         .expect("typed callable task metadata must parse");
         let constructor = &ir.functions[0].ops[0];
-        assert_eq!(constructor.task_kind.as_deref(), Some("async_generator"));
-        assert_eq!(constructor.task_closure_size, Some(48));
+        assert_eq!(
+            constructor.cold().task_kind.as_deref(),
+            Some("async_generator")
+        );
+        assert_eq!(constructor.cold().task_closure_size, Some(48));
     }
 
     #[test]
@@ -2657,7 +2421,7 @@ mod json_parse_tests {
             let result = SimpleIR::from_json_str(&source);
             if valid {
                 assert_eq!(
-                    result.unwrap().functions[0].ops[0].task_vararg_slot,
+                    result.unwrap().functions[0].ops[0].cold().task_vararg_slot,
                     Some(1)
                 );
             } else {
@@ -3403,26 +3167,34 @@ mod json_parse_tests {
             ..crate::OpIR::new(kind)
         })
         .collect();
-        carriers.extend(
-            SIMPLEIR_RUNTIME_SYMBOL_CARRIER_KINDS
-                .iter()
-                .map(|kind| OpIR {
-                    kind: (*kind),
-                    runtime_symbol: Some(symbol.into()),
-                    ..crate::OpIR::new(*kind)
-                }),
+        carriers.extend(SIMPLEIR_RUNTIME_SYMBOL_CARRIER_KINDS.iter().map(|kind| {
+            OpIR {
+                kind: (*kind),
+                ..crate::OpIR::new(*kind)
+            }
+            .with_cold(|cold| {
+                cold.runtime_symbol = Some(symbol.into());
+            })
+        }));
+        carriers.push(
+            OpIR {
+                kind: crate::OpKind::BuiltinFunc,
+                ..crate::OpIR::new(crate::OpKind::BuiltinFunc)
+            }
+            .with_cold(|cold| {
+                cold.builtin_name = Some(symbol.into());
+            }),
         );
-        carriers.push(OpIR {
-            kind: crate::OpKind::BuiltinFunc,
-            builtin_name: Some(symbol.into()),
-            ..crate::OpIR::new(crate::OpKind::BuiltinFunc)
-        });
-        carriers.push(OpIR {
-            kind: crate::OpKind::InvokeFfi,
-            native_callable_binding: Some("direct_symbol".into()),
-            native_callable_symbol: Some(symbol.into()),
-            ..crate::OpIR::new(crate::OpKind::InvokeFfi)
-        });
+        carriers.push(
+            OpIR {
+                kind: crate::OpKind::InvokeFfi,
+                ..crate::OpIR::new(crate::OpKind::InvokeFfi)
+            }
+            .with_cold(|cold| {
+                cold.native_callable_binding = Some("direct_symbol".into());
+                cold.native_callable_symbol = Some(symbol.into());
+            }),
+        );
         for op in carriers {
             let error = super::ir_schema::validate_required_fields(&op)
                 .expect_err("backend publication must use its typed service");
@@ -3605,7 +3377,7 @@ mod json_parse_tests {
         .expect("a method site's load and call parse");
         let sites: Vec<_> = accepted.functions[0].ops[..2]
             .iter()
-            .map(|op| op.method_site)
+            .map(|op| op.cold().method_site)
             .collect();
         assert_eq!(sites, [Some(2), Some(2)]);
         let mut tir = crate::tir::ops::TirOp {
@@ -3638,7 +3410,7 @@ mod json_parse_tests {
         .expect("a slotted read parses");
         let op = &accepted.functions[0].ops[0];
         assert_eq!(
-            op.global_slot,
+            op.cold().global_slot,
             Some(super::GlobalSlotRef {
                 module: "demo".into(),
                 index: 3,
@@ -3657,8 +3429,8 @@ mod json_parse_tests {
             attrs: Default::default(),
             source_span: None,
         };
-        tir.set_global_slot(op.global_slot.as_ref());
-        assert_eq!(tir.global_slot(), op.global_slot);
+        tir.set_global_slot(op.cold().global_slot.as_ref());
+        assert_eq!(tir.global_slot(), op.cold().global_slot);
         tir.set_global_slot(None);
         assert_eq!(tir.global_slot(), None);
 
@@ -3742,7 +3514,10 @@ mod json_parse_tests {
                 panic!("generated symbol carrier {kind} must parse: {error}")
             });
             assert_eq!(
-                accepted.functions[0].ops[0].runtime_symbol.as_deref(),
+                accepted.functions[0].ops[0]
+                    .cold()
+                    .runtime_symbol
+                    .as_deref(),
                 Some("molt_getframe")
             );
         }
@@ -3800,7 +3575,7 @@ mod json_parse_tests {
         .expect("named builtin_func should validate with executable name operand");
 
         let op = &ir.functions[0].ops[1];
-        assert_eq!(op.builtin_name.as_deref(), Some("open"));
+        assert_eq!(op.cold().builtin_name.as_deref(), Some("open"));
         assert_eq!(op.args.as_deref(), Some(&["v0".to_string()][..]));
     }
 
@@ -3884,16 +3659,19 @@ mod json_parse_tests {
 
         let op = &ir.functions[0].ops[0];
         assert_eq!(
-            op.native_callable_export.as_deref(),
+            op.cold().native_callable_export.as_deref(),
             Some("scipy.ndimage.distance_transform_edt")
         );
-        assert_eq!(op.native_callable_binding.as_deref(), Some("direct_symbol"));
         assert_eq!(
-            op.native_callable_symbol.as_deref(),
+            op.cold().native_callable_binding.as_deref(),
+            Some("direct_symbol")
+        );
+        assert_eq!(
+            op.cold().native_callable_symbol.as_deref(),
             Some("molt_scipy_ndimage_distance_transform_edt")
         );
         assert_eq!(
-            op.native_callable_abi.as_deref(),
+            op.cold().native_callable_abi.as_deref(),
             Some("molt.forward_f32_v1")
         );
     }
@@ -4434,12 +4212,13 @@ mod json_parse_tests {
                     OpIR {
                         kind,
                         args: Some(vec!["callable".into(), "value".into()]),
-                        argument_custody: Some(custody),
-                        out: Some("result".into()),
-                        // A guarded call names its target (HF-874).
+                        out: Some("result".into()), // A guarded call names its target (HF-874).
                         s_value: (kind == crate::OpKind::CallGuarded).then(|| "caller".into()),
                         ..crate::OpIR::new(kind)
-                    },
+                    }
+                    .with_cold(|cold| {
+                        cold.argument_custody = Some(custody);
+                    }),
                     OpIR {
                         kind: crate::OpKind::RetVoid,
                         ..crate::OpIR::new(crate::OpKind::RetVoid)
@@ -4520,10 +4299,12 @@ mod json_parse_tests {
                     OpIR {
                         kind: crate::OpKind::CallBind,
                         args: Some(vec!["callable".into(), "builder".into()]),
-                        argument_custody: Some(custody),
                         out: Some("result".into()),
                         ..crate::OpIR::new(crate::OpKind::CallBind)
-                    },
+                    }
+                    .with_cold(|cold| {
+                        cold.argument_custody = Some(custody);
+                    }),
                     OpIR {
                         kind: crate::OpKind::RetVoid,
                         ..crate::OpIR::new(crate::OpKind::RetVoid)
@@ -4572,16 +4353,17 @@ mod json_parse_tests {
                 error.contains("operand 1 custody Borrowed disagrees"),
                 "{kind}: {error}"
             );
-            ir.functions[0].ops[0].argument_custody = Some(vec![Borrowed, Transferred, Borrowed]);
+            ir.functions[0].ops[0].cold_mut().argument_custody =
+                Some(vec![Borrowed, Transferred, Borrowed]);
             super::validate_direct_call_custody(&ir).expect("exact custody enters the raw entry");
             let encoded = serde_json::to_vec(&ir).unwrap();
             let decoded: SimpleIR =
                 serde_json::from_slice(&encoded).expect("exact custody survives transport");
             assert_eq!(
-                decoded.functions[0].ops[0].argument_custody,
-                ir.functions[0].ops[0].argument_custody
+                decoded.functions[0].ops[0].cold().argument_custody,
+                ir.functions[0].ops[0].cold().argument_custody
             );
-            ir.functions[0].ops[0].argument_custody =
+            ir.functions[0].ops[0].cold_mut().argument_custody =
                 Some(vec![Transferred, Transferred, Borrowed]);
             let error = super::validate_direct_call_custody(&ir).unwrap_err();
             assert!(
@@ -4591,7 +4373,7 @@ mod json_parse_tests {
         }
         let mut guarded = extern_call_contract_ir(crate::OpKind::CallGuarded, false, 2);
         guarded.functions[1].parameter_custody = vec![Transferred, Borrowed, Borrowed];
-        guarded.functions[0].ops[0].argument_custody =
+        guarded.functions[0].ops[0].cold_mut().argument_custody =
             Some(vec![Transferred, Transferred, Transferred]);
         super::validate_direct_call_custody(&guarded)
             .expect("a guarded call's adoption is its own instruction fact");
@@ -4606,10 +4388,12 @@ mod json_parse_tests {
                         kind: crate::OpKind::Call,
                         s_value: Some("molt_typing_get_origin".into()),
                         args: Some(vec!["value".into()]),
-                        argument_custody: Some(vec![Transferred]),
                         out: Some("result".into()),
                         ..crate::OpIR::new(crate::OpKind::Call)
-                    },
+                    }
+                    .with_cold(|cold| {
+                        cold.argument_custody = Some(vec![Transferred]);
+                    }),
                     OpIR {
                         kind: crate::OpKind::RetVoid,
                         ..crate::OpIR::new(crate::OpKind::RetVoid)
@@ -4621,5 +4405,66 @@ mod json_parse_tests {
         };
         let error = super::validate_direct_call_custody(&runtime).unwrap_err();
         assert!(error.contains("borrows its operands"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod op_layout_tests {
+    use super::{OpCold, OpIR};
+    use crate::OpKind;
+
+    /// Every operation pays for its hot fields; a cold field costs one
+    /// pointer until set (HF-887: 856 bytes per operation before the split
+    /// of `runtime/molt-ir/op_fields.toml`, 272 after).
+    #[test]
+    fn an_operation_keeps_only_its_hot_fields_inline() {
+        let size = std::mem::size_of::<OpIR>();
+        assert!(
+            size <= 272,
+            "OpIR grew to {size} bytes; move rare fields cold"
+        );
+    }
+
+    #[test]
+    fn cold_storage_exists_only_while_a_cold_field_is_set() {
+        let plain = OpIR::new(OpKind::Nop);
+        assert!(plain.cold.is_none());
+        let set = plain
+            .clone()
+            .with_cold(|cold| cold.task_kind = Some("t".into()));
+        assert_eq!(set.cold().task_kind.as_deref(), Some("t"));
+        assert!(set.cold.is_some());
+        let cleared = set.clone().with_cold(|cold| cold.task_kind = None);
+        assert!(cleared.cold.is_none(), "an emptied cold store is released");
+        // An empty box and no box are the same operation.
+        let mut boxed_empty = plain.clone();
+        boxed_empty.cold = Some(Box::new(OpCold::EMPTY));
+        assert_eq!(boxed_empty, plain);
+        assert_ne!(set, plain);
+    }
+
+    #[test]
+    fn a_cold_field_round_trips_through_the_flat_transport_map() {
+        let op = OpIR::new(OpKind::FuncNew).with_cold(|cold| cold.task_closure_size = Some(24));
+        let bytes = rmp_serde::to_vec_named(&op).unwrap();
+        let back: OpIR = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(back, op);
+        let json = serde_json::to_value(&op).unwrap();
+        assert_eq!(json["task_closure_size"], 24, "{json}");
+        assert!(
+            json.get("cold").is_none(),
+            "the split never reaches the wire"
+        );
+        let duplicate = br#"{"kind":"nop","value":1,"value":2}"#;
+        let error = serde_json::from_slice::<OpIR>(duplicate).unwrap_err();
+        assert!(
+            error.to_string().contains("duplicate field `value`"),
+            "{error}"
+        );
+        let unknown = serde_json::from_slice::<OpIR>(br#"{"kind":"nop","cold":null}"#).unwrap_err();
+        assert!(
+            unknown.to_string().contains("unknown field `cold`"),
+            "{unknown}"
+        );
     }
 }

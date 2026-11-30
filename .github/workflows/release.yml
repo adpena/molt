@@ -48,6 +48,8 @@ jobs:
       - name: Setup release planner
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           cache-uv: "false"
           sync: "true"
           sync-frozen: "true"
@@ -116,17 +118,20 @@ jobs:
         uses: ./.github/actions/setup-project
 
       - name: Synchronize locked release build tools
-        run: uv sync --frozen --no-dev --group release
+        run: uv sync --frozen --no-dev --group release --no-install-project
 
-      - name: Build the canonical wheel twice from independent source exports
+      # The package wheel is the Python payload every platform wheel projects;
+      # it is never published. Its build skips the launcher's setuptools-rust
+      # requirement: platform wheels carry the bundle's own launcher (HF-250).
+      - name: Build the canonical package wheel twice from independent source exports
         run: |
           mkdir -p dist/source-a dist/source-b dist/wheel-a dist/wheel-b dist/wheel
           git archive --format=tar --output=dist/source.tar HEAD
           tar -xf dist/source.tar -C dist/source-a
           tar -xf dist/source.tar -C dist/source-b
-          uv run --no-sync python -m build --wheel --no-isolation \
+          uv run --no-sync python -m build --wheel --no-isolation --skip-dependency-check \
             --outdir "$GITHUB_WORKSPACE/dist/wheel-a" dist/source-a
-          uv run --no-sync python -m build --wheel --no-isolation \
+          uv run --no-sync python -m build --wheel --no-isolation --skip-dependency-check \
             --outdir "$GITHUB_WORKSPACE/dist/wheel-b" dist/source-b
           primary="$(uv run --no-sync python -m tools.release.release_authority select-one \
             --root dist/wheel-a --pattern '*.whl')"
@@ -292,6 +297,8 @@ jobs:
       - name: Setup release index authority
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           cache-uv: "false"
           sync: "true"
           sync-frozen: "true"
@@ -439,6 +446,8 @@ jobs:
       - name: Setup promotion verifier
         uses: ./.github/actions/setup-project
         with:
+          # Syncing installs the project, whose native `molt` launcher Cargo builds.
+          rust-toolchain: pinned
           cache-uv: "false"
           sync: "true"
           sync-frozen: "true"

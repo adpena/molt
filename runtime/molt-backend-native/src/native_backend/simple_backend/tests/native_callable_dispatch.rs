@@ -209,15 +209,19 @@ fn native_callable_program(
     for (idx, name) in arg_names.iter().enumerate() {
         ops.push(const_int(name, idx as i64 + 1));
     }
-    ops.push(OpIR {
-        out: Some("result".to_string()),
-        args: Some(arg_names.iter().map(|s| s.to_string()).collect()),
-        native_callable_export: Some(export_name.to_string()),
-        native_callable_binding: Some(binding.to_string()),
-        native_callable_abi: Some(abi.to_string()),
-        native_callable_symbol: symbol.map(|s| s.to_string()),
-        ..OpIR::new(OpKind::InvokeFfi)
-    });
+    ops.push(
+        OpIR {
+            out: Some("result".to_string()),
+            args: Some(arg_names.iter().map(|s| s.to_string()).collect()),
+            ..OpIR::new(OpKind::InvokeFfi)
+        }
+        .with_cold(|cold| {
+            cold.native_callable_export = Some(export_name.to_string());
+            cold.native_callable_binding = Some(binding.to_string());
+            cold.native_callable_abi = Some(abi.to_string());
+            cold.native_callable_symbol = symbol.map(|s| s.to_string());
+        }),
+    );
     ops.push(ret("result"));
     SimpleIR {
         functions: vec![FunctionIR {

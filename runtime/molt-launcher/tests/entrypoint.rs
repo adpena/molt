@@ -17,6 +17,13 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
     let bin = bundle.join("bin");
     let unrelated = temporary.join("unrelated cwd");
     fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(bundle.join("source")).expect("bundle source");
+    // The signed manifest marks the bundle layout; the launcher reads only its presence.
+    fs::write(
+        bundle.join("source").join("release-compiler-source.json"),
+        b"{}",
+    )
+    .expect("bundle manifest");
     fs::create_dir_all(&unrelated).expect("unrelated cwd");
     let executable = bin.join(if cfg!(windows) { "molt.exe" } else { "molt" });
     fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
@@ -94,4 +101,71 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         symlink(&executable, &link).expect("launcher symlink");
         verify(&link, None, false);
     }
+}
+
+#[test]
+fn native_entrypoint_runs_its_environment_interpreter_on_the_cli_module() {
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-environment")
+        .expect("create launcher fixture under Cargo custody");
+    let temporary = artifacts.path();
+    let environment = temporary.join("venv with spaces");
+    let scripts = environment.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let unrelated = temporary.join("unrelated cwd");
+    fs::create_dir_all(&scripts).expect("scripts");
+    fs::create_dir_all(&unrelated).expect("unrelated cwd");
+    fs::write(environment.join("pyvenv.cfg"), b"home = /nowhere\n").expect("pyvenv.cfg");
+    let executable = scripts.join(if cfg!(windows) { "molt.exe" } else { "molt" });
+    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    let interpreter = scripts.join(if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    });
+    fs::copy(
+        env!("CARGO_BIN_EXE_molt-launcher-python-probe"),
+        &interpreter,
+    )
+    .expect("environment interpreter");
+    let output = artifacts
+        .command(&executable)
+        .expect("launcher command")
+        .args([
+            "literal [x] & y.py",
+            "--output",
+            "binary with spaces",
+            "λ source",
+        ])
+        .current_dir(&unrelated)
+        // A console script never consulted PYTHON; neither does environment mode.
+        .env("PYTHON", temporary.join("not an interpreter"))
+        .output()
+        .expect("launch");
+    assert_eq!(output.status.code(), Some(24), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .expect("stdout")
+            .replace("\r\n", "\n"),
+        "environment-ok\n"
+    );
+}
+
+#[test]
+fn native_entrypoint_refuses_an_unrecognized_layout() {
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-unrecognized")
+        .expect("create launcher fixture under Cargo custody");
+    let directory = artifacts.path().join("loose");
+    fs::create_dir_all(&directory).expect("directory");
+    let executable = directory.join(if cfg!(windows) { "molt.exe" } else { "molt" });
+    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    let output = artifacts
+        .command(&executable)
+        .expect("launcher command")
+        .env_remove("PYTHON")
+        .output()
+        .expect("launch");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unrecognized install layout"),
+        "{output:?}"
+    );
 }

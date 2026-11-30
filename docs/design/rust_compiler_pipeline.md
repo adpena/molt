@@ -72,7 +72,8 @@ Astral (uv, Ruff, ty) is the closest prior art for a Python toolchain written in
 - **Every change is measured.** Astral runs per-pull-request benchmarks (CodSpeed).
 
 Molt follows the same shape: the `molt` command becomes a Rust binary shipped in a `py3-none` wheel
-once the driver moves (today it is the setuptools entry point `molt.cli.__main__:run`); host Python
+once the driver moves (today `molt` is the native launcher `runtime/molt-launcher`, which execs
+`python -P -m molt.cli`; HF-250); host Python
 stays only where its answer is a fact (the pinned CPython stdlib read as data, the CPython oracle
 in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
 own before and after measurement.

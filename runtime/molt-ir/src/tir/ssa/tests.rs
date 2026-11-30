@@ -2130,10 +2130,12 @@ fn check_exception_threads_live_cleanup_state_for_method_guarded_field_set() {
             ]),
             s_value: Some("x".to_string()),
             value: Some(0),
-            class_definition: Some("class:method_trace:C".to_string()),
             out: Some("none".to_string()),
             ..crate::OpIR::new(crate::OpKind::GuardedFieldSet)
-        },
+        }
+        .with_cold(|cold| {
+            cold.class_definition = Some("class:method_trace:C".to_string());
+        }),
         OpIR {
             kind: crate::OpKind::CheckException,
             value: Some(1),
@@ -2659,7 +2661,7 @@ fn all_values_typed_dynbox() {
 #[test]
 fn allocation_class_definition_types_result_exactly() {
     let mut alloc_op = op_args_out(crate::OpKind::ObjectNewBound, &["cls"], "p");
-    alloc_op.class_definition = Some("class:m:Point".to_string());
+    alloc_op.cold_mut().class_definition = Some("class:m:Point".to_string());
     alloc_op.stable_instance_class = true;
     let mut unstable = alloc_op.clone();
     unstable.stable_instance_class = false;

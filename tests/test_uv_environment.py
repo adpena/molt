@@ -78,8 +78,19 @@ def test_a_lock_change_selects_another_environment_and_keeps_the_old_one(
         (("line-length = 88", "line-length = 100"), True),
         (('dev = ["pytest"]', 'dev = ["pytest", "ruff"]'), False),
         (("dependencies = []", 'dependencies = ["packaging"]'), False),
+        # cache-keys decide only when uv rebuilds the project, which the
+        # environment never installs; other uv settings decide its contents.
+        (('{ file = "pyproject.toml" }', '{ file = "setup.py" }'), True),
+        (("managed = true", "managed = false"), False),
     ],
-    ids=["description", "tool-setting", "group", "dependency"],
+    ids=[
+        "description",
+        "tool-setting",
+        "group",
+        "dependency",
+        "uv-cache-keys",
+        "uv-setting",
+    ],
 )
 def test_only_pyproject_entries_that_decide_contents_change_the_directory(
     tmp_path: Path, edit: tuple[str, str], same: bool

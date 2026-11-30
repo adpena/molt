@@ -11,10 +11,13 @@ structured merge driver merges a lock file by package rather than by line:
 - a row that one side changed (text or section) takes that side's version;
 - a row that one side added goes after the row that precedes it there;
 - a row that one side deleted and the other left alone is deleted;
-- a row that both sides changed differently is a conflict, except a family
-  row of the dependency order (``| C. Name | cause | keys |``, keyed by its
-  letter): its name and cause merge cell by cell and its key list merges as a
-  set, since every lane that opens or closes a row edits one.
+- a row that both sides changed merges cell by cell: a cell one side changed
+  takes that side's text, and a cell both sides changed merges when their
+  edits touch disjoint words of the base cell (two lanes each appending a
+  dated note to one evidence cell); edits that overlap are a conflict. A
+  family row of the dependency order (``| C. Name | cause | keys |``, keyed by
+  its letter) merges its key list as a set, since every lane that opens or
+  closes a row edits one.
 
 Every other line (headings, prose, table headers) merges as text: when one
 side alone changed it, that side's text frames the result; when both changed
@@ -27,6 +30,7 @@ wrote conflict markers, as Git requires of a merge driver.
 
 from __future__ import annotations
 
+import difflib
 import re
 import subprocess
 import sys
@@ -149,23 +153,73 @@ def _cells(line: str) -> tuple[list[str], str]:
     return body[2:-2].split(" | "), ending
 
 
-def _merged_family_row(base: _Row | None, ours: _Row, theirs: _Row) -> _Row | None:
-    """A family row both sides changed: cells three-way, keys as a set."""
+_TOKEN = re.compile(r"\S+|\s+")
+
+
+def _merged_text(base: str, ours: str, theirs: str) -> str | None:
+    """Three-way merge of one cell's text at word granularity, or None.
+
+    Each side's edits are spans of the base's words. Disjoint spans apply
+    together, and two pure insertions at one point (two appended notes) keep
+    both, ours first; spans that overlap otherwise conflict unless both sides
+    made the same edit.
+    """
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    words = _TOKEN.findall(base)
+
+    def edits(side: str) -> list[tuple[int, int, list[str]]]:
+        tokens = _TOKEN.findall(side)
+        matcher = difflib.SequenceMatcher(None, words, tokens, autojunk=False)
+        return [
+            (i1, i2, tokens[j1:j2])
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+            if tag != "equal"
+        ]
+
+    combined = edits(ours)
+    for edit in edits(theirs):
+        start, end, tokens = edit
+        clash = [
+            other
+            for other in combined
+            if other[0] < end and start < other[1] or other[0] == start
+        ]
+        if clash == [edit]:
+            continue
+        if len(clash) == 1 and start == end and clash[0][0] == clash[0][1] == start:
+            # Two notes appended at one point are additive: ours, then theirs.
+            combined[combined.index(clash[0])] = (start, end, clash[0][2] + tokens)
+            continue
+        if clash:
+            return None
+        combined.append(edit)
+    for start, end, tokens in sorted(combined, key=lambda edit: edit[:2], reverse=True):
+        words[start:end] = tokens
+    return "".join(words)
+
+
+def _merged_row(
+    base: _Row | None, ours: _Row, theirs: _Row, *, family: bool
+) -> _Row | None:
+    """A row both sides changed: cells three-way; a family's keys as a set."""
     if base is None or ours.section != theirs.section:
         return None
     (b, _), (o, ending), (t, _) = (_cells(r.line) for r in (base, ours, theirs))
-    if not len(b) == len(o) == len(t) == 5:
+    if not len(b) == len(o) == len(t) or (family and len(b) != 5):
         return None
+    cells = range(len(b) - 1) if family else range(len(b))
     merged: list[str] = []
-    for base_cell, ours_cell, theirs_cell in zip(b[:-1], o[:-1], t[:-1], strict=True):
-        if ours_cell == theirs_cell or theirs_cell == base_cell:
-            merged.append(ours_cell)
-        elif ours_cell == base_cell:
-            merged.append(theirs_cell)
-        else:
+    for index in cells:
+        text = _merged_text(b[index], o[index], t[index])
+        if text is None:
             return None
-    keys = _merged_list(*(cell[-1].split(", ") for cell in (b, o, t)))
-    merged.append(", ".join(keys))
+        merged.append(text)
+    if family:
+        keys = _merged_list(*(cell[-1].split(", ") for cell in (b, o, t)))
+        merged.append(", ".join(keys))
     return _Row("| " + " | ".join(merged) + " |" + ending, ours.section)
 
 
@@ -209,10 +263,10 @@ def _merged_rows(
         elif t == b:
             result[key] = (o, "ours")
         elif (
-            key.startswith("family ")
-            and o is not None
+            o is not None
             and t is not None
-            and (merged := _merged_family_row(b, o, t)) is not None
+            and (merged := _merged_row(b, o, t, family=key.startswith("family ")))
+            is not None
         ):
             result[key] = (merged, "both")
         else:

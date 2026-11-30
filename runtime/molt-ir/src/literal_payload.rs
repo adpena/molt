@@ -122,7 +122,8 @@ impl<'a> SimpleLiteral<'a> {
                     .ok_or_else(|| format!("{} requires integer value payload", op.kind))?,
             ),
             LiteralPayloadKind::Float => Self::Float(
-                op.f_value
+                op.cold()
+                    .f_value
                     .ok_or_else(|| format!("{} requires float f_value payload", op.kind))?,
             ),
             LiteralPayloadKind::Bool => Self::Bool(

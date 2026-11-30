@@ -215,6 +215,25 @@ class PythonImportTopology:
             ],
         }
 
+    def lookup_paths(self) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+        """The lookups and listed directories this topology's facts depend on.
+
+        A build record re-checks each lookup strictly and each listed
+        directory as a whole: equal lookups and listings give equal facts,
+        and an unrelated new entry is a miss. Validates first.
+        """
+        self.validate()
+        return (
+            tuple(sorted({*self._probes, *self._directories})),
+            tuple(
+                sorted(
+                    path
+                    for path, observed in self._directories.items()
+                    if observed.exact_names or observed.name_queries
+                )
+            ),
+        )
+
     @classmethod
     def from_record(
         cls, payload: object, *, deferred: bool = False

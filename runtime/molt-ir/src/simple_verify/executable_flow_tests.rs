@@ -122,9 +122,11 @@ fn explicit_resume_maps_override_source_inference_including_an_empty_map() {
         // remains different, so inferred targets cannot satisfy this oracle.
         let ops = vec![
             OpIR {
-                state_targets: targets,
                 ..op(crate::OpKind::StateSwitch)
-            },
+            }
+            .with_cold(|cold| {
+                cold.state_targets = targets;
+            }),
             op(crate::OpKind::RetVoid),
             OpIR {
                 value: Some(7),
@@ -229,9 +231,11 @@ fn empty_return_and_falloff_have_distinct_exit_boundaries() {
     assert_eq!(falloff.implicit_exits, BTreeSet::from([0]));
 
     let dispatch = simple_ir_executable_flow(&[OpIR {
-        state_targets: Some(vec![]),
         ..op(crate::OpKind::StateSwitch)
-    }]);
+    }
+    .with_cold(|cold| {
+        cold.state_targets = Some(vec![]);
+    })]);
     assert_edges(&dispatch, 0, &[]);
     assert_eq!(dispatch.implicit_exits, BTreeSet::from([0]));
 }

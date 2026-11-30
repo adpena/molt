@@ -57,5 +57,5 @@ jobs:
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
         run: >-
-          uv run --frozen --no-dev python tools/cloudflare_demo_endpoint_verify.py
+          uv run --frozen --no-dev --no-install-project python tools/cloudflare_demo_endpoint_verify.py
           --base-url "$DEPLOYMENT_URL" --case-set falcon-ocr --attempts 8

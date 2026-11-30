@@ -2208,10 +2208,12 @@ fn exact_float_sqrt_uses_the_frontend_call_shape_and_keeps_domain_continuation()
         return_abi: molt_ir::FunctionReturnAbi::Value,
         ops: vec![
             OpIR {
-                f_value: Some(-4.0),
                 out: Some("x".into()),
                 ..OpIR::new(OpKind::ConstFloat)
-            },
+            }
+            .with_cold(|cold| {
+                cold.f_value = Some(-4.0);
+            }),
             OpIR {
                 s_value: Some(RuntimeFn::MathSqrt.symbol().into()),
                 args: Some(vec!["x".into()]),

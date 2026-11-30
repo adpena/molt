@@ -13,7 +13,7 @@ import atexit
 import contextlib
 from contextlib import chdir
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
@@ -24,9 +24,9 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from enum import StrEnum
-from types import MappingProxyType
+from types import FrameType, MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 import zipfile
 
@@ -55,6 +55,7 @@ class RunState(StrEnum):
     COLLECTED = "collected"  # terminal receipt checked and evidence retained
     VANISHED = "vanished"  # the worker is gone and published no receipt
     ABANDONED = "abandoned"  # start failed before any launch was attempted
+    CANCELLED = "cancelled"  # its owner stopped it; the worker tree was stopped
 
 
 # PREPARING -> COLLECTED: the launch acknowledgement was lost, yet the worker
@@ -64,10 +65,13 @@ RUN_TRANSITIONS: Final[Mapping[RunState, frozenset[RunState]]] = MappingProxyTyp
         RunState.PREPARING: frozenset(
             {RunState.LAUNCHED, RunState.ABANDONED, RunState.COLLECTED}
         ),
-        RunState.LAUNCHED: frozenset({RunState.COLLECTED, RunState.VANISHED}),
+        RunState.LAUNCHED: frozenset(
+            {RunState.COLLECTED, RunState.VANISHED, RunState.CANCELLED}
+        ),
         RunState.COLLECTED: frozenset(),
         RunState.VANISHED: frozenset(),
         RunState.ABANDONED: frozenset(),
+        RunState.CANCELLED: frozenset(),
     }
 )
 
@@ -1362,6 +1366,205 @@ class WorkerVanished(RuntimeError):
     """The worker is gone and published no terminal receipt."""
 
 
+class RunCancelled(RuntimeError):
+    """The run's owner cancelled it; no verdict exists."""
+
+
+COLLECTOR_LEASE = "collector.lock"
+
+
+@contextlib.contextmanager
+def collector_lease(record_path: Path) -> Iterator[None]:
+    """Hold the run's collector lease while this process waits on the run.
+
+    The OS releases the lock when the holder exits by any path, SIGKILL
+    included, so a free lease on a launched run proves its collector is gone
+    (`collector_alive`). Two collectors of one run refuse each other.
+    """
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    if handle is None:
+        raise RuntimeError(f"another collector holds {record_path}")
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+def collector_alive(record_path: Path) -> bool | None:
+    """Whether a live process holds the run's collector lease; None for a run
+    whose collector predates the lease."""
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    lease = record_path.parent / COLLECTOR_LEASE
+    if not lease.exists():
+        return None
+    handle = _try_acquire_file_lock(lease, create=False)
+    if handle is None:
+        return True
+    _release_file_lock(handle)
+    return False
+
+
+# A cancelled worker gets this long to exit on SIGTERM before SIGKILL.
+CANCEL_GRACE_S: Final = 20
+
+
+def posix_stop_tree_script(host: "cross_run.Host", worker: ProcessProbe) -> str:
+    """Stop the worker and every descendant still bearing its recorded start
+    stamp; print one JSON summary line.
+
+    Each pid is matched to its snapshot stamp again before every signal, so a
+    reused pid is never signalled. A zombie or exited pid no longer counts.
+    """
+    return (
+        posix_probe(host)
+        + rf"""live_started() {{
+ out=$(molt_probe "$1")
+ case $(printf '%s' "$out" | sed -n 's/.*"state":"\([^"]*\)".*/\1/p') in
+  ''|Z*|X*) ;;
+  *) printf '%s' "$out" | sed -n 's/.*"started":"\([^"]*\)".*/\1/p' | tr ' ' _ ;;
+ esac
+}}
+root={int(worker.pid)}
+if [ "$(live_started $root)" != {shlex.quote(worker.started.replace(" ", "_"))} ]; then
+ echo '{{"root":"changed","signalled":0,"killed":0}}'
+ exit 0
+fi
+tree=$root
+frontier=$root
+while [ -n "$frontier" ]; do
+ frontier=$(ps -A -o pid= -o ppid= | awk -v f=" $frontier " 'index(f, " " $2 " ") {{print $1}}' | tr '\n' ' ' | sed 's/ *$//')
+ if [ -n "$frontier" ]; then tree="$tree $frontier"; fi
+done
+snap=""
+for p in $tree; do s=$(live_started $p); if [ -n "$s" ]; then snap="$snap $p:$s"; fi; done
+same() {{ [ "$(live_started "${{1%%:*}}")" = "${{1#*:}}" ]; }}
+signalled=0
+for e in $snap; do if same $e; then kill -TERM "${{e%%:*}}" 2>/dev/null && signalled=$((signalled + 1)); fi; done
+waited=0
+while [ $waited -lt {CANCEL_GRACE_S} ]; do
+ alive=0
+ for e in $snap; do if same $e; then alive=1; break; fi; done
+ if [ $alive -eq 0 ]; then break; fi
+ sleep 1
+ waited=$((waited + 1))
+done
+killed=0
+for e in $snap; do if same $e; then kill -KILL "${{e%%:*}}" 2>/dev/null && killed=$((killed + 1)); fi; done
+printf '{{"root":"stopped","signalled":%s,"killed":%s}}
+' $signalled $killed
+"""
+    )
+
+
+def windows_stop_tree_script(worker: ProcessProbe) -> str:
+    """The Windows form of `posix_stop_tree_script`: CIM creation stamps
+    identify every process; a child must start after its parent, so a reused
+    parent pid adopts no unrelated process. Windows has no SIGTERM for console
+    processes, so the tree is stopped at once."""
+    pid = int(worker.pid)
+    return (
+        "$ErrorActionPreference='Stop'; "
+        "$all=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate); "
+        f"$root=$all | Where-Object {{ $_.ProcessId -eq {pid} }}; "
+        "if (-not $root -or $root.CreationDate.ToUniversalTime().ToString('o') -ne "
+        + ps(worker.started)
+        + ') { \'{"root":"changed","signalled":0,"killed":0}\'; exit 0 }; '
+        "$tree=@($root); $frontier=@($root); "
+        "while ($frontier.Count) { $next=@(); foreach ($parent in $frontier) { "
+        "$next+=@($all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId "
+        "-and $_.ProcessId -ne $parent.ProcessId -and $_.CreationDate -ge $parent.CreationDate }) }; "
+        "$tree+=$next; $frontier=$next }; "
+        "$killed=0; foreach ($p in $tree) { "
+        '$now=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ProcessId)"; '
+        "if ($now -and $now.CreationDate -eq $p.CreationDate) { "
+        "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; $killed++ } }; "
+        '\'{"root":"stopped","signalled":0,"killed":\' + $killed + \'}\''
+    )
+
+
+def cancel(record_path: Path, *, reason: str) -> RunState:
+    """Stop a launched run's worker tree and close the run as CANCELLED.
+
+    A run that published its terminal receipt first is collected instead; the
+    answer is the state the record ends in. Only the recorded worker and its
+    descendants, each matched to its start stamp, are signalled. Cancelling
+    takes the collector lease, so a run with a live collector is refused: stop
+    the collector, which cancels its run.
+    """
+    with collector_lease(record_path):
+        return _cancel_leased(record_path, reason=reason)
+
+
+def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    state = RunState(record["state"])
+    if state is not RunState.LAUNCHED:
+        raise InvalidRunTransition(
+            f"{record['run_id']}: only a launched run is cancelled ({state})"
+        )
+    host, transport = transfer_for_record(record)
+    launched = (
+        ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
+    )
+    current, terminal = observe(host, transport, launched)
+    if terminal is not None:
+        _collect_live(record_path, record)
+        return RunState(json.loads(record_path.read_text(encoding="utf-8"))["state"])
+    stopped = None
+    if (
+        launched is not None
+        and launched.identity is not None
+        and current is not None
+        and current.identity == launched.identity
+    ):
+        script = (
+            windows_stop_tree_script(launched)
+            if host.is_windows
+            else posix_stop_tree_script(host, launched)
+        )
+        raw = transport.shell_command(script, timeout=CANCEL_GRACE_S + 120)
+        stopped = json.loads(raw.strip().splitlines()[-1])
+    transition(
+        record,
+        RunState.CANCELLED,
+        cancelled={
+            "observed_at": datetime.now(UTC).isoformat(),
+            "reason": reason,
+            "stopped": stopped,
+        },
+    )
+    write_json(record_path, record)
+    print(f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}", flush=True)
+    retire_remote_run(record_path, record)
+    return RunState.CANCELLED
+
+
+@contextlib.contextmanager
+def interrupt_on_termination() -> Iterator[None]:
+    """Turn SIGTERM and SIGHUP into KeyboardInterrupt while a collector waits,
+    so a stopped landing cancels its farm run instead of orphaning it."""
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum: int, frame: FrameType | None) -> NoReturn:
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    previous = {name: signal.signal(getattr(signal, name), interrupt) for name in names}
+    try:
+        yield
+    finally:
+        for name, handler in previous.items():
+            signal.signal(getattr(signal, name), handler)
+
+
 def observe(host, transport, worker: ProcessProbe | None):
     """One round trip: the worker's process first, then its terminal receipt.
 
@@ -1475,8 +1678,20 @@ def collect(record_path: Path, *, wait: bool = True) -> int:
                 f"{record['run_id']}: start was abandoned before any launch "
                 f"({record['abandoned']['error']}); nothing to collect"
             )
+        case RunState.CANCELLED:
+            raise RunCancelled(
+                f"{record['run_id']}: cancelled at "
+                f"{record['cancelled']['observed_at']}: {record['cancelled']['reason']}"
+            )
         case RunState.PREPARING | RunState.LAUNCHED:
             pass
+    if not wait:
+        return _collect_live(record_path, record)
+    with collector_lease(record_path):
+        return _collect_live(record_path, record, wait=True)
+
+
+def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int:
     host, transport = transfer_for_record(record)
     launched = (
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
@@ -1586,8 +1801,9 @@ def _recorded_collection(record_path: Path, record: dict) -> int:
 class RemoteRetirement(StrEnum):
     """What retirement did with a terminal run's remote allocations.
 
-    Retirement is orthogonal to the run lifecycle: a COLLECTED, VANISHED or
-    ABANDONED run is retired afterwards and never re-enters RunState.
+    Retirement is orthogonal to the run lifecycle: a COLLECTED, VANISHED,
+    ABANDONED or CANCELLED run is retired afterwards and never re-enters
+    RunState.
     """
 
     RETIRED = "retired"  # stage, worktrees and proof roots removed
@@ -1596,7 +1812,7 @@ class RemoteRetirement(StrEnum):
 
 
 _TERMINAL_RUN_STATES: Final = frozenset(
-    {RunState.COLLECTED, RunState.VANISHED, RunState.ABANDONED}
+    {RunState.COLLECTED, RunState.VANISHED, RunState.ABANDONED, RunState.CANCELLED}
 )
 _RETIREMENT_TIMEOUT_S: Final = 300.0
 
@@ -1732,18 +1948,47 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# A launched run older than this has outlived any collector of it (the
+# slot wait plus a cold landing's budget), so the sweep resolves it.
+ORPHANED_RUN_AGE = timedelta(hours=12)
+
+
 def retire_terminal_runs(
-    host_name: str, *, repo: Path = _REPO_ROOT
+    host_name: str, *, repo: Path = _REPO_ROOT, now: datetime | None = None
 ) -> dict[str, RemoteRetirement]:
-    """The owned retry: retire every terminal run of ``host_name`` not yet retired."""
+    """The owned retry: retire every terminal run of ``host_name`` not yet retired.
+
+    A launched run whose collector lease is free lost its collector, and no
+    one will act on its verdict: the sweep cancels it at once, which frees its
+    worker slot (2026-11-30: a stopped landing's run held a farm slot for 90
+    minutes while nine runs queued). A run whose collector predates the lease
+    is judged by age: after ``ORPHANED_RUN_AGE`` the sweep collects it once
+    without waiting (2026-11-29: a session restart left 39 run worktrees on
+    the farm, which then refused every run for disk). Every terminal state
+    retires below.
+    """
     from molt.dx import artifact_root
 
     outcomes = {}
+    now = now or datetime.now(UTC)
     pattern = f"evidence/trunk-loop/*/{host_name}/runs/*/run.json"
     for record_path in sorted(artifact_root(repo).glob(pattern)):
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("schema") != SCHEMA:
             continue
+        if record.get("state") == RunState.LAUNCHED:
+            alive = collector_alive(record_path)
+            aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+            try:
+                if alive is False:
+                    cancel(record_path, reason="its collector exited")
+                elif alive is None and aged:
+                    collect(record_path, wait=False)
+            except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
+                )
+            record = json.loads(record_path.read_text(encoding="utf-8"))
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:
@@ -2331,6 +2576,11 @@ def main(argv: list[str] | None = None) -> int:
         "retire", help="retire every terminal run of a host that is not yet retired"
     )
     retire.add_argument("--host", required=True)
+    stop = sub.add_parser(
+        "cancel", help="stop a launched run's worker tree and close it as cancelled"
+    )
+    stop.add_argument("--record", type=Path, required=True)
+    stop.add_argument("--reason", required=True)
     internal = sub.add_parser("_worker", help=argparse.SUPPRESS)
     internal.add_argument("--record", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -2343,6 +2593,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.action == "collect":
             return collect(args.record, wait=not args.no_wait)
+        if args.action == "cancel":
+            state = cancel(args.record, reason=args.reason)
+            return 0 if state is RunState.CANCELLED else 1
         if args.action == "retire":
             outcomes = retire_terminal_runs(args.host)
             for run_id, status in outcomes.items():

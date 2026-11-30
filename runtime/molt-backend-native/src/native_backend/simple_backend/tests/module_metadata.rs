@@ -131,10 +131,12 @@ fn object_context_closes_indirect_callable_task_and_partition_dependencies() {
             OpIR {
                 s_value: Some("taken_target".into()),
                 value: Some(0),
-                task_kind: Some("generator".into()),
-                task_closure_size: Some(48),
                 ..OpIR::new(OpKind::FuncNewClosure)
-            },
+            }
+            .with_cold(|cold| {
+                cold.task_kind = Some("generator".into());
+                cold.task_closure_size = Some(48);
+            }),
             OpIR {
                 s_value: Some("task_target".into()),
                 ..OpIR::new(OpKind::AllocTask)

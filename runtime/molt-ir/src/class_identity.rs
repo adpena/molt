@@ -43,11 +43,12 @@ pub fn check_class_identities(functions: &[FunctionIR]) -> Result<(), String> {
     let mut seen: HashMap<ClassId, &str> = HashMap::default();
     for function in functions {
         for op in &function.ops {
-            let Some(symbol) = op
-                .class_definition
-                .as_deref()
-                .or_else(|| op.exact_method.as_ref().map(|method| method.0.as_str()))
-            else {
+            let Some(symbol) = op.cold().class_definition.as_deref().or_else(|| {
+                op.cold()
+                    .exact_method
+                    .as_ref()
+                    .map(|method| method.0.as_str())
+            }) else {
                 continue;
             };
             let id = ClassId::of_definition(symbol);
