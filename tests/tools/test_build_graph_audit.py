@@ -565,7 +565,7 @@ def test_cli_check_exits_zero_on_clean_tree():
 # ---------------------------------------------------------------------------
 
 
-def test_metadata_probe_normalizes_workspace_wrapper(
+def test_metadata_probe_keeps_a_foreign_wrapper_when_the_cache_is_off(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -578,12 +578,13 @@ def test_metadata_probe_normalizes_workspace_wrapper(
 
     monkeypatch.setenv("RUSTC_WORKSPACE_WRAPPER", "sccache")
     monkeypatch.setenv("CARGO_INCREMENTAL", "1")
+    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     install_module_view(monkeypatch, "subprocess", subprocess, bga, run=fake_run)
 
     bga.run_cargo_metadata(tmp_path)
 
-    # sccache refuses an explicit nonzero value; the Cargo profile decides.
-    assert "CARGO_INCREMENTAL" not in captured["env"]  # type: ignore[operator]
+    # With Molt's compiler cache off, the caller's settings pass unchanged.
+    assert captured["env"]["CARGO_INCREMENTAL"] == "1"  # type: ignore[index]
     assert captured["command"] == [
         "cargo",
         "metadata",

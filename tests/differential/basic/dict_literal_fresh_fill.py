@@ -23,13 +23,18 @@ print(list(dup.items()), len(dup))
 sticky = {"a": [], "a": 1}
 print(sticky, gc.is_tracked(sticky))
 
-# Values are owned once: dropping the dict releases them.
-payload = [1, 2, 3]
-base = sys.getrefcount(payload)
-holder = {"x": payload, "y": payload}
-print(sys.getrefcount(payload) - base)
-del holder
-print(sys.getrefcount(payload) - base)
+# Values are owned once: dropping the dict releases them. Measured in a
+# function: a module-level binding also keeps its SSA reference until its
+# last use (HF-1010), which this file does not test.
+def owned_once(payload):
+    base = sys.getrefcount(payload)
+    holder = {"x": payload, "y": payload}
+    print(sys.getrefcount(payload) - base)
+    del holder
+    print(sys.getrefcount(payload) - base)
+
+
+owned_once([1, 2, 3])
 
 # The batch-filled table grows and deletes like any dict.
 grow = {"k0": 0, "k1": 1, "k2": 2, "k3": 3, "k4": 4}

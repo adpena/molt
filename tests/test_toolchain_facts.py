@@ -1403,6 +1403,8 @@ def test_a_warm_toolchain_resolves_a_cargo_plan_without_probe_processes(
     }
     env["CARGO_TARGET_DIR"] = os.fspath(tmp_path / "target")
     env["MOLT_EXT_ROOT"] = os.fspath(tmp_path)
+    # Probe counting is the subject; Molt's compiler cache is not.
+    env["MOLT_RUST_COMPILER_CACHE"] = "off"
     real = process_guard.run_completed_command
     probes: list[list[str]] = []
 
