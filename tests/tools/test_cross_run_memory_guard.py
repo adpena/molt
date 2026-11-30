@@ -2,6 +2,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+from datetime import UTC, datetime
 import os
 import shutil
 from tests.process_guard_common import install_module_view, run_custody_subject_process
@@ -2568,7 +2569,14 @@ def test_sweep_retires_only_terminal_unretired_runs_of_its_host(tmp_path, monkey
     ):
         directory = runs / name
         directory.mkdir(parents=True)
-        record = {"schema": trunk_loop.SCHEMA, "run_id": name, "state": state}
+        record = {
+            "schema": trunk_loop.SCHEMA,
+            "run_id": name,
+            "state": state,
+            # A run record is born with its creation time; the live run is
+            # young, so the orphan sweep leaves it to its collector.
+            "created_at": datetime.now(UTC).isoformat(),
+        }
         if retired:
             record["remote_retirement"] = {"status": retired}
         (directory / "run.json").write_text(json.dumps(record), encoding="utf-8")

@@ -216,17 +216,18 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
                     "state": state,
                     "created_at": created.isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     collected: list[str] = []
     retired: list[str] = []
 
     def collect(record_path: Path, *, wait: bool) -> int:
         assert wait is False
-        record = json.loads(record_path.read_text())
+        record = json.loads(record_path.read_text(encoding="utf-8"))
         collected.append(record["run_id"])
         record["state"] = "vanished"
-        record_path.write_text(json.dumps(record))
+        record_path.write_text(json.dumps(record), encoding="utf-8")
         raise trunk_loop.WorkerVanished("gone")
 
     def retire(record_path: Path, record: dict) -> str:
