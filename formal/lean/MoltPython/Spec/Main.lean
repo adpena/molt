@@ -3,6 +3,7 @@ import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
+import MoltPython.Spec.CellProtocol
 
 open Lean
 open MoltPython.Spec
@@ -21,6 +22,7 @@ private def response (args : Json) : Except String Json := do
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
+    | "state.closure_cell" => args.getObjValAs? (List (List Json)) "inputs" >>= cellStoreOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"

@@ -89,7 +89,7 @@ rule do not increase surface coverage.
 | Literals, truthiness, operators and comparisons | Pure expressions, exact built-ins on the exercised scalar cases | Mixed types, floating-point values, dispatch, exception taxonomy and timing |
 | Conditions, boolean operators, chained comparisons | Pure expressions, rich comparison value flow, and Boolean selection and truth testing | General expression effects, statements, loop and control transfers |
 | Sequences and subscription | List and tuple values, selected concatenation and subscripts; exact-list alias, append and shallow copy | General slices, mappings and sets, equality, lifetime and more mutations |
-| Bindings, calls and objects | Not exposed | Scopes and closures, argument binding, classes, descriptors, callbacks |
+| Bindings, calls and objects | Exact shared cell bindings, empty reads, writes and deletion | General scope resolution, call binding, classes, descriptors and callbacks |
 | Exceptions and cleanup | Exact integer divmod class, terminal finally outcome, and selected exception identities and links | Exception propagation, finally, with, iteration and generators |
 | Imports and modules | Independent graph replay evidence | End-to-end resolver semantics, package state, version-dependent import behavior |
 | Standard library, ABI and platform behavior | Not established here | Split by admitted suite, target, backend, and certificate obligation |
@@ -254,6 +254,28 @@ updates the receiver. This exact-list model does not cover subclass
 dispatch, slicing with bounds or steps, garbage collection, or native
 and Wasm compilation. The value-only source evaluator remains suitable
 for observations that ignore object identity and writes.
+
+### Exact lexical cells
+
+`state.closure_cell` represents already resolved cell identities and
+distinguishes an empty cell from a cell holding Python `None`. It proves
+that publishing to a cell is visible through every binding to that
+location and cannot change another cell. The probe checks descriptor
+`ValueError`, free-variable `NameError`, and owner-local
+`UnboundLocalError` separately, plus real nonlocal writes through
+a function using the same exact cell. Owner-local reads use a live
+local cell initialized to the same contents.
+
+[PEP 227](https://peps.python.org/pep-0227/) and
+[PEP 3104](https://peps.python.org/pep-3104/) establish nested scopes
+and nonlocal rebinding. Pinned CPython [dereference bytecode](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c#L2226-L2251)
+and [cell descriptors](https://github.com/python/cpython/blob/v3.15.2/Objects/cellobject.c)
+give the observation rules. Molt lowers reads and writes through its
+[local binding helpers](../src/molt/frontend/lowering/local_bindings.py)
+and [cell runtime](../runtime/molt-runtime/src/object/cells.rs).
+This model does not yet cover symbol-table analysis, finalizer re-entry,
+cell rich comparison, closure tuple validation, code replacement, or
+compiled native and Wasm behavior.
 
 ### Flagging a conformance difference
 
