@@ -48,7 +48,9 @@ def test_unknown_split_captures_tagged_target_before_arguments(
         assert intrinsic.result.type_hint == "list"
     # Only the captured target reaches invocation, not a new attribute lookup.
     assert sum(op.kind == "GETATTR_GENERIC_OBJ" for op in ops) == 1
-    generic_call = [op for op in ops if op.kind in {"CALL_FUNC", "CALL_INDIRECT"}][-1]
+    generic_call = [
+        op for op in ops if op.kind in {"CALL_FUNC", "CALL_INDIRECT", "CALL_KEYWORDS"}
+    ][-1]
     assert generic_call.result.type_hint == "Any"
     assert not generic_call.args[0].name == receiver
     merged = [op for op in ops if op.kind == "PHI"][-1] if phi else None
@@ -116,7 +118,7 @@ def test_unproved_split_signature_belongs_to_actual_callable(
         "ops"
     ]
     assert not any("SPLIT" in op.kind for op in ops)
-    assert any(op.kind in {"CALL_FUNC", "CALL_INDIRECT"} for op in ops)
+    assert any(op.kind in {"CALL_FUNC", "CALL_INDIRECT", "CALL_KEYWORDS"} for op in ops)
 
 
 def _coroutine_poll_ops(generator: SimpleTIRGenerator) -> list[MoltOp]:
@@ -140,7 +142,7 @@ def _coroutine_poll_ops(generator: SimpleTIRGenerator) -> list[MoltOp]:
         ("[].append(await second())", 0, "LIST_APPEND"),
         ("[].extend(await second())", 0, "LIST_EXTEND"),
         ("[].remove(await second())", 0, "LIST_REMOVE"),
-        ("source(first(), later=await second())", 0, "CALL_INDIRECT"),
+        ("source(first(), later=await second())", 1, "CALL_KEYWORDS"),
     ],
 )
 def test_suspending_call_carries_callee_and_earlier_arguments_as_values(
@@ -224,8 +226,8 @@ def test_set_arguments_precede_all_iteration_and_mutation(method: str) -> None:
         # CPython's CALL form: the method-form load, then the loaded call.
         ("", "LOAD_METHOD", "CALL_LOADED_METHOD"),
         ("1, 2, 3", "LOAD_METHOD", "CALL_LOADED_METHOD"),
-        # Keywords push self_or_null into the builder before the arguments.
-        ("unexpected=callback()", "LOAD_METHOD", "CALL_BIND"),
+        # Named keywords: the loaded pair, then the keyword values (HF-670).
+        ("unexpected=callback()", "LOAD_METHOD", "CALL_LOADED_METHOD"),
         # CALL_FUNCTION_EX calls an ordinary bound attribute.
         ("*values", "GETATTR_GENERIC_OBJ", "CALL_INDIRECT"),
     ],

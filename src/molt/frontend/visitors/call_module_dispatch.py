@@ -59,10 +59,7 @@ class CallModuleDispatchMixin(GeneratorMixinBase):
         callee = self.visit(node.func)
         if callee is None:
             raise FrontendRejection(Diagnostic.CALL_TARGET, "Unsupported call target")
-        callargs = self._emit_call_args_builder(node)
-        res = MoltValue(self.next_var(), type_hint=result_hint)
-        self.emit(MoltOp(kind="CALL_BIND", args=[callee, callargs], result=res))
-        return res
+        return self._emit_runtime_bound_call(node, callee, result_hint=result_hint)
 
     def _is_native_python_export(
         self,
@@ -102,13 +99,10 @@ class CallModuleDispatchMixin(GeneratorMixinBase):
             or node.keywords
             or any(isinstance(arg, ast.Starred) for arg in node.args)
         ):
-            args = [callee, self._emit_call_args_builder(node)]
-            call_kind = "CALL_BIND"
-        else:
-            args = [callee, *self._emit_call_args(node.args)]
-            call_kind = "CALL_FUNC"
+            return self._emit_runtime_bound_call(node, callee, result_hint="Any")
+        args = [callee, *self._emit_call_args(node.args)]
         res = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(MoltOp(kind=call_kind, args=args, result=res))
+        self.emit(MoltOp(kind="CALL_FUNC", args=args, result=res))
         return res
 
     def _named_callee_value(self, node: ast.Call) -> MoltValue:

@@ -646,6 +646,23 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             and self._known_function_kind(*target) is FunctionKind.SYNC
         )
 
+    def _is_runtime_executable(self, callee: object) -> bool:
+        """Whether ``callee`` is an explicit runtime executable: a builtin
+        reference that no public builtin name owns. Its source call borrows
+        its operands (``_mark_source_call``), so it never takes a keyword
+        form that adopts them (HF-670)."""
+        callee_producer = (
+            self._op_by_result.get(callee.name)
+            if isinstance(callee, MoltValue)
+            else None
+        )
+        return (
+            callee_producer is not None
+            and callee_producer.kind == FrontendKinds.BUILTIN_FUNC
+            and (callee_producer.metadata or {}).get("builtin_name")
+            not in BUILTIN_FUNC_SPECS
+        )
+
     def _mark_source_call(self, value: object, node: ast.Call) -> None:
         """Record the instruction that evaluates a source call expression.
 
@@ -663,19 +680,8 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         producer = self._op_by_result.get(value.name)
         if producer is None or producer.kind not in _MARK_SOURCE_CALL_KINDS_2:
             return
-        callee = producer.args[0]
-        callee_producer = (
-            self._op_by_result.get(callee.name)
-            if isinstance(callee, MoltValue)
-            else None
-        )
-        if (
-            callee_producer is not None
-            and callee_producer.kind == FrontendKinds.BUILTIN_FUNC
-        ):
-            builtin_name = (callee_producer.metadata or {}).get("builtin_name")
-            if builtin_name not in BUILTIN_FUNC_SPECS:
-                return
+        if self._is_runtime_executable(producer.args[0]):
+            return
         # A loaded method call takes the pair's two words, then its arguments.
         operand_count = len(producer.args) + (
             producer.kind == FrontendKinds.CALL_LOADED_METHOD

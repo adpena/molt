@@ -450,7 +450,7 @@ def test_raw_dict_increment_decline_runs_the_original_statement() -> None:
     "arguments,expected",
     [
         ("1", "CALL_LOADED_METHOD"),
-        ("value=1", "CALL_BIND"),
+        ("value=1", "CALL_LOADED_METHOD"),
         ('*(1,), **{"value": 2}', "CALL_INDIRECT"),
     ],
 )
@@ -478,7 +478,7 @@ def test_raw_generic_attr_call_uses_matching_argument_protocol(
     "arguments,expected",
     [
         ("1", "call_loaded_method"),
-        ("value=1", "call_bind"),
+        ("value=1", "call_loaded_method"),
         ('*(1,), **{"value": 2}', "call_indirect"),
     ],
 )
@@ -578,7 +578,9 @@ def test_module_call_captures_before_argument_effects_and_preserves_binding(
     )
     loads = _raw_attribute_loads(ops, "getcwd")
     assert len(loads) == 1
-    expected = "CALL_INDIRECT" if keyword else "CALL_FUNC"
+    # A keyword stack call is one call_keywords whose keyword value follows
+    # the positional values (HF-670); either form captures the callee first.
+    expected = "CALL_KEYWORDS" if keyword else "CALL_FUNC"
     calls = [
         op
         for op in ops
@@ -592,19 +594,9 @@ def test_module_call_captures_before_argument_effects_and_preserves_binding(
         if op.kind == "CALL_FUNC" and len(op.args) == 1
     ]
     assert len(effects) == 1
+    assert call.args[1].name == effects[0].result.name
     if keyword:
-        pushes = [
-            op
-            for op in ops
-            if op.kind == "CALLARGS_PUSH_KW" and op.args[0].name == call.args[1].name
-        ]
-        assert len(pushes) == 1
-        assert pushes[0].args[2].name == effects[0].result.name
-        key = next(op for op in ops if op.result.name == pushes[0].args[1].name)
-        assert key.kind == "CONST_STR" and key.args == ["path"]
-        assert ops.index(effects[0]) < ops.index(pushes[0]) < ops.index(call)
-    else:
-        assert call.args[1].name == effects[0].result.name
+        assert (call.metadata or {})["keyword_names"] == ["path"]
 
 
 def test_native_callable_export_calls_the_live_callable_object() -> None:
@@ -635,7 +627,14 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
         ops = [op for fn in ir["functions"] for op in fn["ops"]]
         assert not any(op["kind"] == "invoke_ffi" for op in ops)
         assert any(
-            op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+            op["kind"]
+            in {
+                "call_bind",
+                "call_func",
+                "call_indirect",
+                "call_keywords",
+                "call_guarded",
+            }
             for op in ops
         )
 
@@ -745,7 +744,8 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
     ops = [op for fn in gen.to_json()["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -775,7 +775,8 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
     ops = [op for fn in ir["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -854,7 +855,8 @@ def test_native_callable_module_attr_from_import_uses_captured_callable() -> Non
     ops = [op for fn in ir["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
     assert any(
-        op["kind"] in {"call_bind", "call_func", "call_indirect", "call_guarded"}
+        op["kind"]
+        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
         for op in ops
     )
 
@@ -1264,7 +1266,7 @@ def test_frontend_semantic_token_cannot_escape_after_serializer_rewrites(monkeyp
     ("declaration", "expression", "prefix", "form"),
     [
         ("def", "obj.m(effect())", False, "stack"),
-        ("def", "obj.m(k=effect())", True, "stack"),
+        ("def", "obj.m(k=effect())", False, "stack"),
         ("async def", "obj.m(await effect())", True, "stack"),
         ("async def", "obj.m(k=await effect())", True, "stack"),
         ("def", "obj.m(*effect())", False, "expanded"),
@@ -1306,7 +1308,11 @@ def test_method_receiver_prefix_is_consumed_before_source_arguments(
             for op in ops
             if op["kind"] == "get_attr_generic_obj" and op.get("s_value") == "m"
         ]
-        (call,) = [op for op in ops if op["kind"] in {"call_bind", "call_indirect"}]
+        (call,) = [
+            op
+            for op in ops
+            if op["kind"] in {"call_bind", "call_indirect", "call_keywords"}
+        ]
         assert call["argument_custody"] == ["borrowed", "transferred"]
         (builder,) = [op for op in ops if op["kind"] == "callargs_new"]
         assert builder["s_value"] == "expanded"
@@ -1388,6 +1394,16 @@ def test_super_method_prefix_consumes_nullable_before_keyword_or_suspension(
         )
     ]
     (load,) = [op for op in ops if op["kind"] == load_kind and op.get("s_value") == "m"]
+    if declaration == "def":
+        # No suspension: the loaded pair and the keyword's value cross as one
+        # keyword call that consumes the nullable word once (HF-670).
+        (call,) = [op for op in ops if load["out"] in op.get("args", ())]
+        assert call["kind"] == "call_loaded_method"
+        assert call["args"][:2] == [load["var"], load["out"]]
+        assert call["keyword_names"] == ["k"]
+        assert call["argument_custody"] == ["transferred"] * 3
+        assert not any(op["kind"] == "callargs_push_method_receiver" for op in ops)
+        return
     (prefix,) = [
         op
         for op in ops

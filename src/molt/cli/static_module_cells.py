@@ -1587,7 +1587,7 @@ def _proven_method_loads(
             args = op.get("args") or ()
             used_values.update(arg for arg in args if isinstance(arg, str))
             if (
-                op.get("kind") == "call_guarded"
+                op.get("kind") in {"call_guarded", "call_keywords"}
                 and op.get("proven_target")
                 and args
                 and isinstance(args[0], str)
