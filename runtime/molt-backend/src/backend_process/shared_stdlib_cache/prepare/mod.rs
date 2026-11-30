@@ -15,7 +15,7 @@ pub(crate) use request::NativeStdlibCachePrepare;
 
 pub(crate) fn prepare_native_application_artifact<'a>(
     ir: &mut SimpleIR,
-    request: NativeStdlibCachePrepare<'a>,
+    mut request: NativeStdlibCachePrepare<'a>,
 ) -> io::Result<NativeApplicationArtifactOptions<'a>> {
     request
         .code_slots
@@ -50,6 +50,16 @@ pub(crate) fn prepare_native_application_artifact<'a>(
         )?;
         let mut prepared =
             partition::prepare_stdlib_partition(ir, &request, &module_registry_roots, stdlib_path)?;
+        // The application module cannot see the partition's bodies; record
+        // what they can observe of releases while this holds both (design 79,
+        // fact 1).
+        if let Some(registry) = request.module_registry.as_mut() {
+            registry.partition_release_observers = Some(
+                molt_backend::tir::passes::release_observability::partition_observers(
+                    &prepared.stdlib_funcs,
+                ),
+            );
+        }
         module_context = Some(prepared.module_context.clone());
         let stdlib_count = prepared.stdlib_funcs.len();
         let can_reuse = request.can_reuse_stdlib_cache();

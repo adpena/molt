@@ -45,8 +45,8 @@ pub use crate::call_argument_form::CallArgumentForm;
 pub use crate::ir::{
     BackendIrDocument, ExecutionContextPolicy, ExternFunctionSignature, FunctionIR,
     FunctionReturnAbi, MODULE_READY_SYMBOL, MODULE_REGISTRY_BLOB_SYMBOL, ModuleRegistryIR,
-    ModuleRegistryRowIR, OpCold, OpIR, ParameterCustody, PgoProfileIR, SimpleIR,
-    validate_extern_call_abis, validate_simple_ir, write_function_ir_contract,
+    ModuleRegistryRowIR, OpCold, OpIR, ParameterCustody, PartitionReleaseObservers, PgoProfileIR,
+    SimpleIR, validate_extern_call_abis, validate_simple_ir, write_function_ir_contract,
 };
 pub use crate::repr::Repr;
 pub use crate::simple_verify::{SimpleIrDiagnostic, SimpleIrVerificationReport, verify_simple_ir};

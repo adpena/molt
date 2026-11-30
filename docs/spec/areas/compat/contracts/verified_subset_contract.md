@@ -98,6 +98,13 @@ program stored (`x = float("nan"); x in [x]` is `True`, as in CPython).
 Differential tests compare these values and do not assert CPython's identity of
 immutable numbers.
 
+### Allocation failure of proven allocations
+
+Allocation failure of a proven allocation-only operation (a class instance
+whose layout and initializer the closed world proved,
+`memory_error_only_throw_opcodes`) may surface as `MemoryError` at the point
+where Molt materializes the object, not at its source position.
+
 ## Test projection
 
 `tools/compat/test_policy.py` is the sole authority for differential-test

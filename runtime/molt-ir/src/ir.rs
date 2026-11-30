@@ -84,6 +84,26 @@ pub struct ModuleRegistryIR {
     /// Every canonical module name in strict sorted order. The row index is
     /// its ModuleId, including aliases and rows without an initializer.
     pub rows: Vec<ModuleRegistryRowIR>,
+    /// The release observers named by the functions compiled outside the
+    /// application module (the shared stdlib partition). The backend records
+    /// it once it holds the whole program, before the partition splits off
+    /// (design 79, fact 1); `None`: not recorded, so code outside the module
+    /// may name any observer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_release_observers: Option<PartitionReleaseObservers>,
+}
+
+/// What the functions compiled outside the application module can observe of
+/// object releases (design 79, fact 1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub enum PartitionReleaseObservers {
+    /// No partition function names a release observer.
+    Unobserved,
+    /// `function` names the observer entry `runtime`.
+    Named {
+        function: String,
+        runtime: crate::runtime_fn_generated::RuntimeFn,
+    },
 }
 
 /// The exported data symbol holding the registry blob, which the launch
@@ -238,6 +258,7 @@ impl ModuleRegistryIR {
             relocs,
             init_symbols,
             rows,
+            partition_release_observers: None,
         };
         Ok(registry)
     }

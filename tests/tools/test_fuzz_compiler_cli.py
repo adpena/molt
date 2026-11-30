@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tools.fuzz_compiler_cli import (
@@ -7,7 +9,7 @@ from tools.fuzz_compiler_cli import (
     safe_fuzz_exit_code,
     safe_fuzz_receipt,
 )
-from tools.fuzz_compiler_types import FuzzSummary
+from tools.fuzz_compiler_types import FuzzResult, FuzzSummary
 
 
 def test_safe_fuzz_all_timeouts_fail_as_infrastructure_error() -> None:
@@ -82,3 +84,41 @@ def test_every_fuzz_mode_rejects_zero_work() -> None:
         assert receipt["status"] == "failure"
         assert receipt["executed"] == 0
         assert receipt["exit_code"] == 2
+
+
+def test_shrinking_keeps_the_statement_that_still_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shrinker reruns each candidate through the one evaluator and keeps
+    the smallest program that fails the same way; its result carries the
+    original's outputs."""
+    import tools.fuzz_compiler_shrink as shrink
+
+    def evaluate(**kwargs: object) -> FuzzResult:
+        source = str(kwargs["source"])
+        status = "mismatch" if "bad()" in source else "pass"
+        return FuzzResult(
+            program_id=int(str(kwargs["program_id"])),
+            seed=int(str(kwargs["seed"])),
+            source=source,
+            status=status,
+        )
+
+    monkeypatch.setattr(shrink, "evaluate_safe_source", evaluate)
+    original = FuzzResult(
+        program_id=7,
+        seed=11,
+        source="x = 1\nif x:\n    bad()\ny = 2\nprint(y)\n",
+        status="mismatch",
+        cpython_stdout="2\n",
+        molt_stdout="3\n",
+    )
+    shrunk = shrink._shrink_program(
+        result=original, profile="dev", timeout=1.0, env={}, tmpdir=str(tmp_path)
+    )
+    assert shrunk.source == "if x:\n    bad()\n"
+    assert (shrunk.status, shrunk.cpython_stdout, shrunk.molt_stdout) == (
+        "mismatch",
+        "2\n",
+        "3\n",
+    )

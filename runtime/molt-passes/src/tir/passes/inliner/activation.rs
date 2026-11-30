@@ -13,8 +13,10 @@
 //!   caller parameter or a value the caller reads later outlives the
 //!   activation by itself.
 //! * **Frame clear.** Before each exit the activation releases what the
-//!   callee's own `Return` releases there, in the same order
-//!   ([`frame_clear`]), then its `Borrowed` bindings, as the caller releases a
+//!   callee's own `Return` releases there ([`frame_clear`]). A callee that
+//!   links its own record releases its home bindings last, in the target's
+//!   slot clear order (last slot first on CPython 3.14+), as its record would.
+//!   Then come its `Borrowed` bindings, as the caller releases a
 //!   borrowed argument after the call. Each release is a `DelBoundary`: a
 //!   Python boundary that the caller's DropInsertion places once and never
 //!   moves.
@@ -43,12 +45,15 @@ use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
 use crate::tir::passes::drop_insertion::{DROP_INSERTED_ATTR, frame_clear};
 use crate::tir::passes::escape_analysis::{ParameterCapture, op_result_defines_del};
+use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings};
 use crate::tir::passes::liveness::{TirLivenessResult, surviving_read_liveness};
 use crate::tir::passes::ownership_lattice_min::{OwnershipRootFacts, owned_alias};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 use crate::tir::call_graph::StaticCallSite;
+
+use super::sync_frame;
 
 /// How a call argument binds its callee parameter in the activation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -364,6 +369,21 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
         .collect();
     body.set_parameter_custody(&custody);
     let clears = frame_clear(&body);
+    // A callee that links its own record clears its homes at each exit, in
+    // the target's slot order, which differs across versions. The splice
+    // turns its home stores into plain copies, so the teardown ends each
+    // home's binding there itself, in that order.
+    let record = match sync_frame::entry_shape(callee) {
+        Some(shape) => {
+            let mut ranks: HashMap<ValueId, usize> = HashMap::default();
+            for (value, rank) in sync_frame::record_clear_ranks(callee, shape)? {
+                let entry = ranks.entry(aliases.root(value)).or_insert(rank);
+                *entry = (*entry).min(rank);
+            }
+            Some((ranks, HomeBindings::analyze(callee)?))
+        }
+        None => None,
+    };
     let borrowed: Vec<ValueId> = (0..parameters.len())
         .filter(|&position| bindings[position] == Binding::Owned && !owns(position))
         .map(|position| parameters[position])
@@ -383,6 +403,28 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
             .chain(borrowed.iter().map(|&parameter| aliases.root(parameter)))
             .collect();
         let mut releases = clear.map(|clear| clear.teardown()).unwrap_or_default();
+        if let Some((ranks, homes)) = &record {
+            // What a home binds at the exit ends there, not at its last use.
+            // A parameter the activation holds no reference for ends with
+            // the caller's binding, which may be a view of the caller's own
+            // home, so it gets no boundary.
+            let ops = callee.blocks[&exit].ops.len();
+            let mut ended: HashSet<ValueId> = releases
+                .iter()
+                .map(|&value| aliases.root(value))
+                .chain(unowned.iter().copied())
+                .collect();
+            for binding in homes.before(exit, ops).unwrap_or_default() {
+                if let HomeBinding::Bound(value) = *binding
+                    && ended.insert(aliases.root(value))
+                {
+                    releases.push(value);
+                }
+            }
+            // DropInsertion places what no home binds before the record
+            // clears; the record then clears its homes in slot order.
+            releases.sort_by_key(|value| ranks.get(&aliases.root(*value)).copied());
+        }
         releases.extend(&borrowed);
         let mut values = body.blocks[&exit]
             .terminator

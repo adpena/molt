@@ -89,13 +89,39 @@ pub(super) fn analyze_call_site_module<'a>(
         None => InlineEligibility::Unknown,
     };
 
+    // The callee's escape summaries (design 79, fact 2).
+    let summary = target
+        .static_callee()
+        .and_then(|callee| summaries.get(callee));
+    let no_alloc = match (resolved_callee, summary) {
+        (Some(_), Some(summary)) if summary.no_alloc => FactValue::Proven,
+        _ => FactValue::Unknown,
+    };
+    let args_noescape = match (resolved_callee, summary) {
+        (Some((_, callee)), Some(summary)) => (0..op.operands.len())
+            .map(|operand| {
+                if crate::tir::passes::escape_analysis::operand_binds_noncapturing(
+                    op,
+                    operand,
+                    callee,
+                    &summary.noncapturing_parameters,
+                ) {
+                    FactValue::Proven
+                } else {
+                    FactValue::Unknown
+                }
+            })
+            .collect(),
+        _ => vec![FactValue::Unknown; op.operands.len()].into_boxed_slice(),
+    };
+
     CallFacts {
         target,
         typed_return,
         leaf,
         no_throw,
-        // Phase 2 (escape analysis). Fail-closed until then.
-        no_alloc: FactValue::Unknown,
+        no_alloc,
+        args_noescape,
         inlinable,
     }
 }
@@ -126,6 +152,7 @@ pub(super) fn analyze_call_site_local(
         leaf: FactValue::Unknown,
         no_throw,
         no_alloc: FactValue::Unknown,
+        args_noescape: vec![FactValue::Unknown; op.operands.len()].into_boxed_slice(),
         inlinable: InlineEligibility::Unknown,
     }
 }

@@ -609,7 +609,12 @@ def test_terminated_try_body_has_no_normal_close_edge(
     )
     # _visit_block restores the enclosing flag. Its returned completion is
     # the authority for both sync-split and suspended/finally try emitters.
-    assert not any(op.kind == "TRY_END" and op.args == owner for op in ops[:handler])
+    # A normal close ends the region and jumps to the clean lane; the return's
+    # own unwind may end a lazy region (no level to pop), never with a jump.
+    assert not any(
+        op.kind == "TRY_END" and op.args == owner and following.kind == "JUMP"
+        for op, following in zip(ops[:handler], ops[1 : handler + 1])
+    )
 
 
 def test_sync_try_exception_cleanup_preserves_normal_return_shape() -> None:

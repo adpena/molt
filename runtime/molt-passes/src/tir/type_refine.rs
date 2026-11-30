@@ -19,6 +19,7 @@ mod result_inference;
 mod tests;
 
 use self::cfg_edges::collect_branch_edges;
+pub(crate) use self::cfg_edges::handler_entry_blocks;
 pub use self::checked_results::checked_successful_call_results;
 pub(crate) use self::checked_results::{
     CheckedResults, bind_checked_invocations, checked_result_observer,

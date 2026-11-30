@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::path_state::{
     AnonymousHandlerDestinations, ExceptionPathState, ExceptionRegionCustody, ExceptionRegionPhase,
-    compute_state_resume_stacks,
+    RegionLevel, compute_state_resume_stacks,
 };
 use super::*;
 use crate::tir::analysis::AnalysisId;
@@ -1629,6 +1629,7 @@ fn exception_region_state_resume_stacks_are_bounded_by_lexical_try_token() {
             regions: vec![ExceptionRegionCustody {
                 token: ExceptionRegionToken::Labeled(99),
                 phase: ExceptionRegionPhase::Active,
+                level: RegionLevel::Pushed,
             }],
             pending_must_transfer: false,
             pending_source: super::path_state::PendingSource::Clear,
@@ -1983,10 +1984,12 @@ fn assert_nested_region_pop_order(inner_phase: ExceptionRegionPhase, suspended: 
                     ExceptionRegionCustody {
                         token: ExceptionRegionToken::Labeled(10),
                         phase: ExceptionRegionPhase::Handler,
+                        level: RegionLevel::Pushed,
                     },
                     ExceptionRegionCustody {
                         token: ExceptionRegionToken::Labeled(20),
                         phase: inner_phase,
+                        level: RegionLevel::Pushed,
                     },
                 ],
                 pending_must_transfer: false,
