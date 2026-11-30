@@ -659,10 +659,16 @@ simpleir_host_capability_semantics_kinds = [
 # finalized TIR. Trace frame lifecycle operations are deliberately absent.
 # call_async only constructs an unstarted task; print_newline writes host stdout;
 # binding_alias only retains its operand (+1) and releases nothing.
+# An allocation runs no Python: crossing a collection threshold only schedules
+# the collection, which runs at an async-work poll (molt-runtime gc.rs). So
+# tuple_new only retains its items, and exception_new_builtin_one builds an
+# exact builtin exception from its tag: the lazy single-argument form stores
+# the argument, and the tuple form's initializers (OSError fields, Unicode and
+# group validation) read types and arity and raise, never calling the argument.
 callback_free_copy_kinds = [
-    "binding_alias", "call_async", "guard_bool", "guard_float", "guard_int",
-    "guard_layout", "guard_none", "guard_str",
-    "line", "list_reverse_slice", "missing", "nop", "print_newline",
+    "binding_alias", "call_async", "exception_new_builtin_one", "guard_bool",
+    "guard_float", "guard_int", "guard_layout", "guard_none", "guard_str",
+    "line", "list_reverse_slice", "missing", "nop", "print_newline", "tuple_new",
 ]
 
 # Preserved Copy carriers that cannot introduce a pending exception. Line is

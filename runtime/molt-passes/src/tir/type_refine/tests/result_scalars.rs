@@ -515,6 +515,19 @@ fn intrinsic_overflow_status_survives_loop_fanin_but_dynamic_edges_poison_exactn
     }
 }
 
+/// How the loop header of `exact_labelled_loop_facts_only_widen_for_admitted_exception_edges`
+/// is reached besides its ordinary edges.
+#[derive(Clone, Copy, PartialEq)]
+enum HeaderEntry {
+    /// An ordinary label: a check elsewhere targets the exit.
+    Label,
+    /// A `try` region registers the header as its handler. Control never
+    /// leaves through a registration, so it binds nothing.
+    Registration,
+    /// A check transfers to the header with an opaque payload.
+    Binding,
+}
+
 #[test]
 fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
     // Block IDs are storage identities, never a topological execution order.
@@ -539,13 +552,18 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     int_attr(i64::from(value))
                 }
             };
-            for has_exception_edge in [false, true] {
+            for header_entry in [
+                HeaderEntry::Label,
+                HeaderEntry::Registration,
+                HeaderEntry::Binding,
+            ] {
+                let has_exception_edge = header_entry != HeaderEntry::Label;
                 let mut func = single_block_func(
                     vec![
                         make_op(constant, vec![], vec![ValueId(0)], attr(0)),
                         make_op(constant, vec![], vec![ValueId(1)], attr(10)),
                     ],
-                    8,
+                    9,
                 );
                 let mut entry = func.blocks.remove(&func.entry_block).unwrap();
                 entry.id = entry_id;
@@ -562,10 +580,27 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     target: header,
                     args: vec![ValueId(0)],
                 };
-                if has_exception_edge {
+                if header_entry == HeaderEntry::Registration {
                     entry
                         .ops
                         .push(make_op(OpCode::TryStart, vec![], vec![], int_attr(20)));
+                } else if header_entry == HeaderEntry::Binding {
+                    entry.ops.push(make_op(
+                        OpCode::Call,
+                        vec![],
+                        vec![ValueId(8)],
+                        str_attr("opaque"),
+                    ));
+                    let mut check = make_op(
+                        OpCode::CheckException,
+                        vec![ValueId(8)],
+                        vec![],
+                        int_attr(20),
+                    );
+                    check.set_exception_edge_kind(
+                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                    );
+                    entry.ops.push(check);
                 } else {
                     entry.ops.push(make_op(
                         OpCode::CheckException,
@@ -635,7 +670,12 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     }
                 );
                 let representations = crate::representation_facts::repr_by_value_for(&func, None);
-                if has_exception_edge {
+                if header_entry == HeaderEntry::Registration {
+                    // Only the ordinary edges enter: the exact facts hold.
+                    assert_eq!(exact.get(&ValueId(2)), Some(&scalar));
+                    assert_eq!(exact.get(&ValueId(4)), Some(&scalar));
+                    assert_eq!(exact.get(&ValueId(5)), Some(&TirType::Bool));
+                } else if has_exception_edge {
                     assert!(!exact.contains_key(&ValueId(2)));
                     assert!(!exact.contains_key(&ValueId(4)));
                     assert!(!exact.contains_key(&ValueId(5)));

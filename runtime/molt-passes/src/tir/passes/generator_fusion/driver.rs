@@ -125,7 +125,8 @@ pub fn run_generator_fusion(
                 // clear the escaped frame to close its suspended generator
                 // (before 3.13). Both need the ordinary activation (5.1).
                 let refusal = if poll_owned.frame_locals_exposed()
-                    && super::super::spliced_frame::has_observer_bracket(caller, unfused.next_value)
+                    && super::super::spliced_frame::observer_bracket(caller, unfused.next_value)
+                        .is_some()
                 {
                     Some(PollRefusal::MutableFrame)
                 } else if tti.supports_pending_call_eval_breaker_poll()

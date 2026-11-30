@@ -101,7 +101,7 @@ pub enum FrameStateRefusal {
     CodegenPartition,
     /// The entry is not one well-formed `trace_enter_slot`.
     EntryMarker,
-    /// A home is stored twice, out of its shape or not as a plain copy.
+    /// A home is stored out of its shape or not as a plain copy.
     HomeStore,
     /// A home store boxes a heap integer that may fail.
     HeapIntHome,

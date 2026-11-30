@@ -887,13 +887,23 @@ pub(super) fn resume_splice(py: &PyToken<'_>, record: records::FrameRecord, bits
     }
 }
 
+/// Retire a completed splice's payload. Its frame keeps the caller it left,
+/// as CPython's exiting frame object takes `f_back` with its locals, except a
+/// generator's terminal frame on a target that unlinks the resumer first
+/// (3.13+). A synchronous splice (an inlined call) is never a generator.
 pub(super) fn finish_splice(py: &PyToken<'_>, bits: u64) {
     let ptr = obj_from_bits(bits)
         .as_ptr()
         .expect("observed spliced frame");
     set_source_state(ptr, STATE_RETIRED);
     dec_ref_bits(py, release_identity_owner(ptr));
-    if frame_bindings_policy(ptr).keeps_generator_caller() {
+    let stateful = obj_from_bits(unsafe { *word(ptr, CODE_WORD) })
+        .as_ptr()
+        .is_some_and(|code| unsafe {
+            crate::object::layout::code_execution_kind(code)
+                != crate::object::layout::CodeExecutionKind::Direct
+        });
+    if !stateful || frame_bindings_policy(ptr).keeps_generator_caller() {
         freeze_back(py, ptr);
     }
     dec_ref_bits(py, bits);

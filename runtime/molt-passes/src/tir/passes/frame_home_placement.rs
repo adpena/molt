@@ -35,6 +35,9 @@
 //!   the block parameter every edge passes it in. A slot whose binding is not
 //!   known at a reader keeps its stores. Every path that reaches a reader
 //!   passes the definition of the value it writes, so the value dominates it.
+//!   Run with no store deleted, the same analysis is the one binding query
+//!   ([`HomeBindings`]): what each home holds before each operation, which the
+//!   observable splice's frame states read.
 //! * At an innermost loop's header, edges from outside may arrive with the
 //!   home current and no SSA value for its binding (`for i in range(n)`: `i`
 //!   has none before the loop), while the latch arrives with it stale. The
@@ -203,6 +206,84 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, split_polls: bool) 
     stats
 }
 
+/// What one frame home holds before an operation, on every path that reaches
+/// it: the one query for "which SSA value holds slot k's binding at point p"
+/// (placement itself, the observable splice's frame states, lazy homes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeBinding {
+    /// This value holds the binding. It dominates the point: every path to
+    /// the point passes its definition (a store's operand, or the block
+    /// parameter each edge passes it in).
+    Bound(ValueId),
+    /// The home is empty: the activation's entry before the slot's first
+    /// store, or a `del`.
+    Unbound,
+    /// Paths disagree, or no value of this body holds the binding.
+    Unknown,
+}
+
+/// The binding of each home of a synchronous body before each operation, as
+/// placement's forward analysis computes it with no store deleted.
+pub(crate) struct HomeBindings {
+    /// Block -> per op (and one more before the terminator), the binding of
+    /// each home slot.
+    before: HashMap<BlockId, Vec<Box<[HomeBinding]>>>,
+}
+
+impl HomeBindings {
+    /// The bindings of `func`'s homes, or `None` when the analysis does not
+    /// settle.
+    ///
+    /// Requires: `func` links its own record (`ExecutionContextPolicy::Local`,
+    /// no state machine). Ensures: a reachable block has an entry per op and
+    /// one for its terminator; `Bound` names a value that dominates its point.
+    pub(crate) fn analyze(func: &TirFunction) -> Option<Self> {
+        let mut am = AnalysisManager::new();
+        am.get::<LoopForest>(func);
+        am.get::<ImmediateDoms>(func);
+        let forest = am.cached::<LoopForest>().expect("prepared loop forest");
+        let doms = am
+            .cached::<ImmediateDoms>()
+            .expect("prepared dominator tree");
+        let repr = representation(func);
+        let planner = Planner::new(func, forest, doms, &repr, false);
+        let none = BTreeSet::new();
+        let entry = planner.solve(&none)?;
+        let homes = planner.slots;
+        let mut before = HashMap::default();
+        for (&bid, state) in &entry {
+            let mut points = Vec::new();
+            planner.transfer(bid, state.clone(), &none, None, Some(&mut points));
+            let points = points
+                .into_iter()
+                .map(|known| {
+                    known[..homes]
+                        .iter()
+                        .map(|known| match *known {
+                            Known::Value(Bound::Value(value)) => HomeBinding::Bound(value),
+                            Known::Unbound => HomeBinding::Unbound,
+                            Known::Top
+                            | Known::Unknown
+                            | Known::Value(Bound::Location(_) | Bound::Carried(_)) => {
+                                HomeBinding::Unknown
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            before.insert(bid, points);
+        }
+        Some(Self { before })
+    }
+
+    /// The binding of each home slot before op `index` of `block` (`index ==
+    /// ops.len()`: before its terminator), or `None` for an unreachable block.
+    /// A slot past the returned slice was never stored: it is unbound.
+    pub(crate) fn before(&self, block: BlockId, index: usize) -> Option<&[HomeBinding]> {
+        self.before.get(&block)?.get(index).map(|slots| &**slots)
+    }
+}
+
 /// A synchronous body that links its own record. A stateful body keeps its
 /// bindings in its task, and a codegen partition writes its parent's homes.
 fn eligible(func: &TirFunction) -> bool {
@@ -276,6 +357,9 @@ enum Known {
     /// No path reached here yet.
     Top,
     Value(Bound),
+    /// The home holds no binding on every path: the activation's entry before
+    /// the slot's first store, or a `del` (`frame_home_clear`).
+    Unbound,
     /// Paths disagree, or the binding is not an SSA value this body holds.
     Unknown,
 }
@@ -294,6 +378,15 @@ impl State {
             dirty: vec![false; slots],
             known: vec![Known::Unknown; slots],
         }
+    }
+
+    /// The activation's entry: every home is empty; the location word holds
+    /// no LocationId this body published.
+    fn entry(words: usize) -> Self {
+        let mut state = Self::clean(words);
+        let homes = words.saturating_sub(1);
+        state.known[..homes].fill(Known::Unbound);
+        state
     }
 }
 
@@ -649,7 +742,7 @@ impl<'a> Planner<'a> {
             let mut events = Events::default();
             for bid in &self.order {
                 if let Some(state) = entry.get(bid) {
-                    self.transfer(*bid, state.clone(), &candidates, Some(&mut events));
+                    self.transfer(*bid, state.clone(), &candidates, Some(&mut events), None);
                 }
             }
             if self.trace {
@@ -728,7 +821,7 @@ impl<'a> Planner<'a> {
                 // A predecessor the analysis never reached passes zeros: no
                 // execution takes its edge.
                 let state = entry.get(pred).filter(|_| inside).and_then(|state| {
-                    self.transfer(*pred, state.clone(), candidates, None)
+                    self.transfer(*pred, state.clone(), candidates, None, None)
                         .into_iter()
                         .find(|(edge, _, _)| edge == index)
                         .map(|(_, _, state)| state)
@@ -865,7 +958,8 @@ impl<'a> Planner<'a> {
                 if !self.func.blocks[&bid].args.is_empty() || self.region.get(&bid) == Some(&bid) {
                     next.insert(index);
                 }
-                for (edge_index, target, edge) in self.transfer(bid, state, candidates, None) {
+                for (edge_index, target, edge) in self.transfer(bid, state, candidates, None, None)
+                {
                     let key = (bid, edge_index);
                     if out.get(&key) != Some(&edge) {
                         out.insert(key, edge);
@@ -914,11 +1008,18 @@ impl<'a> Planner<'a> {
                         });
                     }
                 }
-                Incoming::Exception | Incoming::Entry => {
+                Incoming::Exception => {
                     states.push(Arrival {
                         args: None,
                         side: Side::Foreign,
                         state: State::clean(self.words()),
+                    });
+                }
+                Incoming::Entry => {
+                    states.push(Arrival {
+                        args: None,
+                        side: Side::Foreign,
+                        state: State::entry(self.words()),
                     });
                 }
             }
@@ -932,13 +1033,22 @@ impl<'a> Planner<'a> {
             merged.dirty[slot] = states.iter().any(|arrival| arrival.state.dirty[slot]);
             let mut values: Vec<(Option<&[ValueId]>, Bound)> = Vec::new();
             let mut unknown = false;
+            let mut unbound = false;
             for arrival in &states {
                 match arrival.state.known[slot] {
                     Known::Top => {}
                     Known::Unknown => unknown = true,
+                    Known::Unbound => unbound = true,
                     Known::Value(value) => values.push((arrival.args, value)),
                 }
             }
+            // Every path left the home empty; a path that bound it and one
+            // that did not hold no single binding.
+            if unbound && !unknown && values.is_empty() {
+                merged.known[slot] = Known::Unbound;
+                continue;
+            }
+            let unknown = unknown || unbound;
             let own = previous.map(|state| state.known[slot]);
             let passes_own = |arrival: &Arrival<'_>, param: usize| {
                 // Two unknown bindings provide no evidence of passthrough.
@@ -959,7 +1069,7 @@ impl<'a> Planner<'a> {
                             .args
                             .and_then(|args| args.get(param))
                             .is_some_and(|&arg| Bound::Value(self.canon(arg)) == value),
-                        Known::Unknown => false,
+                        Known::Unknown | Known::Unbound => false,
                     })
             });
             merged.known[slot] = if unknown {
@@ -983,17 +1093,22 @@ impl<'a> Planner<'a> {
     }
 
     /// Run block `bid` from `state`; return its normal edges' states and, with
-    /// `events`, record the writes it needs.
+    /// `events`, record the writes it needs. With `before`, push the word
+    /// bindings before each op and before the terminator.
     fn transfer(
         &self,
         bid: BlockId,
         mut state: State,
         candidates: &BTreeSet<(BlockId, usize)>,
         mut events: Option<&mut Events>,
+        mut before: Option<&mut Vec<Box<[Known]>>>,
     ) -> Vec<(usize, BlockId, State)> {
         let block = &self.func.blocks[&bid];
         let location = self.slots;
         for (index, op) in block.ops.iter().enumerate() {
+            if let Some(points) = before.as_deref_mut() {
+                points.push(state.known.clone().into_boxed_slice());
+            }
             let at = Point::BeforeOp(bid, index);
             if op.opcode == OpCode::FrameSetLocation {
                 if let Some(id) = location_of(op) {
@@ -1048,7 +1163,7 @@ impl<'a> Planner<'a> {
                             self.write_all(&mut state, at, &mut events);
                         }
                         state.dirty[slot] = false;
-                        state.known[slot] = Known::Unknown;
+                        state.known[slot] = Known::Unbound;
                     }
                     (OpKind::FrameHomeLoad | OpKind::FrameHomeTake, Some(slot)) => {
                         self.write(&mut state, slot, at, &mut events);
@@ -1066,6 +1181,9 @@ impl<'a> Planner<'a> {
             if op.origin != Some(OpKind::Line) && op_observer(op, &self.exact).is_some() {
                 self.write_all(&mut state, at, &mut events);
             }
+        }
+        if let Some(points) = before {
+            points.push(state.known.clone().into_boxed_slice());
         }
         if block.terminator.exits_activation()
             || terminator_observer(&block.terminator, &self.exact).is_some()
