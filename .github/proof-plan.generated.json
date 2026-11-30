@@ -739,6 +739,7 @@
         "tests/test_artifact_poison_gate.py/**",
         "tests/tools/test_signed_ratio.py/**",
         "tests/tools/test_test_dependency_graph.py/**",
+        "tests/tools/test_test_result_cache.py/**",
         "tests/tools/test_consumer_gate.py/**",
         "tests/tools/test_check_typed_facts.py/**",
         "tests/tools/test_gate_yield.py/**"
@@ -3851,6 +3852,7 @@
         "tests/test_artifact_poison_gate.py",
         "tests/tools/test_signed_ratio.py",
         "tests/tools/test_test_dependency_graph.py",
+        "tests/tools/test_test_result_cache.py",
         "tests/tools/test_consumer_gate.py",
         "tests/tools/test_check_typed_facts.py",
         "tests/tools/test_gate_yield.py"

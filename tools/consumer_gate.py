@@ -637,15 +637,20 @@ def run(
         if failed:
             print("consumer-gate: importer tests failed; no receipt", file=sys.stderr)
             return 1
-        refused = [
-            name
-            for name, seconds in slow_cases
-            if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
-        ]
+        refused = _slow_alone(
+            root,
+            [
+                name
+                for name, seconds in slow_cases
+                if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
+            ],
+            env,
+        )
         if refused:
             print(
                 f"consumer-gate: {len(refused)} unmarked test(s) this change "
-                f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more; no receipt",
+                f"touches ran {SLOW_TEST_REFUSE_S:.0f} s or more, and "
+                f"{SLOW_TEST_S:.0f} s or more again alone; no receipt",
                 file=sys.stderr,
             )
             return 1
@@ -742,7 +747,9 @@ RERUN_LIMIT = 10
 # when the change touches that test's file: one run of another file's test on
 # a loaded host says nothing about this change (2026-11-21: 3,039 importer
 # tests passed and ten untouched ones, WASM link checks among them, ran
-# 120-163 s at load average 10).
+# 120-163 s at load average 10). A touched case past the refusal limit is
+# rerun once alone (`_slow_alone`); only a second run past SLOW_TEST_S
+# withholds the receipt.
 SLOW_TEST_S = 60.0
 SLOW_TEST_REFUSE_S = 2 * SLOW_TEST_S
 
@@ -797,15 +804,50 @@ def _failed_node_ids(root: Path, report: Path) -> list[str] | None:
     for case in cases:
         if case.find("failure") is None and case.find("error") is None:
             continue
-        parts = case.get("classname", "").split(".")
-        for split in range(len(parts), 0, -1):
-            path = "/".join(parts[:split]) + ".py"
-            if (root / path).is_file():
-                ids["::".join([path, *parts[split:], case.get("name", "")])] = None
-                break
-        else:
+        node = _node_id(root, case.get("classname", ""), case.get("name", ""))
+        if node is None:
             return None
+        ids[node] = None
     return list(ids)
+
+
+def _node_id(root: Path, classname: str, name: str) -> str | None:
+    """The pytest node id of a JUnit case, or None when no test file owns it."""
+    parts = classname.split(".")
+    for split in range(len(parts), 0, -1):
+        path = "/".join(parts[:split]) + ".py"
+        if (root / path).is_file():
+            return "::".join([path, *parts[split:], name])
+    return None
+
+
+def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[str]:
+    """The ``cases`` (JUnit ``classname::name``) that reach SLOW_TEST_S again
+    when rerun once, alone and serially. A run beside the suite's load is not
+    a median: on 2026-11-30 tests that take 7-33 s ran 150-165 s at load 17
+    on a contended disk. Two runs at or past the limit are the evidence; a
+    case that cannot be rerun, or a rerun that fails or times out, stays slow.
+    """
+    ids = [
+        _node_id(root, classname, name)
+        for classname, _, name in (case.partition("::") for case in cases)
+    ]
+    if not cases or len(cases) > RERUN_LIMIT or None in ids:
+        return cases
+    print(f"consumer-gate: rerunning {len(ids)} slow test(s) alone once", flush=True)
+    report = Path(tempfile.mkdtemp(prefix="consumer-gate-slow-")) / "alone.junit.xml"
+    rerun = [sys.executable, "-m", "pytest", "-q", *ids, f"--junitxml={report}"]
+    try:
+        if _COMMANDS.run(rerun, cwd=root, env=env, timeout=RERUN_TIMEOUT_S).returncode:
+            return cases
+    except subprocess.TimeoutExpired:
+        return cases
+    alone = dict(_slow_cases(report))
+    still = [case for case in cases if case in alone]
+    for case in cases:
+        if case not in alone:
+            print(f"consumer-gate: slow only under load, fast alone: {case}")
+    return still
 
 
 def _rerun_failures_alone(

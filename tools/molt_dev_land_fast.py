@@ -436,7 +436,8 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_queue import main_health_report, queue_paths
+    from tools.molt_dev_policy import uncovered_red_tests
+    from tools.molt_dev_queue import main_health_report, main_red_failures, queue_paths
 
     health = main_health_report(queue_paths(repo))
     if health is not None:
@@ -499,6 +500,32 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed"
                 )
                 return EXIT_FAIL
+            # Stop the line: on a red main only a landing that runs and passes
+            # every red test (a fix, a revert, or work on a since-repaired
+            # main) is pushed.
+            red = main_red_failures(queue_paths(repo))
+            # The try run selected every uncovered red test still present
+            # (molt_dev_policy.red_test_gate); one this landing deletes is
+            # fixed by the deletion.
+            missing = tuple(
+                test
+                for test in uncovered_red_tests(red, precheck.passed)
+                if git._run(
+                    ["cat-file", "-e", f"{head}:{test.partition('::')[0]}"], check=False
+                ).returncode
+                == 0
+            )
+            if missing:
+                shown = ", ".join(missing[:3])
+                more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+                _fail(
+                    f"main's post-submit is red and this landing's precheck did not run "
+                    f"{len(missing)} of its failing test(s): {shown}{more}. Land a fix "
+                    "or a revert that runs them, then land this."
+                )
+                return EXIT_FAIL
+            if red:
+                _ok(f"main was red; this landing passed all {len(red)} failing test(s)")
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,
@@ -533,16 +560,42 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
             _sync_main_worktree(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
-            if lane.startswith("lane/"):
-                _install_hooks(repo)
-                _say(
-                    "    retire the lane: python -B tools/molt_dev.py lane retire "
-                    + lane.removeprefix("lane/")
-                )
+            _retire_landed(git, repo, lane, args)
             return EXIT_OK
         head = git.head_sha()
     _fail(f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published")
     return EXIT_FAIL
+
+
+def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) -> None:
+    """End the lane this landing published, as the queue runner does: the
+    landing is a managed lane's terminal event on every route."""
+    if not lane.startswith("lane/"):
+        _say(
+            f"    {lane} is not a managed lane, so its checkout is retained; "
+            "land from a `lane start` lane to retire it automatically"
+        )
+        return
+    from tools.molt_dev_lanes import retire_landed_lane
+
+    slug = lane.removeprefix("lane/")
+    kept = retire_landed_lane(
+        repo,
+        slug=slug,
+        remote=args.remote,
+        branch=args.branch,
+        tip=git.head_sha(),
+        worktree=repo,
+    )
+    if kept is None:
+        _ok(f"retired {lane}")
+        return
+    _install_hooks(repo)
+    _warn(
+        f"{lane} landed but was kept: {kept}. Integration owner: reconcile "
+        f"custody, then run `molt_dev.py lane retire {slug}`; do not rerun "
+        "landing gates."
+    )
 
 
 def _start_postsubmit(git: Git, args: argparse.Namespace) -> None:

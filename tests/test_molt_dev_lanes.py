@@ -1807,6 +1807,79 @@ def test_queue_provisions_selected_sandbox_inputs_and_retires_a_landed_lane(
     assert _record(family, "queued")["status"] == "landed"
 
 
+def test_a_fast_landing_retires_the_managed_lane_it_published(
+    family: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A fast landing ends its lane as the queue runner does (owner
+    2026-11-30); before, it printed a retire command and the lane, its
+    branch and its record stayed until the 24 h reconcile window passed."""
+    from tools import molt_dev_land_fast
+
+    main = family / "molt-src"
+    worktree = _start(family, "fast")
+    _commit_file(worktree, "fast.txt", "fast\n", "fast work")
+    _git(worktree, "push", "-q", "origin", "HEAD:main")
+    upstream = argparse.Namespace(remote="origin", branch="main")
+
+    molt_dev_land_fast._retire_landed(
+        molt_dev.Git(worktree), worktree, "lane/fast", upstream
+    )
+
+    captured = capsys.readouterr()
+    assert "retired lane/fast" in captured.out + captured.err
+    _assert_released(main, worktree)
+    assert _ref(main, "refs/heads/lane/fast") is None
+    assert _record(family, "fast")["status"] == "landed"
+
+
+def test_a_fast_landing_keeps_a_lane_that_moved_past_the_landed_tip(
+    family: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Retirement binds the landed tip: a commit after the landing is the
+    worker's next slice, so the lane, branch and record stay and the warning
+    names the owner's command."""
+    from tools import molt_dev_land_fast
+
+    main = family / "molt-src"
+    worktree = _start(family, "moving")
+    landed = _commit_file(worktree, "landed.txt", "landed\n", "landed work")
+    _git(worktree, "push", "-q", "origin", "HEAD:main")
+    upstream = argparse.Namespace(remote="origin", branch="main")
+    git = molt_dev.Git(worktree)
+    _commit_file(worktree, "next.txt", "next\n", "next slice")
+
+    class LandedTip(molt_dev.Git):
+        def head_sha(self) -> str:
+            return landed
+
+    molt_dev_land_fast._retire_landed(
+        LandedTip(worktree), worktree, "lane/moving", upstream
+    )
+
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert "lane/moving landed but was kept" in out
+    assert "lane retire moving" in out
+    assert _ref(main, "refs/heads/lane/moving") == git.head_sha()
+    assert _record(family, "moving")["status"] == "running"
+
+
+def test_a_fast_landing_names_an_unmanaged_checkout_it_retains(
+    family: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools import molt_dev_land_fast
+
+    main = family / "molt-src"
+    upstream = argparse.Namespace(remote="origin", branch="main")
+
+    molt_dev_land_fast._retire_landed(
+        molt_dev.Git(main), main, "land/by-hand", upstream
+    )
+
+    captured = capsys.readouterr()
+    assert "land/by-hand is not a managed lane" in captured.out + captured.err
+
+
 def test_the_landing_runner_waits_out_a_brief_hold_of_the_slug_lock(
     family: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

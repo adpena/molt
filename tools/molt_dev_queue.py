@@ -169,6 +169,14 @@ def postsubmit_results(
     )
 
 
+def main_red_failures(paths: QueuePaths) -> tuple[str, ...]:
+    """The failing tests of main's newest completed post-submit when it is red."""
+    newest = postsubmit_results(paths, limit=1)
+    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+        return ()
+    return tuple(str(test) for test in newest[0]["failing_tests"])
+
+
 def main_health_report(paths: QueuePaths) -> str | None:
     """A warning when main's newest completed post-submit is red, else None.
 
@@ -1926,35 +1934,20 @@ def _after_landing(
         detail = "published; unmanaged checkout retained"
         if (request.branch or "").startswith("lane/"):
             slug = request.branch.removeprefix("lane/")
-            retire = drv.build_parser().parse_args(
-                [
-                    "lane",
-                    "retire",
-                    slug,
-                    "--repo",
-                    str(sandbox),
-                    "--remote",
-                    args.remote,
-                    "--branch",
-                    args.branch,
-                ]
+            kept = molt_dev_lanes.retire_landed_lane(
+                sandbox,
+                slug=slug,
+                remote=args.remote,
+                branch=args.branch,
+                tip=request.head,
+                worktree=Path(request.worktree),
             )
-            try:
-                rc = molt_dev_lanes.cmd_lane_retire(
-                    retire,
-                    expected_tip=request.head,
-                    expected_worktree=Path(request.worktree),
-                    lock_wait_s=molt_dev_lanes.LANDED_RETIREMENT_LOCK_WAIT_S,
-                )
-                if rc != EXIT_OK:
-                    raise DriverError(
-                        f"lane retire exited {rc}; inspect its preserved evidence"
-                    )
+            if kept is None:
                 detail = "published; managed lane retirement complete"
-            except (DriverError, OSError) as exc:
+            else:
                 status = LandingStatus.LANDED_RETIREMENT_FAILED
                 detail = (
-                    f"source landed in {landed}; retirement failed: {exc}. "
+                    f"source landed in {landed}; retirement failed: {kept}. "
                     f"Integration owner: reconcile custody, then run `molt_dev.py lane "
                     f"retire {slug}` from a surviving checkout; do not rerun landing gates."
                 )

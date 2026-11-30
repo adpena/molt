@@ -142,6 +142,59 @@ wall time and gate-hours before and after from the yield table.
    per test (not per `--maxfail=1` cohort), and exempt gates that also run before commit.
 8. Postsubmit owner of the full corpus: the nightly family plus bisection.
 
+## Test result cache (owner approval 2026-11-30)
+
+Owner direction 2026-11-30: "Your recommendations are approved": a content-keyed test result
+cache, build-once artifacts, one host scheduler, then coverage-based selection.
+
+### Problem (measured 2026-11-30)
+
+Local landings took 732-7,921 s; the HF-938 stack selected 110 gates and its precheck ran out
+of its 5,400 s budget after 68 passed, and a reland recomputes every one of them. Most of a
+landing's tests read nothing the landing changed: a ledger row or a tools edit reruns compiler
+cohorts whose inputs are byte-identical.
+
+### Mechanism
+
+A passing pytest file is recorded under a key that names everything its outcome can depend on;
+a later presubmit that computes the same key reuses the pass and does not run the file.
+
+- **Key.** SHA-256 over: the cache schema; the request-key authority's environment, interpreter
+  and host identity (`molt.build_record.request_key`, as `observation_context` uses); the pytest
+  options of the cohort; and the Git blob ids of the file's transitive dependency closure in
+  `tools/test_dependency_graph` (imports, data paths, conftest and fixture closure,
+  `pyproject.toml`, `-p` plugins, generator provenance), the same relation postsubmit selection
+  already trusts.
+- **Compiler surface.** Every key also covers the blob ids of every tracked file under `src/`,
+  `runtime/`, `vendor/rust/` and `config/`, plus `Cargo.lock`, `Cargo.toml`,
+  `rust-toolchain.toml`, `.python-version` and `uv.lock`: most expensive files spawn the compiler,
+  whose reads the recorder cannot see. Narrowing this to files whose observation shows no child
+  process is the next step, once observations survive host-code changes.
+- **Records.** One record per key: the file, the passing node ids, duration and the run that
+  produced it, published atomically under the artifact root's cache (`molt.file_publication`),
+  recency-evicted like observations. Only a whole-file pass is recorded; a failure, skip-only,
+  xfail-strict mismatch or incomplete run records nothing. A recorded pass is never a reason to
+  skip a file that a landing changed itself, or a red main's failing test.
+- **Use.** Presubmit graph cohorts drop files whose current key has a record, and the landing
+  prints each reused file with its key, so a reviewer sees what was not executed. Rule-owned
+  commands keep their declared invocations and are not filtered.
+  Postsubmit and release qualification never read the cache: they run everything, so a wrong key
+  is found within one post-submit.
+
+### Invariants
+
+- A key changes whenever any file the graph says the test can read changes, or the compiler
+  surface changes, or the environment authority changes. The environment key includes the working directory variable, so a pass is reused by relands in the same checkout (the 2026-11-30 case: a reland recomputed 68 passing gates), not yet across checkouts.
+- Only passes are reused; red is always rerun.
+- Postsubmit is the independent oracle for the cache: a post-submit failure of a file a presubmit
+  reused names the missed input; the key is extended before the cache is used again.
+
+### Prior art
+
+Bazel's action and test result cache (content-keyed, hermetic actions), Buck2's
+`--skip-cached-tests`, pytest-testmon (dependency-keyed), Go's `go test` cache (keyed on the
+package's build inputs plus the files and environment variables the test read).
+
 ## Exit condition and apparatus freeze (owner directive 2026-11-07)
 
 The apparatus work ends when all four hold; the integrator owns it until then.

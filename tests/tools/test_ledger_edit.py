@@ -650,3 +650,37 @@ def test_projection_reports_duplicate_unknown_and_closed_v01_classes() -> None:
         "v0.1 class on closed or unknown row HF-0" in problem
         for problem in finding_status.dependency_problems(closed)
     )
+
+
+def test_next_key_counts_keys_that_recent_branches_hold() -> None:
+    """A key a lane opened on its branch is taken before it lands: two lanes
+    that each read only their own tree opened HF-1010 and HF-1011 twice
+    (2026-11-30). Branches older than the window are not read."""
+    now = 2_000_000_000.0
+    ledgers = {
+        "refs/heads/lane/a": "| HF-1010 | lane a's row |\n",
+        "refs/heads/lane/b": "| HF-1011 | lane b's row |\n| HF-1012 | another |\n",
+        "refs/heads/lane/old": "| HF-1300 | abandoned long ago |\n",
+        "refs/remotes/origin/main": "| HF-1009 | landed |\n",
+    }
+    stamps = {
+        "refs/heads/lane/a": now - 3600,
+        "refs/heads/lane/b": now - 86400,
+        "refs/heads/lane/old": now - 60 * 86400,
+        "refs/remotes/origin/main": now,
+    }
+    shown: list[str] = []
+
+    def run_git(arguments: list[str]) -> str:
+        if arguments[0] == "for-each-ref":
+            return "\n".join(f"{int(stamps[ref])} {ref}" for ref in ledgers)
+        ref = arguments[1].partition(":")[0]
+        shown.append(ref)
+        return ledgers[ref]
+
+    taken = ledger_edit.branch_key_numbers(Path("/repo"), run_git, now=now)
+    assert taken == {1009, 1010, 1011, 1012}
+    assert "refs/heads/lane/old" not in shown
+    assert ledger_edit.next_key("| HF-1007 | here |\n", taken) == "HF-1013"
+    assert ledger_edit.next_key("| HF-1020 | here |\n", taken) == "HF-1021"
+    assert ledger_edit.next_key("| HF-1 | here |\n") == "HF-2"
