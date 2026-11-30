@@ -165,8 +165,39 @@ def test_an_unmarked_test_past_the_refusal_limit_leaves_no_receipt(
     monkeypatch.setattr(consumer_gate, "SLOW_TEST_REFUSE_S", 0.2)
     paths = ["tests/test_lib.py"]
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
-    assert "ran 0 s or more; no receipt" in capsys.readouterr().err
+    assert "0 s or more again alone; no receipt" in capsys.readouterr().err
     assert consumer_gate.check(repo, paths) == 1
+
+
+def test_a_touched_test_slow_only_under_load_keeps_the_receipt(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 2026-11-30: two touched tests that take 7-33 s ran 150-165 s at load 17
+    # on a contended disk and withheld the receipt of a change whose 2,216
+    # tests passed. One run beside load is not a median; the rerun alone is.
+    _graph(monkeypatch, ("tests/test_lib.py",))
+    first = tmp_path / "first-run-done"
+    (repo / "tests/test_lib.py").write_text(
+        "import pathlib, time\n\n"
+        "def test_value():\n"
+        f"    marker = pathlib.Path({str(first)!r})\n"
+        "    if not marker.exists():\n"
+        "        marker.touch()\n"
+        "        time.sleep(0.3)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(consumer_gate, "SLOW_TEST_S", 0.1)
+    monkeypatch.setattr(consumer_gate, "SLOW_TEST_REFUSE_S", 0.2)
+    paths = ["tests/test_lib.py"]
+    assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 0
+    captured = capsys.readouterr()
+    assert (
+        "slow only under load, fast alone: tests.test_lib::test_value" in captured.out
+    )
+    assert consumer_gate.check(repo, paths) == 0
 
 
 def test_a_slow_importer_test_the_change_does_not_touch_keeps_the_receipt(

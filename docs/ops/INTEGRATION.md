@@ -608,13 +608,16 @@ next-key` cannot hand out a key twice. `land` refuses a ledger lane with
   request (`queue withdraw`) and land one lane with both edits. Enrollment of a managed `lane/<slug>` is a cooperative handoff:
 stop editing it until the request closes. Its canonical lane record, exact
 worktree and tip must match. The runner automatically retires the managed lane
-through `lane retire` after publication. Ordinary branches and detached
+through `lane retire` after publication. `land --fast` ends the managed lane
+it publishes the same way (`molt_dev_lanes.retire_landed_lane`, bound to the
+landed tip and enrolled worktree, so a commit after the landing keeps the lane
+and the warning names `lane retire`). Ordinary branches and detached
 checkouts remain intact; a lane-prefixed branch without managed custody is refused.
 
 Postsubmit runs after every fast and queued landing; for each new main head it
 first reconciles the whole repository (`molt_dev_lanes.reconcile_lanes`),
-because work also reaches main by other routes (a fast landing from a lane's
-worktree, a combined branch, another lane's merge). It retires each managed lane whose commits are all on main
+because work also reaches main by other routes (a lane its landing had to
+keep, a combined branch, another lane's merge). It retires each managed lane whose commits are all on main
 through `lane retire`, finishes each interrupted retirement from its recorded
 intent, and retires each unmanaged superseded worktree through
 `drift_harvest.prune`, which keeps a slot warm (detached at main) and removes

@@ -1166,6 +1166,30 @@ def _complete_retirement(main: Path, slug: str, receipt: dict[str, Any]) -> None
     _ok(f"closed {_record_path(main, slug)} ({receipt['disposition']})")
 
 
+def retire_landed_lane(
+    repo: Path, *, slug: str, remote: str, branch: str, tip: str, worktree: Path
+) -> str | None:
+    """Retire the lane a landing just published; None, or why it was kept.
+
+    The landing is the lane's terminal event on every route: the queue runner
+    and `land --fast` both call this. Binding the landed tip and the enrolled
+    worktree retains any work committed after the landing.
+    """
+    argv = ["lane", "retire", slug, "--repo", str(repo)]
+    argv += ["--remote", remote, "--branch", branch]
+    args = _driver().build_parser().parse_args(argv)
+    try:
+        rc = cmd_lane_retire(
+            args,
+            expected_tip=tip,
+            expected_worktree=worktree,
+            lock_wait_s=LANDED_RETIREMENT_LOCK_WAIT_S,
+        )
+    except (DriverError, OSError) as exc:
+        return str(exc)
+    return None if rc == EXIT_OK else f"lane retire exited {rc}; inspect its evidence"
+
+
 def cmd_lane_retire(
     args: argparse.Namespace,
     *,
@@ -1388,8 +1412,8 @@ RECONCILE_FRESH_HOURS = 24.0
 def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list[str]:
     """Retire everything that landed by any route; return what needs an owner.
 
-    The landing runner retires the lane it lands. Work also reaches main by
-    other routes (a fast landing from a lane's worktree, a combined branch,
+    Every landing retires the lane it lands (`retire_landed_lane`). Work also
+    reaches main by other routes (a lane its landing had to keep, a combined branch,
     another lane's merge) and leaves a running record, a held slot or a stray
     worktree behind. This sweep runs after every landing and before a refused
     `lane start`:

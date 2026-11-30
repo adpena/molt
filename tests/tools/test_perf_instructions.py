@@ -1131,16 +1131,31 @@ def test_the_base_is_found_off_the_first_parent_chain(tmp_path: Path) -> None:
 
 def test_primitive_programs_live_at_one_checkout_relative_path(tmp_path: Path) -> None:
     """A program's admitted entry must not name a per-run directory, or no
-    two records ever compare."""
+    two records ever compare. The entry is relative to this repository, so the
+    program must live in the checkout; the test removes exactly what it
+    created, or every session sharing the checkout fails its checkout-state
+    guard (2026-11-30)."""
     from tools.bench_evidence import admit_benchmark_workload
 
     primitive = next(p for p in pi.PRIMITIVES if p.name == "loop")
     programs = pi.ROOT / pi.PROGRAMS_DIR
-    programs.mkdir(parents=True, exist_ok=True)
+    created = [
+        parent
+        for parent in (programs, *programs.parents)
+        if parent.is_relative_to(pi.ROOT) and parent != pi.ROOT and not parent.exists()
+    ]
     script = programs / "loop.py"
-    script.write_text(primitive.program(), encoding="utf-8")
-    with admit_benchmark_workload(
-        script, project_root=pi.ROOT, run_args=["1000000"], molt_args=[]
-    ) as admitted:
-        entry = admitted.record["entry"]
+    existed = script.exists()
+    programs.mkdir(parents=True, exist_ok=True)
+    try:
+        script.write_text(primitive.program(), encoding="utf-8")
+        with admit_benchmark_workload(
+            script, project_root=pi.ROOT, run_args=["1000000"], molt_args=[]
+        ) as admitted:
+            entry = admitted.record["entry"]
+    finally:
+        if not existed:
+            script.unlink(missing_ok=True)
+        for directory in created:
+            directory.rmdir()
     assert entry == f"{pi.PROGRAMS_DIR.as_posix()}/loop.py"
