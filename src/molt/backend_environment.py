@@ -184,9 +184,21 @@ def daemon_process_environment_inputs(env: Mapping[str, str]) -> dict[str, str |
     request, so one daemon serves any mix of programs and codegen settings.
     Only process-scoped roles may name it: a request-scoped value in its
     identity starts one daemon per value, such as one per entry module.
+
+    The compiler's build identity (``build_identity``) is left out: it names
+    the daemon's generation, which the config digest binds beside the
+    binary. In the slot it gave every compiler edit a new slot, so no
+    successor retired the old generation and it idled for its timeout with
+    its memory (HF-998).
     """
+    generation = _CATALOG["build_identity"]
     return _role_inputs(
-        env, [role for role in _CATALOG.values() if not role.request_scoped]
+        env,
+        [
+            role
+            for role in _CATALOG.values()
+            if not role.request_scoped and role is not generation
+        ],
     )
 
 

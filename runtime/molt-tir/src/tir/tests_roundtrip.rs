@@ -934,16 +934,18 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::Cast,
                 out: Some("result".into()),
-                f_value: Some(PI),
                 ..OpIR::new(molt_ir::OpKind::Cast)
-            },
+            }
+            .with_cold(|cold| {
+                cold.f_value = Some(PI);
+            }),
             op_args(molt_ir::OpKind::Ret, &["result"]),
         ];
         let result = roundtrip_no_opt(ops);
         let fop = result.iter().find(|o| o.kind == molt_ir::OpKind::Cast);
         assert!(fop.is_some(), "cast must survive round-trip");
         assert_eq!(
-            fop.unwrap().f_value,
+            fop.unwrap().cold().f_value,
             Some(PI),
             "f_value field must be preserved"
         );
@@ -1189,10 +1191,12 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::Cast,
                 out: Some("t".into()),
-                task_kind: Some("coro".into()),
-                container_type: Some("list".into()),
                 ..OpIR::new(molt_ir::OpKind::Cast)
-            },
+            }
+            .with_cold(|cold| {
+                cold.task_kind = Some("coro".into());
+                cold.container_type = Some("list".into());
+            }),
             op_args(molt_ir::OpKind::Ret, &["t"]),
         ];
         let result = roundtrip_no_opt(ops);
@@ -1200,12 +1204,12 @@ mod tests {
         assert!(asp.is_some(), "cast must survive round-trip");
         let a = asp.unwrap();
         assert_eq!(
-            a.task_kind.as_deref(),
+            a.cold().task_kind.as_deref(),
             Some("coro"),
             "task_kind must be preserved"
         );
         assert_eq!(
-            a.container_type.as_deref(),
+            a.cold().container_type.as_deref(),
             Some("list"),
             "container_type must be preserved"
         );
@@ -1219,10 +1223,12 @@ mod tests {
                 s_value: Some("worker_poll".into()),
                 value: Some(0),
                 out: Some("callable".into()),
-                task_kind: Some("async_generator".into()),
-                task_closure_size: Some(48),
                 ..OpIR::new(molt_ir::OpKind::FuncNew)
-            },
+            }
+            .with_cold(|cold| {
+                cold.task_kind = Some("async_generator".into());
+                cold.task_closure_size = Some(48);
+            }),
             op_args(molt_ir::OpKind::Ret, &["callable"]),
         ];
         let result = roundtrip_no_opt(ops);
@@ -1230,8 +1236,11 @@ mod tests {
             .iter()
             .find(|op| op.kind == molt_ir::OpKind::FuncNew)
             .expect("func_new must survive round-trip");
-        assert_eq!(constructor.task_kind.as_deref(), Some("async_generator"));
-        assert_eq!(constructor.task_closure_size, Some(48));
+        assert_eq!(
+            constructor.cold().task_kind.as_deref(),
+            Some("async_generator")
+        );
+        assert_eq!(constructor.cold().task_closure_size, Some(48));
     }
 
     #[test]
@@ -1241,14 +1250,16 @@ mod tests {
                 kind: molt_ir::OpKind::InvokeFfi,
                 args: Some(vec!["arg".into()]),
                 out: Some("out".into()),
-                native_callable_export: Some("nativepkg.ndimage.distance_transform_edt".into()),
-                native_callable_binding: Some("direct_symbol".into()),
-                native_callable_symbol: Some(
-                    "molt_nativepkg_ndimage_distance_transform_edt".into(),
-                ),
-                native_callable_abi: Some("molt.object_call_v1".into()),
                 ..OpIR::new(molt_ir::OpKind::InvokeFfi)
-            },
+            }
+            .with_cold(|cold| {
+                cold.native_callable_export =
+                    Some("nativepkg.ndimage.distance_transform_edt".into());
+                cold.native_callable_binding = Some("direct_symbol".into());
+                cold.native_callable_symbol =
+                    Some("molt_nativepkg_ndimage_distance_transform_edt".into());
+                cold.native_callable_abi = Some("molt.object_call_v1".into());
+            }),
             op_args(molt_ir::OpKind::Ret, &["out"]),
         ];
         let result = roundtrip_no_opt(ops);
@@ -1257,19 +1268,19 @@ mod tests {
             .find(|op| op.kind == molt_ir::OpKind::InvokeFfi)
             .expect("invoke_ffi must survive SimpleIR/TIR round-trip");
         assert_eq!(
-            invoke.native_callable_export.as_deref(),
+            invoke.cold().native_callable_export.as_deref(),
             Some("nativepkg.ndimage.distance_transform_edt")
         );
         assert_eq!(
-            invoke.native_callable_binding.as_deref(),
+            invoke.cold().native_callable_binding.as_deref(),
             Some("direct_symbol")
         );
         assert_eq!(
-            invoke.native_callable_symbol.as_deref(),
+            invoke.cold().native_callable_symbol.as_deref(),
             Some("molt_nativepkg_ndimage_distance_transform_edt")
         );
         assert_eq!(
-            invoke.native_callable_abi.as_deref(),
+            invoke.cold().native_callable_abi.as_deref(),
             Some("molt.object_call_v1")
         );
     }
@@ -1282,10 +1293,12 @@ mod tests {
                 out: Some("task".into()),
                 s_value: Some("__main_____f_poll".into()),
                 value: Some(48),
-                task_kind: Some("generator".into()),
                 args: Some(vec![]),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
-            },
+            }
+            .with_cold(|cold| {
+                cold.task_kind = Some("generator".into());
+            }),
             op_args(molt_ir::OpKind::Ret, &["task"]),
         ];
         let result = roundtrip_no_opt(ops);
@@ -1293,7 +1306,7 @@ mod tests {
         assert!(alloc.is_some(), "alloc_task must survive round-trip");
         let alloc = alloc.unwrap();
         assert_eq!(
-            alloc.task_kind.as_deref(),
+            alloc.cold().task_kind.as_deref(),
             Some("generator"),
             "alloc_task.task_kind must be preserved"
         );
@@ -1326,9 +1339,11 @@ mod tests {
                 kind: molt_ir::OpKind::ObjectNewBound,
                 args: Some(vec!["cls".to_string()]),
                 out: Some("inst".into()),
-                class_definition: Some("class:m:Point".into()),
                 ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
-            },
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:Point".into());
+            }),
             op_args(molt_ir::OpKind::Ret, &["inst"]),
         ];
         let result = roundtrip_no_opt(ops);
@@ -1342,7 +1357,7 @@ mod tests {
             "object_new_bound must have a single class-ref operand"
         );
         assert_eq!(
-            alloc.class_definition.as_deref(),
+            alloc.cold().class_definition.as_deref(),
             Some("class:m:Point"),
             "object_new_bound's class statement must round-trip"
         );
@@ -1356,10 +1371,12 @@ mod tests {
                 out: Some("task".into()),
                 s_value: Some("__main_____f_poll".into()),
                 value: Some(48),
-                task_kind: Some("generator".into()),
                 args: Some(vec![]),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
-            },
+            }
+            .with_cold(|cold| {
+                cold.task_kind = Some("generator".into());
+            }),
             op_args(molt_ir::OpKind::Ret, &["task"]),
         ];
         let result = roundtrip(ops);
@@ -1370,7 +1387,7 @@ mod tests {
         );
         let alloc = alloc.unwrap();
         assert_eq!(
-            alloc.task_kind.as_deref(),
+            alloc.cold().task_kind.as_deref(),
             Some("generator"),
             "optimized alloc_task.task_kind must be preserved"
         );

@@ -1,0 +1,489 @@
+# The fields of one SimpleIR operation (`OpIR`): the one authority for their
+# names, Rust types, transport behaviour, documentation and memory placement.
+# `tools/gen_op_fields.py` renders `runtime/molt-ir/src/ir/op_fields_generated.rs`
+# from it: the `OpIR` struct (hot fields inline), the `OpCold` struct (cold
+# fields, boxed only while one is set) and the serde implementations, which
+# keep the transport bytes of the flat named-field map, in this order.
+#
+# place: "hot" keeps the field inline in every `OpIR`; "cold" moves it into
+#   the boxed `OpCold`. Move a field by editing its place and regenerating.
+#   A cold field is an `Option`. Measured 2026-11-29 on the seven-import
+#   program (558,894 ops): each cold field is set on under 3.5% of ops.
+# transport (closed set):
+#   "wire_kind"       required; parsed by `deserialize_wire_kind`.
+#   "always"          an `Option`; absent reads as None; always written.
+#   "default"         absent reads as `Default`; always written.
+#   "skip_none"       absent reads as None; omitted when None.
+#   "skip_false"      absent reads as false; omitted when false.
+#   "float_transport" absent reads as None; written through `float_transport`.
+
+[[field]]
+name = "kind"
+type = "crate::OpKind"
+place = "hot"
+transport = "wire_kind"
+
+[[field]]
+name = "value"
+type = "Option<i64>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "exception_edge"
+type = "Option<crate::tir::op_kinds_generated::ExceptionEdgeKind>"
+place = "hot"
+transport = "skip_none"
+
+[[field]]
+name = "exception_source"
+type = "Option<crate::tir::op_kinds_generated::ExceptionEdgeKind>"
+place = "cold"
+transport = "skip_none"
+
+[[field]]
+name = "unwind"
+type = "bool"
+place = "hot"
+transport = "skip_false"
+doc = """
+A value-less return that propagates the pending exception."""
+
+[[field]]
+name = "frame_location"
+type = "Option<i64>"
+place = "cold"
+transport = "skip_none"
+doc = """
+LocationId an Origin check's taken edge (and a poll's service path)
+stores before capture. Only the frame-location placement pass sets it,
+and only on an Origin check that one publication reaches."""
+
+[[field]]
+name = "state_targets"
+type = "Option<Vec<(i64, i64)>>"
+place = "cold"
+transport = "skip_none"
+doc = """
+Exact saved-state -> control-label projection of TIR StateDispatch.
+Only state_switch carries it. Empty Some is an explicit empty map;
+None belongs to source IR before the canonical CFG/SSA lift."""
+
+[[field]]
+name = "f_value"
+type = "Option<f64>"
+place = "cold"
+transport = "float_transport"
+
+[[field]]
+name = "s_value"
+type = "Option<String>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "bytes"
+type = "Option<Vec<u8>>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "var"
+type = "Option<String>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "args"
+type = "Option<Vec<String>>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "out"
+type = "Option<String>"
+place = "hot"
+transport = "always"
+
+[[field]]
+name = "arena_eligible"
+type = "Option<bool>"
+place = "hot"
+transport = "default"
+doc = """
+Rejected compiler-placement input. Retained at the transport boundary
+solely so validation diagnoses unproved arena custody instead of silently
+ignoring the requested lifetime change. No optimizer mints this field."""
+
+[[field]]
+name = "defines_del"
+type = "Option<bool>"
+place = "hot"
+transport = "default"
+doc = """
+When true on an `object_new_bound` op, the instance's class defines a
+`__del__` finalizer (directly or via its MRO, excluding `object`). The
+frontend resolves this statically. Escape analysis keeps finalizer-bearing
+instances heap-allocated: destruction callbacks can retain or resurrect
+the instance, so noncapture alone does not prove scoped storage safe.
+All boxed class allocations retain ordinary IncRef/DecRef ownership."""
+
+[[field]]
+name = "bound_local"
+type = "Option<bool>"
+place = "hot"
+transport = "default"
+doc = """
+Named-local fact (#58 ordering keystone): the op's result is bound to
+a plain function-local NAME. CPython holds a named local in the frame
+until `del`/rebinding/scope exit; an unnamed expression temp dies at
+the statement. The ownership-lattice release deferral consumes this to
+defer ONLY named finalizer-sensitive values to the scope boundary."""
+
+[[field]]
+name = "frame_slot_release"
+type = "Option<bool>"
+place = "hot"
+transport = "skip_none"
+doc = """
+A `closure_store` the coroutine frame split places where a spilled
+value dies: it releases the value's slot, as CPython drops a frame
+value at its last use. No reload reads what it stores."""
+
+[[field]]
+name = "await_slot"
+type = "Option<u32>"
+place = "cold"
+transport = "skip_none"
+doc = """
+The private frame offset where a pending await persists its operand."""
+
+[[field]]
+name = "task_kind"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "task_closure_size"
+type = "Option<i64>"
+place = "cold"
+transport = "always"
+doc = """
+Immutable task-frame payload size, in bytes, authored together with
+`task_kind` by `func_new` / `func_new_closure`."""
+
+[[field]]
+name = "task_vararg_slot"
+type = "Option<u32>"
+place = "cold"
+transport = "skip_none"
+doc = """
+A closure-free task factory with only positional parameters and a final
+vararg slot. Integration packs excess positional arguments into it."""
+
+[[field]]
+name = "container_type"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "native_callable_export"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "native_callable_binding"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "native_callable_symbol"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "native_callable_abi"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+
+[[field]]
+name = "builtin_name"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+doc = """
+Python builtin or runtime intrinsic name consumed by `builtin_func`.
+`s_value` remains the executable runtime symbol; this field names the
+metadata/default authority used by `molt_func_new_builtin_named`."""
+
+[[field]]
+name = "runtime_symbol"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+doc = """
+Canonical runtime callable provenance resolved by the frontend from a
+statically known module attribute/import. Target admission checks this
+acquisition fact before source generation; it does not imply execution."""
+
+[[field]]
+name = "class_definition"
+type = "Option<String>"
+place = "cold"
+transport = "always"
+doc = """
+Program slot symbol of one class statement (HF-220). A class stamp or
+layout operation uses it to resolve the class's code slot. An
+init-dominated cell read uses it to identify the one class it loads."""
+
+[[field]]
+name = "stable_instance_class"
+type = "bool"
+place = "hot"
+transport = "skip_false"
+doc = """
+The closed program has no writer of an instance's `__class__`. Only
+such an allocation can supply a class type valid throughout SSA life."""
+
+[[field]]
+name = "exact_field_slots"
+type = "Option<Vec<(String, i64)>>"
+place = "cold"
+transport = "skip_none"
+doc = """
+On a `class_set_definition`: the attributes an instance of exactly
+this class reads and writes at fixed field offsets, as `(name,
+offset)` pairs, when no code can change the class's layout (the
+frontend's exact-receiver rule, `_exact_field_slots`). TIR turns an
+attribute access on a receiver it proves exactly this class into the
+field load or store (`exact_receiver_fields`). No other kind carries it."""
+
+[[field]]
+name = "exact_method"
+type = "Option<crate::class_identity::ExactMethod>"
+place = "cold"
+transport = "skip_none"
+doc = """
+Ordinary lookup on this exact class selects the function being created."""
+
+[[field]]
+name = "super_owners"
+type = "Option<crate::class_identity::SuperOwners>"
+place = "cold"
+transport = "skip_none"
+doc = """
+The members this `load_super_method` selects on exact receivers."""
+
+[[field]]
+name = "runtime_requirement_bits"
+type = "SimpleIrRuntimeRequirementBits"
+place = "hot"
+transport = "default"
+doc = """
+Generated target-admission requirement bits for conservative acquisition
+provenance that is not an executable runtime/link symbol."""
+
+[[field]]
+name = "passes_execution_context"
+type = "bool"
+place = "hot"
+transport = "default"
+doc = """
+Direct-call marker paired with `ExecutionContextPolicy::Inherited` on
+the callee; the backend must thread its active context at this call site."""
+
+[[field]]
+name = "runtime"
+type = "Option<crate::runtime_fn_generated::RuntimeFn>"
+place = "hot"
+transport = "skip_none"
+doc = """
+The runtime entry this call executes: decoded once from `s_value` at TIR
+ingest (`call_targets::ingest_runtime_target`) and carried by every
+TIR-to-SimpleIR projection. Backends read only this field (HF-821 B1)."""
+
+[[field]]
+name = "runtime_candidate"
+type = "Option<crate::runtime_fn_generated::RuntimeFn>"
+place = "cold"
+transport = "skip_none"
+doc = """
+A possible identity of the captured callable of an owned positional call.
+The runtime must admit the live object before bypassing Python binding."""
+
+[[field]]
+name = "async_work_poll"
+type = "bool"
+place = "hot"
+transport = "skip_false"
+doc = """
+Role-preserving eval-breaker marker for observations that cannot use the
+established `async_work_poll` CheckException wire alias. A marked
+`exception_finally_pending_observer` polls before returning the pending
+object to the existing finally-replacement arbitration."""
+
+[[field]]
+name = "argument_custody"
+type = "Option<Vec<ParameterCustody>>"
+place = "cold"
+transport = "skip_none"
+doc = """
+Operand custody of a source Python call instruction, aligned with
+`args` (design 20 §1.6). The instruction adopts each `Transferred`
+operand on both continuations, whether or not a callee runs. Absent
+means every operand is borrowed; present, it names every operand and
+at least one transfer. Generated `[[source_call_kind]]` rows admit it."""
+
+[[field]]
+name = "type_hint"
+type = "Option<String>"
+place = "hot"
+transport = "always"
+doc = """
+Transitional semantic hint preserved on the transport surface for
+compatibility consumers. The canonical representation contract lives in
+TIR/LIR, not this field."""
+
+[[field]]
+name = "source_op_idx"
+type = "Option<i64>"
+place = "hot"
+transport = "always"
+doc = """
+Stable source operation index for backend inline-cache site identity.
+This is assigned by the SimpleIR -> TIR lift and transported back
+through TIR -> SimpleIR so backends do not reconstruct IC identity from
+their local stream order."""
+
+[[field]]
+name = "col_offset"
+type = "Option<i64>"
+place = "hot"
+transport = "always"
+doc = """
+Column offset (0-based) for traceback caret annotations.
+Carried by `line` ops from the frontend AST node's `col_offset`."""
+
+[[field]]
+name = "end_col_offset"
+type = "Option<i64>"
+place = "hot"
+transport = "always"
+doc = """
+End column offset (0-based) for traceback caret annotations."""
+
+[[field]]
+name = "source_line"
+type = "Option<i64>"
+place = "hot"
+transport = "always"
+doc = """
+Source line number (1-based) for structural source-site attribution.
+Frontend JSON annotates executable ops from the active `line` marker;
+the SimpleIR -> TIR lift preserves it as the TIR source-site authority."""
+
+[[field]]
+name = "bce_safe"
+type = "Option<bool>"
+place = "hot"
+transport = "always"
+doc = """
+When true, the bounds-check elimination pass has proven this index
+operation is in-range.  Codegen can skip the runtime bounds check
+and emit a straight-line element access."""
+
+[[field]]
+name = "global_slot"
+type = "Option<GlobalSlotRef>"
+place = "cold"
+transport = "skip_none"
+doc = """
+The module global slot this read or store names (call_anatomy.md
+4.5): slot `index` of `module`'s layout in the module registry. Only
+the generated `GLOBAL_SLOT_KINDS` carry it."""
+
+[[field]]
+name = "method_site"
+type = "Option<u32>"
+place = "cold"
+transport = "skip_none"
+doc = """
+The compiled method site a method load, or the call that consumes its
+loaded pair, belongs to (call_anatomy.md 4.5 "Methods"): the site's
+index within its function, which names the site's record. Only the
+generated `METHOD_SITE_KINDS` carry it."""
+
+[[field]]
+name = "proven_target"
+type = "bool"
+place = "hot"
+transport = "skip_false"
+doc = """
+A `call_guarded` whose callee integration proved to be the function
+object of its target's one `func_new` (HF-846 slice 2): the read of an
+init-dominated InitOnce cell stored once from that `func_new`, with an
+exact positional call of a positional-only signature and matching
+entry custody. The late lowering enters the target directly, without
+the admission call or the code guard. The frontend proves the same of
+a method call on an exact receiver (design 78, 3.8): the callee is the
+`load_method` of a plain function of a namespace-closed class, or the
+`load_super_method` of a zero-argument `super()` the frontend resolved
+(5.9 B). On either load the flag says the selection runs no code and
+cannot fail, so a load nothing reads is dead."""
+
+[[field]]
+name = "direct_shape"
+type = "bool"
+place = "hot"
+transport = "skip_false"
+doc = """
+A closure-free `func_new` with fixed positional parameters.
+Integration uses it to prove exact synchronous calls and stateful
+task allocations. An exact positional call binds nothing."""
+
+[[field]]
+name = "python_signature"
+type = "Option<crate::call_binding::PythonSignature>"
+place = "cold"
+transport = "skip_none"
+doc = """
+The parameter shape of the def a `func_new` or `func_new_closure`
+creates (HF-670): TIR binds keyword calls of that function against it."""
+
+[[field]]
+name = "keyword_names"
+type = "Option<crate::call_binding::KeywordNames>"
+place = "cold"
+transport = "skip_none"
+doc = """
+A `call_keywords`'s keyword identifiers in source order (HF-670); its
+last `len()` argument operands are their values."""
+
+[[field]]
+name = "release_plan"
+type = "Option<u16>"
+place = "cold"
+transport = "skip_none"
+doc = """
+An `object_new_bound` whose class layout proves the instance plan
+(frontend `class_model.release_plan`, HF-202): the field word count.
+The allocation compiles the plan word in
+(`molt_codegen_abi::object_lifecycle::plain_instance_plan`) and
+neither loads nor tests the class's plan."""
+
+[[field]]
+name = "callee"
+type = "Option<crate::FunctionId>"
+place = "hot"
+transport = "skip_none"
+doc = """
+The compiled function a function-reference op names (HF-847 slice 1):
+an index into its document's `functions`. Decode moves the wire
+`s_value` here (`function_table::resolve_function_references`); after
+decode no op names a callee by spelling."""

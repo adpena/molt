@@ -1466,7 +1466,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         .find(|op| op.kind == OpKind::FuncNewClosure)
         .unwrap();
     assert_eq!(publication.callee, Some(FunctionId(1)));
-    let binding = publication.exact_method.as_ref().unwrap();
+    let binding = publication.cold().exact_method.as_ref().unwrap();
     assert_eq!((&*binding.0, &*binding.1), (definition, "read"));
 
     let mut target = method_fixture_function(

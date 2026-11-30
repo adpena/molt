@@ -282,11 +282,14 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
 
     // ----- `load_method` / `load_super_method` and the loaded call
     // (CPython's method-form LOAD_ATTR / LOAD_SUPER_ATTR, then CALL).
-    let loaded_call = |args: Vec<&str>| OpIR {
-        argument_custody: Some(vec![molt_ir::ParameterCustody::Transferred; args.len()]),
-        args: Some(args.into_iter().map(str::to_string).collect()),
-        out: Some("r".to_string()),
-        ..OpIR::new(OpKind::CallLoadedMethod)
+    let loaded_call = |args: Vec<&str>| {
+        let custody = vec![molt_ir::ParameterCustody::Transferred; args.len()];
+        OpIR {
+            args: Some(args.into_iter().map(str::to_string).collect()),
+            out: Some("r".to_string()),
+            ..OpIR::new(OpKind::CallLoadedMethod)
+        }
+        .with_cold(|cold| cold.argument_custody = Some(custody))
     };
     progs.push((
         "load_method",
