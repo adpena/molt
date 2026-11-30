@@ -2697,6 +2697,30 @@ instruction A/B, interleaved, median of 3, output identical. Ledger rows HF-561 
   compares `ctx.owner_thread_id` with the object's owner and uses the non-atomic local count when
   equal (PEP 703 biased counting); the sequences come from one spec in `molt-codegen-abi` (HF-205).
 
+#### Allocation and collection at the C bar (family Z, 2026-11-29)
+
+Instructions per loop iteration, macOS arm64, release, `--python-version 3.15`, minimum of 3,
+output identical to CPython (C: clang -O2; CPython 3.15 `-I`). Slices L1/L2 (list and dict
+storage owners inline in the object; literal dict tables sized for their entries), C1 (the
+collector skips the traversal of an edge-free list, keeping it a full candidate), L4 (inline
+`list.append` from one `molt-codegen-abi` generator) and S1 (`ObjectAllocPlanned`, a planned
+class allocation with allocation-only effects):
+
+| cell | Cranelift before / after | LLVM before / after | C | CPython 3.15 |
+|---|---:|---:|---:|---:|
+| gc_pressure | 6,478 / 5,616 | 6,377 / 5,606 | 474 | 3,759 |
+| struct_point | 553 / 553 | 375 / 373 | 0 | 1,718 |
+| `d = {"memo": None}` loop | 2,343 / 2,204 | 2,310 / 2,168 | - | 528 |
+
+LLVM per slice on gc_pressure: L1/L2 6,377 -> 6,024, C1 -> 5,758, L4 -> 5,637, S1 -> 5,606.
+L3a then fills a string-keyed literal's fresh dict table in one batch (one commit of the
+reference flag and structure epoch, no namespace notes): gc_pressure LLVM 5,606 -> 5,266 (Cranelift not
+measured), the dict loop LLVM 2,168 -> 2,029 and Cranelift 2,204 -> 2,066.
+wasm32 instruction counts for these slices are not measured.
+Both cells stay far from the bar. struct_point waits on scalar replacement (S2/S3, HF-682): its
+`Point` still escapes through the frame-home store of `p`. gc_pressure's remaining cost is the
+dict and list construction and release paths and the collector's per-candidate work (HF-816).
+
 ### 4.7 Scalars in proven loops
 
 Loop-carried values with an `I64` fact live in raw 64-bit carriers. Each add uses the hardware
