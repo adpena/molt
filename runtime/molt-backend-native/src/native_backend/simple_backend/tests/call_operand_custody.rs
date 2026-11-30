@@ -439,7 +439,7 @@ fn method_receiver_prefix_fixture() -> FunctionIR {
 }
 
 #[test]
-fn native_call_operands_execute_identity_custody_and_mint_failure() {
+fn native_call_operands_execute_identity_custody() {
     let rustc = native_object_execution::rustc_path();
     let cases = [
         ("custody_direct", OpKind::Call),
@@ -610,13 +610,13 @@ extern "C" {
     fn fixed_execution_context() -> u64;
     #[link_name = "custody_direct_denied@EXECUTION_SUFFIX@"]
     fn custody_direct(ctx: u64, first: u64, second: u64) -> u64;
-    fn custody_reset(mode: u64, fail: u64, guard: u64);
-    fn custody_check(fail: u64, boxes: u64, guard: u64);
+    fn custody_reset(mode: u64, guard: u64);
+    fn custody_check(boxes: u64, guard: u64);
 }
 fn main() { unsafe {
-    custody_reset(0, 0, 1);
+    custody_reset(0, 1);
     assert_eq!(custody_direct(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502), @NONE@);
-    custody_check(0, 0, 1);
+    custody_check(0, 1);
 }}
 "#.replace("@NONE@", &(molt_codegen_abi::box_none_bits() as u64).to_string());
     native_object_execution::link_and_run_native_object(
@@ -643,11 +643,8 @@ static mut PENDING_RECORD: TestThreadRecord = TestThreadRecord { pending: 0, inv
 // The runtime's recursion limit; a guard case lowers it to the depth.
 static LIMIT:AtomicU64=AtomicU64::new(1000);
 static ATTEMPTS:AtomicU64=AtomicU64::new(0);
-static FAIL:AtomicU64=AtomicU64::new(0);
 static CALLS:AtomicU64=AtomicU64::new(0);
 static ERROR:AtomicU64=AtomicU64::new(0);
-static ABORTS:AtomicU64=AtomicU64::new(0);
-static MODE:AtomicU64=AtomicU64::new(0);
 static FIRST:AtomicU64=AtomicU64::new(0);
 static SECOND:AtomicU64=AtomicU64::new(0);
 static EXISTING:AtomicU64=AtomicU64::new(0);
@@ -703,8 +700,9 @@ pub extern "C" fn attached_molt_int_from_i64(_context: u64, _arg0: i64) ->u64 {
     molt_int_from_i64(_arg0)
 }
 pub fn molt_int_from_i64(raw:i64) ->u64 {
- assert_eq!(ERROR.load(SeqCst),0,"later box after first failure");let attempt=ATTEMPTS.fetch_add(1,SeqCst)+1;
- if FAIL.load(SeqCst)==attempt{ERROR.store(0xb000+attempt,SeqCst);unsafe{PENDING_RECORD.pending=1;}return NONE;}
+ // A mint is a fixed allocation: its failure ends the process, so it always
+ // returns an object (verified-subset contract, "Allocation failure").
+ assert_eq!(ERROR.load(SeqCst),0,"box after a refusal");ATTEMPTS.fetch_add(1,SeqCst);
  let (word,owner)=if raw==(1_i64<<62){(0x7ffc000000000101,&FIRST)}else{assert_eq!(raw,(1_i64<<62)+(1_i64<<31));(0x7ffc000000000102,&SECOND)};
  assert_eq!(owner.swap(1,SeqCst),0,"repeated value rematerialized");word
 }
@@ -819,13 +817,11 @@ pub extern "C" fn attached_molt_call_inputs_release(_context: u64, _arg0: u64, _
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_call_inputs_release(_arg0, _arg1, _arg2)
 }
-pub fn molt_call_inputs_release(callable:u64,p:u64,n:u64)  {
- let args=unsafe{words(p,n)};let error=ERROR.load(SeqCst);assert_ne!(error,0);ABORTS.fetch_add(1,SeqCst);
- if error<0xc000{let mode=MODE.load(SeqCst);if mode==1{assert_eq!(callable,0x7ffc000000000501);assert_eq!(args,&[0x7ffc000000000501,0x7ffc000000000502]);}else if mode==2{assert_eq!(callable,0);assert_eq!(args,&[0x7ffc000000000501]);}else{assert_eq!(callable,0);assert_eq!(args,&[0x7ffc000000000501,0x7ffc000000000501,0x7ffc000000000502]);}}
- release(args);molt_dec_ref_obj(callable);ERROR.store(error,SeqCst);
+pub fn molt_call_inputs_release(_:u64,_:u64,_:u64)  {
+ panic!("only a failed box skipped a call after its inputs were boxed, and a box never fails");
 }
-#[no_mangle] pub extern "C" fn custody_reset(mode:u64,fail:u64,guard:u64){for value in [&ATTEMPTS,&CALLS,&ERROR,&ABORTS,&FIRST,&SECOND,&RESULT]{value.store(0,SeqCst);}unsafe{PENDING_RECORD.pending=0;}EXISTING.store(u64::from(mode!=3),SeqCst);OTHER.store(u64::from(mode<2),SeqCst);MODE.store(mode,SeqCst);FAIL.store(fail,SeqCst);LIMIT.store(if guard!=0{0}else{1000},SeqCst);unsafe{PENDING_RECORD.depth=0;}}
-#[no_mangle] pub extern "C" fn custody_check(fail:u64,boxes:u64,guard:u64){let failed=fail!=0||guard!=0;assert_eq!(CALLS.load(SeqCst),u64::from(!failed));assert_eq!(ATTEMPTS.load(SeqCst),if fail!=0{fail}else{boxes});assert_eq!(ERROR.load(SeqCst),if fail!=0{0xb000+fail}else if guard!=0{0xc000}else{0});assert_eq!(ABORTS.load(SeqCst),u64::from(fail!=0));for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"owner escaped operation");}assert_eq!(unsafe{PENDING_RECORD.depth},0,"the recursion charge is balanced");}
+#[no_mangle] pub extern "C" fn custody_reset(mode:u64,guard:u64){for value in [&ATTEMPTS,&CALLS,&ERROR,&FIRST,&SECOND,&RESULT]{value.store(0,SeqCst);}unsafe{PENDING_RECORD.pending=0;}EXISTING.store(u64::from(mode!=3),SeqCst);OTHER.store(u64::from(mode<2),SeqCst);LIMIT.store(if guard!=0{0}else{1000},SeqCst);unsafe{PENDING_RECORD.depth=0;}}
+#[no_mangle] pub extern "C" fn custody_check(boxes:u64,guard:u64){assert_eq!(CALLS.load(SeqCst),u64::from(guard==0));assert_eq!(ATTEMPTS.load(SeqCst),boxes);assert_eq!(ERROR.load(SeqCst),if guard!=0{0xc000}else{0});for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"owner escaped operation");}assert_eq!(unsafe{PENDING_RECORD.depth},0,"the recursion charge is balanced");}
 #[no_mangle] pub extern "C" fn custody_prefix_reset(present:u64,fail:u64){PREFIX_PUSHES.store(0,SeqCst);PREFIX_FAIL.store(fail,SeqCst);EXISTING.store(present,SeqCst);ERROR.store(0,SeqCst);unsafe{PENDING_RECORD.pending=0;}}
 #[export_name = "molt_callargs_push_pos@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_callargs_push_pos(_context: u64, _arg0: u64, _arg1: u64) ->u64 {
@@ -841,7 +837,7 @@ pub fn molt_callargs_push_pos(builder:u64,receiver:u64) ->u64 {
  assert_eq!(EXISTING.load(SeqCst),u64::from(present!=0&&fail==0),"builder is the sole remaining receiver owner");
  if present!=0&&fail==0{molt_dec_ref_obj(0x7ffc000000000501);}assert_eq!(EXISTING.load(SeqCst),0);PREFIX_FAIL.store(0,SeqCst);
 }
-#[no_mangle] pub extern "C" fn custody_loop_check(fail:u64){assert_eq!(CALLS.load(SeqCst),if fail==0{2}else{(fail-1)/2});assert_eq!(ATTEMPTS.load(SeqCst),if fail==0{4}else{fail});assert_eq!(ERROR.load(SeqCst),if fail==0{0}else{0xb000+fail});assert_eq!(ABORTS.load(SeqCst),0);for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"loop owner escaped");}}
+#[no_mangle] pub extern "C" fn custody_loop_check(){assert_eq!(CALLS.load(SeqCst),2);assert_eq!(ATTEMPTS.load(SeqCst),4);assert_eq!(ERROR.load(SeqCst),0);for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"loop owner escaped");}}
 
 // Home publication uses the same counted allocator and pending-error provider.
 const HOME_UNBOUND: u64 = @HOME_UNBOUND@;
@@ -849,7 +845,6 @@ const HOME_PLAIN: u64 = @HOME_PLAIN@;
 const HOME_RAW: u64 = @HOME_RAW@;
 static mut HOME: [u64; 2] = [HOME_UNBOUND, 0];
 static HOME_SUCCESSES: AtomicU64 = AtomicU64::new(0);
-static HOME_FAILURES: AtomicU64 = AtomicU64::new(0);
 static HOME_ORIGINS: AtomicU64 = AtomicU64::new(0);
 fn home_pair() -> (u64, u64) {
     unsafe { (core::ptr::addr_of!(HOME[0]).read(), core::ptr::addr_of!(HOME[1]).read()) }
@@ -884,10 +879,6 @@ pub fn molt_frame_home_load(home: u64) -> u64 {
     if kind == HOME_PLAIN { return bits; }
     assert_eq!((kind, bits), (HOME_RAW, 1_u64 << 62));
     let boxed = molt_int_from_i64(bits as i64);
-    if ERROR.load(SeqCst) != 0 {
-        assert_eq!(home_pair(), (HOME_RAW, bits));
-        return 0x600;
-    }
     unsafe { HOME = [HOME_PLAIN, boxed]; }
     boxed
 }
@@ -903,27 +894,21 @@ pub extern "C" fn custody_home_success(_context: u64, view: u64) -> u64 {
 #[export_name = "custody_home_failure@EXECUTION_SUFFIX@"]
 pub extern "C" fn custody_home_failure(_context: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
-    assert_eq!(ERROR.load(SeqCst), 0xb001, "intended handler observes original allocation failure");
-    assert_eq!(HOME_FAILURES.fetch_add(1, SeqCst), 0);
-    assert_eq!(HOME_SUCCESSES.load(SeqCst), 0);
-    assert_eq!(home_pair(), (HOME_RAW, 1_u64 << 62));
-    NONE
+    panic!("a home store boxes a fixed allocation, which never raises");
 }
 #[no_mangle]
-pub extern "C" fn custody_home_reset(failure: u64) {
+pub extern "C" fn custody_home_reset() {
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
-    custody_reset(3, failure, 0);
+    custody_reset(3, 0);
     HOME_SUCCESSES.store(0, SeqCst);
-    HOME_FAILURES.store(0, SeqCst);
     HOME_ORIGINS.store(0, SeqCst);
 }
 #[no_mangle]
-pub extern "C" fn custody_home_finish(failure: u64) {
+pub extern "C" fn custody_home_finish() {
     assert_eq!(ATTEMPTS.load(SeqCst), 1);
-    assert_eq!(ERROR.load(SeqCst), if failure == 0 { 0 } else { 0xb001 });
-    assert_eq!(HOME_SUCCESSES.load(SeqCst), u64::from(failure == 0));
-    assert_eq!(HOME_FAILURES.load(SeqCst), u64::from(failure != 0));
-    assert_eq!(HOME_ORIGINS.load(SeqCst), u64::from(failure != 0), "one Origin per failed store");
+    assert_eq!(ERROR.load(SeqCst), 0);
+    assert_eq!(HOME_SUCCESSES.load(SeqCst), 1);
+    assert_eq!(HOME_ORIGINS.load(SeqCst), 0, "no store raised");
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
     for count in [&FIRST, &SECOND, &EXISTING, &OTHER, &RESULT] {
         assert_eq!(count.load(SeqCst), 0, "every home owner released exactly once");
@@ -986,7 +971,6 @@ pub extern "C" fn custody_home_numeric_finish() {
     assert_eq!(ERROR.load(SeqCst), 0);
     assert_eq!(HOME_ORIGINS.load(SeqCst), 0, "no edge was taken");
     assert_eq!(HOME_SUCCESSES.load(SeqCst), 1);
-    assert_eq!(HOME_FAILURES.load(SeqCst), 0);
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
     for count in [&FIRST, &SECOND, &EXISTING, &OTHER, &RESULT] {
         assert_eq!(count.load(SeqCst), 0, "numeric-only publication retained a box");
@@ -1011,9 +995,9 @@ extern "C" { fn fixed_execution_context() -> u64;
  #[link_name = "custody_method@EXECUTION_SUFFIX@"] fn custody_method(_context: u64, a:u64,b:u64)->u64; #[link_name = "custody_loaded_method@EXECUTION_SUFFIX@"] fn custody_loaded_method(_context: u64, a:u64,b:u64)->u64;
  #[link_name = "custody_bind@EXECUTION_SUFFIX@"] fn custody_bind(_context: u64, builder:u64)->u64;
  #[link_name = "custody_indirect@EXECUTION_SUFFIX@"] fn custody_indirect(_context: u64, builder:u64)->u64;
- #[link_name = "custody_loop@EXECUTION_SUFFIX@"] fn custody_loop(_context: u64)->u64; fn custody_loop_check(fail:u64);
- fn custody_reset(mode:u64,fail:u64,guard:u64); fn custody_check(fail:u64,boxes:u64,guard:u64);
- #[link_name = "custody_home_store@EXECUTION_SUFFIX@"] fn custody_home_store(_context: u64); fn custody_home_reset(failure:u64); fn custody_home_finish(failure:u64);
+ #[link_name = "custody_loop@EXECUTION_SUFFIX@"] fn custody_loop(_context: u64)->u64; fn custody_loop_check();
+ fn custody_reset(mode:u64,guard:u64); fn custody_check(boxes:u64,guard:u64);
+ #[link_name = "custody_home_store@EXECUTION_SUFFIX@"] fn custody_home_store(_context: u64); fn custody_home_reset(); fn custody_home_finish();
  #[link_name = "custody_home_store_alias@EXECUTION_SUFFIX@"] fn custody_home_store_alias(_context: u64); #[link_name = "custody_home_numeric@EXECUTION_SUFFIX@"] fn custody_home_numeric(_context: u64); fn custody_home_numeric_finish();
  #[link_name = "custody_home_bitwise_raw@EXECUTION_SUFFIX@"] fn custody_home_bitwise_raw(_context: u64); #[link_name = "custody_home_bitwise_observed@EXECUTION_SUFFIX@"] fn custody_home_bitwise_observed(_context: u64);
  #[link_name = "custody_method_receiver@EXECUTION_SUFFIX@"] fn custody_method_receiver(_context: u64, builder:u64,receiver:u64)->u64;
@@ -1022,15 +1006,15 @@ extern "C" { fn fixed_execution_context() -> u64;
 }
 fn main(){unsafe{
  for (mode,run) in [(0,custody_direct as unsafe extern "C" fn(u64, u64,u64)->u64),(0,custody_internal),(1,custody_guarded),(1,custody_dynamic),(1,custody_method),(1,custody_loaded_method)]{
-  for _ in 0..2{for fail in [0,1,2]{custody_reset(mode,fail,0);let word=run(fixed_execution_context(), 0x7ffc000000000501,0x7ffc000000000502);assert_eq!(word,if fail==0{0x7ffc000000000200}else{NONE});molt_dec_ref_obj(fixed_execution_context(), word);custody_check(fail,2,0);}}
+  for _ in 0..2{custody_reset(mode,0);let word=run(fixed_execution_context(), 0x7ffc000000000501,0x7ffc000000000502);assert_eq!(word,0x7ffc000000000200);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(2,0);}
  }
- for run in [custody_bind as unsafe extern "C" fn(u64, u64)->u64,custody_indirect]{for fail in [0,1]{custody_reset(2,fail,0);let word=run(fixed_execution_context(), 0x7ffc000000000501);assert_eq!(word,if fail==0{0x7ffc000000000200}else{NONE});molt_dec_ref_obj(fixed_execution_context(), word);custody_check(fail,1,0);}}
- for fail in 0..=4{custody_reset(3,fail,0);assert_eq!(custody_loop(fixed_execution_context()),NONE);custody_loop_check(fail);}
- for fail in [0,1]{custody_home_reset(fail);custody_home_store(fixed_execution_context());custody_home_finish(fail);}
- for fail in [0,1]{custody_home_reset(fail);custody_home_store_alias(fixed_execution_context());custody_home_finish(fail);}
- custody_home_reset(0);custody_home_numeric(fixed_execution_context());custody_home_numeric_finish();
- custody_home_reset(0);custody_home_bitwise_raw(fixed_execution_context());custody_home_numeric_finish();
- for fail in [0,1]{custody_home_reset(fail);custody_home_bitwise_observed(fixed_execution_context());custody_home_finish(fail);}
+ for run in [custody_bind as unsafe extern "C" fn(u64, u64)->u64,custody_indirect]{custody_reset(2,0);let word=run(fixed_execution_context(), 0x7ffc000000000501);assert_eq!(word,0x7ffc000000000200);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(1,0);}
+ custody_reset(3,0);assert_eq!(custody_loop(fixed_execution_context()),NONE);custody_loop_check();
+ custody_home_reset();custody_home_store(fixed_execution_context());custody_home_finish();
+ custody_home_reset();custody_home_store_alias(fixed_execution_context());custody_home_finish();
+ custody_home_reset();custody_home_numeric(fixed_execution_context());custody_home_numeric_finish();
+ custody_home_reset();custody_home_bitwise_raw(fixed_execution_context());custody_home_numeric_finish();
+ custody_home_reset();custody_home_bitwise_observed(fixed_execution_context());custody_home_finish();
  for present in [0,1]{for fail in [0,1]{custody_prefix_reset(present,fail);assert_eq!(custody_method_receiver(fixed_execution_context(), 0x777,if present==0{METHOD_NULL}else{0x7ffc000000000501}),NONE);custody_prefix_check(present,fail);}}
 }}
 "#;

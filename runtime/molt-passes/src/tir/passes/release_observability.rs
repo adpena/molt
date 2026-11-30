@@ -346,7 +346,7 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
                                 })
                             })
                     }
-                    None => false,
+                    Some(FreshContainer::Set(_)) | None => false,
                 };
                 if ok {
                     found.push((bid, index));
@@ -358,11 +358,7 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
         }
         marked += found.len();
         for (bid, index) in found {
-            func.blocks
-                .get_mut(&bid)
-                .expect("found block")
-                .ops[index]
-                .mark_release_unobservable();
+            func.blocks.get_mut(&bid).expect("found block").ops[index].mark_release_unobservable();
         }
     }
 }

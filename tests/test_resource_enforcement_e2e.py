@@ -183,7 +183,7 @@ if __name__ == "__main__":
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGABRT is a POSIX signal")
-def test_fixed_allocation_failure_ends_the_process_with_its_diagnostic():
+def test_fixed_allocation_failure_ends_the_process_with_its_diagnostic() -> None:
     """A tuple literal's size is fixed when it is compiled: when the memory
     budget refuses it, the process ends with one diagnostic and SIGABRT, and
     no `except MemoryError` runs (verified-subset contract, "Allocation

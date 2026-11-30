@@ -1245,6 +1245,17 @@ boxed_allocation_layout_rules = [
     { opcode = "ObjectAllocPlanned", rule = "class_missing" },
 ]
 
+# fresh_container_rules: an operation that builds a container fresh from its
+# operands (`TirOp::fresh_container`): a tuple of its items, a dict of its
+# alternating keys and values, a set of its members. The frontend's preserved
+# carriers of the same constructors are copy_kind_fresh_container below.
+fresh_container_rules = [
+    { opcode = "BuildTuple", rule = "tuple" },
+    { opcode = "BuildDict", rule = "dict" },
+    { opcode = "BuildSet", rule = "set" },
+]
+copy_kind_fresh_container = { dict_new = "dict", set_new = "set", tuple_new = "tuple" }
+
 # escape_alloc_site_opcodes: result-producing allocation roots that
 # escape_analysis.rs tracks in its lattice. This is NOT the same as refcount
 # heap exposure: it answers "does the result define a fresh root whose escape

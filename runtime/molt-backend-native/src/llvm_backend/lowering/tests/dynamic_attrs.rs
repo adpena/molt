@@ -505,7 +505,7 @@ fn lower_call_bind_preserves_callargs_builder_abi() {
 }
 
 #[test]
-fn call_bind_consumes_its_builder_when_the_callable_box_fails() {
+fn call_bind_with_a_boxed_callable_has_one_consumer_of_its_builder() {
     let ctx = Context::create();
     let backend = make_backend(&ctx);
     let mut func = TirFunction::new(
@@ -539,40 +539,24 @@ fn call_bind_consumes_its_builder_when_the_callable_box_fails() {
         .verify()
         .expect("builder custody must verify");
     let ir = llvm_fn.print_to_string().to_string();
-    let abort = llvm_fn
-        .get_basic_blocks()
-        .into_iter()
-        .find(|block| {
-            block
-                .get_name()
-                .to_str()
-                .unwrap()
-                .starts_with("call_bind_abort")
-        })
-        .unwrap_or_else(|| panic!("a callable box that can fail joins a failure block: {ir}"));
-    let mut abort_ir = String::new();
-    let mut instruction = abort.get_first_instruction();
-    while let Some(current) = instruction {
-        abort_ir.push_str(&current.print_to_string().to_string());
-        instruction = current.get_next_instruction();
-    }
+    // A full-range int box is a fixed allocation (verified-subset contract,
+    // "Allocation failure"): it never fails, so no path skips the call and
+    // only the consuming call takes the builder.
     assert!(
-        abort_ir.contains_execution("store i64 %0, ptr %call_retired_0")
-            && abort_ir.contains_execution(
-                "call void @molt_call_inputs_release(i64 0, i64 %call_retired_ptr, i64 1)",
-            )
-            && !abort_ir.contains_execution("@molt_call_bind_ic("),
-        "a call skipped by a failed callable box still consumes its builder: {ir}"
+        !llvm_fn.get_basic_blocks().into_iter().any(|block| block
+            .get_name()
+            .to_str()
+            .unwrap()
+            .starts_with("call_bind_abort")),
+        "a fixed callable box has no failure block: {ir}"
     );
-    assert_eq!(
-        ir.matches_execution("call void @molt_call_inputs_release(")
-            .count(),
-        1,
-        "the builder is released only where the consuming call is skipped: {ir}"
+    assert!(
+        !ir.contains_execution("@molt_call_inputs_release("),
+        "the call is the builder's only consumer: {ir}"
     );
     assert!(
         !ir.contains_execution("call void @__molt_inline_release(i64 %0, i64 %rc_admission)"),
-        "builder retirement must use the shared exception-preserving release: {ir}"
+        "the consuming call owns the builder: {ir}"
     );
     let call = ir
         .lines()

@@ -13,6 +13,7 @@ from tools.correspondence_sources import parse_rust_enum_variants
 from .paths import TABLE, tir_path
 from .schema import (
     ALLOCATION_FAILURE_VALUES,
+    FRESH_CONTAINER_RULES,
     opcode_raises,
     FUNCTION_REFERENCE_ROLES,
     _SIMPLEIR_OP_VALUE_RULES,
@@ -758,6 +759,13 @@ def load_table(table_path: Path = TABLE) -> dict:
         _BOXED_ALLOCATION_LAYOUT_RULES,
         "boxed allocation layout rule",
     )
+    _validate_opcode_rule_rows(
+        data,
+        "fresh_container_rules",
+        seen_opcodes,
+        FRESH_CONTAINER_RULES,
+        "fresh container rule",
+    )
     _validate_gvn_always_numberable_facts(data, opcodes_by_name)
     _validate_gvn_value_keyed_constant_facts(data, opcodes_by_name)
     _validate_gvn_numberable_attr_key_facts(data, opcodes_by_name)
@@ -1010,6 +1018,17 @@ def load_table(table_path: Path = TABLE) -> dict:
     ):
         raise OpKindTableError(
             "nothrow_copy_kinds requires unique registered Copy-carrier spellings"
+        )
+    fresh = data.get("copy_kind_fresh_container")
+    if not isinstance(fresh, dict) or any(
+        kind not in registered
+        or mapper_opcode_by_spelling.get(kind, "Copy") != "Copy"
+        or container not in FRESH_CONTAINER_RULES
+        for kind, container in fresh.items()
+    ):
+        raise OpKindTableError(
+            "copy_kind_fresh_container maps registered Copy-carrier spellings to "
+            f"one of {sorted(FRESH_CONTAINER_RULES)}"
         )
     copy_allocation = data.get("copy_kind_allocation_failure")
     if not isinstance(copy_allocation, dict) or any(

@@ -20,8 +20,15 @@ from molt.frontend._types import MoltOp, MoltValue
 from molt.frontend.lowering.op_kinds_generated import FrontendOpKind
 
 
+# A frame-home store raises nothing: its boxed view of a raw integer is a
+# fixed allocation, whose failure ends the process (verified-subset contract,
+# "Allocation failure"). So no store takes an exception edge.
+
+
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
-def test_parameter_and_body_stores_have_authored_checks(target):
+def test_parameter_and_body_stores_take_no_exception_check(
+    target: tuple[int, int],
+) -> None:
     gen = SimpleTIRGenerator(module_name="home_edges", target_python=target)
     gen.visit(
         ast.parse(
@@ -34,12 +41,10 @@ def test_parameter_and_body_stores_have_authored_checks(target):
         "parameter prologue and local assignment both publish homes"
     )
     for index in stores:
-        assert ops[index + 1].kind == "CHECK_EXCEPTION"
-    targets = {ops[index + 1].args[0] for index in stores}
-    assert len(targets) >= 2, "prologue and try body must use their own handlers"
+        assert ops[index + 1].kind != "CHECK_EXCEPTION"
 
 
-def test_nested_cleanup_store_checks_but_boxed_restore_preserves_pending_exception():
+def test_nested_cleanup_store_and_boxed_restore_take_no_exception_check() -> None:
     gen = SimpleTIRGenerator(module_name="home_edges")
     gen.function_exception_label = 100
     gen.frame_home_slots = {"value": 0}
@@ -53,8 +58,7 @@ def test_nested_cleanup_store_checks_but_boxed_restore_preserves_pending_excepti
     gen._exit_frame_restore_scope(scope)
     emitted = gen.current_ops[before:]
     assert emitted[0].kind == "FRAME_HOME_STORE"
-    assert emitted[1].kind == "CHECK_EXCEPTION"
-    assert emitted[1].args == [scope.cleanup_label]
+    assert not any(op.kind == "CHECK_EXCEPTION" for op in emitted)
     restores = [
         index
         for index, op in enumerate(emitted)
@@ -68,7 +72,7 @@ def test_nested_cleanup_store_checks_but_boxed_restore_preserves_pending_excepti
     assert emitted[restores[1] + 1].args == [100]
 
 
-def test_new_handler_inside_suppression_still_observes_fallible_store():
+def test_a_store_inside_a_new_handler_takes_no_exception_check() -> None:
     gen = SimpleTIRGenerator(module_name="home_edges")
     gen.function_exception_label = 100
     with gen._suppress_check_exception(emit_on_exit=False):
@@ -76,19 +80,17 @@ def test_new_handler_inside_suppression_still_observes_fallible_store():
         before = len(gen.current_ops)
         gen._emit_frame_home_store("value", MoltValue("raw", type_hint="int"), slot=0)
         gen.try_end_labels.pop()
-    assert [op.kind for op in gen.current_ops[before:]] == [
-        "FRAME_HOME_STORE",
-        "CHECK_EXCEPTION",
-    ]
-    assert gen.current_ops[-1].args == [200]
+    assert [op.kind for op in gen.current_ops[before:]] == ["FRAME_HOME_STORE"]
 
 
-# A frame-home store can raise, and a failed store keeps the earlier binding.
-# Each source below resumes after such a store: a suppressing __exit__ (the
-# `with` target binds first in its protected region) or a handler (the store is
-# the try body's only fallible step). CPython's rule for an unbound local then
-# applies: the later read raises UnboundLocalError instead of reading garbage.
-_RECOVERED_STORE_SOURCES = {
+# Each source below binds `bound` in a protected region and reads it after
+# the region. A local store raises nothing, so only a raise before the store
+# can leave `bound` unbound: `with outer, inner as bound` runs inner.__enter__
+# inside outer's region, where outer.__exit__ may suppress it, and CPython's
+# rule for an unbound local then applies (UnboundLocalError). In the others,
+# the store is the region's only step that could resume after the region.
+_DEFINITELY_BOUND = {"with_target", "with_target_in_loop", "try_body_local_copy"}
+_BINDING_REGION_SOURCES = {
     "with_target": (
         "def probe(manager):\n"
         "    with manager as bound:\n"
@@ -147,31 +149,30 @@ def _probe_ops(source: str, target: tuple[int, int]) -> list[MoltOp]:
     return gen.funcs_map["py.home_edges.probe"]["ops"]
 
 
-@pytest.mark.parametrize(
-    "source", _RECOVERED_STORE_SOURCES.values(), ids=_RECOVERED_STORE_SOURCES.keys()
-)
-def test_read_after_a_recovered_store_may_see_the_name_unbound(source):
-    for fact in _bound_read_facts(source):
+@pytest.mark.parametrize("name", _BINDING_REGION_SOURCES)
+def test_a_read_after_a_binding_region_is_unbound_only_after_a_raise(
+    name: str,
+) -> None:
+    for fact in _bound_read_facts(_BINDING_REGION_SOURCES[name]):
         assert fact is not None and fact.name_lookup == "lexical"
-        assert fact.identities & UNBOUND_IDENTITY
+        assert bool(fact.identities & UNBOUND_IDENTITY) == (
+            name not in _DEFINITELY_BOUND
+        )
 
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
-@pytest.mark.parametrize(
-    "source", _RECOVERED_STORE_SOURCES.values(), ids=_RECOVERED_STORE_SOURCES.keys()
-)
-def test_read_after_a_recovered_store_checks_the_home(source, target):
-    ops = _probe_ops(source, target)
-    assert any(
+@pytest.mark.parametrize("name", _BINDING_REGION_SOURCES)
+def test_only_a_maybe_unbound_read_checks_the_home(
+    name: str, target: tuple[int, int]
+) -> None:
+    ops = _probe_ops(_BINDING_REGION_SOURCES[name], target)
+    checked = any(
         op.kind == "CONST_STR" and op.args == [_UNBOUND_BOUND_MESSAGE] for op in ops
     )
-    assert not any(
-        op.kind == "LOAD_VAR" and (op.metadata or {}).get("var") == "bound"
-        for op in ops
-    ), "an SSA read would use a definition the failed store skipped"
+    assert checked == (name not in _DEFINITELY_BOUND)
 
 
-def test_failed_with_target_store_keeps_an_earlier_binding():
+def test_an_earlier_binding_keeps_a_with_target_read_bound() -> None:
     source = (
         "def probe(manager):\n"
         "    bound = None\n"
@@ -187,29 +188,12 @@ def test_failed_with_target_store_keeps_an_earlier_binding():
     )
 
 
-def test_failed_store_raises_from_the_state_before_it():
-    # Boxing fails before the home publishes the new binding, so the handler
-    # sees only the state before the store: `bound` is definitely unbound.
-    source = (
-        "def probe(other):\n"
-        "    try:\n"
-        "        bound = 1\n"
-        "    except MemoryError:\n"
-        "        return bound\n"
-        "    return other\n"
-    )
-    # In a program with no PEP 667 frame-locals writer (HF-901), no callback
-    # can bind `bound` behind the failed store.
-    (fact,) = _bound_read_facts(source, PythonBindingPolicy(frame_locals_writer=None))
-    assert fact is not None and fact.identities == UNBOUND_IDENTITY
-
-
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize("inside_try", [False, True])
 @pytest.mark.parametrize(
     "kind", ["FRAME_HOME_STORE", "FRAME_HOME_CELL", "FRAME_HOME_PRIVATE_CELL"]
 )
-def test_home_store_effect_selects_the_current_exception_edge(
+def test_home_stores_take_no_exception_edge(
     target: tuple[int, int],
     inside_try: bool,
     kind: FrontendOpKind,
@@ -224,13 +208,9 @@ def test_home_store_effect_selects_the_current_exception_edge(
     gen.emit(MoltOp(kind="TRY_END", args=[200], result=MoltValue("none")))
     emitted = gen.current_ops[before:]
     assert emitted[0].result is view and view.borrows_binding
-    if kind == "FRAME_HOME_STORE":
-        assert [op.kind for op in emitted] == [kind, "CHECK_EXCEPTION", "TRY_END"]
-        assert emitted[1].args == [200 if inside_try else 100]
-        assert (emitted[0].col_offset, emitted[0].end_col_offset) == (4, 19)
-    else:
-        # Existing cell objects are transferred; there is no raw view to box.
-        assert [op.kind for op in emitted] == [kind, "TRY_END"]
+    assert (emitted[0].col_offset, emitted[0].end_col_offset) == (4, 19)
+    # A raw view boxes through a fixed allocation; a cell is transferred.
+    assert [op.kind for op in emitted] == [kind, "TRY_END"]
 
 
 def _exposure(

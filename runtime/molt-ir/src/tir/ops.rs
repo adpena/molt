@@ -12,6 +12,8 @@ pub enum FreshContainer<'a> {
     Tuple(&'a [ValueId]),
     /// A dict of these alternating keys and values, in insertion order.
     Dict(&'a [ValueId]),
+    /// A set of these members.
+    Set(&'a [ValueId]),
 }
 
 /// Dialect namespace for operations (MLIR-style).
@@ -1251,23 +1253,30 @@ impl TirOp {
 
     /// The container this op builds fresh from its operands, when it does:
     /// the typed constructor and the frontend's preserved carrier (a `Copy`
-    /// with origin `tuple_new` or `dict_new`) lower alike, so this is the
-    /// one recognizer for both spellings.
+    /// with origin `tuple_new`, `dict_new` or `set_new`) lower alike, so this
+    /// is the one recognizer for both spellings (generated:
+    /// `fresh_container_rules`, `copy_kind_fresh_container`).
     #[inline]
     pub fn fresh_container(&self) -> Option<FreshContainer<'_>> {
+        use super::op_kinds_generated::{
+            FreshContainerRule, copy_kind_fresh_container_table, opcode_fresh_container_rule_table,
+        };
         if self.results.len() != 1 {
             return None;
         }
-        match (self.opcode, self.origin) {
-            (OpCode::BuildTuple, _) | (OpCode::Copy, Some(crate::OpKind::TupleNew)) => {
-                Some(FreshContainer::Tuple(&self.operands))
+        let rule = if self.opcode == OpCode::Copy {
+            copy_kind_fresh_container_table(self.origin?)
+        } else {
+            opcode_fresh_container_rule_table(self.opcode)
+        };
+        let operands = self.operands.as_slice();
+        match rule {
+            FreshContainerRule::Tuple => Some(FreshContainer::Tuple(operands)),
+            FreshContainerRule::Dict if operands.len() % 2 == 0 => {
+                Some(FreshContainer::Dict(operands))
             }
-            (OpCode::BuildDict, _) | (OpCode::Copy, Some(crate::OpKind::DictNew))
-                if self.operands.len() % 2 == 0 =>
-            {
-                Some(FreshContainer::Dict(&self.operands))
-            }
-            _ => None,
+            FreshContainerRule::Set => Some(FreshContainer::Set(operands)),
+            FreshContainerRule::Dict | FreshContainerRule::None => None,
         }
     }
 
@@ -1276,7 +1285,11 @@ impl TirOp {
     /// of a quiet class, or a fresh tuple or dict whose release runs no code.
     #[inline]
     pub fn release_is_unobservable(&self) -> bool {
-        (self.opcode == OpCode::ObjectAllocPlanned || self.fresh_container().is_some())
+        (self.opcode == OpCode::ObjectAllocPlanned
+            || matches!(
+                self.fresh_container(),
+                Some(FreshContainer::Tuple(_) | FreshContainer::Dict(_))
+            ))
             && matches!(
                 self.attrs.get(RELEASE_UNOBSERVABLE_ATTR),
                 Some(AttrValue::Bool(true))

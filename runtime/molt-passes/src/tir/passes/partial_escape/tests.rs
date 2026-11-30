@@ -486,7 +486,11 @@ fn func_with_load_after_write(load: TirOp) {
 #[test]
 fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
     let mut func = point_loop(vec![]);
-    let mut tuple = copy(OpKind::TupleNew, vec![ValueId(11), ValueId(5)], vec![ValueId(10)]);
+    let mut tuple = copy(
+        OpKind::TupleNew,
+        vec![ValueId(11), ValueId(5)],
+        vec![ValueId(10)],
+    );
     tuple.mark_release_unobservable();
     func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
         const_int(7, ValueId(11)),
@@ -525,7 +529,11 @@ fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
 #[test]
 fn a_tuple_passed_to_a_call_stays_on_the_heap() {
     let mut func = point_loop(vec![]);
-    let mut tuple = copy(OpKind::TupleNew, vec![ValueId(11), ValueId(5)], vec![ValueId(10)]);
+    let mut tuple = copy(
+        OpKind::TupleNew,
+        vec![ValueId(11), ValueId(5)],
+        vec![ValueId(10)],
+    );
     tuple.mark_release_unobservable();
     let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     call.attrs

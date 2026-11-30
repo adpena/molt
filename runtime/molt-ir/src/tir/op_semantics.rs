@@ -463,25 +463,16 @@ pub fn refine_fresh_hash_aggregate(
     use super::op_kinds_generated::{
         AllocationFailure, copy_kind_allocation_failure_table, opcode_allocation_failure_table,
     };
-    let (dict, allocation) = match (op.opcode, op.origin) {
-        (OpCode::BuildDict, _) => (true, opcode_allocation_failure_table(op.opcode)),
-        (OpCode::BuildSet, _) => (false, opcode_allocation_failure_table(op.opcode)),
-        (OpCode::Copy, Some(kind @ crate::OpKind::DictNew)) => {
-            (true, copy_kind_allocation_failure_table(kind))
-        }
-        (OpCode::Copy, Some(kind @ crate::OpKind::SetNew)) => {
-            (false, copy_kind_allocation_failure_table(kind))
-        }
-        _ => return,
-    };
-    if op.results.len() != 1 || (dict && op.operands.len() % 2 != 0) {
-        return;
-    }
+    use super::ops::FreshContainer;
     let scalar = |value: &ValueId| exact.get(value).is_some_and(hashes_without_code);
-    let keys_quiet = if dict {
-        op.operands.iter().step_by(2).all(scalar)
-    } else {
-        op.operands.iter().all(scalar)
+    let keys_quiet = match op.fresh_container() {
+        Some(FreshContainer::Dict(pairs)) => pairs.iter().step_by(2).all(scalar),
+        Some(FreshContainer::Set(members)) => members.iter().all(scalar),
+        Some(FreshContainer::Tuple(_)) | None => return,
+    };
+    let allocation = match op.origin.filter(|_| op.opcode == OpCode::Copy) {
+        Some(kind) => copy_kind_allocation_failure_table(kind),
+        None => opcode_allocation_failure_table(op.opcode),
     };
     if !keys_quiet {
         return;

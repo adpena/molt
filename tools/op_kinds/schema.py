@@ -11,6 +11,8 @@ _PURITY_VALUES = {"pure", "pure_may_throw", "impure"}
 # What an allocation failure does (op_kinds.toml, [[opcode]] `allocation_failure`;
 # verified-subset contract, "Allocation failure").
 ALLOCATION_FAILURE_VALUES = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
+# The container a fresh-container constructor builds (`fresh_container_rules`).
+FRESH_CONTAINER_RULES = {"tuple": "Tuple", "dict": "Dict", "set": "Set"}
 
 
 def opcode_raises(row: dict) -> bool:
@@ -18,6 +20,8 @@ def opcode_raises(row: dict) -> bool:
     or a sized allocation's MemoryError. The one throw predicate every reader
     of the table uses (the Rust projection is `opcode_raises_table`)."""
     return bool(row["may_throw"]) or row["allocation_failure"] == "sized"
+
+
 _FRONTEND_EFFECT_VALUES = {"pure", "reads_heap", "writes_heap", "control"}
 _RESULT_ARITY_VALUES = {"zero", "one", "two", "three", "variable"}
 _SIMPLEIR_OP_VALUE_RULES = {

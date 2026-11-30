@@ -770,12 +770,12 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         assert_eq!(mutations.len(), 2, "{ir}");
         let mutation = mutations[0];
         assert!(
-            ir[..mutation].contains_execution("%aggregate_box_failed = icmp eq i64"),
-            "boxing failure must precede mutation: {ir}"
+            !ir.contains_execution("%aggregate_box_failed"),
+            "a full-range int box is a fixed allocation and never fails: {ir}"
         );
         assert!(
             !ir[..mutation].contains_execution("@molt_exception_pending()"),
-            "allocation and boxing report failure through their words: {ir}"
+            "allocation reports failure through its word: {ir}"
         );
         assert!(
             ir[mutation..].contains_execution("@molt_exception_pending()"),
@@ -926,8 +926,9 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
                 "{ir}"
             );
             assert!(
-                ir.contains_execution("%direct_call_result = phi i64 [ %direct_call, "),
-                "a failed box skips the callee and yields None: {ir}"
+                ir.contains_execution("ret i64 %direct_call")
+                    && !ir.contains_execution("%direct_call_result = phi"),
+                "a fixed box never fails, so the callee always runs: {ir}"
             );
         } else {
             assert!(
@@ -1230,11 +1231,18 @@ fn iterator_calls_box_and_retire_raw_inputs() {
             ir.find_execution(&call).unwrap() < ir.find_execution(input_release).unwrap(),
             "iterator input must remain owned through the runtime borrow: {ir}"
         );
+        // The box is a fixed allocation, so the call is the only path and its
+        // own result is the discarded owner.
+        let result = execution_result_of(&ir, &call);
         assert!(
-            ir.contains_execution(
-                "call void @__molt_inline_release(i64 %boxed_call_result, i64 %rc_admission)"
-            ),
+            ir.contains_execution(&format!(
+                "call void @__molt_inline_release(i64 {result}, i64 %rc_admission)"
+            )),
             "discarded iterator result must be retired: {ir}"
+        );
+        assert!(
+            !ir.contains_execution("%boxed_call_result = phi"),
+            "a fixed box has no failure path to merge: {ir}"
         );
     }
 
@@ -1679,19 +1687,24 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
             1,
             "only the fresh raw-I64 box is released, never the borrowed text: {ir}"
         );
-        let checked = ir.find_execution("label %sequence_abort").unwrap();
+        // A full-range int box is a fixed allocation (verified-subset contract,
+        // "Allocation failure"): it ends the process on failure, so nothing
+        // branches on it and the construction always runs.
+        assert!(
+            !ir.contains_execution("label %sequence_abort"),
+            "a fixed box has no failure block: {ir}"
+        );
         let construct = ir.find_execution(&format!("@{constructor}(i64")).unwrap();
         let release = ir
             .find_execution("call void @__molt_inline_release")
             .unwrap();
         assert!(
-            checked < construct && construct < release,
-            "a failed box skips construction, and the sequence retains every word \
-             before the temporary box is released: {ir}"
+            construct < release,
+            "the sequence retains every word before the temporary box is released: {ir}"
         );
         assert!(
-            ir.contains_execution("%sequence_result = phi i64 [ %sequence_constructed, "),
-            "{ir}"
+            !ir.contains_execution("%sequence_result = phi"),
+            "construction is the only path: {ir}"
         );
         assert_eq!(ir.matches_execution("ret i64").count(), 1, "{ir}");
     }

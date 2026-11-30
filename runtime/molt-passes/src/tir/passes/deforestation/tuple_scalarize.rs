@@ -115,7 +115,10 @@ pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
     let mut owners = Replacements::new(func);
     let mut by_block: HashMap<BlockId, Vec<TupleScalarizeCandidate>> = HashMap::default();
     for candidate in candidates {
-        by_block.entry(candidate.block_id).or_default().push(candidate);
+        by_block
+            .entry(candidate.block_id)
+            .or_default()
+            .push(candidate);
     }
     for (bid, block_candidates) in by_block {
         let block = func.blocks.get_mut(&bid).expect("candidate block");

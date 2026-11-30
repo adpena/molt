@@ -1626,8 +1626,14 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
         row["opcode"]: row["rule"] for row in data["type_refine_attr_result_type_rules"]
     }
     rows = {row["name"]: row for row in data["opcode"]}
-    layouts = {row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]}
-    call_ops = {name for name in rows if name.startswith("Call") and name != "CallargsPushMethodReceiver"}
+    layouts = {
+        row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]
+    }
+    call_ops = {
+        name
+        for name in rows
+        if name.startswith("Call") and name != "CallargsPushMethodReceiver"
+    }
     assert set(attr_rows) <= set(rows)
     for opcode, rule in attr_rows.items():
         assert rows[opcode]["result_arity"] in {"one", "variable"}, opcode
@@ -3598,7 +3604,9 @@ def test_boxed_allocation_layout_is_one_exhaustive_generated_authority() -> None
     # A boxed-layout opcode allocates one fresh object (an escape root with
     # one result) of a fixed size; a class layout takes its class operand.
     rows = {row["name"]: row for row in data["opcode"]}
-    layouts = {row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]}
+    layouts = {
+        row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]
+    }
     assert layouts, "the table names boxed-layout allocations"
     for opcode, rule in layouts.items():
         assert rows[opcode]["result_arity"] == "one", opcode
@@ -3661,7 +3669,9 @@ def test_escape_alloc_sites_delegate_to_generated_table() -> None:
     for opcode in expected:
         assert rows[opcode]["result_arity"] == "one", opcode
         assert rows[opcode]["operand_ownership"] == "all_borrowed", opcode
-        assert rows[opcode]["allocation_failure"] != "none" or opcode == "StackAlloc", opcode
+        assert rows[opcode]["allocation_failure"] != "none" or opcode == "StackAlloc", (
+            opcode
+        )
 
     table_block = rendered.split("fn opcode_is_escape_alloc_site_table")[1].split(
         "fn opcode_is_polyhedral_loop_header_table"
@@ -7672,7 +7682,9 @@ def test_allocation_failure_projects_one_raise_fact_per_opcode() -> None:
     variant = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
     for row in data["opcode"]:
         name, failure = row["name"], row["allocation_failure"]
-        assert f"OpCode::{name} => AllocationFailure::{variant[failure]}," in failure_block
+        assert (
+            f"OpCode::{name} => AllocationFailure::{variant[failure]}," in failure_block
+        )
         raises = row["may_throw"] or failure == "sized"
         if failure == "sized":
             assert row["may_throw"], f"{name}: a sized allocation raises"
@@ -7707,7 +7719,9 @@ def test_nothrow_copy_carriers_state_their_allocation_class() -> None:
     for kind in data["nothrow_copy_kinds"]:
         assert allocation.get(kind, "sized") in {"none", "fixed"}, kind
     rendered = _gen().render_rs(data)
-    table = rendered.split("fn copy_kind_allocation_failure_table")[1].split("\n}\n", 1)[0]
+    table = rendered.split("fn copy_kind_allocation_failure_table")[1].split(
+        "\n}\n", 1
+    )[0]
     # Exhaustive over the wire kinds: every unlisted kind is sized.
     assert "_ =>" not in table
     assert "=> AllocationFailure::Sized," in table
@@ -7717,7 +7731,9 @@ def test_nothrow_copy_carriers_state_their_allocation_class() -> None:
     "mutation",
     ["sized_without_throw", "missing_class", "nothrow_sized_carrier"],
 )
-def test_allocation_failure_validation_is_fail_loud(tmp_path: Path, mutation: str) -> None:
+def test_allocation_failure_validation_is_fail_loud(
+    tmp_path: Path, mutation: str
+) -> None:
     gen = _gen()
     source = TABLE.read_text(encoding="utf-8")
     if mutation == "sized_without_throw":
@@ -7747,7 +7763,8 @@ def test_the_c_api_dict_builder_stays_sized() -> None:
         (ROOT / "runtime" / "runtime_abi.toml").read_text(encoding="utf-8")
     )
     declared = {
-        row["name"]: row.get("allocation_failure", "sized") for row in manifest["import"]
+        row["name"]: row.get("allocation_failure", "sized")
+        for row in manifest["import"]
     }
     assert declared["dict_from_pairs"] == "sized"
     assert declared["dict_literal"] == "fixed"

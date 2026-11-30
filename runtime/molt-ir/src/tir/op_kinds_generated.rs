@@ -26310,6 +26310,523 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
     }
 }
 
+/// The container this Copy carrier builds fresh from its operands.
+#[inline]
+pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule {
+    match kind {
+        OpKind::MAnd
+        | OpKind::Abs
+        | OpKind::Add
+        | OpKind::Aiter
+        | OpKind::All
+        | OpKind::Alloc
+        | OpKind::AllocClass
+        | OpKind::AllocClassStatic
+        | OpKind::AllocClassTrusted
+        | OpKind::AllocInstance
+        | OpKind::AllocTask
+        | OpKind::And
+        | OpKind::Anext
+        | OpKind::Any
+        | OpKind::AsciiFromObj
+        | OpKind::AsyncForEnd
+        | OpKind::AsyncForStart
+        | OpKind::AsyncWorkPending
+        | OpKind::AsyncWorkPoll
+        | OpKind::AsyncgenNew
+        | OpKind::Band
+        | OpKind::BindingAlias
+        | OpKind::BinopAdd
+        | OpKind::BinopFloorDiv
+        | OpKind::BinopMod
+        | OpKind::BinopMul
+        | OpKind::BinopPow
+        | OpKind::BinopSub
+        | OpKind::BitAnd
+        | OpKind::BitNot
+        | OpKind::BitOr
+        | OpKind::BitXor
+        | OpKind::Bool
+        | OpKind::Bor
+        | OpKind::Borrow
+        | OpKind::BoundMethodNew
+        | OpKind::Box
+        | OpKind::BoxFromRawInt
+        | OpKind::BrIf
+        | OpKind::BranchFalse
+        | OpKind::BranchTrue
+        | OpKind::BuildDict
+        | OpKind::BuildList
+        | OpKind::BuildSet
+        | OpKind::BuildSlice
+        | OpKind::BuildTuple
+        | OpKind::BuiltinAbs
+        | OpKind::BuiltinAll
+        | OpKind::BuiltinAny
+        | OpKind::BuiltinBool
+        | OpKind::BuiltinFloat
+        | OpKind::BuiltinFunc
+        | OpKind::BuiltinInt
+        | OpKind::BuiltinLen
+        | OpKind::BuiltinPrint
+        | OpKind::BuiltinRange
+        | OpKind::BuiltinReversed
+        | OpKind::BuiltinSorted
+        | OpKind::BuiltinStr
+        | OpKind::BuiltinSum
+        | OpKind::BuiltinType
+        | OpKind::Bxor
+        | OpKind::BytearrayCount
+        | OpKind::BytearrayCountSlice
+        | OpKind::BytearrayEndswith
+        | OpKind::BytearrayEndswithSlice
+        | OpKind::BytearrayFillRange
+        | OpKind::BytearrayFind
+        | OpKind::BytearrayFindSlice
+        | OpKind::BytearrayFromObj
+        | OpKind::BytearrayFromStr
+        | OpKind::BytearrayReplace
+        | OpKind::BytearraySplit
+        | OpKind::BytearraySplitMax
+        | OpKind::BytearrayStartswith
+        | OpKind::BytearrayStartswithSlice
+        | OpKind::BytesCount
+        | OpKind::BytesCountSlice
+        | OpKind::BytesEndswith
+        | OpKind::BytesEndswithSlice
+        | OpKind::BytesFind
+        | OpKind::BytesFindSlice
+        | OpKind::BytesFromObj
+        | OpKind::BytesFromStr
+        | OpKind::BytesReplace
+        | OpKind::BytesSplit
+        | OpKind::BytesSplitMax
+        | OpKind::BytesStartswith
+        | OpKind::BytesStartswithSlice
+        | OpKind::Call
+        | OpKind::CallAsync
+        | OpKind::CallBind
+        | OpKind::CallBuiltin
+        | OpKind::CallClassCandidate
+        | OpKind::CallFunc
+        | OpKind::CallFunction
+        | OpKind::CallGuarded
+        | OpKind::CallIndirect
+        | OpKind::CallInternal
+        | OpKind::CallKeywords
+        | OpKind::CallLoadedMethod
+        | OpKind::CallMethod
+        | OpKind::CallargsExpandKwstar
+        | OpKind::CallargsExpandStar
+        | OpKind::CallargsNew
+        | OpKind::CallargsPushKw
+        | OpKind::CallargsPushMethodReceiver
+        | OpKind::CallargsPushPos
+        | OpKind::Cast
+        | OpKind::CastBool
+        | OpKind::CastFloat
+        | OpKind::CastInt
+        | OpKind::CastStr
+        | OpKind::CheckException
+        | OpKind::CheckedAdd
+        | OpKind::CheckedMul
+        | OpKind::Chr
+        | OpKind::ClassDef
+        | OpKind::ClassLayoutFieldCount
+        | OpKind::ClassLayoutSlotCount
+        | OpKind::ClassSetDefinition
+        | OpKind::ClassmethodNew
+        | OpKind::ClosureLoad
+        | OpKind::ClosureStore
+        | OpKind::CmpEq
+        | OpKind::CmpGe
+        | OpKind::CmpGt
+        | OpKind::CmpLe
+        | OpKind::CmpLt
+        | OpKind::CmpNe
+        | OpKind::CodeNew
+        | OpKind::CodeSlotSet
+        | OpKind::CodeSlotsInit
+        | OpKind::ComplexFromObj
+        | OpKind::Const
+        | OpKind::ConstBigint
+        | OpKind::ConstBool
+        | OpKind::ConstBytes
+        | OpKind::ConstEllipsis
+        | OpKind::ConstFloat
+        | OpKind::ConstInt
+        | OpKind::ConstNone
+        | OpKind::ConstNotImplemented
+        | OpKind::ConstStr
+        | OpKind::Contains
+        | OpKind::ContextEnter
+        | OpKind::ContextExit
+        | OpKind::Copy
+        | OpKind::CopyVar
+        | OpKind::DecRef
+        | OpKind::DelAttr
+        | OpKind::DelAttrGenericObj
+        | OpKind::DelAttrGenericPtr
+        | OpKind::DelAttrName
+        | OpKind::DelBoundary
+        | OpKind::DelIndex
+        | OpKind::DeleteVar
+        | OpKind::DictClear
+        | OpKind::DictCopy
+        | OpKind::DictFromObj
+        | OpKind::DictGet
+        | OpKind::DictItems
+        | OpKind::DictKeys
+        | OpKind::DictPop
+        | OpKind::DictPopitem
+        | OpKind::DictSet
+        | OpKind::DictSetdefault
+        | OpKind::DictSetdefaultEmptyList
+        | OpKind::DictStrIntInc
+        | OpKind::DictUnpack
+        | OpKind::DictUpdate
+        | OpKind::DictUpdateKwstar
+        | OpKind::DictUpdateMissing
+        | OpKind::DictValues
+        | OpKind::Div
+        | OpKind::DropInserted
+        | OpKind::Else
+        | OpKind::EndIf
+        | OpKind::Enumerate
+        | OpKind::Eq
+        | OpKind::ExceptEnd
+        | OpKind::ExceptStart
+        | OpKind::ExceptionActive
+        | OpKind::ExceptionClass
+        | OpKind::ExceptionClear
+        | OpKind::ExceptionContextSet
+        | OpKind::ExceptionCurrent
+        | OpKind::ExceptionFieldGet
+        | OpKind::ExceptionFinallyPendingObserver
+        | OpKind::ExceptionLast
+        | OpKind::ExceptionLastPending
+        | OpKind::ExceptionMatchBuiltin
+        | OpKind::ExceptionNew
+        | OpKind::ExceptionNewBuiltin
+        | OpKind::ExceptionNewBuiltinEmpty
+        | OpKind::ExceptionNewBuiltinOne
+        | OpKind::ExceptionNewFromClass
+        | OpKind::ExceptionPending
+        | OpKind::ExceptionPop
+        | OpKind::ExceptionPush
+        | OpKind::ExceptionRegionDropsInserted
+        | OpKind::ExceptionSetLast
+        | OpKind::ExceptionStackClear
+        | OpKind::ExceptionStackDepth
+        | OpKind::ExceptionStackEnter
+        | OpKind::ExceptionStackExit
+        | OpKind::ExceptionStackSetDepth
+        | OpKind::ExceptiongroupCombine
+        | OpKind::ExceptiongroupMatch
+        | OpKind::FinallyEnd
+        | OpKind::FinallyStart
+        | OpKind::Float
+        | OpKind::FloatFromObj
+        | OpKind::FloorDiv
+        | OpKind::Floordiv
+        | OpKind::ForIter
+        | OpKind::ForIterEnd
+        | OpKind::ForIterStart
+        | OpKind::ForRange
+        | OpKind::FormatString
+        | OpKind::FrameContextSet
+        | OpKind::FrameHomeCell
+        | OpKind::FrameHomeClear
+        | OpKind::FrameHomeLoad
+        | OpKind::FrameHomePrivateCell
+        | OpKind::FrameHomeStore
+        | OpKind::FrameHomeTake
+        | OpKind::FrameLocals
+        | OpKind::FrameLocalsSet
+        | OpKind::FrameSetLocation
+        | OpKind::Free
+        | OpKind::FrozensetAdd
+        | OpKind::FrozensetNew
+        | OpKind::FuncNew
+        | OpKind::FuncNewClosure
+        | OpKind::FunctionClosureBits
+        | OpKind::FunctionDefaultsVersion
+        | OpKind::Ge
+        | OpKind::GenClose
+        | OpKind::GenSend
+        | OpKind::GenThrow
+        | OpKind::GetAttr
+        | OpKind::GetAttrGenericObj
+        | OpKind::GetAttrGenericPtr
+        | OpKind::GetAttrName
+        | OpKind::GetAttrNameDefault
+        | OpKind::GetAttrSpecialObj
+        | OpKind::GetItem
+        | OpKind::GetIter
+        | OpKind::Getframe
+        | OpKind::GlobalSlotGet
+        | OpKind::Goto
+        | OpKind::GpuBarrier
+        | OpKind::GpuBlockDim
+        | OpKind::GpuBlockId
+        | OpKind::GpuGridDim
+        | OpKind::GpuThreadId
+        | OpKind::Gt
+        | OpKind::GuardBool
+        | OpKind::GuardFloat
+        | OpKind::GuardInt
+        | OpKind::GuardLayout
+        | OpKind::GuardNone
+        | OpKind::GuardStr
+        | OpKind::GuardedFieldGet
+        | OpKind::GuardedFieldSet
+        | OpKind::GuardedLoad
+        | OpKind::HasAttrName
+        | OpKind::Id
+        | OpKind::IdentityAlias
+        | OpKind::If
+        | OpKind::IfNot
+        | OpKind::ImportFrom
+        | OpKind::In
+        | OpKind::IncRef
+        | OpKind::Index
+        | OpKind::IndexSet
+        | OpKind::InitInstance
+        | OpKind::InplaceAdd
+        | OpKind::InplaceBitAnd
+        | OpKind::InplaceBitOr
+        | OpKind::InplaceBitXor
+        | OpKind::InplaceDiv
+        | OpKind::InplaceFloordiv
+        | OpKind::InplaceLshift
+        | OpKind::InplaceMatmul
+        | OpKind::InplaceMod
+        | OpKind::InplaceMul
+        | OpKind::InplacePow
+        | OpKind::InplaceRshift
+        | OpKind::InplaceSub
+        | OpKind::InstanceGetField
+        | OpKind::InstanceHasField
+        | OpKind::InstanceSetField
+        | OpKind::Int
+        | OpKind::IntFromObj
+        | OpKind::IntFromStrOfObj
+        | OpKind::Invert
+        | OpKind::InvokeFfi
+        | OpKind::Is
+        | OpKind::IsBoundMethod
+        | OpKind::IsCallable
+        | OpKind::IsGenerator
+        | OpKind::IsNativeAwaitable
+        | OpKind::IsNot
+        | OpKind::IsPending
+        | OpKind::Isinstance
+        | OpKind::Issubclass
+        | OpKind::Iter
+        | OpKind::IterNext
+        | OpKind::IterNextUnboxed
+        | OpKind::IterNextUnpack2
+        | OpKind::Jump
+        | OpKind::Label
+        | OpKind::Le
+        | OpKind::Len
+        | OpKind::Line
+        | OpKind::ListAppend
+        | OpKind::ListClear
+        | OpKind::ListCopy
+        | OpKind::ListCount
+        | OpKind::ListExtend
+        | OpKind::ListFillNew
+        | OpKind::ListFromRange
+        | OpKind::ListIndex
+        | OpKind::ListIndexRange
+        | OpKind::ListInsert
+        | OpKind::ListIntNew
+        | OpKind::ListNew
+        | OpKind::ListPop
+        | OpKind::ListRemove
+        | OpKind::ListReverse
+        | OpKind::ListReverseSlice
+        | OpKind::Load
+        | OpKind::LoadAttr
+        | OpKind::LoadConst
+        | OpKind::LoadMethod
+        | OpKind::LoadSuperMethod
+        | OpKind::LoadVar
+        | OpKind::LoopBreak
+        | OpKind::LoopBreakIfException
+        | OpKind::LoopBreakIfFalse
+        | OpKind::LoopBreakIfTrue
+        | OpKind::LoopContinue
+        | OpKind::LoopEnd
+        | OpKind::LoopIndexEnd
+        | OpKind::LoopIndexNext
+        | OpKind::LoopIndexStart
+        | OpKind::LoopStart
+        | OpKind::Lshift
+        | OpKind::Lt
+        | OpKind::Matmul
+        | OpKind::Missing
+        | OpKind::Mod
+        | OpKind::Mod_
+        | OpKind::ModuleCacheDel
+        | OpKind::ModuleCacheGet
+        | OpKind::ModuleCacheSet
+        | OpKind::ModuleDelGlobal
+        | OpKind::ModuleDelGlobalIfPresent
+        | OpKind::ModuleGetAttr
+        | OpKind::ModuleGetGlobal
+        | OpKind::ModuleGetName
+        | OpKind::ModuleImportClosed
+        | OpKind::ModuleImportFrom
+        | OpKind::ModuleImportStar
+        | OpKind::ModuleLoadCached
+        | OpKind::ModuleNew
+        | OpKind::ModuleSetAttr
+        | OpKind::ModuleSlot
+        | OpKind::Modulo
+        | OpKind::Mul
+        | OpKind::Ne
+        | OpKind::Neg
+        | OpKind::Nop
+        | OpKind::Not
+        | OpKind::NotIn
+        | OpKind::ObjectNew
+        | OpKind::ObjectNewBound
+        | OpKind::OperatorIndex
+        | OpKind::Or
+        | OpKind::Ord
+        | OpKind::OrdAt
+        | OpKind::Phi
+        | OpKind::Pos
+        | OpKind::Pow
+        | OpKind::PowMod
+        | OpKind::Print
+        | OpKind::PrintNewline
+        | OpKind::PropertyNew
+        | OpKind::Raise
+        | OpKind::RaiseFrom
+        | OpKind::Range
+        | OpKind::RangeNew
+        | OpKind::Release
+        | OpKind::ReprFromObj
+        | OpKind::Reraise
+        | OpKind::Ret
+        | OpKind::RetVoid
+        | OpKind::Reversed
+        | OpKind::Round
+        | OpKind::Rshift
+        | OpKind::SetAdd
+        | OpKind::SetAttr
+        | OpKind::SetAttrGenericObj
+        | OpKind::SetAttrGenericPtr
+        | OpKind::SetAttrName
+        | OpKind::SetClear
+        | OpKind::SetDifferenceUpdate
+        | OpKind::SetDiscard
+        | OpKind::SetIntersectionUpdate
+        | OpKind::SetItem
+        | OpKind::SetPop
+        | OpKind::SetRemove
+        | OpKind::SetSymdiffUpdate
+        | OpKind::SetUpdate
+        | OpKind::Shl
+        | OpKind::Shr
+        | OpKind::Slice
+        | OpKind::SliceNew
+        | OpKind::Sorted
+        | OpKind::SplicedFrameObserved
+        | OpKind::SplicedFrameSlot
+        | OpKind::StackAlloc
+        | OpKind::StateBlockEnd
+        | OpKind::StateBlockStart
+        | OpKind::StateLabel
+        | OpKind::StateSet
+        | OpKind::StateSwitch
+        | OpKind::StateTransition
+        | OpKind::StateYield
+        | OpKind::StatefulLocalsRegister
+        | OpKind::StaticCellBase
+        | OpKind::StaticCellLoad
+        | OpKind::StaticCellSet
+        | OpKind::StaticmethodNew
+        | OpKind::Store
+        | OpKind::StoreAttr
+        | OpKind::StoreFast
+        | OpKind::StoreIndex
+        | OpKind::StoreSubscript
+        | OpKind::StoreVar
+        | OpKind::Str
+        | OpKind::StrFromObj
+        | OpKind::StringCapitalize
+        | OpKind::StringCount
+        | OpKind::StringCountSlice
+        | OpKind::StringEndswith
+        | OpKind::StringEndswithSlice
+        | OpKind::StringEq
+        | OpKind::StringFind
+        | OpKind::StringFindSlice
+        | OpKind::StringFormat
+        | OpKind::StringJoin
+        | OpKind::StringLower
+        | OpKind::StringLstrip
+        | OpKind::StringReplace
+        | OpKind::StringRstrip
+        | OpKind::StringSplit
+        | OpKind::StringSplitField
+        | OpKind::StringSplitFieldEnd
+        | OpKind::StringSplitFieldEq
+        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldLen
+        | OpKind::StringSplitFieldLenFromBounds
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldToInt
+        | OpKind::StringSplitMax
+        | OpKind::StringSplitSepDictInc
+        | OpKind::StringSplitValidate
+        | OpKind::StringSplitWsDictInc
+        | OpKind::StringStartswith
+        | OpKind::StringStartswithSlice
+        | OpKind::StringStrip
+        | OpKind::StringUpper
+        | OpKind::Sub
+        | OpKind::Subscript
+        | OpKind::Sum
+        | OpKind::TaskWait
+        | OpKind::TraceEnterSlot
+        | OpKind::TraceExit
+        | OpKind::TrueDiv
+        | OpKind::Trunc
+        | OpKind::TryEnd
+        | OpKind::TryStart
+        | OpKind::TupleCount
+        | OpKind::TupleFromList
+        | OpKind::TupleIndex
+        | OpKind::TypeOf
+        | OpKind::UnaryInvert
+        | OpKind::UnaryNeg
+        | OpKind::UnaryNot
+        | OpKind::UnaryPos
+        | OpKind::Unbox
+        | OpKind::UnboxToRawInt
+        | OpKind::UnpackSequence
+        | OpKind::Unreachable
+        | OpKind::VecMax
+        | OpKind::VecMin
+        | OpKind::VecProd
+        | OpKind::VecSum
+        | OpKind::WarnStderr
+        | OpKind::Widen
+        | OpKind::Yield
+        | OpKind::YieldFrom
+        | OpKind::Zip => FreshContainerRule::None,
+        OpKind::DictNew => FreshContainerRule::Dict,
+        OpKind::SetNew => FreshContainerRule::Set,
+        OpKind::TupleNew => FreshContainerRule::Tuple,
+    }
+}
+
 /// Whether this Copy carrier may raise. A nothrow carrier's allocations are none or fixed (validated).
 #[inline]
 pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
@@ -38903,6 +39420,179 @@ pub fn opcode_module_slot_access_role_table(opcode: OpCode) -> ModuleSlotAccessR
         OpCode::ScfFor => ModuleSlotAccessRole::None,
         OpCode::ScfWhile => ModuleSlotAccessRole::None,
         OpCode::ScfYield => ModuleSlotAccessRole::None,
+    }
+}
+
+/// The container an operation builds fresh from its operands
+/// (`TirOp::fresh_container`); the preserved carriers' twin is
+/// `copy_kind_fresh_container_table`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshContainerRule {
+    None,
+    Dict,
+    Set,
+    Tuple,
+}
+
+/// FreshContainerRule by opcode. EXHAUSTIVE over OpCode so a new opcode
+/// cannot silently enter or miss this consumer through pass-local
+/// wildcard/default logic.
+#[inline]
+pub fn opcode_fresh_container_rule_table(opcode: OpCode) -> FreshContainerRule {
+    match opcode {
+        OpCode::FrameSetLocation => FreshContainerRule::None,
+        OpCode::SplicedFrameSlot => FreshContainerRule::None,
+        OpCode::SplicedFrameObserved => FreshContainerRule::None,
+        OpCode::Add => FreshContainerRule::None,
+        OpCode::Sub => FreshContainerRule::None,
+        OpCode::Mul => FreshContainerRule::None,
+        OpCode::CheckedAdd => FreshContainerRule::None,
+        OpCode::CheckedMul => FreshContainerRule::None,
+        OpCode::InplaceAdd => FreshContainerRule::None,
+        OpCode::InplaceSub => FreshContainerRule::None,
+        OpCode::InplaceMul => FreshContainerRule::None,
+        OpCode::Div => FreshContainerRule::None,
+        OpCode::FloorDiv => FreshContainerRule::None,
+        OpCode::Mod => FreshContainerRule::None,
+        OpCode::Pow => FreshContainerRule::None,
+        OpCode::Neg => FreshContainerRule::None,
+        OpCode::Pos => FreshContainerRule::None,
+        OpCode::Eq => FreshContainerRule::None,
+        OpCode::Ne => FreshContainerRule::None,
+        OpCode::Lt => FreshContainerRule::None,
+        OpCode::Le => FreshContainerRule::None,
+        OpCode::Gt => FreshContainerRule::None,
+        OpCode::Ge => FreshContainerRule::None,
+        OpCode::Is => FreshContainerRule::None,
+        OpCode::IsNot => FreshContainerRule::None,
+        OpCode::In => FreshContainerRule::None,
+        OpCode::NotIn => FreshContainerRule::None,
+        OpCode::BitAnd => FreshContainerRule::None,
+        OpCode::BitOr => FreshContainerRule::None,
+        OpCode::BitXor => FreshContainerRule::None,
+        OpCode::BitNot => FreshContainerRule::None,
+        OpCode::Shl => FreshContainerRule::None,
+        OpCode::Shr => FreshContainerRule::None,
+        OpCode::And => FreshContainerRule::None,
+        OpCode::Or => FreshContainerRule::None,
+        OpCode::Not => FreshContainerRule::None,
+        OpCode::Bool => FreshContainerRule::None,
+        OpCode::Alloc => FreshContainerRule::None,
+        OpCode::StackAlloc => FreshContainerRule::None,
+        OpCode::ObjectNewBound => FreshContainerRule::None,
+        OpCode::ObjectAllocPlanned => FreshContainerRule::None,
+        OpCode::Free => FreshContainerRule::None,
+        OpCode::LoadAttr => FreshContainerRule::None,
+        OpCode::StoreAttr => FreshContainerRule::None,
+        OpCode::DelAttr => FreshContainerRule::None,
+        OpCode::Index => FreshContainerRule::None,
+        OpCode::StoreIndex => FreshContainerRule::None,
+        OpCode::DelIndex => FreshContainerRule::None,
+        OpCode::DeleteVar => FreshContainerRule::None,
+        OpCode::Call => FreshContainerRule::None,
+        OpCode::CallClassCandidate => FreshContainerRule::None,
+        OpCode::CallMethod => FreshContainerRule::None,
+        OpCode::LoadMethod => FreshContainerRule::None,
+        OpCode::LoadSuperMethod => FreshContainerRule::None,
+        OpCode::CallLoadedMethod => FreshContainerRule::None,
+        OpCode::CallargsPushMethodReceiver => FreshContainerRule::None,
+        OpCode::CallBuiltin => FreshContainerRule::None,
+        OpCode::OrdAt => FreshContainerRule::None,
+        OpCode::BoxVal => FreshContainerRule::None,
+        OpCode::UnboxVal => FreshContainerRule::None,
+        OpCode::TryBuffer2dLoadI64 => FreshContainerRule::None,
+        OpCode::TryBuffer2dStoreI64 => FreshContainerRule::None,
+        OpCode::TryAcquirePackedBuffer2d => FreshContainerRule::None,
+        OpCode::LoadPackedBuffer2d => FreshContainerRule::None,
+        OpCode::StorePackedBuffer2d => FreshContainerRule::None,
+        OpCode::ProbeInlineField => FreshContainerRule::None,
+        OpCode::FrameEntryAdmits => FreshContainerRule::None,
+        OpCode::FrameRegionAdmits => FreshContainerRule::None,
+        OpCode::StringLiteralCellReady => FreshContainerRule::None,
+        OpCode::IsInlineInt => FreshContainerRule::None,
+        OpCode::UnboxInlineInt => FreshContainerRule::None,
+        OpCode::IsBoolWord => FreshContainerRule::None,
+        OpCode::UnboxBoolWord => FreshContainerRule::None,
+        OpCode::IsFloatWord => FreshContainerRule::None,
+        OpCode::UnboxFloatWord => FreshContainerRule::None,
+        OpCode::FloatSqrt => FreshContainerRule::None,
+        OpCode::IntToFloat => FreshContainerRule::None,
+        OpCode::BoxInlineInt => FreshContainerRule::None,
+        OpCode::CodeIs => FreshContainerRule::None,
+        OpCode::DirectCall => FreshContainerRule::None,
+        OpCode::FunctionClosure => FreshContainerRule::None,
+        OpCode::RecursionAdmits => FreshContainerRule::None,
+        OpCode::RecursionCount => FreshContainerRule::None,
+        OpCode::RecursionRelease => FreshContainerRule::None,
+        OpCode::CallRuntime => FreshContainerRule::None,
+        OpCode::NativeSymbolAddr => FreshContainerRule::None,
+        OpCode::CallNative => FreshContainerRule::None,
+        OpCode::IncRef => FreshContainerRule::None,
+        OpCode::DecRef => FreshContainerRule::None,
+        OpCode::DelBoundary => FreshContainerRule::None,
+        OpCode::BuildList => FreshContainerRule::None,
+        OpCode::BuildDict => FreshContainerRule::Dict,
+        OpCode::BuildTuple => FreshContainerRule::Tuple,
+        OpCode::BuildSet => FreshContainerRule::Set,
+        OpCode::BuildSlice => FreshContainerRule::None,
+        OpCode::GetIter => FreshContainerRule::None,
+        OpCode::IterNext => FreshContainerRule::None,
+        OpCode::IterNextUnboxed => FreshContainerRule::None,
+        OpCode::IterNextUnpack2 => FreshContainerRule::None,
+        OpCode::UnpackSequence => FreshContainerRule::None,
+        OpCode::ForIter => FreshContainerRule::None,
+        OpCode::AllocTask => FreshContainerRule::None,
+        OpCode::StateSwitch => FreshContainerRule::None,
+        OpCode::StateTransition => FreshContainerRule::None,
+        OpCode::StateSet => FreshContainerRule::None,
+        OpCode::IsPending => FreshContainerRule::None,
+        OpCode::TaskWait => FreshContainerRule::None,
+        OpCode::StateYield => FreshContainerRule::None,
+        OpCode::ClosureLoad => FreshContainerRule::None,
+        OpCode::FrameContextSet => FreshContainerRule::None,
+        OpCode::ClosureStore => FreshContainerRule::None,
+        OpCode::Yield => FreshContainerRule::None,
+        OpCode::YieldFrom => FreshContainerRule::None,
+        OpCode::Raise => FreshContainerRule::None,
+        OpCode::CheckException => FreshContainerRule::None,
+        OpCode::ExceptionPending => FreshContainerRule::None,
+        OpCode::AsyncWorkPending => FreshContainerRule::None,
+        OpCode::FunctionDefaultsVersion => FreshContainerRule::None,
+        OpCode::TryStart => FreshContainerRule::None,
+        OpCode::TryEnd => FreshContainerRule::None,
+        OpCode::StateBlockStart => FreshContainerRule::None,
+        OpCode::StateBlockEnd => FreshContainerRule::None,
+        OpCode::ModuleSlot => FreshContainerRule::None,
+        OpCode::ConstInt => FreshContainerRule::None,
+        OpCode::ConstBigInt => FreshContainerRule::None,
+        OpCode::ConstFloat => FreshContainerRule::None,
+        OpCode::ConstStr => FreshContainerRule::None,
+        OpCode::ConstBool => FreshContainerRule::None,
+        OpCode::ConstNone => FreshContainerRule::None,
+        OpCode::ConstBytes => FreshContainerRule::None,
+        OpCode::Copy => FreshContainerRule::None,
+        OpCode::ModuleImportClosed => FreshContainerRule::None,
+        OpCode::ImportFrom => FreshContainerRule::None,
+        OpCode::ModuleCacheGet => FreshContainerRule::None,
+        OpCode::ModuleCacheSet => FreshContainerRule::None,
+        OpCode::ModuleCacheDel => FreshContainerRule::None,
+        OpCode::ModuleGetAttr => FreshContainerRule::None,
+        OpCode::ModuleImportFrom => FreshContainerRule::None,
+        OpCode::ModuleGetGlobal => FreshContainerRule::None,
+        OpCode::GlobalSlotBase => FreshContainerRule::None,
+        OpCode::StaticCellBase => FreshContainerRule::None,
+        OpCode::StaticCellLoad => FreshContainerRule::None,
+        OpCode::StaticCellSet => FreshContainerRule::None,
+        OpCode::GlobalSlotGet => FreshContainerRule::None,
+        OpCode::ModuleGetName => FreshContainerRule::None,
+        OpCode::ModuleSetAttr => FreshContainerRule::None,
+        OpCode::ModuleDelGlobal => FreshContainerRule::None,
+        OpCode::ModuleDelGlobalIfPresent => FreshContainerRule::None,
+        OpCode::WarnStderr => FreshContainerRule::None,
+        OpCode::ScfIf => FreshContainerRule::None,
+        OpCode::ScfFor => FreshContainerRule::None,
+        OpCode::ScfWhile => FreshContainerRule::None,
+        OpCode::ScfYield => FreshContainerRule::None,
     }
 }
 

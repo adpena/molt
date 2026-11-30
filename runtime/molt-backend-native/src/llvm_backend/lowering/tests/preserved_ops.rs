@@ -849,10 +849,11 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
         ir.find_execution(call).unwrap() < ir.find_execution(release).unwrap(),
         "{ir}"
     );
+    let result = execution_result_of(&ir, call);
     assert!(
-        ir.contains_execution(
-            "call void @__molt_inline_release(i64 %module_call_result, i64 %rc_admission)"
-        ),
+        ir.contains_execution(&format!(
+            "call void @__molt_inline_release(i64 {result}, i64 %rc_admission)"
+        )),
         "a discarded owned module result is released: {ir}"
     );
 }
@@ -1675,10 +1676,13 @@ fn custom_container_calls_box_and_retire_raw_inputs() {
             ir.find_execution(&call).unwrap() < ir.find_execution(input_release).unwrap(),
             "{ir}"
         );
+        // The box is a fixed allocation, so the call is the only path and its
+        // own result is the discarded owner.
+        let result = execution_result_of(&ir, &call);
         assert!(
-            ir.contains_execution(
-                "call void @__molt_inline_release(i64 %boxed_call_result, i64 %rc_admission)"
-            ),
+            ir.contains_execution(&format!(
+                "call void @__molt_inline_release(i64 {result}, i64 %rc_admission)"
+            )),
             "discarded preserved {kind} result must be retired: {ir}"
         );
     }

@@ -17,6 +17,7 @@ from .runtime_requirements import (
 )
 from .schema import (
     ALLOCATION_FAILURE_VALUES,
+    FRESH_CONTAINER_RULES,
     FUNCTION_REFERENCE_ROLES,
     _EXCEPTION_REGION_NESTING_ROLES,
     _FUZZ_TIR_ATTR_PAYLOAD_RULES,
@@ -1392,8 +1393,8 @@ def _render_allocation_failure_enum() -> str:
         f"    {variant},\n" for variant in ALLOCATION_FAILURE_VALUES.values()
     )
     return (
-        "/// What an allocation failure does (verified-subset contract, \"Allocation\n"
-        "/// failure\"): `None`, the operation allocates nothing; `Fixed`, every size\n"
+        '/// What an allocation failure does (verified-subset contract, "Allocation\n'
+        '/// failure"): `None`, the operation allocates nothing; `Fixed`, every size\n'
         "/// it allocates is known at compile time and a failure ends the process\n"
         "/// with a diagnostic; `Sized`, a size depends on run-time values and a\n"
         "/// failure raises MemoryError.\n"
@@ -1407,26 +1408,40 @@ def _render_allocation_failure_enum() -> str:
 def _render_copy_kind_allocation_facts(data: dict) -> str:
     """A preserved Copy carrier's allocation failure, and whether it raises."""
     allocation = data.get("copy_kind_allocation_failure", {})
-    return _wire.fact(
-        data,
-        "copy_kind_allocation_failure_table",
-        "AllocationFailure",
-        {
-            kind: f"AllocationFailure::{ALLOCATION_FAILURE_VALUES[failure]}"
-            for kind, failure in allocation.items()
-        },
-        "AllocationFailure::Sized",
-        doc="What an allocation failure of this Copy carrier does.",
-    ) + _wire.fact(
-        data,
-        "copy_kind_raises_table",
-        "bool",
-        dict.fromkeys(data.get("nothrow_copy_kinds", []), "false"),
-        "true",
-        doc=(
-            "Whether this Copy carrier may raise. A nothrow carrier's allocations "
-            "are none or fixed (validated)."
-        ),
+    return (
+        _wire.fact(
+            data,
+            "copy_kind_allocation_failure_table",
+            "AllocationFailure",
+            {
+                kind: f"AllocationFailure::{ALLOCATION_FAILURE_VALUES[failure]}"
+                for kind, failure in allocation.items()
+            },
+            "AllocationFailure::Sized",
+            doc="What an allocation failure of this Copy carrier does.",
+        )
+        + _wire.fact(
+            data,
+            "copy_kind_fresh_container_table",
+            "FreshContainerRule",
+            {
+                kind: f"FreshContainerRule::{FRESH_CONTAINER_RULES[container]}"
+                for kind, container in data.get("copy_kind_fresh_container", {}).items()
+            },
+            "FreshContainerRule::None",
+            doc="The container this Copy carrier builds fresh from its operands.",
+        )
+        + _wire.fact(
+            data,
+            "copy_kind_raises_table",
+            "bool",
+            dict.fromkeys(data.get("nothrow_copy_kinds", []), "false"),
+            "true",
+            doc=(
+                "Whether this Copy carrier may raise. A nothrow carrier's allocations "
+                "are none or fixed (validated)."
+            ),
+        )
     )
 
 

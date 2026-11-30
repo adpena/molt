@@ -102,8 +102,8 @@ schema = "molt-perf-methodology-v1"
 # (listings instead of import-topology replay; HF-250 S2), so no-change
 # rebuild axes can move. JSON requests are no longer recorded.
 # Earlier records keep their identity.
-version = 183
-content_sha256 = "a64bd70924afa6640f4ebbc8305b58d3cb7e52b33af376a22660b96ae2a2c4b8"
+version = 184
+content_sha256 = "127014d2b240bda893aded7a46709e1ae44867a95c9055ddfba21d8bbaa14d6e"
 
 [[methodology]]
 path = "tools/safe_run.py"

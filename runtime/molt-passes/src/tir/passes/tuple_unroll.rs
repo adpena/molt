@@ -176,7 +176,7 @@ fn tuple_items(func: &TirFunction, facts: &StepLoopFacts, step: &StepLoop) -> Op
     let op = facts.def_use.root_op(func, step.iterable)?;
     match op.fresh_container()? {
         crate::tir::ops::FreshContainer::Tuple(items) => Some(items.to_vec()),
-        crate::tir::ops::FreshContainer::Dict(_) => None,
+        crate::tir::ops::FreshContainer::Dict(_) | crate::tir::ops::FreshContainer::Set(_) => None,
     }
 }
 
