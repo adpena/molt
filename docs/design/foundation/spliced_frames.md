@@ -176,7 +176,7 @@ operation's own Origin check follows the unlink and takes 4.2.
   forward analysis run with no store deleted) gives each observer point, per home, the SSA value
   that holds its binding (a store's operand, or the block parameter every edge passes it in), an
   empty home (entry before the first store, or `del`), or an unknown binding; key = code slot
-  (`KeySpace::CodeSlot`). An observer point with an unknown binding refuses as `UnknownState`;
+  (`KeySpace::CodeSlot`). An observer point with an unknown binding refuses as `UnknownBinding`;
   a home stored more than once is described wherever one value holds it. A callee with cell homes
   (`frame_home_cell`, `frame_home_private_cell`), `frame_home_take`, `frame_home_clear` or
   `frame_locals_set` is refused until those transitions have a frame-state form.

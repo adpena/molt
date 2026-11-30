@@ -153,7 +153,7 @@ impl SyncFrame {
         let locations = frame_location_placement::reaching_locations(func);
         let labels = exception_label_to_block(func);
         let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-        let bindings = HomeBindings::analyze(func).ok_or(R::UnknownState)?;
+        let bindings = HomeBindings::analyze(func).ok_or(R::UnknownBinding)?;
         let initial = State {
             live: false,
             published: false,
@@ -176,16 +176,25 @@ impl SyncFrame {
                     .or_else(|| locations.get(&(id, at)).copied());
                 let frozen_exit = exit && state.published;
                 let homes = bindings.before(id, at).and_then(bound_homes);
-                if state.live
-                    && !frozen_exit
-                    && (homes.is_none() || (state.had_location && location.is_none()))
-                    && (exit
-                        || check
-                        || op.runtime == Some(RuntimeFn::ExceptionTracePrepend)
-                        || spliced_frame::may_observe_frames(op, &exact))
-                    && op.opcode != OpCode::FrameSetLocation
-                {
-                    return Err(R::UnknownState);
+                let observer = exit
+                    || check
+                    || op.runtime == Some(RuntimeFn::ExceptionTracePrepend)
+                    || spliced_frame::may_observe_frames(op, &exact);
+                if state.live && !frozen_exit && observer && op.opcode != OpCode::FrameSetLocation {
+                    if homes.is_none() {
+                        if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+                            eprintln!(
+                                "[sync-frame] {}: unknown binding at {id:?}[{at}] {:?}: {:?}",
+                                func.name,
+                                op.opcode,
+                                bindings.before(id, at)
+                            );
+                        }
+                        return Err(R::UnknownBinding);
+                    }
+                    if state.had_location && location.is_none() {
+                        return Err(R::UnknownLocation);
+                    }
                 }
                 row.push(state.live.then(|| FramePoint {
                     location,
