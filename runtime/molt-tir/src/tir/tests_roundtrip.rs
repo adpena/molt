@@ -1374,23 +1374,25 @@ mod tests {
                 kind: molt_ir::OpKind::ObjectNewBound,
                 args: Some(vec!["cls".to_string()]),
                 out: Some("planned".into()),
-                class_definition: Some("class:m:Point".into()),
-                release_plan: Some(2),
                 ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
-            },
+            }
+            .with_cold(|cold| {
+                cold.class_definition = Some("class:m:Point".into());
+                cold.release_plan = Some(2);
+            }),
             OpIR {
                 kind: molt_ir::OpKind::ObjectNewBound,
                 args: Some(vec!["cls".to_string()]),
                 out: Some("guarded".into()),
-                class_definition: Some("class:m:Point".into()),
                 ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
-            },
+            }
+            .with_cold(|cold| cold.class_definition = Some("class:m:Point".into())),
             op_args(molt_ir::OpKind::Ret, &["planned"]),
         ];
         let plans: Vec<Option<u16>> = roundtrip_no_opt(ops)
             .iter()
             .filter(|o| o.kind == molt_ir::OpKind::ObjectNewBound)
-            .map(|o| o.release_plan)
+            .map(|o| o.cold().release_plan)
             .collect();
         assert_eq!(plans, vec![Some(2), None]);
     }

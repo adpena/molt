@@ -81,7 +81,8 @@ impl<'a> SsaContext<'a> {
         // A class allocation whose plain layout the closed world proved
         // (`class_model.release_plan`) is its own opcode: it runs no Python
         // and only its own allocation can fail (design alloc.design.md S1).
-        let opcode = if op.kind == crate::OpKind::ObjectNewBound && op.release_plan.is_some() {
+        let opcode = if op.kind == crate::OpKind::ObjectNewBound && op.cold().release_plan.is_some()
+        {
             OpCode::ObjectAllocPlanned
         } else {
             kind_to_opcode(op.kind)

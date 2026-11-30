@@ -867,34 +867,38 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             value: attr_int(&op.attrs, "value"),
             ..OpIR::new(molt_ir::OpKind::StackAlloc)
         }),
-        OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => Some(OpIR {
-            kind: molt_ir::OpKind::ObjectNewBound,
-            args: Some(operand_args(op)),
-            out: out_var,
-            // The frontend stores the result class id in the SimpleIR
-            // `type_hint` field (`type_hint=class_id`).  The SSA lift
-            // round-trips it through the `_type_hint` attribute (see
-            // `tir/ssa.rs:1133`); restore it here so downstream backend
-            // preanalysis still sees the class identity.
-            type_hint: attr_str(&op.attrs, "_type_hint"),
-            // Carry the static class-instance payload size in bytes
-            // (header NOT included).  The heap arm ignores it; the
-            // stack arm (rewritten by escape analysis) uses it to size
-            // the Cranelift StackSlot.
-            value: attr_int(&op.attrs, "value"),
-            // Preserve the finalizer fact across the round-trip so a
-            // re-lowering still sees that this instance's class defines
-            // `__del__` and must not be stack-promoted / RC-stripped.
-            defines_del: attr_bool(&op.attrs, "defines_del"),
-            bound_local: attr_bool(&op.attrs, "bound_local"),
-            // The planned opcode is the lift of a proven release plan; the
-            // round trip restores the plan, which selects it again.
-            release_plan: match op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR) {
-                Some(&AttrValue::Int(words)) => u16::try_from(words).ok(),
-                _ => None,
-            },
-            ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
-        }),
+        OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => Some(
+            OpIR {
+                kind: molt_ir::OpKind::ObjectNewBound,
+                args: Some(operand_args(op)),
+                out: out_var,
+                // The frontend stores the result class id in the SimpleIR
+                // `type_hint` field (`type_hint=class_id`).  The SSA lift
+                // round-trips it through the `_type_hint` attribute (see
+                // `tir/ssa.rs:1133`); restore it here so downstream backend
+                // preanalysis still sees the class identity.
+                type_hint: attr_str(&op.attrs, "_type_hint"),
+                // Carry the static class-instance payload size in bytes
+                // (header NOT included).  The heap arm ignores it; the
+                // stack arm (rewritten by escape analysis) uses it to size
+                // the Cranelift StackSlot.
+                value: attr_int(&op.attrs, "value"),
+                // Preserve the finalizer fact across the round-trip so a
+                // re-lowering still sees that this instance's class defines
+                // `__del__` and must not be stack-promoted / RC-stripped.
+                defines_del: attr_bool(&op.attrs, "defines_del"),
+                bound_local: attr_bool(&op.attrs, "bound_local"),
+                ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
+            }
+            .with_cold(|cold| {
+                // The planned opcode is the lift of a proven release plan; the
+                // round trip restores the plan, which selects it again.
+                cold.release_plan = match op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR) {
+                    Some(&AttrValue::Int(words)) => u16::try_from(words).ok(),
+                    _ => None,
+                };
+            }),
+        ),
         OpCode::Free => Some(OpIR {
             kind: molt_ir::OpKind::Free,
             args: Some(operand_args(op)),
