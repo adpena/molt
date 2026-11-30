@@ -9,6 +9,8 @@ import tempfile
 import warnings
 from pathlib import Path
 
+from conformance_evidence import compare_rows, read_reply, require_equal
+
 
 def token(kind: str, payload: str | None = None) -> dict[str, str]:
     return {"kind": kind} if payload is None else {"kind": kind, "payload": payload}
@@ -157,34 +159,27 @@ def main() -> None:
             "version": 1, "operation": "control.finally", "inputs": inputs,
         }), encoding="utf-8")
         result = subprocess.run(
-            [checker, request], capture_output=True, text=True, timeout=20, check=True,
+            [checker, request], capture_output=True, text=True, timeout=20, check=False,
         )
-        reply = json.loads(result.stdout)
-        if reply["version"] != 1:
-            raise AssertionError("wrong finally protocol version")
-        for pair, got, want in zip(inputs, reply["outputs"], expected, strict=True):
-            if got != want:
-                raise AssertionError((pair, got, want))
+        outcomes = read_reply(checker, "control.finally", result, len(inputs))
+        compare_rows(checker, "control.finally", inputs, expected, outcomes)
         link_inputs = list(exception_cases())
         request.write_text(json.dumps({
             "version": 1, "operation": "control.finally_exception", "inputs": link_inputs,
         }), encoding="utf-8")
         result = subprocess.run(
-            [checker, request], capture_output=True, text=True, timeout=20, check=True,
+            [checker, request], capture_output=True, text=True, timeout=20, check=False,
         )
-        reply = json.loads(result.stdout)
-        if reply["version"] != 1:
-            raise AssertionError("wrong finally exception protocol version")
-        for source, actual in zip(link_inputs, reply["outputs"], strict=True):
-            expected_exception = cpython_exception(source)
-            if actual != expected_exception:
-                raise AssertionError((source, actual, expected_exception))
+        outcomes = read_reply(checker, "control.finally_exception", result, len(link_inputs))
+        compare_rows(checker, "control.finally_exception", link_inputs,
+                     [cpython_exception(case) for case in link_inputs], outcomes)
         invalid = {"ambient": None, "pending": None, "cleanup": {"kind": "reraise"}}
         request.write_text(json.dumps({
             "version": 1, "operation": "control.finally_exception", "inputs": [invalid],
         }), encoding="utf-8")
-        if subprocess.run([checker, request], capture_output=True, timeout=20).returncode != 2:
-            raise AssertionError("unmodeled re-raise must fail closed")
+        rejected = subprocess.run([checker, request], capture_output=True, timeout=20)
+        require_equal(checker, "control.finally_exception", invalid, 2,
+                      rejected.returncode, kind="protocol_error")
     print(f"{len(link_inputs)} finally exception identity and link observations matched "
           f"CPython {sys.version.split()[0]}")
     print(f"{count_cpython} terminal finally combinations matched CPython {sys.version.split()[0]}; "

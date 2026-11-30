@@ -216,3 +216,28 @@ protocol models distinct exception identities and one-hop links, not a
 general exception heap, traceback, context cycles, or a bare raise without
 an active exception. Native/Wasm and independent compiled observer
 evidence remain separate obligations.
+
+### Flagging a conformance difference
+
+Use the relevant PEPs and the corresponding pinned CPython source to
+establish Python behavior. Use Molt's own source, target policy and tests
+to establish what Molt promises and does. If they differ, preserve the
+version-specific evidence rather than treating an inferred result,
+downstream article, or expected failure as the language contract.
+
+The executable formal checks fail on the first differing observation
+and emit a `MOLT_CONFORMANCE_DIVERGENCE` JSON line. Set
+`MOLT_CONFORMANCE_EVIDENCE_DIR` to also retain an atomic JSON receipt per
+difference and `MOLT_CONFORMANCE_REVISION` to the verified candidate
+commit in the run. The receipt identifies the CPython version, candidate
+binary hash, operation, exact case, and expected and observed outcomes.
+A protocol error or nonzero child exit is not reported as a semantic
+mismatch. Classify `lean_spec` and `rust_sccp` separately; success or
+failure in either does not establish compiled target conformance.
+
+For compiled Molt, use the current guarded `tests/molt_diff.py` with
+`--evidence-dir` to retain its existing summary, JSONL and process log.
+Triage the first wrong result using the fixture bytes, target, backend,
+revision and CPython version; a build failure before output supplies no
+observed semantic result. Keep the evidence with the regression or
+tracked issue; do not suppress a mismatch to make a gate green.

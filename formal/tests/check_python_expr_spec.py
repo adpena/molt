@@ -8,6 +8,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from conformance_evidence import compare_rows, read_reply, require_equal
+
 
 def node(tag, **fields):
     return {"tag": tag, **fields}
@@ -310,23 +312,24 @@ def main():
             }), encoding="utf-8")
             return subprocess.run([executable, path], capture_output=True, text=True, timeout=20)
 
-        got = run([ast for _, ast, _ in records])
-        got.check_returncode()
-        reply = json.loads(got.stdout)
-        if reply["version"] != 1:
-            raise AssertionError("wrong expression protocol version")
+        asts = [ast for _, ast, _ in records]
+        outcomes = read_reply(executable, "expression.eval", run(asts), len(asts))
         counts = Counter()
-        for (family, _, source), output in zip(records, reply["outputs"], strict=True):
+        for index, ((family, ast, source), output) in enumerate(zip(records, outcomes, strict=True)):
             expected = {"return": literal(eval(source, {"__builtins__": {}}))}
-            if output != expected:
-                raise AssertionError((family, source, output, expected))
+            require_equal(
+                executable, "expression.eval",
+                {"ast": ast, "source": source, "family": family}, expected, output,
+                index=index,
+            )
             counts[family] += 1
         unknown = run([binary("//", 1, 0)])
-        unknown.check_returncode()
-        if json.loads(unknown.stdout)["outputs"] != [{"status": "unclassified"}]:
-            raise AssertionError("legacy model failures may not claim an exception class")
-        if run([node("call")]).returncode != 2:
-            raise AssertionError("unmodeled syntax did not fail closed")
+        outcome = read_reply(executable, "expression.eval", unknown, 1)
+        compare_rows(executable, "expression.eval", [binary("//", 1, 0)],
+                     [{"status": "unclassified"}], outcome)
+        malformed = node("call")
+        require_equal(executable, "expression.eval", malformed, 2,
+                      run([malformed]).returncode, kind="protocol_error")
         trace_inputs, trace_expected = [], []
         for ops, operands in comparison_trace_cases():
             labels = [f"operand-{i}" for i in range(len(operands))]
@@ -335,13 +338,12 @@ def main():
                 for label, (value, _) in zip(labels, operands, strict=True)
             ]})
             trace_expected.append(cpython_chain(ops, operands, labels))
-        observed = run(trace_inputs, "expression.compare_trace")
-        observed.check_returncode()
-        reply = json.loads(observed.stdout)
-        if reply != {"version": 1, "outputs": trace_expected}:
-            raise AssertionError((reply, trace_expected))
-        if run([{"ops": ["<"], "operands": []}], "expression.compare_trace").returncode != 2:
-            raise AssertionError("malformed comparison trace did not fail closed")
+        outcomes = read_reply(executable, "expression.compare_trace",
+                              run(trace_inputs, "expression.compare_trace"), len(trace_inputs))
+        compare_rows(executable, "expression.compare_trace", trace_inputs, trace_expected, outcomes)
+        malformed = {"ops": ["<"], "operands": []}
+        require_equal(executable, "expression.compare_trace", malformed, 2,
+                      run([malformed], "expression.compare_trace").returncode, kind="protocol_error")
         bool_inputs, bool_expected = [], []
         for op, operands in boolean_trace_cases():
             labels = [f"operand-{i}" for i in range(len(operands))]
@@ -350,13 +352,12 @@ def main():
                 for label, (ast, _, truth_fails) in zip(labels, operands, strict=True)
             ]})
             bool_expected.append(cpython_boolean(op, operands, labels))
-        observed = run(bool_inputs, "expression.bool_trace")
-        observed.check_returncode()
-        reply = json.loads(observed.stdout)
-        if reply != {"version": 1, "outputs": bool_expected}:
-            raise AssertionError((reply, bool_expected))
-        if run([{"op": "and", "operands": []}], "expression.bool_trace").returncode != 2:
-            raise AssertionError("malformed Boolean chain did not fail closed")
+        outcomes = read_reply(executable, "expression.bool_trace",
+                              run(bool_inputs, "expression.bool_trace"), len(bool_inputs))
+        compare_rows(executable, "expression.bool_trace", bool_inputs, bool_expected, outcomes)
+        malformed = {"op": "and", "operands": []}
+        require_equal(executable, "expression.bool_trace", malformed, 2,
+                      run([malformed], "expression.bool_trace").returncode, kind="protocol_error")
         flow_inputs, flow_expected = [], []
         for tree, scripts in nested_boolean_cases():
             control, syntax = flow_expression(tree)
@@ -370,17 +371,13 @@ def main():
                     ],
                 })
                 flow_expected.append(cpython_boolean_flow(syntax, mode, scripts, labels))
-        observed = run(flow_inputs, "expression.bool_flow")
-        observed.check_returncode()
-        reply = json.loads(observed.stdout)
-        if reply["version"] != 1:
-            raise AssertionError("wrong Boolean flow protocol version")
-        for request, actual, expected in zip(flow_inputs, reply["outputs"], flow_expected, strict=True):
-            if actual != expected:
-                raise AssertionError((request, actual, expected))
+        outcomes = read_reply(executable, "expression.bool_flow",
+                              run(flow_inputs, "expression.bool_flow"), len(flow_inputs))
+        compare_rows(executable, "expression.bool_flow", flow_inputs, flow_expected, outcomes)
         unknown_minor = dict(flow_inputs[0], python_minor=16)
-        if run([unknown_minor], "expression.bool_flow").returncode != 2:
-            raise AssertionError("unsupported Python minor did not fail closed")
+        malformed = unknown_minor
+        require_equal(executable, "expression.bool_flow", malformed, 2,
+                      run([malformed], "expression.bool_flow").returncode, kind="protocol_error")
         rich_inputs, rich_expected = [], []
         for ops, results, fail_operand in rich_comparison_cases():
             rich_inputs.append({
@@ -397,16 +394,12 @@ def main():
                 ],
             })
             rich_expected.append(cpython_rich_comparison(ops, results, fail_operand))
-        observed = run(rich_inputs, "expression.rich_compare")
-        observed.check_returncode()
-        reply = json.loads(observed.stdout)
-        if reply["version"] != 1:
-            raise AssertionError("wrong rich comparison protocol version")
-        for request, actual, expected in zip(rich_inputs, reply["outputs"], rich_expected, strict=True):
-            if actual != expected:
-                raise AssertionError((request, actual, expected))
-        if run([dict(rich_inputs[0], results=[])], "expression.rich_compare").returncode != 2:
-            raise AssertionError("malformed rich comparison did not fail closed")
+        outcomes = read_reply(executable, "expression.rich_compare",
+                              run(rich_inputs, "expression.rich_compare"), len(rich_inputs))
+        compare_rows(executable, "expression.rich_compare", rich_inputs, rich_expected, outcomes)
+        malformed = dict(rich_inputs[0], results=[])
+        require_equal(executable, "expression.rich_compare", malformed, 2,
+                      run([malformed], "expression.rich_compare").returncode, kind="protocol_error")
     print(f"CPython {sys.version.split()[0]}: {len(rich_expected)} rich comparison traces")
     print(f"CPython {sys.version.split()[0]}: {len(flow_expected)} nested Boolean traces")
     print(f"CPython {sys.version.split()[0]}: {len(bool_expected)} Boolean evaluation and truth traces")

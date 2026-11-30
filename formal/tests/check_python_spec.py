@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from conformance_evidence import compare_rows, read_reply, require_equal
+
 
 def oracle(a: int, b: int) -> dict:
     try:
@@ -55,17 +57,12 @@ def main() -> None:
                 [checker, path], capture_output=True, text=True, timeout=20, check=False,
             )
 
-        result = run(request)
-        result.check_returncode()
-        reply = json.loads(result.stdout)
-        if reply.get("version") != 1:
-            raise AssertionError("missing or wrong spec protocol version")
-        for pair, actual, wanted in zip(inputs, reply["outputs"], expected, strict=True):
-            if actual != wanted:
-                raise AssertionError((pair, actual, wanted))
+        outputs = read_reply(checker, "int.divmod", run(request), len(inputs))
+        compare_rows(checker, "int.divmod", inputs, expected, outputs)
         for wrong in (dict(request, version=2), dict(request, operation="not-covered")):
-            if run(wrong).returncode != 2:
-                raise AssertionError("invalid request was not rejected")
+            invalid = {k: v for k, v in wrong.items() if k != "inputs"}
+            require_equal(checker, "int.divmod", invalid, 2,
+                          run(wrong).returncode, kind="protocol_error")
     print(f"{len(inputs)} exact-int cases matched CPython {sys.version.split()[0]}; 2 invalid requests rejected")
 
     if args.sccp:
@@ -74,7 +71,7 @@ def main() -> None:
 
         pairs_and_values = [
             (pair, value)
-            for pair, value in zip(inputs, reply["outputs"], strict=True)
+            for pair, value in zip(inputs, outputs, strict=True)
             if all(map(i64, pair))
         ]
         folded = subprocess.run(
@@ -83,14 +80,18 @@ def main() -> None:
             capture_output=True, text=True, timeout=60, check=True,
         )
         n_folded = n_deferred = 0
-        for (pair, value), got in zip(pairs_and_values, json.loads(folded.stdout), strict=True):
+        for index, ((pair, value), got) in enumerate(
+            zip(pairs_and_values, json.loads(folded.stdout), strict=True)
+        ):
             # A missing fold is required when the operation raises or when
             # its correct result cannot be represented by ConstInt.
             wanted = [None, None]
             if "return" in value:
                 wanted = [v if i64(v) else None for v in value["return"]]
-            if got != wanted:
-                raise AssertionError((pair, got, wanted))
+            require_equal(
+                args.sccp.resolve(), "int.divmod", pair, wanted, got,
+                boundary="rust_sccp", index=index,
+            )
             n_folded += sum(v is not None for v in got)
             n_deferred += got.count(None)
         print(f"{len(pairs_and_values)} pairs checked through SCCP: {n_folded} folds, {n_deferred} deferred operations")
