@@ -339,6 +339,7 @@ pub(crate) fn notify_pending_calls() {
 /// Run `record` inside the notifier admission window without a signal state:
 /// a producer that reaches another thread's word (`state::thread_state`).
 /// Whoever releases that word waits for the window to empty first.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn admit_notifier(record: impl FnOnce()) {
     ASYNC_WORK_NOTIFIERS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     record();

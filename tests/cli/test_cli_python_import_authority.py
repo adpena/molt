@@ -14,6 +14,8 @@ from typing import cast
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 import molt.cli.build_inputs as build_inputs
 import molt.cli.extension_support as extension_support
 import molt.cli.module_graph as module_graph
@@ -55,6 +57,7 @@ from molt.compiler_analysis.python_imports import (
 )
 from molt.frontend.lowering import import_lowering, module_lifecycle
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 
 _SEMANTIC_DEFINITIONS = (
@@ -121,10 +124,9 @@ def _contexts_for(
     if include_import_discovery:
         from molt.compiler_analysis.python_binding_flow import (
             PythonBindingPolicy,
-            analyze_python_source_bindings,
         )
 
-        index = analyze_python_source_bindings(
+        index = analyze_source_bindings(
             source,
             policy=PythonBindingPolicy(
                 module_name=module_name,
@@ -206,7 +208,6 @@ def _closed_class_import_flow(
 ) -> tuple[ast.Module, python_imports.ModuleImportFlow]:
     from molt.compiler_analysis.python_binding_flow import (
         PythonBindingPolicy,
-        analyze_python_source_bindings,
     )
     from molt.compiler_analysis.python_namespace_graph import (
         python_namespace_binding_policy,
@@ -226,7 +227,7 @@ def _closed_class_import_flow(
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
     premise = inventory.premises["pkg.entry"]
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         filename=str(sources["pkg.entry"][0]),
         policy=python_namespace_binding_policy(
@@ -1343,11 +1344,15 @@ def test_annotation_execution_follows_the_target_annotation_model(
 
 def test_deferred_function_graph_keeps_call_time_states_as_discovery_only() -> None:
     source = "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry", is_package=False
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source),
+        parsed_admission.tree,
         module_name="pkg.entry",
         is_package=False,
         purpose=_source_import_scan.SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert not projection.imports
@@ -1370,11 +1375,15 @@ def test_deferred_explicit_package_store_keeps_successful_graph_root() -> None:
     )
     # Source-state possibilities remain graph candidates. A deferred activation
     # can replace its globals; no statement may promote them to execution facts.
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry", is_package=False
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source),
+        parsed_admission.tree,
         module_name="pkg.entry",
         is_package=False,
         purpose=_source_import_scan.SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert not projection.imports
@@ -1386,9 +1395,6 @@ def test_deferred_explicit_package_store_keeps_successful_graph_root() -> None:
 
 
 def test_modulespec_signature_and_parent_are_cpython_valid() -> None:
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
 
     for expression, expected in [
         ("ModuleSpec('a.b.entry', None)", StaticMetadataValue.known("a.b")),
@@ -1397,7 +1403,7 @@ def test_modulespec_signature_and_parent_are_cpython_valid() -> None:
     ]:
         source = "from importlib.machinery import ModuleSpec\n" + expression + "\n"
         node = ast.parse(source).body[-1].value
-        index = analyze_python_source_bindings(source)
+        index = analyze_source_bindings(source)
         assert parse_module_spec_parent(node, index.call_fact(node)) == expected
         assert parse_module_spec_parent(node).kind == "unknown"
 
@@ -1891,6 +1897,7 @@ def test_import_completion_local_walrus_does_not_write_module_metadata(
     projection = _source_import_scan._collect_imports_for_graph(
         tree,
         module_name="pkg.entry",
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
         purpose=_source_import_scan.SourceImportPurpose.INVENTORY,
     )
     if owner == "function":
@@ -2080,8 +2087,14 @@ def test_runtime_protocol_scanner_uses_completion_reachability(
         + call
         + "\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry", is_package=False
+    )
     assert _source_import_scan._collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", False
+        parsed_admission.tree,
+        "pkg.entry",
+        False,
+        ast_digest_admission=parsed_admission,
     ).uses_runtime_import_protocol is (not dead)
 
 
@@ -2542,9 +2555,13 @@ def test_cpython_temporary_augassign_import_precedes_operator_failure(
     ],
 )
 def test_unclean_metadata_keeps_lexical_discovery_without_semantic_admission(source):
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source),
+        parsed_admission.tree,
         module_name="pkg.entry",
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert "pkg.child" in projection.dynamic_relative_import_candidates
@@ -2724,9 +2741,15 @@ def test_runtime_protocol_detection_uses_canonical_possible_identity(
     source: str,
     expected: bool,
 ) -> None:
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry", is_package=False
+    )
     assert (
         _source_import_scan._collect_imports_for_graph(
-            ast.parse(source), "pkg.entry", False
+            parsed_admission.tree,
+            "pkg.entry",
+            False,
+            ast_digest_admission=parsed_admission,
         ).uses_runtime_import_protocol
         is expected
     )
@@ -2877,8 +2900,13 @@ def test_cpython_callback_updates_statement_and_expression_imports_equally(
             owner,
             PythonImportPolicy(True, False, True, purpose="source_dependency"),
         )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source), "pkg.entry"
+        parsed_admission.tree,
+        "pkg.entry",
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
 
@@ -2988,8 +3016,15 @@ def test_lexical_discovery_twin_cannot_fill_unknown_source_package(
     path = tmp_path / "pkg" / "entry.py"
     path.parent.mkdir()
     path.write_text("__package__ = choose()\nfrom . import child\n", encoding="utf-8")
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    projection = _source_import_scan._collect_imports_for_graph(tree, "pkg.entry")
+    tree_source = path.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
+    projection = _source_import_scan._collect_imports_for_graph(
+        tree,
+        "pkg.entry",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
+    )
     assert "pkg.child" in projection.dynamic_relative_import_candidates
     assert "pkg.child" not in projection.imports
     assert projection.requires_runtime_package_anchor

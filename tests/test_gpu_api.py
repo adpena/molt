@@ -5,6 +5,7 @@ Tensor, DataFrame, ops, and all sub-module imports.
 """
 
 import json
+import math
 from pathlib import Path
 import pytest
 import struct
@@ -2158,6 +2159,42 @@ def test_load_safetensors_f32_entries_stay_f32_buffer_backed(tmp_path):
     assert tensor._buf.format_char == "f"
     assert tensor._buf.itemsize == 4
     assert from_device(tensor._buf) == [1.0, 2.0]
+
+
+def test_load_safetensors_f16_fallback_special_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import molt.gpu.interop as interop
+
+    monkeypatch.setattr(interop, "_MOLT_GPU_INTEROP_DECODE_F16_BYTES_TO_F32", None)
+    bits = (0x3C00, 0x0001, 0x8000, 0x7C00, 0xFC00, 0x7E00, 0xFC01)
+    raw = struct.pack("<7H", *bits)
+    header = json.dumps(
+        {"weights": {"dtype": "F16", "shape": [7], "data_offsets": [0, len(raw)]}}
+    ).encode()
+    path = tmp_path / "half.safetensors"
+    path.write_bytes(struct.pack("<Q", len(header)) + header + raw)
+
+    values = interop.load_safetensors(str(path))["weights"].to_list()
+    assert values[:5] == [1.0, 2**-24, -0.0, math.inf, -math.inf]
+    assert math.copysign(1.0, values[2]) == -1.0
+    assert all(math.isnan(value) for value in values[5:])
+
+
+def test_load_safetensors_f16_fallback_rejects_incomplete_element(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import molt.gpu.interop as interop
+
+    monkeypatch.setattr(interop, "_MOLT_GPU_INTEROP_DECODE_F16_BYTES_TO_F32", None)
+    header = b'{"weights":{"dtype":"F16","shape":[1],"data_offsets":[0,3]}}'
+    raw = b"\x00\x3c\x00"
+    weights = interop.load_safetensors_bytes(
+        struct.pack("<Q", len(header)) + header + raw
+    )
+
+    with pytest.raises(struct.error, match="at offset 2"):
+        weights["weights"]
 
 
 def test_load_safetensors_f16_entries_use_intrinsic_when_available(

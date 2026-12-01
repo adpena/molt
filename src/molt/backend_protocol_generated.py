@@ -10,6 +10,24 @@ import msgspec
 # What the Rust producer could say about one source.
 type SyntaxFactsOutcome = Literal["facts", "parse_refused", "symtable_refused"]
 
+# How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
+type NamespaceWriteConstruct = Literal[
+    "attribute",
+    "setattr",
+    "namespace",
+    "import_hooks",
+    "import_binding",
+    "guarded_import",
+    "reflection",
+    "code",
+    "member_store",
+    "local_definition_store",
+    "computed_member_store",
+    "frame_locals",
+    "module_escape",
+    "own_module_escape",
+]
+
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
 
@@ -25,6 +43,10 @@ class SyntaxFactsSource(
     path: str | None
     # The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file).
     text: str | None
+    # The module's `__package__`: the namespace summary resolves relative imports against it; null for none.
+    package: str | None
+    # A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice.
+    support_roots: tuple[str, ...]
 
 
 class SyntaxFactsRequest(
@@ -73,15 +95,78 @@ class ModuleNamesFacts(
     callable_candidates: tuple[CallableCandidate, ...]
 
 
+class StringBound(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`)."""
+
+    prefix: str
+    suffix: str
+    minimum: int
+
+
+class BorrowRequirement(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`)."""
+
+    call: SourceKey
+    position: int
+
+
+class NamespaceWriteRow(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One write to a module namespace (`PythonNamespaceWrite`)."""
+
+    # The receiver's absolute dotted spelling; null for a namespace a computed `sys.modules` key reaches.
+    module: str | None
+    # The written name; null when it is computed.
+    name: str | None
+    construct: NamespaceWriteConstruct
+    line: int
+    # The deferred body that runs the write; null at module or class execution.
+    source_owner: SourceKey | None
+    # An `import_binding` row's cache operation.
+    source_site: SourceKey | None
+    # The spelling bound of a computed import key or member name.
+    key_bound: StringBound | None
+    # A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted.
+    initialized: tuple[str, ...]
+    # The expression supplying a computed cache key or member name.
+    key_source: SourceKey | None
+    # Every use that must borrow for the module value to stay local, sorted.
+    borrowed_if: tuple[BorrowRequirement, ...]
+
+
+class NamespaceSummaryFacts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226)."""
+
+    # Sorted globals the module's deferred code may rebind; null when it reflects its own namespace.
+    own_names: tuple[str, ...] | None
+    # Rows in source order (`_source_order`).
+    foreign_writes: tuple[NamespaceWriteRow, ...]
+    # The first line that reflects the module's own namespace dynamically; 0 for none.
+    own_reflection_line: int
+    # The first line whose code reaches the module's own mapping; 0 for none.
+    own_namespace_line: int
+
+
 class ModuleSyntaxFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One source's module-local syntax facts for one target minor: the stored table record."""
+    """One source's module-local syntax facts for one target minor, package and selection: the stored table record."""
 
     key: str
+    package: str | None
+    support_roots: tuple[str, ...]
     outcome: SyntaxFactsOutcome
     # Present exactly when the outcome is `facts`.
     names: ModuleNamesFacts | None
+    # Present unless the outcome is `parse_refused` or a support root names no top-level binding.
+    namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table message of a refused source.
     refusal: str | None
 

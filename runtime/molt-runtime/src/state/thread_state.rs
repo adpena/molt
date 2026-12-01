@@ -16,7 +16,8 @@
 //! wait for admitted notifiers before they release a state.
 //! `docs/design/foundation/inline_async_work_poll.md` owns the routing table.
 
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::pending_work::{PendingWork, PendingWorkKind};
@@ -24,8 +25,8 @@ use super::pending_work::{PendingWork, PendingWorkKind};
 pub(crate) struct ThreadState {
     ident: u64,
     work: Arc<PendingWork>,
-    /// Owned exception bits, or zero.
-    async_exception: AtomicU64,
+    /// Owned Python operand, including values whose raw bits are zero.
+    async_exception: Mutex<Option<u64>>,
 }
 
 impl ThreadState {
@@ -37,24 +38,21 @@ impl ThreadState {
     /// (an owned reference; `None` clears) and request service. Returns the
     /// replaced reference, which the caller releases.
     pub(crate) fn set_async_exception(&self, exception: Option<u64>) -> Option<u64> {
-        let previous = self
-            .async_exception
-            .swap(exception.unwrap_or(0), Ordering::AcqRel);
+        let previous = std::mem::replace(&mut *self.async_exception.lock().unwrap(), exception);
         if exception.is_some() {
             // The slot is published before the bit, as `PendingWork` requires.
             self.work.request(PendingWorkKind::AsyncException);
         }
-        (previous != 0).then_some(previous)
+        previous
     }
 
     /// Take this thread's asynchronous exception (an owned reference).
     pub(crate) fn take_async_exception(&self) -> Option<u64> {
-        let bits = self.async_exception.swap(0, Ordering::AcqRel);
-        (bits != 0).then_some(bits)
+        self.async_exception.lock().unwrap().take()
     }
 
     pub(crate) fn has_async_exception(&self) -> bool {
-        self.async_exception.load(Ordering::Acquire) != 0
+        self.async_exception.lock().unwrap().is_some()
     }
 }
 
@@ -89,7 +87,7 @@ impl ThreadStates {
             } else {
                 Arc::new(PendingWork::new())
             },
-            async_exception: AtomicU64::new(0),
+            async_exception: Mutex::new(None),
         });
         entries.push(Arc::clone(&state));
         state
@@ -119,15 +117,27 @@ impl ThreadStates {
 #[cfg(not(target_arch = "wasm32"))]
 static GIL_HOLDER_WORD: AtomicPtr<PendingWork> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The GIL holder publishes its bound word, and drops any request that predates
-/// its acquisition: the acquisition served it.
+/// Publish the bound word while holding the GIL. Rebinding does not serve a
+/// waiter's request. The pointer operations share the notifier admission order
+/// so a waiter admitted after withdrawal cannot see a retired allocation.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn publish_gil_holder(tls: &super::ExecutionTls) {
-    let word = tls.pending_work_ptr.get() as *mut PendingWork;
-    GIL_HOLDER_WORD.store(word, Ordering::Release);
+    GIL_HOLDER_WORD.store(
+        tls.pending_work_ptr.get() as *mut PendingWork,
+        Ordering::SeqCst,
+    );
+}
+
+/// Taking the GIL serves any stale request on the acquiring thread's word.
+/// Clear it before publication so a request to the newly published holder
+/// cannot be erased by the acquisition.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn acquire_gil_holder(tls: &super::ExecutionTls) {
+    let word = tls.pending_work_ptr.get() as *const PendingWork;
     if let Some(word) = unsafe { word.as_ref() } {
         word.take(PendingWorkKind::GilDropRequest);
     }
+    publish_gil_holder(tls);
 }
 
 /// Withdraw this thread's word before it releases the GIL.
@@ -138,8 +148,8 @@ pub(crate) fn withdraw_gil_holder(tls: &super::ExecutionTls) {
         let _ = GIL_HOLDER_WORD.compare_exchange(
             word,
             std::ptr::null_mut(),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
         );
     }
 }
@@ -149,7 +159,7 @@ pub(crate) fn withdraw_gil_holder(tls: &super::ExecutionTls) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn request_gil_drop() {
     crate::builtins::signal_ext::admit_notifier(|| {
-        let word = GIL_HOLDER_WORD.load(Ordering::Acquire);
+        let word = GIL_HOLDER_WORD.load(Ordering::SeqCst);
         if let Some(word) = unsafe { word.as_ref() } {
             word.request(PendingWorkKind::GilDropRequest);
         }
@@ -164,8 +174,8 @@ fn withdraw_word(word: &PendingWork) {
         let _ = GIL_HOLDER_WORD.compare_exchange(
             word,
             std::ptr::null_mut(),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
         );
     }
     #[cfg(target_arch = "wasm32")]
@@ -232,17 +242,48 @@ pub(crate) fn request_on_current(kind: PendingWorkKind, runtime_word: &PendingWo
     current_word(runtime_word).request(kind);
 }
 
-/// This thread leaves `state`: release its unraised asynchronous exception and
-/// its state, after admitted notifiers have left.
-pub(crate) fn detach_current(py: &crate::PyToken<'_>, state: &super::runtime_state::RuntimeState) {
-    let tls = py.execution_tls();
-    if tls.thread_state_serial.get() == state.serial() {
-        tls.thread_state.set(std::ptr::null());
-        tls.thread_state_serial.set(0);
+/// Invalidate a retiring thread's binding while its word is still owned.
+/// Teardown can call back into compiled code and quiescence can suspend and
+/// reacquire the GIL. The bound runtime's word remains valid through both.
+fn rebind_retiring_current(tls: &super::ExecutionTls, state: &super::runtime_state::RuntimeState) {
+    if tls.thread_state_serial.get() != state.serial() {
+        return;
     }
+    tls.thread_state.set(std::ptr::null());
+    tls.thread_state_serial.set(0);
+    if std::ptr::eq(tls.bound_state.get(), state) {
+        tls.pending_work_ptr
+            .set(state.pending_work.word_ptr() as u64);
+        #[cfg(not(target_arch = "wasm32"))]
+        if tls.gil_depth.get() > 0 {
+            publish_gil_holder(tls);
+        }
+    }
+}
+
+/// GC and pool retirement belong to the runtime. Its main poll must see any
+/// work that the departing scheduler has yet to service.
+fn retire_word(removed: &ThreadState, runtime_word: &PendingWork) {
+    withdraw_word(removed.word());
+    crate::builtins::signal_ext::quiesce_notifiers();
+    if !std::ptr::eq(removed.word(), runtime_word) {
+        for kind in [
+            PendingWorkKind::GarbageCollection,
+            PendingWorkKind::PoolRetirement,
+        ] {
+            if removed.word().take(kind) {
+                runtime_word.request(kind);
+            }
+        }
+    }
+}
+
+/// This thread leaves `state`, releasing its unraised asynchronous exception.
+pub(crate) fn detach_current(py: &crate::PyToken<'_>, state: &super::runtime_state::RuntimeState) {
+    rebind_retiring_current(py.execution_tls(), state);
     let ident = crate::concurrency::current_thread_id();
     if let Some(removed) = state.thread_states.remove(ident) {
-        release(py, removed);
+        release(py, removed, &state.pending_work);
     }
 }
 
@@ -264,18 +305,14 @@ pub(crate) fn detach_idle(tls: &super::ExecutionTls, state: &super::runtime_stat
     if current.has_async_exception() {
         return;
     }
-    tls.thread_state.set(std::ptr::null());
-    tls.thread_state_serial.set(0);
+    rebind_retiring_current(tls, state);
     if let Some(removed) = state.thread_states.remove(ident) {
-        withdraw_word(&removed.work);
-        crate::builtins::signal_ext::quiesce_notifiers();
-        drop(removed);
+        retire_word(&removed, &state.pending_work);
     }
 }
 
-fn release(py: &crate::PyToken<'_>, removed: Arc<ThreadState>) {
-    withdraw_word(&removed.work);
-    crate::builtins::signal_ext::quiesce_notifiers();
+fn release(py: &crate::PyToken<'_>, removed: Arc<ThreadState>, runtime_word: &PendingWork) {
+    retire_word(&removed, runtime_word);
     if let Some(bits) = removed.take_async_exception() {
         crate::dec_ref_bits(py, bits);
     }
@@ -286,15 +323,11 @@ pub(crate) fn clear_for_teardown(
     py: &crate::PyToken<'_>,
     state: &super::runtime_state::RuntimeState,
 ) -> bool {
-    let tls = py.execution_tls();
-    if tls.thread_state_serial.get() == state.serial() {
-        tls.thread_state.set(std::ptr::null());
-        tls.thread_state_serial.set(0);
-    }
+    rebind_retiring_current(py.execution_tls(), state);
     let drained = state.thread_states.drain();
     let changed = !drained.is_empty();
     for removed in drained {
-        release(py, removed);
+        release(py, removed, &state.pending_work);
     }
     changed
 }
@@ -302,6 +335,7 @@ pub(crate) fn clear_for_teardown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     fn requested(word: &PendingWork, kind: PendingWorkKind) -> bool {
         unsafe { &*word.word_ptr() }.load(Ordering::Relaxed) & kind as u32 != 0
@@ -334,6 +368,12 @@ mod tests {
         assert_eq!(worker.take_async_exception(), Some(71));
         assert_eq!(worker.take_async_exception(), None, "taken once");
         assert_eq!(main.set_async_exception(None), None);
+        assert_eq!(worker.set_async_exception(Some(0)), None);
+        assert_eq!(
+            worker.take_async_exception(),
+            Some(0),
+            "zero is a Python operand"
+        );
     }
 
     #[test]
@@ -395,6 +435,87 @@ mod runtime_tests {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn departing_worker_rebinds_the_poller_and_hands_pending_runtime_work_to_main() {
+        use super::{GIL_HOLDER_WORD, Ordering, PendingWorkKind};
+        use crate::concurrency::execution::RuntimeExecutionGuard;
+
+        let _test = crate::test_support::RuntimeTestTransaction::new();
+        std::thread::spawn(|| {
+            let guard = RuntimeExecutionGuard::enter_with_worker_cleanup();
+            let py = guard.token();
+            let state = crate::runtime_state(py);
+            let tls = py.execution_tls();
+            let retiring = state
+                .thread_states
+                .find(crate::concurrency::current_thread_id())
+                .expect("worker state");
+            let retired = std::ptr::from_ref(retiring.word()).cast_mut();
+            assert_eq!(GIL_HOLDER_WORD.load(Ordering::SeqCst), retired);
+            retiring.word().request(PendingWorkKind::GarbageCollection);
+            retiring.word().request(PendingWorkKind::PoolRetirement);
+
+            super::detach_current(py, state);
+            assert!(super::current(py).is_none());
+            assert_eq!(
+                tls.pending_work_ptr.get(),
+                state.pending_work.word_ptr() as u64
+            );
+            assert_ne!(GIL_HOLDER_WORD.load(Ordering::SeqCst), retired);
+            drop(crate::GilReleaseGuard::suspend());
+            assert_ne!(GIL_HOLDER_WORD.load(Ordering::SeqCst), retired);
+            assert!(state.pending_work.take(PendingWorkKind::GarbageCollection));
+            assert!(state.pending_work.take(PendingWorkKind::PoolRetirement));
+            drop(guard);
+            assert!(GIL_HOLDER_WORD.load(Ordering::SeqCst).is_null());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn asynchronous_exception_c_api_distinguishes_null_from_zero_and_rejects_nonclasses() {
+        use molt_cpython_abi::abi_types::PyExc_KeyboardInterrupt;
+        use molt_cpython_abi::api::errors::PyThreadState_SetAsyncExc;
+        use molt_cpython_abi::api::numbers::PyFloat_FromDouble;
+        use molt_cpython_abi::api::refcount::Py_DECREF;
+        use std::os::raw::c_ulong;
+        use std::ptr::null_mut;
+
+        crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
+            crate::with_gil_entry_nopanic!(py, {
+                #[allow(clippy::unnecessary_cast)]
+                let ident = crate::concurrency::current_thread_id() as c_ulong;
+                let interrupt = (&raw mut PyExc_KeyboardInterrupt).cast();
+                assert_eq!(unsafe { PyThreadState_SetAsyncExc(0, interrupt) }, 0);
+                assert_eq!(unsafe { PyThreadState_SetAsyncExc(ident, interrupt) }, 1);
+                assert_eq!(unsafe { PyThreadState_SetAsyncExc(ident, null_mut()) }, 1);
+                assert_eq!(
+                    molt_async_work_poll_and_exception_pending_attached_body(py),
+                    0
+                );
+
+                let zero = unsafe { PyFloat_FromDouble(0.0) };
+                assert!(!zero.is_null());
+                assert_eq!(unsafe { PyThreadState_SetAsyncExc(ident, zero) }, 1);
+                unsafe { Py_DECREF(zero) };
+                assert_eq!(
+                    molt_async_work_poll_and_exception_pending_attached_body(py),
+                    1
+                );
+                let raised = molt_exception_last_attached_body(py);
+                assert!(exception_matches_kind(py, raised, BuiltinExc::SystemError));
+                crate::dec_ref_bits(py, raised);
+                clear_exception(py);
+                assert_eq!(
+                    molt_async_work_poll_and_exception_pending_attached_body(py),
+                    0
+                );
+            });
+        });
+    }
+
     /// A drop request reaches the GIL holder's own word, and not after the
     /// holder withdrew it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -414,6 +535,11 @@ mod runtime_tests {
                 super::publish_gil_holder(tls);
                 super::request_gil_drop();
                 assert!(requested());
+                super::publish_gil_holder(tls);
+                assert!(
+                    requested(),
+                    "rebinding must preserve a live waiter's request"
+                );
                 word.take(PendingWorkKind::GilDropRequest);
                 super::withdraw_gil_holder(tls);
                 super::request_gil_drop();

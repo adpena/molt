@@ -53,6 +53,10 @@ pub fn apply_source_path_policy(build: &mut cc::Build, manifest_dir: &Path, out_
         .parent()
         .and_then(Path::parent)
         .expect("Molt C package must be under runtime/<package>");
+    // These compiler commands own their source and generated path mappings.
+    // Kache appends its automatic mappings with higher precedence unless
+    // path normalization is disabled for the individual command.
+    build.env("KACHE_CC_PATH_NORMALIZE", "0");
     let compiler = build.get_compiler();
     let mappings = [(source_root, "/molt/source"), (out_dir, "/molt/generated")];
     if compiler.is_like_msvc() && !compiler.is_like_clang_cl() {

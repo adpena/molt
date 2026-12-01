@@ -12,7 +12,6 @@ import pytest
 from molt.compiler_analysis import python_identity_catalog_generated as catalog
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
-    analyze_python_source_bindings,
     python_canonical_member_writes,
 )
 from molt.compiler_analysis.python_string_facts import (
@@ -23,6 +22,7 @@ from molt.compiler_analysis.python_value_identity import (
     canonical_import_binding_write_mask,
     possible_runtime_import_call_identities,
 )
+from tests.namespace_summary_test_support import analyze_source_bindings
 from tools import gen_python_identity_catalog as gen
 
 
@@ -338,6 +338,14 @@ def test_existing_identity_and_member_bits_remain_stable() -> None:
             ('guards = ["MODULE_SPEC_CLASS"]', 'guards = ["MISSING"]'),
             "unknown write guard",
         ),
+        (
+            ('other = ["BUILTIN_DICT"]', 'other = ["MISSING"]'),
+            "unknown source_callables.other identity",
+        ),
+        (
+            ('other = ["BUILTIN_DICT"]', 'other = ["BUILTIN_DICT", "BUILTIN_DICT"]'),
+            "source_callables.other must list distinct identities",
+        ),
     ],
 )
 def test_catalog_rejects_invalid_declarations(tmp_path: Path, change, expected) -> None:
@@ -421,7 +429,7 @@ def test_real_acquisition_and_named_replacement_share_the_guard(
         f"import {module} as owner\nbefore = owner.{member}\n"
         f"owner.{member} = replacement\nafter = owner.{member}\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -451,6 +459,12 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
             "static_method",
             "molt_staticmethod_new",
         ),
+        (
+            "BUILTIN_PROPERTY",
+            "RETAINED_CALLABLE_WRAPPER",
+            "property",
+            "molt_property_new",
+        ),
     )
     assert catalog.BUILTIN_RETURN_CAPTURES == {
         int(catalog.PythonIdentity.BUILTIN_CLASSMETHOD): (
@@ -461,6 +475,10 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
             catalog.PythonIdentity.RETAINED_CALLABLE_WRAPPER,
             "static_method",
         ),
+        int(catalog.PythonIdentity.BUILTIN_PROPERTY): (
+            catalog.PythonIdentity.RETAINED_CALLABLE_WRAPPER,
+            "property",
+        ),
     }
 
 
@@ -470,12 +488,12 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
         (
             'producer = "molt_classmethod_new"',
             'producer = "molt_tk_do_one_event"',
-            "unary manifest producer",
+            "manifest producer of the wrapper's arity",
         ),
         (
             'producer = "molt_classmethod_new"',
             'producer = "missing_producer"',
-            "unary manifest producer",
+            "manifest producer of the wrapper's arity",
         ),
         (
             'protocol = "class_method"',

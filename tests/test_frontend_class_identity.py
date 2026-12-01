@@ -11,6 +11,8 @@ import ast
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.compiler_analysis.python_identity_catalog_generated import ALL_INVALID_MEMBERS
@@ -101,7 +103,11 @@ def test_method_code_mutation_rejects_class_body_folding(method):
     tree = ast.parse(source)
     changed = next(item for item in tree.body[0].body if item.name == method)
     premise = PythonNamespacePremise((), 0, 0, (), (python_node_source_key(changed),))
-    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="mod",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(tree)
     info = generator.classes[ClassId("mod", "C")]
     assert info.definition_exposed
@@ -134,7 +140,11 @@ def test_exposed_definition_keeps_its_layout_but_no_unguarded_fact() -> None:
 
     def lower(opaque: tuple[str, ...]) -> SimpleTIRGenerator:
         premise = PythonNamespacePremise((), 0, 0, (), opaque)
-        generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+        generator = SimpleTIRGenerator(
+            module_name="mod",
+            namespace_premise=premise,
+        )
+        generator.namespace_own_writes = rust_own_namespace_writes(_EXPOSED_LAYOUT)
         generator.visit(tree)
         return generator
 
@@ -186,7 +196,11 @@ def _lower_exposing_first_class(source: str, exposed: bool) -> SimpleTIRGenerato
     tree = ast.parse(source)
     opaque = (python_node_source_key(tree.body[0]),) if exposed else ()
     premise = PythonNamespacePremise((), 0, 0, (), opaque)
-    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="mod",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(tree)
     return generator
 
@@ -269,8 +283,10 @@ def test_non_none_initializer_requires_runtime_constructor_validation():
     with pytest.raises(TypeError, match="__init__.*return None"):
         namespace["C"]()
     generator = SimpleTIRGenerator(
-        module_name="mod", namespace_premise=PythonNamespacePremise((), 0, 0, (), ())
+        module_name="mod",
+        namespace_premise=PythonNamespacePremise((), 0, 0, (), ()),
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source + "C()\n")
     generator.visit(ast.parse(source + "C()\n"))
     assert not any(op.kind == "OBJECT_NEW_BOUND" for op in _ops(generator))
     assert generator.constructor_fallbacks["molt_main"] == [
@@ -286,6 +302,7 @@ def test_unknown_foreign_namespace_cannot_certify_constructor_identity():
             None, ALL_INVALID_MEMBERS, ALL_INVALID_MEMBERS, (), ()
         ),
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     assert not generator.classes[ClassId("mod", "C")].binding_proven
     assert not any(op.kind == "OBJECT_NEW_BOUND" for op in _ops(generator))
@@ -751,6 +768,7 @@ def test_proven_class_call_enters_init_directly_and_guards_later_stores(
             (), 0, 0, (), (), instance_class_writer=writer
         ),
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     ops = [
         op
@@ -825,7 +843,11 @@ def test_exact_receiver_premise_drops_the_field_guard(proven: bool) -> None:
         else ()
     )
     premise = PythonNamespacePremise((), 0, 0, (), (), exact_receivers=rows)
-    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="mod",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(_EXACT_SELF)
     generator.visit(tree)
     bump = _function_kinds(generator, "py.mod.Counter_bump")
     assert ("GUARDED_GETATTR" in bump) is not proven
@@ -875,7 +897,11 @@ def test_static_super_needs_its_cell_and_an_exact_receiver(case: str) -> None:
         exact_receivers=rows,
         cell_writer="other:3" if case == "cell_writer" else None,
     )
-    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="mod",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(tree)
     ops = generator.funcs_map["py.mod.Leaf_compute"]["ops"]
     (load,) = [op for op in ops if op.kind == "LOAD_SUPER_METHOD"]
@@ -925,7 +951,11 @@ class Hook:
             code_rebinding=code_writer,
             instance_class_writer=class_writer,
         )
-        generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+        generator = SimpleTIRGenerator(
+            module_name="mod",
+            namespace_premise=premise,
+        )
+        generator.namespace_own_writes = rust_own_namespace_writes(source)
         generator.visit(tree)
         publications = {
             (tuple(op["exact_method"]), op["s_value"], op["value"])
@@ -972,6 +1002,7 @@ def test_super_load_publishes_owners_for_later_subclasses(case: str) -> None:
         code_rebinding=case == "code_rebinding",
     )
     generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator.namespace_own_writes = rust_own_namespace_writes(_LATER_SUPER)
     generator.visit(ast.parse(_LATER_SUPER))
     owners = {
         function["name"]: op.get("super_owners")

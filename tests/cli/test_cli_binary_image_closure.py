@@ -177,6 +177,7 @@ def test_production_import_query_closure_matches_clean_and_cached_graphs(
         missing_peer.validate(warm.scan_authority)
 
 
+@pytest.mark.slow
 def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

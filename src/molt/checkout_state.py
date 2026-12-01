@@ -1207,6 +1207,18 @@ def record_checkout_state_use(root: Path, *, now: float | None = None) -> None:
         _record_checkout_state_use(root, now=now)
 
 
+def use_stamp_path(root: Path) -> Path | None:
+    """The last-use stamp of a managed checkout-state root, or None.
+
+    A build record carries it so the native launcher renews an environment's
+    use on a hit exactly as ``_record_checkout_state_use`` does, never
+    creating the stamp or its directory (HF-250).
+    """
+    if _managed_coordinate(root) is None:
+        return None
+    return _state_metadata_root(root) / LAST_USE_STAMP
+
+
 def _record_checkout_state_use(
     root: Path, *, now: float | None = None, required: bool = False
 ) -> None:

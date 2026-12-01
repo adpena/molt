@@ -3,7 +3,7 @@
 
 Checks:
   1. Lean 4 proofs build (lake build)
-  2. All Quint models pass invariant checks (quint run)
+  2. All Quint models pass invariant checks and named cache publication schedules
   3. Known-bad Quint model FAILS (meta-test)
 
 Usage:
@@ -15,10 +15,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -320,7 +322,58 @@ def check_quint_models() -> list[CheckResult]:
             detail = f"PASS ({elapsed:.1f}s, {len(QUINT_RUN_SEEDS)} seeds)"
             results.append(CheckResult(label, True, detail))
 
+    results.append(check_cache_publication_schedules(quint))
     return results
+
+
+def check_cache_publication_schedules(quint: str) -> CheckResult:
+    """Execute the interleavings that a sampled simulation can miss."""
+    label = "Quint cache publication schedules"
+    required = {
+        "lateCompletionTest",
+        "changedDependencyCompletionTest",
+        "unrelatedEditTest",
+        "concurrentWritersTest",
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        report = Path(scratch) / "results.json"
+        try:
+            proc = harness_memory_guard.guarded_completed_process(
+                [
+                    quint,
+                    "test",
+                    str(QUINT_DIR / "molt_cache_coherence.qnt"),
+                    "--backend=rust",
+                    f"--seed={QUINT_RUN_SEEDS[0]}",
+                    f"--out={report}",
+                ],
+                prefix="MOLT_TEST_SUITE",
+                capture_output=True,
+                text=True,
+                timeout=120,
+                limits=harness_memory_guard.limits_from_env("MOLT_TEST_SUITE"),
+            )
+            if proc.returncode != 0:
+                return CheckResult(
+                    label, False, f"exit {proc.returncode}: {proc.stderr[-1500:]}"
+                )
+            result = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return CheckResult(label, False, str(exc))
+
+    if not isinstance(result, dict) or result.get("stage") != "testing":
+        return CheckResult(label, False, "missing Quint testing report")
+    passed = result.get("passed")
+    if not isinstance(passed, list) or not all(
+        isinstance(name, str) for name in passed
+    ):
+        return CheckResult(label, False, "invalid Quint passed-test list")
+    missing = sorted(required.difference(passed))
+    if missing or result.get("failed") != []:
+        return CheckResult(
+            label, False, f"missing {missing}, failed {result.get('failed')}"
+        )
+    return CheckResult(label, True, ", ".join(sorted(required)))
 
 
 # Check 3: Known-Bad Model Meta-Test

@@ -43,12 +43,21 @@ so those producers stay async-signal-safe and allocation-free.
 | Asynchronous exception | the named thread's state |
 | GC, pool retirement | the scheduling thread's word (CPython `_Py_ScheduleGC(tstate)`) |
 
-A producer that reaches another thread's word runs inside the notifier
-admission window; removing a state withdraws its word from the GIL route and
-waits for admitted notifiers first. A state leaves when its thread's custody
-ends (a shared-heap worker's exit; a borrowing thread's last lease, unless it
-holds an unraised exception) and at runtime teardown, which releases unraised
-asynchronous exceptions.
+A GIL waiter uses the same sequentially consistent admission and withdrawal
+order as signal notification. Before retiring a word, the runtime rebinds the
+departing thread's published poll address to the still-live runtime word. A
+GIL suspend and restore during notifier quiescence or a teardown callback
+can then only republish the live address. The departing scheduler transfers
+unserviced GC and pool-retirement bits to the runtime's main poll.
+
+A state leaves when its thread's custody ends (a shared-heap worker's exit or
+a borrowing thread's last lease unless it holds an unraised exception) and at
+runtime teardown, which releases unraised operands. The C ABI's NULL clears
+the slot. A non-NULL operand is checked at delivery, where an exception class
+is instantiated and any other Python object raises SystemError, as in
+CPython 3.13's [thread-state
+setter](https://github.com/python/cpython/blob/v3.13.0/Python/pystate.c#L2185-L2225)
+and [eval breaker](https://github.com/python/cpython/blob/v3.13.0/Python/ceval_gil.c#L1207-L1215).
 
 Step 2 (open, HF-1034): one record. The C-API `ThreadStateRecord` in
 `molt-cpython-abi` is the same entity, per thread and runtime, with its own

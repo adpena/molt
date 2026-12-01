@@ -484,11 +484,8 @@ def test_global_slot_layout_is_a_sorted_typed_digest_and_wire_fact() -> None:
 
 
 def test_module_layout_uses_source_bindings_and_deferred_writes() -> None:
-    import ast
-
     from molt.cli.frontend_integration import module_global_layout
     from molt.cli.syntax_facts import default_syntax_facts_table
-    from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
     source = """\
@@ -502,7 +499,11 @@ def write():
     counter = 1
 """
     names = default_syntax_facts_table().names(source, _DEFAULT_TARGET_PYTHON_VERSION)
-    deferred = python_namespace_summary(ast.parse(source)).own_names
+    summary = default_syntax_facts_table().namespace_summary(
+        source, _DEFAULT_TARGET_PYTHON_VERSION, package=None
+    )
+    assert summary is not None
+    deferred = summary.own_names
     assert names is not None and deferred is not None
     assert module_global_layout(names.initializer_bindings | deferred) == (
         "counter",

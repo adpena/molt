@@ -29,6 +29,8 @@ import inspect
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import SimpleTIRGenerator
 
@@ -346,6 +348,7 @@ def fill():
             (), 0, 0, (), (), frame_locals_writer=frame_writer
         ),
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     (ops,) = [
         function["ops"]

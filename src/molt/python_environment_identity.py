@@ -488,6 +488,7 @@ def python_capture_authority_paths(
         "sqlite_failure",
         "toolchain_facts",
         "input_report",
+        "build_record_schema_generated",
         "llvm_linker_roles",
         "file_hashing",
         "typed_cache",

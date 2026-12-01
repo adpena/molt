@@ -7,6 +7,8 @@ import inspect
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 import molt.cli as cli
 from molt.cli import module_graph
 from molt.cli import module_import_scanner
@@ -224,11 +226,12 @@ def test_body_reachability_rechecks_only_the_consumed_import_state() -> None:
 
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
-    tree = ast.parse(
+    tree_source = (
         "from typing import TYPE_CHECKING as enabled\n"
         "if flag:\n    __package__ = 'other'\n"
         "def subject():\n    if enabled:\n        import widened\n"
     )
+    tree = ast.parse(tree_source)
     owner = python_source_keys.python_node_source_key(tree.body[-1])
     closed = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
 
@@ -236,7 +239,13 @@ def test_body_reachability_rechecks_only_the_consumed_import_state() -> None:
         premise: PythonNamespacePremise,
     ) -> _source_import_scan._ImportDiscoveryProjection:
         return _source_import_scan._collect_imports_for_graph(
-            tree, "pkg.consumer", source_owner=owner, namespace_premise=premise
+            tree,
+            "pkg.consumer",
+            source_owner=owner,
+            namespace_premise=premise,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.consumer"
+            ),
         )
 
     with _source_import_scan.collect_scan_premise_reads(closed) as freeze:
@@ -292,17 +301,23 @@ def test_only_a_lexical_source_read_requests_the_discovery_projection() -> None:
 
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse(
+    tree_source = (
         "def absolute():\n    import itertools\n"
         "def relative():\n    from .peer import one\n    from .peer import two\n"
     )
+    tree = ast.parse(tree_source)
     with patch.object(
         _source_import_scan,
         "analyze_python_bindings",
         wraps=_source_import_scan.analyze_python_bindings,
     ) as analyses:
         absolute = _source_import_scan._collect_imports_for_graph(
-            tree, "pkg.consumer", source_owner=python_node_source_key(tree.body[0])
+            tree,
+            "pkg.consumer",
+            source_owner=python_node_source_key(tree.body[0]),
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.consumer"
+            ),
         )
         assert "itertools" in absolute.imports
         assert not any(
@@ -310,7 +325,12 @@ def test_only_a_lexical_source_read_requests_the_discovery_projection() -> None:
             for call in analyses.call_args_list
         )
         relative = _source_import_scan._collect_imports_for_graph(
-            tree, "pkg.consumer", source_owner=python_node_source_key(tree.body[1])
+            tree,
+            "pkg.consumer",
+            source_owner=python_node_source_key(tree.body[1]),
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.consumer"
+            ),
         )
         assert {"pkg.peer.one", "pkg.peer.two"} <= set(
             relative.dynamic_relative_import_candidates
@@ -411,7 +431,7 @@ def test_callback_bearing_finally_retains_runtime_import_custody() -> None:
 
 
 def test_prior_import_requires_custody_even_when_its_handler_raises() -> None:
-    raising = ast.parse(
+    raising_source = (
         "try:\n"
         "    from . import multiarray\n"
         "except ImportError:\n"
@@ -420,12 +440,19 @@ def test_prior_import_requires_custody_even_when_its_handler_raises() -> None:
         "    raise\n"
         "from . import umath\n"
     )
+    raising = ast.parse(raising_source)
     with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
         _source_import_scan._collect_imports(
             raising, module_name="pkg", is_package=True, import_scan_mode="module_init"
         )
     projection = _source_import_scan._collect_imports_for_graph(
-        raising, module_name="pkg", is_package=True, import_scan_mode="module_init"
+        raising,
+        module_name="pkg",
+        is_package=True,
+        import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(
+            raising_source, raising, module_name="pkg", is_package=True
+        ),
     )
     assert "pkg.multiarray" in projection.imports
     assert "pkg.umath" not in projection.imports

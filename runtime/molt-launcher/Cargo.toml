@@ -10,13 +10,25 @@ license = "Apache-2.0"
 # Files outside this crate that its build reads, relative to this crate as
 # cargo:rerun-if-changed paths are. Every source closure that reaches the
 # crate keys them, and Cargo's own reads verify the list after each build.
-# main.rs embeds the bootstrap script with include_str!.
+# launch.rs embeds the bootstrap script with include_str!.
 build-inputs = [
   "../../packaging/bootstrap.py",
 ]
 
+[lib]
+name = "molt_launcher"
+path = "src/lib.rs"
+
 [dependencies]
 dunce = "=1.0.5"
+rmp-serde = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_bytes = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+serde_json = "1.0"
+sha2 = "0.11"
 
 [[bin]]
 name = "molt"
@@ -26,5 +38,13 @@ path = "src/main.rs"
 name = "molt-launcher-python-probe"
 path = "tests/support/python_probe.rs"
 
+[[bin]]
+name = "molt-launcher-record-check"
+path = "tests/support/record_check.rs"
+
 [lints]
 workspace = true
+
+[[bin]]
+name = "molt-launcher-handoff-probe"
+path = "tests/support/handoff_probe.rs"

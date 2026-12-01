@@ -146,6 +146,7 @@ _TYPE_CHECKING_IMPORTS = {
     "PythonBindingIndex": "molt.compiler_analysis.python_binding_facts",
     "PythonBindingFacts": "molt.compiler_analysis.python_binding_facts",
     "PythonNamespacePremise": "molt.compiler_analysis.python_namespace_graph",
+    "PythonOwnNamespaceWrites": "molt.compiler_analysis.python_namespace_writes",
     "PythonSignature": "molt.compiler_analysis.python_signature",
     "PythonSourceKey": "molt.compiler_analysis.python_source_keys",
     "GuardArmKind": "molt.frontend.lowering.builtin_guards",
@@ -599,7 +600,7 @@ def _render_import_block(
     tc_lines: list[str],
     needs_ast: bool,
     *,
-    extra_imports: list[str] = (),
+    extra_imports: tuple[str, ...] = (),
 ) -> str:
     lines: list[str] = ["from __future__ import annotations", ""]
     if needs_ast:
@@ -692,7 +693,7 @@ def render_protocol_file(
     if context_decorators:
         extra.append(f"from contextlib import {', '.join(context_decorators)}")
     imports = _render_import_block(
-        typing_names, types_names, tc_lines, needs_ast, extra_imports=extra
+        typing_names, types_names, tc_lines, needs_ast, extra_imports=tuple(extra)
     )
     body_parts: list[str] = [
         "\nclass _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):\n"

@@ -12,6 +12,26 @@ pub(crate) enum SyntaxFactsOutcome {
     SymtableRefused,
 }
 
+/// How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NamespaceWriteConstruct {
+    Attribute,
+    Setattr,
+    Namespace,
+    ImportHooks,
+    ImportBinding,
+    GuardedImport,
+    Reflection,
+    Code,
+    MemberStore,
+    LocalDefinitionStore,
+    ComputedMemberStore,
+    FrameLocals,
+    ModuleEscape,
+    OwnModuleEscape,
+}
+
 /// Why one source's facts came from the store or were computed (a build diagnostic).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +52,10 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) path: Option<String>,
     /// The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file).
     pub(crate) text: Option<String>,
+    /// The module's `__package__`: the namespace summary resolves relative imports against it; null for none.
+    pub(crate) package: Option<String>,
+    /// A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice.
+    pub(crate) support_roots: Vec<String>,
 }
 
 /// One discovery wave: every newly admitted source, described for one target minor.
@@ -78,14 +102,73 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) callable_candidates: Vec<CallableCandidate>,
 }
 
-/// One source's module-local syntax facts for one target minor: the stored table record.
+/// A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StringBound {
+    pub(crate) prefix: String,
+    pub(crate) suffix: String,
+    pub(crate) minimum: u64,
+}
+
+/// A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BorrowRequirement {
+    pub(crate) call: SourceKey,
+    pub(crate) position: u32,
+}
+
+/// One write to a module namespace (`PythonNamespaceWrite`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamespaceWriteRow {
+    /// The receiver's absolute dotted spelling; null for a namespace a computed `sys.modules` key reaches.
+    pub(crate) module: Option<String>,
+    /// The written name; null when it is computed.
+    pub(crate) name: Option<String>,
+    pub(crate) construct: NamespaceWriteConstruct,
+    pub(crate) line: u32,
+    /// The deferred body that runs the write; null at module or class execution.
+    pub(crate) source_owner: Option<SourceKey>,
+    /// An `import_binding` row's cache operation.
+    pub(crate) source_site: Option<SourceKey>,
+    /// The spelling bound of a computed import key or member name.
+    pub(crate) key_bound: Option<StringBound>,
+    /// A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted.
+    pub(crate) initialized: Vec<String>,
+    /// The expression supplying a computed cache key or member name.
+    pub(crate) key_source: Option<SourceKey>,
+    /// Every use that must borrow for the module value to stay local, sorted.
+    pub(crate) borrowed_if: Vec<BorrowRequirement>,
+}
+
+/// The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamespaceSummaryFacts {
+    /// Sorted globals the module's deferred code may rebind; null when it reflects its own namespace.
+    pub(crate) own_names: Option<Vec<String>>,
+    /// Rows in source order (`_source_order`).
+    pub(crate) foreign_writes: Vec<NamespaceWriteRow>,
+    /// The first line that reflects the module's own namespace dynamically; 0 for none.
+    pub(crate) own_reflection_line: u32,
+    /// The first line whose code reaches the module's own mapping; 0 for none.
+    pub(crate) own_namespace_line: u32,
+}
+
+/// One source's module-local syntax facts for one target minor, package and selection: the stored table record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModuleSyntaxFacts {
     pub(crate) key: String,
+    pub(crate) package: Option<String>,
+    pub(crate) support_roots: Vec<String>,
     pub(crate) outcome: SyntaxFactsOutcome,
     /// Present exactly when the outcome is `facts`.
     pub(crate) names: Option<ModuleNamesFacts>,
+    /// Present unless the outcome is `parse_refused` or a support root names no top-level binding.
+    pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table message of a refused source.
     pub(crate) refusal: Option<String>,
 }

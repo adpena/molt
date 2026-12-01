@@ -1,0 +1,1607 @@
+//! The control-flow graph of one scope, in evaluation order.
+//!
+//! Each scope's code becomes basic blocks of [`Event`]s: name reads, writes
+//! and deletes, effect points (an operation that may run Python code), and
+//! nested definitions. Block terminators carry the test expression of each
+//! conditional edge, so the solve can prune edges the way static truth
+//! does (Wegman-Zadeck SCCP; `rsolve.core.design.md` 5.2, 5.7).
+//!
+//! Exceptions: inside a `try` body every event ends its block, and each such
+//! block has an exceptional successor (the handler dispatch, or the
+//! `finally` entry). An exceptional edge from a write or delete preserves
+//! the state before the binding update. An effect can change bindings or
+//! objects before it raises, so its exceptional edge carries its clobbers.
+//! Outside every `try`, an exception leaves the scope (the raise exit).
+//!
+//! `finally` bodies are built once. Every path that enters one (fallthrough,
+//! exception, `return`, `break`, `continue`) records its continuation, and the
+//! body's end dispatches to all of them. That merge is sound and loses only
+//! the correlation between entry path and continuation.
+
+use std::collections::HashMap;
+
+use crate::closed_world::scope::{ScopeId, ScopeKind, ScopeTree, Storage};
+use crate::facts::intern::{Id, Interner};
+use crate::tree::{Ctx, Node, NodeId, Tree};
+
+/// A name, interned once per module table (I4: the solve compares ids).
+pub type NameId = Id<Box<str>>;
+
+/// The names of one module table.
+pub type Names = Interner<Box<str>>;
+
+/// A dense index of a block in one [`Cfg`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId(pub u32);
+
+impl BlockId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One variable of a scope: a name and where it lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Var {
+    pub name: NameId,
+    pub storage: Storage,
+    /// The inline comprehension that owns this fast target. A captured
+    /// target carries its owner in `Storage::Cell`.
+    pub isolate: Option<NodeId>,
+}
+
+impl Var {
+    /// Whether a callback may change this variable between two of the
+    /// scope's own events (a memory location, `rsolve.core.design.md` 5.4).
+    pub fn is_memory(&self) -> bool {
+        // A class namespace is a mapping a callback can also write
+        // (`_new_scope` puts class locals in the callback taint domain).
+        matches!(
+            self.storage,
+            Storage::Global | Storage::Cell(_) | Storage::ClassNamespace
+        )
+    }
+}
+
+/// What an effect point is, for the solve's transfer functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectKind {
+    /// A call, operator dispatch, attribute or subscript access, iteration
+    /// step or other operation that may run Python code.
+    Operation,
+    /// Conversion of a conditional operand, after its evaluation.
+    TruthConversion,
+    /// An `import` or `from ... import`.
+    Import,
+    /// `await`, `yield` or `yield from`: other code runs while suspended.
+    Suspend,
+    /// A context manager's `__enter__` or `__exit__`.
+    Context,
+}
+
+/// What a write stores: the solve evaluates it to the written value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WriteSource {
+    /// The value of an expression (an assignment's right side, a walrus or
+    /// annotated assignment value).
+    Value(NodeId),
+    /// One element of what is assigned to this tuple, list or starred target
+    /// node; [`Cfg::target_sources`] says what that is.
+    Element(NodeId),
+    /// The next item of this iterable expression (a `for` or comprehension).
+    Iteration(NodeId),
+    /// The `__enter__` result of this `with` item.
+    ContextEnter(NodeId),
+    /// A parameter of the scope's function.
+    Parameter(NodeId),
+    /// The function or class object a definition statement creates.
+    Definition(NodeId),
+    /// An `import` alias.
+    Import(NodeId),
+    /// A `from ... import` alias.
+    ImportFrom(NodeId),
+    /// The exception an `except ... as` handler binds.
+    Exception(NodeId),
+    /// An augmented assignment's result (`x += v`, the target node).
+    Augmented(NodeId),
+    /// A capture of this match pattern.
+    Pattern(NodeId),
+    /// A `type` statement's alias object.
+    TypeAlias(NodeId),
+    /// A keyed method call on `globals()` that may store or delete this
+    /// global (`globals().pop("x")`, `globals().setdefault("x", v)`); the
+    /// transfer decides from the receiver whether it does.
+    NamespaceItem(NodeId),
+    /// A method call on this name's value (`name.method(...)`, the call
+    /// node): a builtin container method may change the value's contents,
+    /// which the transfer rebinds (`MethodShape::receiver_after`); otherwise
+    /// the binding keeps its value.
+    Receiver(NodeId),
+}
+
+impl WriteSource {
+    /// Whether the write may bind the name to another object; a receiver
+    /// update keeps the bound object and may change only its contents.
+    pub fn binds(self) -> bool {
+        !matches!(self, WriteSource::Receiver(_))
+    }
+}
+
+/// One event in a block, in evaluation order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Read {
+        var: Var,
+        node: NodeId,
+    },
+    Write {
+        var: Var,
+        node: NodeId,
+        source: WriteSource,
+    },
+    Delete {
+        var: Var,
+        node: NodeId,
+    },
+    Effect {
+        node: NodeId,
+        kind: EffectKind,
+    },
+    /// A nested scope's function or class object is created here.
+    Define {
+        node: NodeId,
+    },
+}
+
+/// How a block ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Terminator {
+    /// Not yet ended (only while building).
+    Open,
+    Goto(BlockId),
+    /// A conditional edge: `test`'s truth selects `then` or `orelse`.
+    Branch {
+        test: NodeId,
+        then: BlockId,
+        orelse: BlockId,
+    },
+    /// A `for` loop or comprehension step: the iterator yields (`next`) or is
+    /// exhausted (`done`).
+    Iterate {
+        iter: NodeId,
+        next: BlockId,
+        done: BlockId,
+    },
+    /// Several continuations, e.g. the end of a `finally` body.
+    Dispatch(Vec<BlockId>),
+    Return,
+    Raise,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub events: Vec<Event>,
+    pub terminator: Terminator,
+    /// Where an exception raised by one of this block's events goes; `None`
+    /// leaves the scope.
+    pub exception: Option<BlockId>,
+}
+
+/// The graph of one scope.
+#[derive(Clone, Debug)]
+pub struct Cfg {
+    pub scope: ScopeId,
+    pub blocks: Vec<Block>,
+    pub entry: BlockId,
+    /// What each tuple, list or starred assignment target receives, so a
+    /// [`WriteSource::Element`] can name its container's value.
+    pub target_sources: HashMap<NodeId, WriteSource>,
+    /// Each `return` statement and the block that executes it.
+    pub returns: Vec<(NodeId, BlockId)>,
+    /// The block the scope's code falls off the end from, when its last
+    /// statement does not leave (`return`, `raise`, `break`, `continue`):
+    /// the body completes normally exactly when this block is reachable.
+    pub exit: Option<BlockId>,
+}
+
+impl Cfg {
+    /// The normal successors of a block.
+    pub fn successors(&self, block: BlockId) -> Vec<BlockId> {
+        match &self.blocks[block.index()].terminator {
+            Terminator::Open | Terminator::Return | Terminator::Raise => Vec::new(),
+            Terminator::Goto(target) => vec![*target],
+            Terminator::Branch { then, orelse, .. } => vec![*then, *orelse],
+            Terminator::Iterate { next, done, .. } => vec![*next, *done],
+            Terminator::Dispatch(targets) => targets.clone(),
+        }
+    }
+
+    /// Predecessors per block: (block, exceptional edge).
+    pub fn predecessors(&self) -> Vec<Vec<(BlockId, bool)>> {
+        let mut preds = vec![Vec::new(); self.blocks.len()];
+        for index in 0..self.blocks.len() {
+            let block = BlockId(index as u32);
+            let mut seen = Vec::new();
+            for target in self.successors(block) {
+                if !seen.contains(&target) {
+                    seen.push(target);
+                    preds[target.index()].push((block, false));
+                }
+            }
+            if let Some(handler) = self.blocks[index].exception {
+                preds[handler.index()].push((block, true));
+            }
+        }
+        preds
+    }
+}
+
+/// Continuations of the innermost enclosing loop.
+#[derive(Clone, Copy)]
+struct LoopTargets {
+    head: BlockId,
+    after: BlockId,
+}
+
+/// An enclosing `finally` (or `with` exit) that a jump must pass through.
+struct FinallyFrame {
+    entry: BlockId,
+    continuations: Vec<BlockId>,
+    /// Loop depth when the frame was entered: a `break` or `continue` to a
+    /// loop outside it passes through the frame.
+    loop_depth: usize,
+}
+
+struct Builder<'t> {
+    tree: &'t Tree,
+    names: &'t mut Names,
+    scopes: &'t ScopeTree,
+    scope: ScopeId,
+    blocks: Vec<Block>,
+    current: BlockId,
+    /// Innermost handler for raised exceptions, if inside a `try` body.
+    handler: Option<BlockId>,
+    loops: Vec<LoopTargets>,
+    finals: Vec<FinallyFrame>,
+    /// Comprehensions built inline: their targets are isolated variables.
+    isolates: Vec<(NodeId, Vec<Box<str>>)>,
+    target_sources: HashMap<NodeId, WriteSource>,
+    returns: Vec<(NodeId, BlockId)>,
+}
+
+/// Build the graph of one scope.
+///
+/// Requires: `scope` is a scope of `scopes`, built from `tree`. Ensures:
+/// every event of the scope's own code appears once, in evaluation order;
+/// nested scopes contribute only their enclosing expressions and a
+/// [`Event::Define`]; list, set and dict comprehensions are built inline
+/// (PEP 709 semantics: targets isolated, walrus targets bound outside),
+/// generator expressions are nested scopes.
+pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names) -> Cfg {
+    let mut builder = Builder {
+        tree,
+        names,
+        scopes,
+        scope,
+        blocks: Vec::new(),
+        current: BlockId(0),
+        handler: None,
+        loops: Vec::new(),
+        finals: Vec::new(),
+        isolates: Vec::new(),
+        target_sources: HashMap::new(),
+        returns: Vec::new(),
+    };
+    let entry = builder.new_block();
+    builder.current = entry;
+    let info = scopes.scope(scope);
+    let exit;
+    match info.kind {
+        ScopeKind::Module => {
+            if let Node::Module { body } = tree.node(info.node) {
+                let body = body.clone();
+                builder.statements(&body);
+            }
+            exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
+            builder.terminate(Terminator::Return);
+        }
+        ScopeKind::Function | ScopeKind::Class => {
+            let regions = info
+                .regions
+                .as_ref()
+                .expect("a definition scope has regions");
+            if info.kind == ScopeKind::Function {
+                builder.parameters();
+            }
+            let body = regions.body.clone();
+            match tree.node(info.node) {
+                Node::Lambda { .. } => {
+                    for expression in body {
+                        builder.expression(expression);
+                    }
+                }
+                _ => builder.statements(&body),
+            }
+            exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
+            builder.terminate(Terminator::Return);
+        }
+        ScopeKind::Comprehension => {
+            builder.comprehension_body(info.node, true);
+            exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
+            builder.terminate(Terminator::Return);
+        }
+    }
+    Cfg {
+        scope,
+        blocks: builder.blocks,
+        entry,
+        target_sources: builder.target_sources,
+        returns: builder.returns,
+        exit,
+    }
+}
+
+impl Builder<'_> {
+    fn new_block(&mut self) -> BlockId {
+        let id = BlockId(u32::try_from(self.blocks.len()).expect("fewer than 2**32 blocks"));
+        self.blocks.push(Block {
+            events: Vec::new(),
+            terminator: Terminator::Open,
+            exception: None,
+        });
+        id
+    }
+
+    fn block(&mut self) -> &mut Block {
+        &mut self.blocks[self.current.index()]
+    }
+
+    /// End the current block (if still open) and continue in a fresh one.
+    fn terminate(&mut self, terminator: Terminator) {
+        if self.block().terminator == Terminator::Open {
+            // Iteration can raise after its iterable's read has completed.
+            // A conditional's conversion has its own effect and handler edge.
+            if matches!(terminator, Terminator::Iterate { .. }) {
+                self.block().exception = self.handler;
+            }
+            self.block().terminator = terminator;
+        }
+    }
+
+    /// Whether `target` is reachable from the entry over the edges built so
+    /// far (normal and exceptional).
+    fn reaches(&self, target: BlockId) -> bool {
+        let mut seen = vec![false; self.blocks.len()];
+        let mut work = vec![BlockId(0)];
+        while let Some(block) = work.pop() {
+            if block == target {
+                return true;
+            }
+            if std::mem::replace(&mut seen[block.index()], true) {
+                continue;
+            }
+            let data = &self.blocks[block.index()];
+            work.extend(data.exception);
+            match &data.terminator {
+                Terminator::Open | Terminator::Return | Terminator::Raise => {}
+                Terminator::Goto(next) => work.push(*next),
+                Terminator::Branch { then, orelse, .. } => work.extend([*then, *orelse]),
+                Terminator::Iterate { next, done, .. } => work.extend([*next, *done]),
+                Terminator::Dispatch(targets) => work.extend(targets.iter().copied()),
+            }
+        }
+        false
+    }
+
+    fn goto(&mut self, target: BlockId) {
+        self.terminate(Terminator::Goto(target));
+    }
+
+    fn start(&mut self, block: BlockId) {
+        self.current = block;
+    }
+
+    /// Record one event. Inside a `try` body each event gets its own block
+    /// with the handler as exceptional successor.
+    fn event(&mut self, event: Event) {
+        if self.block().terminator != Terminator::Open {
+            // Dead code after a jump still gets a (unreachable) block.
+            let dead = self.new_block();
+            self.start(dead);
+        }
+        match self.handler {
+            None => self.block().events.push(event),
+            Some(handler) => {
+                if !self.block().events.is_empty() {
+                    let next = self.new_block();
+                    self.goto(next);
+                    self.start(next);
+                }
+                self.block().events.push(event);
+                self.block().exception = Some(handler);
+                let next = self.new_block();
+                self.goto(next);
+                self.start(next);
+            }
+        }
+    }
+
+    fn effect(&mut self, node: NodeId, kind: EffectKind) {
+        self.event(Event::Effect { node, kind });
+    }
+
+    fn var(&mut self, name: &str) -> Var {
+        let id = self.names.intern(name.into());
+        for (comprehension, targets) in self.isolates.iter().rev() {
+            if targets.iter().any(|target| &**target == name) {
+                let scope = self
+                    .scopes
+                    .scope_of(*comprehension)
+                    .expect("an inline comprehension has a lexical scope");
+                let storage = self.scopes.storage(scope, name);
+                return Var {
+                    name: id,
+                    storage,
+                    isolate: (storage == Storage::Fast).then_some(*comprehension),
+                };
+            }
+        }
+        Var {
+            name: id,
+            storage: self.scopes.storage(self.scope, name),
+            isolate: None,
+        }
+    }
+
+    fn read(&mut self, name: &str, node: NodeId) {
+        let var = self.var(name);
+        self.event(Event::Read { var, node });
+    }
+
+    fn write(&mut self, name: &str, node: NodeId, source: WriteSource) {
+        let var = self.var(name);
+        self.event(Event::Write { var, node, source });
+    }
+
+    fn delete(&mut self, name: &str, node: NodeId) {
+        let var = self.var(name);
+        self.event(Event::Delete { var, node });
+    }
+
+    fn parameters(&mut self) {
+        let node = self.scopes.scope(self.scope).node;
+        let args = match self.tree.node(node) {
+            Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => *args,
+            _ => return,
+        };
+        for parameter in crate::lexical::parameter_nodes(self.tree, args) {
+            if let Node::Arg { arg, .. } = self.tree.node(parameter) {
+                let arg = arg.clone();
+                self.write(&arg, parameter, WriteSource::Parameter(parameter));
+            }
+        }
+    }
+
+    fn statements(&mut self, body: &[NodeId]) {
+        for &statement in body {
+            self.statement(statement);
+        }
+    }
+
+    /// Route a jump through every `finally` between here and its target.
+    /// `loop_depth` is the depth of the loop a `break` or `continue` targets;
+    /// `None` (return, raise) passes every enclosing frame.
+    fn jump(&mut self, target: Terminator, loop_depth: Option<usize>) {
+        let passes: Vec<usize> = self
+            .finals
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| loop_depth.is_none_or(|depth| frame.loop_depth >= depth))
+            .map(|(index, _)| index)
+            .collect();
+        if passes.is_empty() {
+            self.terminate(target);
+            return;
+        }
+        let mut continuation = match target {
+            Terminator::Goto(block) => block,
+            other => {
+                let terminal = self.new_block();
+                self.blocks[terminal.index()].terminator = other;
+                terminal
+            }
+        };
+        // Outermost first: each frame continues to the next frame out, the
+        // outermost to the target; the jump enters the innermost.
+        for &index in &passes {
+            self.finals[index].continuations.push(continuation);
+            continuation = self.finals[index].entry;
+        }
+        self.goto(continuation);
+    }
+
+    fn statement(&mut self, statement: NodeId) {
+        let tree = self.tree;
+        match tree.node(statement) {
+            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => {
+                let name = name.clone();
+                self.definition(statement);
+                self.write(&name, statement, WriteSource::Definition(statement));
+            }
+            Node::Return { value } => {
+                if let Some(value) = *value {
+                    self.expression(value);
+                }
+                self.returns.push((statement, self.current));
+                self.jump(Terminator::Return, None);
+            }
+            Node::Delete { targets } => {
+                for target in targets.clone() {
+                    self.target(target, None);
+                }
+            }
+            Node::Assign { targets, value, .. } => {
+                let (targets, value) = (targets.clone(), *value);
+                self.expression(value);
+                for target in targets {
+                    self.target(target, Some(WriteSource::Value(value)));
+                }
+            }
+            Node::TypeAlias { name, .. } => {
+                // The value runs lazily; only the binding happens here.
+                let name = *name;
+                self.effect(statement, EffectKind::Operation);
+                self.target(name, Some(WriteSource::TypeAlias(statement)));
+            }
+            Node::AugAssign { target, value, .. } => {
+                let (target, value) = (*target, *value);
+                self.augmented(target, value);
+            }
+            Node::AnnAssign {
+                target,
+                annotation,
+                value,
+                simple,
+            } => {
+                let (target, annotation, value, simple) = (*target, *annotation, *value, *simple);
+                let module_or_class = matches!(
+                    self.scopes.scope(self.scope).kind,
+                    ScopeKind::Module | ScopeKind::Class
+                );
+                let eager = self.scopes.annotation_execution.is_eager();
+                match value {
+                    Some(value) => {
+                        self.expression(value);
+                        self.target(target, Some(WriteSource::Value(value)));
+                    }
+                    None if !simple => self.target_operands(target),
+                    None => {}
+                }
+                // At module and class level an eager annotation is evaluated
+                // (and, for a simple name, stored in `__annotations__`).
+                if module_or_class && eager {
+                    self.expression(annotation);
+                    if simple {
+                        self.effect(statement, EffectKind::Operation);
+                    }
+                }
+            }
+            Node::For {
+                target,
+                iter,
+                body,
+                orelse,
+                ..
+            } => {
+                let (target, iter, body, orelse) = (*target, *iter, body.clone(), orelse.clone());
+                self.expression(iter);
+                self.effect(iter, EffectKind::Operation);
+                let head = self.new_block();
+                self.goto(head);
+                self.start(head);
+                let step = self.new_block();
+                let done = self.new_block();
+                let after = self.new_block();
+                self.terminate(Terminator::Iterate {
+                    iter,
+                    next: step,
+                    done,
+                });
+                self.start(step);
+                self.effect(iter, EffectKind::Operation);
+                self.target(target, Some(WriteSource::Iteration(iter)));
+                self.loops.push(LoopTargets { head, after });
+                self.statements(&body);
+                self.loops.pop();
+                self.goto(head);
+                self.start(done);
+                self.statements(&orelse);
+                self.goto(after);
+                self.start(after);
+            }
+            Node::While { test, body, orelse } => {
+                let (test, body, orelse) = (*test, body.clone(), orelse.clone());
+                let head = self.new_block();
+                self.goto(head);
+                self.start(head);
+                let then = self.new_block();
+                let done = self.new_block();
+                let after = self.new_block();
+                self.condition(test, then, done);
+                self.start(then);
+                self.loops.push(LoopTargets { head, after });
+                self.statements(&body);
+                self.loops.pop();
+                self.goto(head);
+                self.start(done);
+                self.statements(&orelse);
+                self.goto(after);
+                self.start(after);
+            }
+            Node::If { test, body, orelse } => {
+                let (test, body, orelse) = (*test, body.clone(), orelse.clone());
+                let then = self.new_block();
+                let otherwise = self.new_block();
+                let after = self.new_block();
+                self.condition(test, then, otherwise);
+                self.start(then);
+                self.statements(&body);
+                self.goto(after);
+                self.start(otherwise);
+                self.statements(&orelse);
+                self.goto(after);
+                self.start(after);
+            }
+            Node::With { items, body, .. } => {
+                let (items, body) = (items.clone(), body.clone());
+                self.with_items(&items, &body);
+            }
+            Node::Match { subject, cases } => {
+                let (subject, cases) = (*subject, cases.clone());
+                self.expression(subject);
+                let after = self.new_block();
+                for case in cases {
+                    let Node::MatchCase {
+                        pattern,
+                        guard,
+                        body,
+                    } = tree.node(case)
+                    else {
+                        continue;
+                    };
+                    let (pattern, guard, body) = (*pattern, *guard, body.clone());
+                    let matched = self.new_block();
+                    let next = self.new_block();
+                    self.pattern(pattern);
+                    // Matching has two possible outcomes until the transfer proves a match.
+                    self.terminate(Terminator::Dispatch(vec![matched, next]));
+                    self.start(matched);
+                    if let Some(guard) = guard {
+                        let body_block = self.new_block();
+                        self.condition(guard, body_block, next);
+                        self.start(body_block);
+                    }
+                    self.statements(&body);
+                    self.goto(after);
+                    self.start(next);
+                }
+                self.goto(after);
+                self.start(after);
+            }
+            Node::Raise { exc, cause } => {
+                let (exc, cause) = (*exc, *cause);
+                if let Some(exc) = exc {
+                    self.expression(exc);
+                }
+                if let Some(cause) = cause {
+                    self.expression(cause);
+                }
+                self.effect(statement, EffectKind::Operation);
+                self.raise();
+            }
+            Node::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            } => {
+                let (body, handlers, orelse, finalbody) = (
+                    body.clone(),
+                    handlers.clone(),
+                    orelse.clone(),
+                    finalbody.clone(),
+                );
+                self.try_statement(&body, &handlers, &orelse, &finalbody);
+            }
+            Node::Assert { test, msg } => {
+                let (test, msg) = (*test, *msg);
+                let failed = self.new_block();
+                let after = self.new_block();
+                self.condition(test, after, failed);
+                self.start(failed);
+                if let Some(msg) = msg {
+                    self.expression(msg);
+                }
+                self.effect(statement, EffectKind::Operation);
+                self.raise();
+                self.start(after);
+            }
+            Node::Import { names, .. } => {
+                for alias in names.clone() {
+                    self.effect(alias, EffectKind::Import);
+                    let bound = tree.import_binding(alias).to_owned();
+                    self.write(&bound, alias, WriteSource::Import(alias));
+                }
+            }
+            Node::ImportFrom { names, .. } => {
+                let names = names.clone();
+                self.effect(statement, EffectKind::Import);
+                for alias in names {
+                    let Node::Alias { name, asname } = tree.node(alias) else {
+                        continue;
+                    };
+                    if &**name == "*" {
+                        // A star import writes names the solve computes.
+                        self.effect(alias, EffectKind::Import);
+                        continue;
+                    }
+                    let bound = asname.clone().unwrap_or_else(|| name.clone());
+                    self.write(&bound, alias, WriteSource::ImportFrom(alias));
+                }
+            }
+            Node::Global { .. } | Node::Nonlocal { .. } | Node::Pass => {}
+            Node::Expr { value } => {
+                let value = *value;
+                self.expression(value);
+            }
+            Node::Break => {
+                if let Some(targets) = self.loops.last().copied() {
+                    let depth = self.loops.len();
+                    self.jump(Terminator::Goto(targets.after), Some(depth));
+                }
+            }
+            Node::Continue => {
+                if let Some(targets) = self.loops.last().copied() {
+                    let depth = self.loops.len();
+                    self.jump(Terminator::Goto(targets.head), Some(depth));
+                }
+            }
+            _ => {
+                // Not a statement: treat as an expression for robustness.
+                self.expression(statement);
+            }
+        }
+    }
+
+    /// A raise goes to the innermost handler, else through any `finally`,
+    /// else out of the scope.
+    fn raise(&mut self) {
+        match self.handler {
+            Some(handler) => self.goto(handler),
+            None => self.jump(Terminator::Raise, None),
+        }
+    }
+
+    fn definition(&mut self, node: NodeId) {
+        if let Some(scope) = self.scopes.scope_of(node)
+            && let Some(regions) = &self.scopes.scope(scope).regions
+        {
+            for expression in regions.enclosing.clone() {
+                self.expression(expression);
+            }
+        }
+        if let Some(scope) = self.scopes.scope_of(node)
+            && matches!(self.tree.node(node), Node::ClassDef { .. })
+        {
+            // A class body runs here, reading the enclosing scope's bindings
+            // as they stand now: capture each name it uses, so the solve can
+            // start the body from these values (`LOAD_NAME` falls back to the
+            // globals; free names read the enclosing cells).
+            let mut captured = Vec::new();
+            for name in self.scopes.names_used(self.tree, scope) {
+                let var = self.var(&name);
+                captured.push(var);
+                self.event(Event::Read { var, node });
+            }
+            // The scopes nested in the body capture their global and free
+            // names from the body's entry too, where the solve reads them
+            // from these captures.
+            for var in self.outer_captures(scope) {
+                if !captured.iter().any(|known| known.name == var.name) {
+                    captured.push(var);
+                    self.event(Event::Read { var, node });
+                }
+            }
+        }
+        if let Some(scope) = self.scopes.scope_of(node)
+            && matches!(
+                self.tree.node(node),
+                Node::FunctionDef { .. } | Node::Lambda { .. } | Node::GeneratorExp { .. }
+            )
+        {
+            // A function body runs on activation, from what its global and
+            // free names hold then: capture each here, so the solve can start
+            // the body from this binding joined with every later one
+            // (`_overlay_future_states`). A generator expression's body
+            // starts from the bindings at its evaluation. The scopes nested
+            // in the body read their outer names through the body's entry.
+            for var in self.outer_captures(scope) {
+                self.event(Event::Read { var, node });
+            }
+        }
+        self.event(Event::Define { node });
+        let decorated = matches!(
+            self.tree.node(node),
+            Node::FunctionDef { decorator_list, .. } | Node::ClassDef { decorator_list, .. }
+                if !decorator_list.is_empty()
+        );
+        if matches!(self.tree.node(node), Node::ClassDef { .. }) || decorated {
+            // Class creation runs the body and the metaclass; decorators run
+            // arbitrary code.
+            self.effect(node, EffectKind::Operation);
+        }
+    }
+
+    /// The name whose value `call` calls a method of (`name.method(...)`),
+    /// unless an operand rebinds that name first.
+    fn receiver_name(&self, call: NodeId) -> Option<Box<str>> {
+        let tree = self.tree;
+        let Node::Call {
+            func,
+            args,
+            keywords,
+        } = tree.node(call)
+        else {
+            return None;
+        };
+        let Node::Attribute { value, .. } = tree.node(*func) else {
+            return None;
+        };
+        let Node::Name { id, ctx: Ctx::Load } = tree.node(*value) else {
+            return None;
+        };
+        let rebinds = args.iter().chain(keywords).any(|&operand| {
+            tree.walk(operand).into_iter().any(|node| {
+                matches!(tree.node(node), Node::NamedExpr { target, .. }
+                    if matches!(tree.node(*target), Node::Name { id: bound, .. } if bound == id))
+            })
+        });
+        (!rebinds).then(|| id.clone())
+    }
+
+    /// The first positional parameter of this scope's `def` when `call` is a
+    /// call with no operands whose value is an attribute's receiver: the
+    /// shape of `super().name`, whose zero-argument form binds that
+    /// parameter (`_super_receiver_origins`).
+    fn receiver_call_parameter(&self, call: NodeId) -> Option<Box<str>> {
+        let tree = self.tree;
+        let Node::Call { args, keywords, .. } = tree.node(call) else {
+            return None;
+        };
+        if !args.is_empty() || !keywords.is_empty() {
+            return None;
+        }
+        let receiver = tree.parent(call).is_some_and(
+            |parent| matches!(tree.node(parent), Node::Attribute { value, .. } if *value == call),
+        );
+        let info = self.scopes.scope(self.scope);
+        if !receiver || info.kind != ScopeKind::Function {
+            return None;
+        }
+        let Node::FunctionDef { args, .. } = tree.node(info.node) else {
+            return None;
+        };
+        let Node::Arguments {
+            posonlyargs,
+            args: positional,
+            ..
+        } = tree.node(*args)
+        else {
+            return None;
+        };
+        let first = posonlyargs.iter().chain(positional).next()?;
+        match tree.node(*first) {
+            Node::Arg { arg, .. } => Some(arg.clone()),
+            _ => None,
+        }
+    }
+
+    /// The global and free variables the code of `root` and of every scope
+    /// nested in it reads from outside `root` (each name as the reading
+    /// scope stores it). A class root's own names are read where it is
+    /// defined, so only its nested scopes count.
+    fn outer_captures(&mut self, root: ScopeId) -> Vec<Var> {
+        let inside = |scopes: &ScopeTree, mut scope: ScopeId| loop {
+            if scope == root {
+                return true;
+            }
+            match scopes.scope(scope).parent {
+                Some(parent) => scope = parent,
+                None => return false,
+            }
+        };
+        let class_root = self.scopes.scope(root).kind == ScopeKind::Class;
+        let mut vars = Vec::new();
+        for index in 0..self.scopes.scopes.len() {
+            let scope = ScopeId(index as u32);
+            if (scope == root && class_root) || !inside(self.scopes, scope) {
+                continue;
+            }
+            for name in self.scopes.names_used(self.tree, scope) {
+                let storage = self.scopes.storage(scope, &name);
+                let outside = match storage {
+                    Storage::Global => true,
+                    Storage::Cell(owner) => !inside(self.scopes, owner),
+                    Storage::Fast | Storage::ClassNamespace => false,
+                };
+                if outside {
+                    let var = Var {
+                        name: self.names.intern(name),
+                        storage,
+                        isolate: None,
+                    };
+                    if !vars.contains(&var) {
+                        vars.push(var);
+                    }
+                }
+            }
+        }
+        vars
+    }
+
+    fn try_statement(
+        &mut self,
+        body: &[NodeId],
+        handlers: &[NodeId],
+        orelse: &[NodeId],
+        finalbody: &[NodeId],
+    ) {
+        let after = self.new_block();
+        let outer_handler = self.handler;
+        // The finally frame, if any, wraps body, handlers and else.
+        let finally_entry = if finalbody.is_empty() {
+            None
+        } else {
+            let entry = self.new_block();
+            self.finals.push(FinallyFrame {
+                entry,
+                continuations: Vec::new(),
+                loop_depth: self.loops.len(),
+            });
+            Some(entry)
+        };
+        // Where an exception that no handler catches goes.
+        let unhandled = match finally_entry {
+            Some(entry) => {
+                let reraise = self.new_block();
+                self.blocks[reraise.index()].terminator = match outer_handler {
+                    Some(handler) => Terminator::Goto(handler),
+                    None => Terminator::Raise,
+                };
+                if let Some(frame) = self.finals.last_mut() {
+                    frame.continuations.push(reraise);
+                }
+                entry
+            }
+            None => {
+                let reraise = self.new_block();
+                match outer_handler {
+                    Some(handler) => {
+                        self.blocks[reraise.index()].terminator = Terminator::Goto(handler)
+                    }
+                    None => {
+                        let saved = self.current;
+                        self.start(reraise);
+                        self.jump(Terminator::Raise, None);
+                        self.start(saved);
+                    }
+                }
+                reraise
+            }
+        };
+        let dispatch = if handlers.is_empty() {
+            unhandled
+        } else {
+            self.new_block()
+        };
+        // The body.
+        let body_start = self.new_block();
+        self.goto(body_start);
+        self.start(body_start);
+        self.handler = Some(dispatch);
+        self.statements(body);
+        // The handlers observe the body's state after its last event too
+        // (`_record_state` after every transfer): the fall-through block
+        // starts there.
+        if self.block().terminator == Terminator::Open && self.block().events.is_empty() {
+            self.block().exception = Some(dispatch);
+        }
+        // A handler or else body raises to the finally (or outward).
+        self.handler = if finally_entry.is_some() {
+            Some(unhandled)
+        } else {
+            outer_handler
+        };
+        let else_start = self.new_block();
+        self.goto(else_start);
+        self.start(else_start);
+        self.statements(orelse);
+        let normal_exit = finally_entry.unwrap_or(after);
+        // The finally body falls through to `after` only if a normal
+        // completion reaches it; its dispatch merges every entry, so an
+        // unconditional edge would let a `return` fall through.
+        let mut completes = self.reaches(self.current);
+        self.goto(normal_exit);
+        // Handlers: tested in order; the last miss is unhandled.
+        if !handlers.is_empty() {
+            self.start(dispatch);
+            for &handler in handlers {
+                let Node::ExceptHandler { type_, name, body } = self.tree.node(handler) else {
+                    continue;
+                };
+                let (type_, name, handler_body) = (*type_, name.clone(), body.clone());
+                let matched = self.new_block();
+                let next = self.new_block();
+                match type_ {
+                    Some(type_) => {
+                        self.expression(type_);
+                        // Matching has two possible outcomes until the transfer proves a match.
+                        self.terminate(Terminator::Dispatch(vec![matched, next]));
+                    }
+                    None => self.goto(matched),
+                }
+                self.start(matched);
+                if let Some(name) = &name {
+                    self.write(name, handler, WriteSource::Exception(handler));
+                }
+                self.statements(&handler_body);
+                if let Some(name) = &name {
+                    // `except E as e:` deletes `e` at the handler's end.
+                    self.delete(name, handler);
+                }
+                completes |= self.reaches(self.current);
+                self.goto(normal_exit);
+                self.start(next);
+            }
+            self.goto(unhandled);
+        }
+        self.handler = outer_handler;
+        // The finally body: built once, dispatching to every continuation.
+        if let Some(entry) = finally_entry {
+            let mut frame = self.finals.pop().expect("the finally frame");
+            if completes {
+                frame.continuations.push(after);
+            }
+            self.start(entry);
+            self.statements(finalbody);
+            let mut continuations = frame.continuations;
+            continuations.dedup();
+            self.terminate(Terminator::Dispatch(continuations));
+        }
+        self.start(after);
+    }
+
+    fn with_items(&mut self, items: &[NodeId], body: &[NodeId]) {
+        let Some((&first, rest)) = items.split_first() else {
+            self.statements(body);
+            return;
+        };
+        let Node::WithItem {
+            context_expr,
+            optional_vars,
+        } = self.tree.node(first)
+        else {
+            return;
+        };
+        let (context_expr, optional_vars) = (*context_expr, *optional_vars);
+        self.expression(context_expr);
+        self.effect(first, EffectKind::Context);
+        if let Some(target) = optional_vars {
+            self.target(target, Some(WriteSource::ContextEnter(first)));
+        }
+        // The exit runs on every path out of the body; on an exception it may
+        // swallow it (continue after the statement) or re-raise.
+        let exit = self.new_block();
+        let after = self.new_block();
+        let outer_handler = self.handler;
+        self.finals.push(FinallyFrame {
+            entry: exit,
+            continuations: vec![after],
+            loop_depth: self.loops.len(),
+        });
+        let reraise = self.new_block();
+        self.blocks[reraise.index()].terminator = match outer_handler {
+            Some(handler) => Terminator::Goto(handler),
+            None => Terminator::Raise,
+        };
+        if let Some(frame) = self.finals.last_mut() {
+            frame.continuations.push(reraise);
+        }
+        let body_start = self.new_block();
+        self.goto(body_start);
+        self.start(body_start);
+        self.handler = Some(exit);
+        if rest.is_empty() {
+            self.statements(body);
+        } else {
+            self.with_items(rest, body);
+        }
+        self.handler = outer_handler;
+        self.goto(exit);
+        let frame = self.finals.pop().expect("the with frame");
+        self.start(exit);
+        self.effect(first, EffectKind::Context);
+        let mut continuations = frame.continuations;
+        continuations.dedup();
+        self.terminate(Terminator::Dispatch(continuations));
+        self.start(after);
+    }
+
+    /// A conditional: evaluate `test` with short-circuit edges.
+    fn condition(&mut self, test: NodeId, then: BlockId, orelse: BlockId) {
+        match self.tree.node(test) {
+            Node::BoolOp { op, values } => {
+                let (op, values) = (*op, values.clone());
+                let last = values.len() - 1;
+                for (index, value) in values.into_iter().enumerate() {
+                    if index == last {
+                        self.condition(value, then, orelse);
+                    } else {
+                        let next = self.new_block();
+                        match op {
+                            ruff_python_ast::BoolOp::And => self.condition(value, next, orelse),
+                            ruff_python_ast::BoolOp::Or => self.condition(value, then, next),
+                        }
+                        self.start(next);
+                    }
+                }
+            }
+            Node::UnaryOp {
+                op: ruff_python_ast::UnaryOp::Not,
+                operand,
+            } => {
+                let operand = *operand;
+                self.condition(operand, orelse, then);
+            }
+            _ => {
+                self.expression(test);
+                self.effect(test, EffectKind::TruthConversion);
+                self.terminate(Terminator::Branch { test, then, orelse });
+            }
+        }
+    }
+
+    fn augmented(&mut self, target: NodeId, value: NodeId) {
+        let tree = self.tree;
+        match tree.node(target) {
+            Node::Name { id, .. } => {
+                let id = id.clone();
+                self.read(&id, target);
+                self.expression(value);
+                self.effect(target, EffectKind::Operation);
+                self.write(&id, target, WriteSource::Augmented(target));
+            }
+            Node::Attribute { value: object, .. } => {
+                let object = *object;
+                self.expression(object);
+                self.effect(target, EffectKind::Operation);
+                self.expression(value);
+                self.effect(target, EffectKind::Operation);
+                self.effect(target, EffectKind::Operation);
+            }
+            Node::Subscript {
+                value: object,
+                slice,
+                ..
+            } => {
+                let (object, slice) = (*object, *slice);
+                self.expression(object);
+                self.expression(slice);
+                self.effect(target, EffectKind::Operation);
+                self.expression(value);
+                self.effect(target, EffectKind::Operation);
+                self.effect(target, EffectKind::Operation);
+            }
+            _ => self.expression(value),
+        }
+    }
+
+    /// The operands of a complex assignment target, evaluated before the
+    /// store (`obj` and `key` in `obj[key] = v`).
+    fn target_operands(&mut self, target: NodeId) {
+        match self.tree.node(target) {
+            Node::Attribute { value, .. } => {
+                let value = *value;
+                self.expression(value);
+            }
+            Node::Subscript { value, slice, .. } => {
+                let (value, slice) = (*value, *slice);
+                self.expression(value);
+                self.expression(slice);
+            }
+            _ => {}
+        }
+    }
+
+    /// An assignment or `del` target.
+    /// An assignment target (`source` is what it receives) or a `del`
+    /// target (`source` is `None`).
+    fn target(&mut self, target: NodeId, source: Option<WriteSource>) {
+        let tree = self.tree;
+        match tree.node(target) {
+            Node::Name { id, .. } => {
+                let id = id.clone();
+                match source {
+                    None => self.delete(&id, target),
+                    Some(source) => self.write(&id, target, source),
+                }
+            }
+            Node::Attribute { .. } | Node::Subscript { .. } => {
+                self.target_operands(target);
+                self.effect(target, EffectKind::Operation);
+            }
+            Node::Tuple { elts, .. } | Node::List { elts, .. } => {
+                let elts = elts.clone();
+                if let Some(source) = source {
+                    // Unpacking iterates the value.
+                    self.effect(target, EffectKind::Operation);
+                    self.target_sources.insert(target, source);
+                }
+                for element in elts {
+                    self.target(element, source.map(|_| WriteSource::Element(target)));
+                }
+            }
+            Node::Starred { value, .. } => {
+                let value = *value;
+                if let Some(source) = source {
+                    self.target_sources.insert(target, source);
+                }
+                self.target(value, source.map(|_| WriteSource::Element(target)));
+            }
+            _ => self.expression(target),
+        }
+    }
+
+    fn pattern(&mut self, pattern: NodeId) {
+        let tree = self.tree;
+        match tree.node(pattern) {
+            Node::MatchValue { value } => {
+                let value = *value;
+                self.expression(value);
+                self.effect(pattern, EffectKind::Operation);
+            }
+            Node::MatchSingleton { .. } => {}
+            Node::MatchSequence { patterns } | Node::MatchOr { patterns } => {
+                self.effect(pattern, EffectKind::Operation);
+                for child in patterns.clone() {
+                    self.pattern(child);
+                }
+            }
+            Node::MatchMapping {
+                keys,
+                patterns,
+                rest,
+            } => {
+                let (keys, patterns, rest) = (keys.clone(), patterns.clone(), rest.clone());
+                for key in keys {
+                    self.expression(key);
+                }
+                self.effect(pattern, EffectKind::Operation);
+                for child in patterns {
+                    self.pattern(child);
+                }
+                if let Some(rest) = rest {
+                    self.write(&rest, pattern, WriteSource::Pattern(pattern));
+                }
+            }
+            Node::MatchClass {
+                cls,
+                patterns,
+                kwd_patterns,
+                ..
+            } => {
+                let (cls, patterns, kwd_patterns) = (*cls, patterns.clone(), kwd_patterns.clone());
+                self.expression(cls);
+                self.effect(pattern, EffectKind::Operation);
+                for child in patterns.into_iter().chain(kwd_patterns) {
+                    self.pattern(child);
+                }
+            }
+            Node::MatchStar { name } => {
+                if let Some(name) = name.clone() {
+                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                }
+            }
+            Node::MatchAs {
+                pattern: inner,
+                name,
+            } => {
+                let (inner, name) = (*inner, name.clone());
+                if let Some(inner) = inner {
+                    self.pattern(inner);
+                }
+                if let Some(name) = name {
+                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A comprehension's generators and element(s). `nested`: the
+    /// comprehension is its own scope (its first iterator was evaluated by
+    /// the parent); otherwise it is built inline with isolated targets.
+    fn comprehension_body(&mut self, node: NodeId, nested: bool) {
+        let tree = self.tree;
+        let (tail, generators): (Vec<NodeId>, Vec<NodeId>) = match tree.node(node) {
+            Node::ListComp { elt, generators }
+            | Node::SetComp { elt, generators }
+            | Node::GeneratorExp { elt, generators } => (vec![*elt], generators.clone()),
+            Node::DictComp {
+                key,
+                value,
+                generators,
+            } => (
+                std::iter::once(*key).chain(*value).collect(),
+                generators.clone(),
+            ),
+            _ => return,
+        };
+        let mut targets = Vec::new();
+        for &generator in &generators {
+            if let Node::Comprehension { target, .. } = tree.node(generator) {
+                for child in tree.walk(*target) {
+                    if let Node::Name {
+                        id,
+                        ctx: Ctx::Store,
+                    } = tree.node(child)
+                    {
+                        targets.push(id.clone());
+                    }
+                }
+            }
+        }
+        if !nested {
+            // The first iterable runs in the enclosing scope, before the
+            // targets exist (PEP 709 keeps CPython's scoping): it reads the
+            // enclosing bindings of names the targets shadow.
+            if let Some(Node::Comprehension { iter, .. }) =
+                generators.first().map(|&generator| tree.node(generator))
+            {
+                self.expression(*iter);
+            }
+            self.isolates.push((node, targets));
+        }
+        let after = self.new_block();
+        let mut heads = Vec::new();
+        for (index, &generator) in generators.iter().enumerate() {
+            let Node::Comprehension {
+                target, iter, ifs, ..
+            } = tree.node(generator)
+            else {
+                continue;
+            };
+            let (target, iter, ifs) = (*target, *iter, ifs.clone());
+            if index > 0 {
+                self.expression(iter);
+            }
+            self.effect(iter, EffectKind::Operation);
+            let head = self.new_block();
+            self.goto(head);
+            self.start(head);
+            let step = self.new_block();
+            let done = if index == 0 {
+                after
+            } else {
+                *heads.last().expect("an outer head")
+            };
+            self.terminate(Terminator::Iterate {
+                iter,
+                next: step,
+                done,
+            });
+            self.start(step);
+            self.effect(iter, EffectKind::Operation);
+            self.target(target, Some(WriteSource::Iteration(iter)));
+            for test in ifs {
+                let pass = self.new_block();
+                self.condition(test, pass, head);
+                self.start(pass);
+            }
+            heads.push(head);
+        }
+        for expression in tail {
+            self.expression(expression);
+        }
+        self.effect(node, EffectKind::Operation);
+        if let Some(&innermost) = heads.last() {
+            self.goto(innermost);
+        }
+        self.start(after);
+        if !nested {
+            self.isolates.pop();
+        }
+    }
+
+    fn expression(&mut self, node: NodeId) {
+        let tree = self.tree;
+        if let Some(scope) = self.scopes.scope_of(node)
+            && scope != self.scope
+        {
+            match tree.node(node) {
+                Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. } => {
+                    // PEP 709: built inline in the parent's graph.
+                    self.comprehension_body(node, false);
+                }
+                _ => {
+                    self.definition(node);
+                    if matches!(tree.node(node), Node::GeneratorExp { .. }) {
+                        self.effect(node, EffectKind::Operation);
+                    }
+                }
+            }
+            return;
+        }
+        match tree.node(node) {
+            Node::Name { id, ctx } => {
+                let id = id.clone();
+                match ctx {
+                    Ctx::Load => self.read(&id, node),
+                    Ctx::Store => self.write(&id, node, WriteSource::Value(node)),
+                    Ctx::Del => self.delete(&id, node),
+                }
+            }
+            Node::NamedExpr { target, value } => {
+                let (target, value) = (*target, *value);
+                self.expression(value);
+                self.target(target, Some(WriteSource::Value(value)));
+            }
+            Node::BoolOp { op, values } => {
+                // Each non-final operand can determine the result. Evaluate
+                // the final operand for its value without testing its truth.
+                let after = self.new_block();
+                let (&last, prefix) = values
+                    .split_last()
+                    .expect("a boolean operation has operands");
+                for &value in prefix {
+                    let next = self.new_block();
+                    match op {
+                        ruff_python_ast::BoolOp::And => self.condition(value, next, after),
+                        ruff_python_ast::BoolOp::Or => self.condition(value, after, next),
+                    }
+                    self.start(next);
+                }
+                self.expression(last);
+                self.goto(after);
+                self.start(after);
+            }
+            Node::IfExp { test, body, orelse } => {
+                let (test, body, orelse) = (*test, *body, *orelse);
+                let then = self.new_block();
+                let otherwise = self.new_block();
+                let after = self.new_block();
+                self.condition(test, then, otherwise);
+                self.start(then);
+                self.expression(body);
+                self.goto(after);
+                self.start(otherwise);
+                self.expression(orelse);
+                self.goto(after);
+                self.start(after);
+            }
+            Node::Constant { .. } => {}
+            Node::Await { value } | Node::YieldFrom { value } => {
+                let value = *value;
+                self.expression(value);
+                self.effect(node, EffectKind::Suspend);
+            }
+            Node::Yield { value } => {
+                if let Some(value) = *value {
+                    self.expression(value);
+                }
+                self.effect(node, EffectKind::Suspend);
+            }
+            Node::UnaryOp {
+                op: ruff_python_ast::UnaryOp::Not,
+                operand,
+            } => {
+                let operand = *operand;
+                self.expression(operand);
+                self.effect(operand, EffectKind::TruthConversion);
+            }
+            Node::Call { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::Compare { .. }
+            | Node::Attribute { .. }
+            | Node::Subscript { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::Starred { .. } => {
+                tree.node(node)
+                    .for_each_child(|child| self.expression(child));
+                if let Some((key, method)) = globals_keyed_call(tree, node) {
+                    // The call selects (and may store or delete) one global:
+                    // read it here; a store happens only if the transfer
+                    // proves the receiver is the module's own dictionary.
+                    let var = Var {
+                        name: self.names.intern(key.into()),
+                        storage: Storage::Global,
+                        isolate: None,
+                    };
+                    self.event(Event::Read { var, node });
+                    self.effect(node, EffectKind::Operation);
+                    if matches!(method, "pop" | "setdefault") {
+                        self.event(Event::Write {
+                            var,
+                            node,
+                            source: WriteSource::NamespaceItem(node),
+                        });
+                    }
+                    return;
+                }
+                if let Some(parameter) = self.receiver_call_parameter(node) {
+                    // A zero-argument `super()` reads the frame's first
+                    // argument when it runs: read it here, so the solve can
+                    // bind it if the callee is the builtin.
+                    let var = self.var(&parameter);
+                    self.event(Event::Read { var, node });
+                }
+                self.effect(node, EffectKind::Operation);
+                if let Some(name) = self.receiver_name(node) {
+                    let var = self.var(&name);
+                    self.event(Event::Write {
+                        var,
+                        node,
+                        source: WriteSource::Receiver(node),
+                    });
+                }
+            }
+            Node::Lambda { .. } => self.definition(node),
+            _ => tree
+                .node(node)
+                .for_each_child(|child| self.expression(child)),
+        }
+    }
+}
+
+/// A keyed method call on a `globals()` call with a literal string key:
+/// `(key, method)` for `get`, `__getitem__`, `pop` and `setdefault`.
+pub fn globals_keyed_call(tree: &Tree, call: NodeId) -> Option<(&str, &str)> {
+    let Node::Call {
+        func,
+        args,
+        keywords,
+    } = tree.node(call)
+    else {
+        return None;
+    };
+    let Node::Attribute { value, attr, .. } = tree.node(*func) else {
+        return None;
+    };
+    if !matches!(&**attr, "get" | "__getitem__" | "pop" | "setdefault") || !keywords.is_empty() {
+        return None;
+    }
+    let Node::Call {
+        func: reader,
+        args: reader_args,
+        keywords: reader_keywords,
+    } = tree.node(*value)
+    else {
+        return None;
+    };
+    if !reader_args.is_empty()
+        || !reader_keywords.is_empty()
+        || !matches!(tree.node(*reader), Node::Name { id, .. } if &**id == "globals")
+    {
+        return None;
+    }
+    let key = match args.first().map(|&key| tree.node(key)) {
+        Some(Node::Constant {
+            value: crate::tree::Constant::Str(key),
+        }) => &**key,
+        _ => return None,
+    };
+    Some((key, &**attr))
+}

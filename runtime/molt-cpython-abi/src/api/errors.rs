@@ -4087,10 +4087,10 @@ pub unsafe extern "C" fn PyErr_SetInterruptEx(signum: c_int) -> c_int {
     unsafe { (crate::hooks::hooks_or_stubs().set_interrupt)(signum) }
 }
 
-/// CPython `PyThreadState_SetAsyncExc`: raise `exc` (a class or an instance;
-/// NULL clears) in the thread whose ident is `id` at its next eval-breaker
-/// poll. Returns the number of thread states modified. An object with no Molt
-/// identity modifies none. Requires the GIL.
+/// CPython `PyThreadState_SetAsyncExc`: schedule `exc` in the thread whose
+/// ident is `id` at its next eval-breaker poll. NULL clears the slot; the
+/// receiver checks that a supplied operand is an exception class. An object
+/// with no Molt identity modifies no thread. Requires the GIL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyThreadState_SetAsyncExc(
     id: std::os::raw::c_ulong,
@@ -4108,7 +4108,7 @@ pub unsafe extern "C" fn PyThreadState_SetAsyncExc(
     // ident is 64 bits on every target.
     #[allow(clippy::unnecessary_cast)]
     let id = id as u64;
-    unsafe { (crate::hooks::hooks_or_stubs().set_async_exc)(id, exception_bits) }
+    unsafe { (crate::hooks::hooks_or_stubs().set_async_exc)(id, exception_bits, !exc.is_null()) }
 }
 
 /// CPython `PyErr_SetInterrupt`: `PyErr_SetInterruptEx(SIGINT)`.

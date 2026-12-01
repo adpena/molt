@@ -11,32 +11,11 @@ from molt.compiler_analysis import python_identity_catalog_generated as _catalog
 from molt.compiler_analysis.python_string_facts import PythonStringBound
 
 
-SOURCE_ITERATION_CALLABLES = frozenset(
-    {
-        _catalog.PythonIdentity.BUILTIN_ENUMERATE,
-        _catalog.PythonIdentity.BUILTIN_FILTER,
-        _catalog.PythonIdentity.BUILTIN_ITER,
-        _catalog.PythonIdentity.BUILTIN_MAP,
-        _catalog.PythonIdentity.BUILTIN_NEXT,
-        _catalog.PythonIdentity.BUILTIN_REVERSED,
-        _catalog.PythonIdentity.BUILTIN_ZIP,
-        *_catalog.NATIVE_ITERATOR_PAYLOADS,
-    }
-)
-NATIVE_SELECTOR_CONSTRUCTORS = frozenset(
-    {
-        _catalog.PythonIdentity.OPERATOR_ITEMGETTER,
-        _catalog.PythonIdentity.OPERATOR_ATTRGETTER,
-        _catalog.PythonIdentity.OPERATOR_METHODCALLER,
-    }
-)
-
-SOURCE_CALLABLE_IDENTITIES = (
-    _catalog.ALL_INTRINSIC_CALLABLE_IDENTITIES
-    | _catalog.PUBLIC_RUNTIME_IMPORT_IDENTITIES
-    | int(_catalog.PythonIdentity.BUILTIN_DICT)
-    | sum(SOURCE_ITERATION_CALLABLES | NATIVE_SELECTOR_CONSTRUCTORS)
-)
+# The identity catalog owns these sets (`[source_callables]`), for the Rust
+# core too.
+SOURCE_ITERATION_CALLABLES = _catalog.SOURCE_ITERATION_CALLABLES
+NATIVE_SELECTOR_CONSTRUCTORS = _catalog.NATIVE_SELECTOR_CONSTRUCTORS
+SOURCE_CALLABLE_IDENTITIES = _catalog.SOURCE_CALLABLE_IDENTITIES
 
 
 def possible_runtime_import_call_identities(
@@ -66,21 +45,6 @@ def possible_identity(identity: _catalog.PythonIdentity) -> _catalog.IdentityMas
     return int(identity) | _catalog.OTHER_IDENTITY
 
 
-# Subscriptions whose ``__class_getitem__`` is fixed CPython code that calls
-# nothing on its operands: ``dataclasses.InitVar[T]`` builds an ``InitVar``, and
-# a builtin container class builds a ``types.GenericAlias``.
-_INERT_ALIAS_OWNERS: frozenset[_catalog.IdentityMask] = frozenset(
-    int(identity)
-    for identity in (
-        _catalog.PythonIdentity.DATACLASSES_INITVAR,
-        _catalog.PythonIdentity.BUILTIN_TUPLE,
-        _catalog.PythonIdentity.BUILTIN_LIST,
-        _catalog.PythonIdentity.BUILTIN_SET,
-        _catalog.PythonIdentity.BUILTIN_FROZENSET,
-        _catalog.PythonIdentity.BUILTIN_DICT,
-        _catalog.PythonIdentity.BUILTIN_TYPE,
-    )
-)
 _BUILTIN_CLASSES: frozenset[_catalog.IdentityMask] = frozenset(
     int(identity) for identity in _catalog.BUILTIN_SHAPE_IDENTITIES.values()
 )
@@ -96,7 +60,7 @@ def subscription_is_inert_alias(
     ``typing.ClassVar[X]`` runs ``typing._type_check(X)``, which compares X
     with ``==``, so it is inert only for an exact builtin class or a string.
     """
-    if owner in _INERT_ALIAS_OWNERS:
+    if owner.bit_count() == 1 and owner & _catalog.INERT_ALIAS_OWNER_IDENTITIES:
         return True
     return owner == int(_catalog.PythonIdentity.TYPING_CLASSVAR) and (
         type(static_index) is str or index in _BUILTIN_CLASSES

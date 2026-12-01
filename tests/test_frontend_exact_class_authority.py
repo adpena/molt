@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.frontend.class_model import (
     ClassModel,
     ConstructorRefusal,
@@ -325,27 +327,29 @@ def test_computed_member_name_that_excludes_class_preserves_direct_field_access(
     from molt.compiler_analysis.python_namespace_graph import (
         graph_python_namespace_writes,
     )
-    from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
+    from tests.namespace_summary_test_support import (
+        rust_namespace_summary,
+        rust_own_namespace_writes,
+    )
 
-    writes = python_namespace_summary(
-        ast.parse(f"setattr(obj, {name}, value)"), package=None
-    ).foreign_writes
+    writes = rust_namespace_summary(f"setattr(obj, {name}, value)").foreign_writes
     premise = graph_python_namespace_writes(
         writes, lambda _name: None, writer=("patch", Path("patch.py"))
     ).premise(Path("point.py"), frozenset(), opaque_activation_sources=())
+    source = (
+        "class Point:\n"
+        "    x: int\n"
+        "    def __init__(self, x):\n"
+        "        assert x >= 0\n"
+        "        self.x = x\n"
+        "print(Point(1).x)\n"
+    )
     generator = SimpleTIRGenerator(
-        module_name="exact_class_authority", namespace_premise=premise
+        module_name="exact_class_authority",
+        namespace_premise=premise,
+        namespace_own_writes=rust_own_namespace_writes(source),
     )
-    generator.visit(
-        ast.parse(
-            "class Point:\n"
-            "    x: int\n"
-            "    def __init__(self, x):\n"
-            "        assert x >= 0\n"
-            "        self.x = x\n"
-            "print(Point(1).x)\n"
-        )
-    )
+    generator.visit(ast.parse(source))
     entry = generator.funcs_map["molt_main"]["ops"]
     assert any(op.kind == "OBJECT_NEW_BOUND" for op in entry)
     assert [op.kind for op in _attribute_ops(entry, "x")] == [expected]
@@ -1008,7 +1012,21 @@ def make(argument):
             if isinstance(node, ast.ClassDef)
         ),
     )
-    generator = SimpleTIRGenerator(module_name="generated", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="generated",
+        namespace_premise=premise,
+        namespace_own_writes=rust_own_namespace_writes(
+            (
+                """from dataclasses import dataclass
+@dataclass
+class Record:
+    value: int
+def make(argument):
+    return Record(argument())
+"""
+            )
+        ),
+    )
     generator.visit(tree)
     functions = {f["name"]: f for f in generator.to_json()["functions"]}
     ops = functions["py.generated.make"]["ops"]
@@ -1101,8 +1119,12 @@ obj = Subject()
     (scan,) = [
         s for s in graph.discovery.scan_sources.values() if s.source_path == entry
     ]
+    from tests.namespace_summary_test_support import rust_own_namespace_writes
+
     compiler = SimpleTIRGenerator(
-        module_name="mod", namespace_premise=scan.namespace_premise
+        module_name="mod",
+        namespace_premise=scan.namespace_premise,
+        namespace_own_writes=rust_own_namespace_writes(source),
     )
     compiler.visit(ast.parse(source))
     ir = compiler.to_json()

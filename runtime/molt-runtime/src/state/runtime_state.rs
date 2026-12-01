@@ -1612,6 +1612,10 @@ pub(crate) fn release_execution_state_binding(tls: &crate::state::ExecutionTls) 
 /// Reset the binding unconditionally; readers then resolve in full. Lifecycle
 /// edges that unpublish or free a state call it for their own thread.
 pub(crate) fn unbind_execution_state(tls: &crate::state::ExecutionTls) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if tls.gil_depth.get() > 0 {
+        crate::state::thread_state::withdraw_gil_holder(tls);
+    }
     tls.bound_state.set(std::ptr::null());
     tls.pending_work_ptr.set(0);
     tls.recursion_limit_ptr.set(0);

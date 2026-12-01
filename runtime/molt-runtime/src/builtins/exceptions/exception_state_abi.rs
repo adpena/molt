@@ -457,16 +457,26 @@ fn service_async_work(_py: &PyToken<'_>) -> bool {
         std::ptr::eq(thread.word(), word),
         "the polled word is this thread's"
     );
-    let taken = thread.take_async_exception();
-    thread.word().serviced(PendingWorkKind::AsyncException, || {
-        thread.has_async_exception()
-    });
-    let Some(exception) = taken else {
+    if !thread.word().take(PendingWorkKind::AsyncException) {
+        return false;
+    }
+    let Some(exception) = thread.take_async_exception() else {
         return false;
     };
-    // CPython `_PyErr_SetNone(tstate, exc)`: a class is instantiated, an
-    // instance is raised as is.
-    raise_operand(_py, exception);
+    // CPython uses _PyErr_SetNone for asynchronous delivery, which admits
+    // only classes. This is narrower than the Python raise statement.
+    if exception_is_class(_py, exception) {
+        raise_operand(_py, exception);
+    } else {
+        let operand = format_obj(_py, obj_from_bits(exception));
+        if !exception_pending(_py) {
+            raise_exception::<()>(
+                _py,
+                BuiltinExc::SystemError,
+                &format!("_PyErr_SetObject: exception {operand} is not a BaseException subclass"),
+            );
+        }
+    }
     dec_ref_bits(_py, exception);
     true
 }
@@ -555,7 +565,7 @@ pub(crate) fn molt_raise_attached_body(_py: &crate::PyToken<'_>, exc_bits: u64) 
 
 /// The `raise` statement's operand law: a class is instantiated, an instance
 /// is raised, anything else is a TypeError. Leaves the exception pending.
-pub(crate) fn raise_operand(_py: &PyToken<'_>, exc_bits: u64) -> u64 {
+fn raise_operand(_py: &PyToken<'_>, exc_bits: u64) -> u64 {
     {
         let exc_obj = obj_from_bits(exc_bits);
         if exc_obj.is_none() || exc_bits == 0 {

@@ -13,6 +13,7 @@ accepts the node-selection options (``--molt-run-nodes``,
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from xml.etree import ElementTree
@@ -42,21 +43,42 @@ def collected_nodeid(case: ElementTree.Element) -> str | None:
     return values[0]
 
 
-def junit_outcomes(path: Path) -> dict[str, PytestOutcome]:
+@dataclass(frozen=True, slots=True)
+class PytestFailure:
+    """Pytest-authored call failure evidence from one collected node."""
+
+    message: str
+    traceback: str
+
+
+@dataclass(frozen=True, slots=True)
+class PytestResult:
+    outcome: PytestOutcome
+    failure: PytestFailure | None
+
+
+def junit_results(
+    path: Path, *, require_call_outcomes: bool = False
+) -> dict[str, PytestResult]:
     """Every executed test of one report, by collected node ID.
 
     A testcase without the property is a collection error or a module-level
     skip, which names no executed test: a skip is dropped, and a failure
     raises, since no rerun can select it. Setup, call and teardown may each
-    report; a later phase never erases an earlier failure.
+    report; a later phase never erases an earlier failure. A strict report
+    rejects setup and teardown errors, which cannot qualify an execution.
     """
     try:
         tree = ElementTree.parse(path)
     except (OSError, ElementTree.ParseError) as exc:
         raise ValueError(f"cannot read pytest JUnit {path}: {exc}") from exc
-    outcomes: dict[str, PytestOutcome] = {}
+    outcomes: dict[str, PytestResult] = {}
     for case in tree.iter("testcase"):
-        failed = case.find("failure") is not None or case.find("error") is not None
+        error = case.find("error") is not None
+        if require_call_outcomes and error:
+            raise ValueError(f"{path}: pytest reported an error outside the test body")
+        failure = case.find("failure")
+        failed = failure is not None or error
         node = collected_nodeid(case)
         if node is None:
             if failed:
@@ -74,6 +96,19 @@ def junit_outcomes(path: Path) -> dict[str, PytestOutcome]:
             if case.find("skipped") is not None
             else PytestOutcome.PASSED
         )
-        if outcomes.get(node) is not PytestOutcome.FAILED:
-            outcomes[node] = outcome
+        if require_call_outcomes and node in outcomes:
+            raise ValueError(f"{path}: repeated testcase for {node}")
+        earlier = outcomes.get(node)
+        if earlier is None or earlier.outcome is not PytestOutcome.FAILED:
+            outcomes[node] = PytestResult(
+                outcome,
+                PytestFailure(failure.get("message", ""), failure.text or "")
+                if failure is not None and not error
+                else None,
+            )
     return outcomes
+
+
+def junit_outcomes(path: Path) -> dict[str, PytestOutcome]:
+    """Every executed node's outcome, independent of diagnostic text."""
+    return {node: result.outcome for node, result in junit_results(path).items()}

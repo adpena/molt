@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.frontend import ClassId, DeclaredClass, MoltOp, MoltValue, SimpleTIRGenerator
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
@@ -867,8 +869,10 @@ def test_runtime_callable_module_alias_provenance_joins_conservatively(
     case: str, source: str, function_suffix: str, expected_symbol: str | None
 ) -> None:
     gen = SimpleTIRGenerator(
-        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+        module_name="__main__",
+        namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     function = next(
         function
@@ -1372,8 +1376,10 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
     scope: str, source: str, function_suffix: str, expected_exact_reads: int
 ) -> None:
     gen = SimpleTIRGenerator(
-        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+        module_name="__main__",
+        namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     function = next(
         function

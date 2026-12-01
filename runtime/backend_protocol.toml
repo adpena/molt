@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 8
+version = 9
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -26,6 +26,40 @@ variants = [
   "parse_refused",
   # The parser admits it, but its symbol table raises a compile-time `SyntaxError`.
   "symtable_refused",
+]
+
+[[enum]]
+name = "NamespaceWriteConstruct"
+doc = "How one row reaches a module namespace (`PythonNamespaceWriteConstruct`)."
+variants = [
+  # `module.name = value`, `del module.name`, `module.name += value`.
+  "attribute",
+  # `setattr`/`delattr` or `__setattr__`/`__delattr__` on a module.
+  "setattr",
+  # An item write on `module.__dict__`, `vars(module)` or a `sys.modules`-reached namespace.
+  "namespace",
+  # A mutation of `sys.modules`, `sys.meta_path`, `sys.path_hooks` or `sys.path_importer_cache`.
+  "import_hooks",
+  # A write or delete of one `sys.modules` entry.
+  "import_binding",
+  # An import under a handler that can swallow its failure.
+  "guarded_import",
+  # A read of a namespace mapping by identity, not a write.
+  "reflection",
+  # A read of a code object used other than for `co_*` metadata.
+  "code",
+  # A named attribute store on a receiver that is not syntactically a module.
+  "member_store",
+  # The same on a receiver proven to hold a function or class object.
+  "local_definition_store",
+  # The same with a computed name.
+  "computed_member_store",
+  # A use of a frame's `f_locals` that may write through it.
+  "frame_locals",
+  # A module value that escapes.
+  "module_escape",
+  # This module's own value escapes (`sys.modules[__name__]`).
+  "own_module_escape",
 ]
 
 [[enum]]
@@ -49,6 +83,8 @@ fields = [
   { name = "key", type = "str", doc = "The SHA-256 of the source text as UTF-8 (`\\n` line ends, no BOM): the store key." },
   { name = "path", type = "str?", doc = "A UTF-8 file whose decoded text has this key; read only when no record is stored." },
   { name = "text", type = "str?", doc = "The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file)." },
+  { name = "package", type = "str?", doc = "The module's `__package__`: the namespace summary resolves relative imports against it; null for none." },
+  { name = "support_roots", type = "[str]", doc = "A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice." },
 ]
 
 [[struct]]
@@ -90,12 +126,58 @@ fields = [
 ]
 
 [[struct]]
+name = "StringBound"
+doc = "A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`)."
+fields = [
+  { name = "prefix", type = "str" },
+  { name = "suffix", type = "str" },
+  { name = "minimum", type = "u64" },
+]
+
+[[struct]]
+name = "BorrowRequirement"
+doc = "A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`)."
+fields = [
+  { name = "call", type = "SourceKey" },
+  { name = "position", type = "u32" },
+]
+
+[[struct]]
+name = "NamespaceWriteRow"
+doc = "One write to a module namespace (`PythonNamespaceWrite`)."
+fields = [
+  { name = "module", type = "str?", doc = "The receiver's absolute dotted spelling; null for a namespace a computed `sys.modules` key reaches." },
+  { name = "name", type = "str?", doc = "The written name; null when it is computed." },
+  { name = "construct", type = "NamespaceWriteConstruct" },
+  { name = "line", type = "u32" },
+  { name = "source_owner", type = "SourceKey?", doc = "The deferred body that runs the write; null at module or class execution." },
+  { name = "source_site", type = "SourceKey?", doc = "An `import_binding` row's cache operation." },
+  { name = "key_bound", type = "StringBound?", doc = "The spelling bound of a computed import key or member name." },
+  { name = "initialized", type = "[str]", doc = "A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted." },
+  { name = "key_source", type = "SourceKey?", doc = "The expression supplying a computed cache key or member name." },
+  { name = "borrowed_if", type = "[BorrowRequirement]", doc = "Every use that must borrow for the module value to stay local, sorted." },
+]
+
+[[struct]]
+name = "NamespaceSummaryFacts"
+doc = "The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226)."
+fields = [
+  { name = "own_names", type = "[str]?", doc = "Sorted globals the module's deferred code may rebind; null when it reflects its own namespace." },
+  { name = "foreign_writes", type = "[NamespaceWriteRow]", doc = "Rows in source order (`_source_order`)." },
+  { name = "own_reflection_line", type = "u32", doc = "The first line that reflects the module's own namespace dynamically; 0 for none." },
+  { name = "own_namespace_line", type = "u32", doc = "The first line whose code reaches the module's own mapping; 0 for none." },
+]
+
+[[struct]]
 name = "ModuleSyntaxFacts"
-doc = "One source's module-local syntax facts for one target minor: the stored table record."
+doc = "One source's module-local syntax facts for one target minor, package and selection: the stored table record."
 fields = [
   { name = "key", type = "str" },
+  { name = "package", type = "str?" },
+  { name = "support_roots", type = "[str]" },
   { name = "outcome", type = "SyntaxFactsOutcome" },
   { name = "names", type = "ModuleNamesFacts?", doc = "Present exactly when the outcome is `facts`." },
+  { name = "namespace", type = "NamespaceSummaryFacts?", doc = "Present unless the outcome is `parse_refused` or a support root names no top-level binding." },
   { name = "refusal", type = "str?", doc = "The parser or symbol-table message of a refused source." },
 ]
 

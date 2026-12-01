@@ -5,9 +5,12 @@ from molt.compilation_target import admit_target
 from molt.compiler_analysis import python_import_scan as _source_import_scan
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
+from tests.namespace_summary_test_support import seeded_admission
 
 from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
 from molt.cli.models import (
@@ -17,6 +20,8 @@ from molt.cli.models import (
 from molt.cli.module_import_scanner import _complete_import_scan
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
+    collect_scan_premise_reads,
+    ScanPremiseReads,
     _DynamicRelativeImportDiscovery,
     _collect_import_scan_requests,
     _collect_import_star_modules,
@@ -28,7 +33,10 @@ from molt.cli.module_resolution import _ModuleResolutionCache
 from tests.runtime_import_owner_test_support import scan_as_runtime_owner
 from tests.source_record_test_support import replace_source_record, source_records
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
-from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
+from molt.compiler_analysis.python_source_keys import (
+    _PythonAstDigestAdmission,
+    python_node_source_key,
+)
 
 # Runtime import custody compares a module's canonical digest (HF-888).
 from molt.python_canonical_ast import canonical_module_digest
@@ -40,10 +48,12 @@ from molt.compiler_analysis.python_imports import (
     StaticMetadataValue,
     UnresolvedStaticImportError,
     UNKNOWN_VALUE,
+    _ImportDiscoveryProjection,
     _ImportScanRequests,
 )
 
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 # The scanned module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
@@ -76,14 +86,22 @@ def _assert_not_admitted(
     error: str = "runtime import custody",
     catalog_only: str = "admitted.target",
     namespace_premise: PythonNamespacePremise | None = None,
+    ast_digest_admission: _PythonAstDigestAdmission | None = None,
 ) -> None:
     """Custody that does not own this exact source grants nothing: the scan
     stays strict, with no catalog deferral or catalog-only row, and strict
-    acceptance still rejects the runtime-dependent import."""
+    acceptance still rejects the runtime-dependent import. A closed premise
+    needs the admission seeded with the module's own writes, as a build's
+    scan seeds it."""
     assert requests.runtime_catalog is None
     assert catalog_only not in requests.imports
     with pytest.raises(UnresolvedStaticImportError, match=error):
-        _collect_imports(tree, module_name, namespace_premise=namespace_premise)
+        _collect_imports(
+            tree,
+            module_name,
+            namespace_premise=namespace_premise,
+            ast_digest_admission=ast_digest_admission,
+        )
 
 
 @pytest.mark.parametrize(
@@ -150,15 +168,20 @@ def test_dynamic_import_operands_require_exact_runtime_source_custody(
     owner, custody = _custody(tmp_path, source)
     tree = ast.parse(source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == (
         (candidate,) if candidate is not None else ()
     )
     assert "admitted.target" not in projection.imports
+    tree_source = source
     if claim == "ast":
-        tree = ast.parse(source + "changed = True\n")
+        tree_source = source + "changed = True\n"
+        tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -168,6 +191,9 @@ def test_dynamic_import_operands_require_exact_runtime_source_custody(
             module_name,
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":
@@ -212,8 +238,14 @@ def test_captured_dictionary_metadata_precedes_later_argument_effects(
     assert captured[0][1]["__package__"] == "pkg"
     assert namespace.get("__package__") != "pkg"
 
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert "pkg.child" in projection.dynamic_relative_import_candidates
     assert not {"wrong.child", "later.child", "inside.child"} & set(
@@ -230,8 +262,14 @@ def test_captured_name_fallback_uses_its_read_point() -> None:
         "'__name__': __name__}, "
         "globals().__setitem__('__name__', 'wrong.mod'), [], 1)\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert "pkg.child" in projection.dynamic_relative_import_candidates
     assert "wrong.child" not in projection.dynamic_relative_import_candidates
@@ -251,8 +289,14 @@ def test_current_globals_mapping_retains_invocation_time_contents() -> None:
     namespace = {"__package__": "pkg", "__import__": importing}
     exec(compile(source, "<live-import-metadata>", "exec"), namespace)
     assert captured == ["later"]
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert "later.child" in (
         *projection.imports,
@@ -267,7 +311,13 @@ def test_dynamic_package_uses_complete_catalog_not_lexical_package(
     source = f"__package__ = choose_package()\n{statement}\n"
     owner, custody = _custody(tmp_path, source)
     tree = ast.parse(source)
-    scan = scan_as_runtime_owner(tree, "pkg.entry", source_path=owner, custody=custody)
+    scan = scan_as_runtime_owner(
+        tree,
+        "pkg.entry",
+        source_path=owner,
+        custody=custody,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
+    )
     assert set(scan.imports) == set(custody.modules)
     if statement.endswith("*"):
         assert set(scan.star_modules) == set(custody.modules)
@@ -278,7 +328,8 @@ def test_runtime_custody_cannot_escape_source_owner(
     tmp_path: Path, wrong_owner: str
 ) -> None:
     owner, custody = _custody(tmp_path)
-    tree = ast.parse("__package__ = choose_package()\nfrom . import child\n")
+    tree_source = "__package__ = choose_package()\nfrom . import child\n"
+    tree = ast.parse(tree_source)
     module_name = "other.entry" if wrong_owner == "name" else "pkg.entry"
     scan = scan_as_runtime_owner(
         tree,
@@ -291,6 +342,9 @@ def test_runtime_custody_cannot_escape_source_owner(
             else owner
         ),
         custody=custody,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name=module_name
+        ),
     )
     _assert_not_admitted(scan, tree, module_name)
 
@@ -305,9 +359,10 @@ def test_intrinsic_globals_escape_requires_exact_runtime_source_custody(
         "from . import child\n"
     )
     owner, custody = _custody(tmp_path, source)
-    tree = ast.parse(
+    tree_source = (
         source.replace("molt_demo", "molt_other") if claim == "ast" else source
     )
+    tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -317,6 +372,9 @@ def test_intrinsic_globals_escape_requires_exact_runtime_source_custody(
             module_name,
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":
@@ -334,7 +392,8 @@ def test_graph_cache_keeps_custody_separate_from_strict_acceptance(
     tmp_path: Path,
 ) -> None:
     owner, custody = _custody(tmp_path)
-    tree = ast.parse("__package__ = choose_package()\nfrom . import child\n")
+    tree_source = "__package__ = choose_package()\nfrom . import child\n"
+    tree = ast.parse(tree_source)
     cache = _ModuleResolutionCache()
     custodied = cache.collect_graph_imports(
         owner,
@@ -342,20 +401,40 @@ def test_graph_cache_keeps_custody_separate_from_strict_acceptance(
         collector=_collect_imports_for_graph,
         module_name="pkg.entry",
         runtime_import_custody=custody,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     # The owner scan is source-pure: it defers to the catalog without naming it.
     assert custodied.runtime_catalog is not None and custodied.runtime_catalog.imports
     assert not set(custodied.imports) & set(custody.modules)
     assert set(
         scan_as_runtime_owner(
-            tree, "pkg.entry", source_path=owner, custody=custody
+            tree,
+            "pkg.entry",
+            source_path=owner,
+            custody=custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.entry"
+            ),
         ).imports
     ) == set(custody.modules)
     uncustodied = cache.collect_graph_imports(
-        owner, tree, collector=_collect_imports_for_graph, module_name="pkg.entry"
+        owner,
+        tree,
+        collector=_collect_imports_for_graph,
+        module_name="pkg.entry",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     assert uncustodied == _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     assert uncustodied != custodied
     assert uncustodied.requires_runtime_package_anchor
@@ -381,12 +460,18 @@ def test_graph_projection_keeps_dynamic_relative_candidates_out_of_semantics(
     body: str,
     expected_candidate: str,
 ) -> None:
-    tree = ast.parse("__package__ = choose_package()\n" + body)
+    tree_source = "__package__ = choose_package()\n" + body
+    tree = ast.parse(tree_source)
     with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
         _collect_imports(tree, "pkg.entry")
 
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
 
     assert projection.requires_runtime_package_anchor
@@ -404,10 +489,16 @@ def test_graph_projection_keeps_dynamic_relative_candidates_out_of_semantics(
 def test_graph_projection_never_uses_lexical_package_for_foreign_metadata(
     body: str,
 ) -> None:
-    tree = ast.parse("__package__ = choose_package()\n" + body)
+    tree_source = "__package__ = choose_package()\n" + body
+    tree = ast.parse(tree_source)
 
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
 
     assert projection.requires_runtime_package_anchor
@@ -423,8 +514,12 @@ def test_graph_projection_never_uses_lexical_package_for_foreign_metadata(
     ],
 )
 def test_foreign_relative_metadata_remains_semantic_not_lexical(body: str) -> None:
+    parsed_admission = seeded_admission(body, ast.parse(body), module_name="pkg.entry")
     projection = _collect_imports_for_graph(
-        ast.parse(body), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
 
     assert not projection.requires_runtime_package_anchor
@@ -462,13 +557,17 @@ def test_graph_scan_cache_is_ast_digest_keyed_without_certifying_strict_imports(
     owner = tmp_path / "entry.py"
     owner.write_text("pass\n", encoding="utf-8")
     cache = _ModuleResolutionCache()
-    tree = ast.parse("__package__ = choose_package()\nfrom . import first\n")
+    tree_source = "__package__ = choose_package()\nfrom . import first\n"
+    tree = ast.parse(tree_source)
 
     first_projection = cache.collect_graph_imports(
         owner,
         tree,
         collector=_collect_imports_for_graph,
         module_name="pkg.entry",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     imported = next(node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
     imported.names[0].name = "second"
@@ -477,6 +576,9 @@ def test_graph_scan_cache_is_ast_digest_keyed_without_certifying_strict_imports(
         tree,
         collector=_collect_imports_for_graph,
         module_name="pkg.entry",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
 
     assert "pkg.first" in first_projection.dynamic_relative_import_candidates
@@ -626,13 +728,24 @@ def test_runtime_catalog_requires_source_and_survives_graph_unchanged(
 def test_file_loader_owns_its_lazy_importlib_util_dependency() -> None:
     stdlib = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
     owner = stdlib / "importlib" / "machinery.py"
-    tree = ast.parse(owner.read_text(encoding="utf-8"))
+    tree_source = owner.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
 
     available = _collect_imports_for_graph(
-        tree, "importlib.machinery", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "importlib.machinery",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="importlib.machinery"
+        ),
     )
     initialization = _collect_imports_for_graph(
-        tree, "importlib.machinery", import_scan_mode="module_init"
+        tree,
+        "importlib.machinery",
+        import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="importlib.machinery"
+        ),
     )
     assert "importlib.util" in available.imports
     assert "importlib.util" not in initialization.imports
@@ -642,7 +755,8 @@ def test_file_loader_owns_its_lazy_importlib_util_dependency() -> None:
 def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -> None:
     stdlib = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
     owner = stdlib / "asyncio" / "__init__.py"
-    tree = ast.parse(owner.read_text(encoding="utf-8"))
+    tree_source = owner.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
 
     projection = _collect_imports_for_graph(
         tree,
@@ -650,6 +764,9 @@ def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -
         purpose=SourceImportPurpose.INVENTORY,
         is_package=True,
         import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="asyncio", is_package=True
+        ),
     )
 
     assert projection.requires_runtime_package_anchor
@@ -666,6 +783,9 @@ def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -
         import_scan_mode="module_init",
         namespace_premise=WHOLE_PROGRAM,
         target_sys_platform="wasi",
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="asyncio", is_package=True
+        ),
     )
     assert not sealed.requires_runtime_package_anchor
     assert not sealed.dynamic_relative_import_candidates
@@ -673,11 +793,16 @@ def test_real_asyncio_graph_projection_retains_static_and_relative_discovery() -
     assert "asyncio.windows_events" not in sealed.imports
 
     provider = owner.with_name("sslproto.py")
+    provider_source = provider.read_text(encoding="utf-8")
+    provider_tree = ast.parse(provider_source)
     tls = _collect_imports_for_graph(
-        ast.parse(provider.read_text(encoding="utf-8")),
+        provider_tree,
         "asyncio.sslproto",
         purpose=SourceImportPurpose.INVENTORY,
         import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(
+            provider_source, provider_tree, module_name="asyncio.sslproto"
+        ),
     )
     assert "ssl" in tls.imports
 
@@ -741,14 +866,20 @@ def test_source_claim_cannot_authorize_substituted_ast_or_cache_hit(
 ) -> None:
     owner, custody = _custody(tmp_path)
     cache = _ModuleResolutionCache()
+    owner_source = owner.read_text(encoding="utf-8")
+    owner_tree = ast.parse(owner_source)
     cache.collect_graph_imports(
         owner,
-        ast.parse(owner.read_text(encoding="utf-8")),
+        owner_tree,
         collector=_collect_imports_for_graph,
         module_name="pkg.entry",
         runtime_import_custody=custody,
+        ast_digest_admission=seeded_admission(
+            owner_source, owner_tree, module_name="pkg.entry"
+        ),
     )
-    substituted_tree = ast.parse("__package__ = attacker()\nfrom . import secret\n")
+    substituted_tree_source = "__package__ = attacker()\nfrom . import secret\n"
+    substituted_tree = ast.parse(substituted_tree_source)
     with pytest.raises(ValueError, match="source AST changed"):
         cache.collect_graph_imports(
             owner,
@@ -756,23 +887,34 @@ def test_source_claim_cannot_authorize_substituted_ast_or_cache_hit(
             collector=_collect_imports_for_graph,
             module_name="pkg.entry",
             runtime_import_custody=custody,
+            ast_digest_admission=seeded_admission(
+                substituted_tree_source, substituted_tree, module_name="pkg.entry"
+            ),
         )
 
-    def owner_scan(tree: ast.AST) -> _ImportScanRequests:
+    def owner_scan(tree: ast.AST, source: str) -> _ImportScanRequests:
+        admission = seeded_admission(source, tree, module_name="pkg.entry")
         return _collect_import_scan_requests(
-            _collect_imports_for_graph(tree, "pkg.entry", runtime_catalog_owner=True),
+            _collect_imports_for_graph(
+                tree,
+                "pkg.entry",
+                runtime_catalog_owner=True,
+                ast_digest_admission=admission,
+            ),
             tree,
             is_package=owner.name == "__init__.py",
             module_name="pkg.entry",
             import_scan_mode="full",
             target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-            ast_digest_admission=_PythonAstDigestAdmission(tree),
+            ast_digest_admission=admission,
         )
 
     # A source-pure owner scan of another AST, fresh or persisted, names that
     # AST: this custody cannot complete it.
     with pytest.raises(ValueError, match="source AST changed"):
-        custody.complete_owner_scan("pkg.entry", owner, owner_scan(substituted_tree))
+        custody.complete_owner_scan(
+            "pkg.entry", owner, owner_scan(substituted_tree, substituted_tree_source)
+        )
     admitted_tree = ast.parse(owner.read_text(encoding="utf-8"))
     admission = _PythonAstDigestAdmission(admitted_tree)
     with pytest.raises(ValueError, match="different tree"):
@@ -782,7 +924,9 @@ def test_source_claim_cannot_authorize_substituted_ast_or_cache_hit(
     )
     imported.names[0].name = "mutated"
     with pytest.raises(ValueError, match="source AST changed"):
-        custody.complete_owner_scan("pkg.entry", owner, owner_scan(admitted_tree))
+        custody.complete_owner_scan(
+            "pkg.entry", owner, owner_scan(admitted_tree, owner_source)
+        )
 
 
 def _widened(custody: _RuntimeImportScanCustody, tmp_path: Path):
@@ -798,7 +942,8 @@ def _widened(custody: _RuntimeImportScanCustody, tmp_path: Path):
 def test_custody_generations_share_one_owner_scan(tmp_path: Path) -> None:
     owner, custody = _custody(tmp_path)
     widened = _widened(custody, tmp_path)
-    tree = ast.parse(owner.read_text(encoding="utf-8"))
+    tree_source = owner.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
     cache = _ModuleResolutionCache()
 
     def projection(generation: _RuntimeImportScanCustody):
@@ -808,12 +953,21 @@ def test_custody_generations_share_one_owner_scan(tmp_path: Path) -> None:
             collector=_collect_imports_for_graph,
             module_name="pkg.entry",
             runtime_import_custody=generation,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.entry"
+            ),
         )
 
     assert projection(widened) is projection(custody), "the scan names no catalog"
     assert set(
         scan_as_runtime_owner(
-            tree, "pkg.entry", source_path=owner, custody=widened
+            tree,
+            "pkg.entry",
+            source_path=owner,
+            custody=widened,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="pkg.entry"
+            ),
         ).imports
     ) == set(widened.modules)
 
@@ -963,11 +1117,18 @@ def test_every_owner_scan_entry_rejects_incomplete_depth(
     from molt.cli.module_graph_discovery import _load_module_import_scan
 
     owner, custody = _custody(tmp_path)
-    tree = ast.parse(owner.read_text(encoding="utf-8"))
+    tree_source = owner.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
     with pytest.raises(ValueError, match="full-depth owner scans"):
         if consumer == "scanner":
             _collect_imports_for_graph(
-                tree, "pkg.entry", import_scan_mode=mode, runtime_catalog_owner=True
+                tree,
+                "pkg.entry",
+                import_scan_mode=mode,
+                runtime_catalog_owner=True,
+                ast_digest_admission=seeded_admission(
+                    tree_source, tree, module_name="pkg.entry"
+                ),
             )
         elif consumer == "cache":
             _ModuleResolutionCache().collect_graph_imports(
@@ -977,6 +1138,9 @@ def test_every_owner_scan_entry_rejects_incomplete_depth(
                 module_name="pkg.entry",
                 import_scan_mode=mode,
                 runtime_import_custody=custody,
+                ast_digest_admission=seeded_admission(
+                    tree_source, tree, module_name="pkg.entry"
+                ),
             )
         else:
             _load_module_import_scan(
@@ -1004,7 +1168,10 @@ def test_dynamic_fromlist_keeps_known_relative_level(
     owner, custody = _custody(tmp_path, source)
     tree = ast.parse(source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
 
     assert projection.requires_runtime_package_anchor
@@ -1015,7 +1182,13 @@ def test_dynamic_fromlist_keeps_known_relative_level(
         _collect_imports(tree, "pkg.entry")
     assert set(custody.modules) <= set(
         scan_as_runtime_owner(
-            tree, "pkg.entry", source_path=owner, custody=custody
+            tree,
+            "pkg.entry",
+            source_path=owner,
+            custody=custody,
+            ast_digest_admission=seeded_admission(
+                source, tree, module_name="pkg.entry"
+            ),
         ).imports
     )
 
@@ -1030,12 +1203,18 @@ def test_dynamic_fromlist_keeps_known_relative_level(
 def test_dynamic_fromlist_preserves_explicit_globals_authority(
     globals_expr: str, candidates: tuple[str, ...]
 ) -> None:
-    tree = ast.parse(
+    tree_source = (
         "def load(names):\n"
         f"    return __import__('child', {globals_expr}, None, names, 1)\n"
     )
+    tree = ast.parse(tree_source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == candidates
@@ -1051,18 +1230,30 @@ def test_import_transaction_spelling_neither_grants_nor_blocks_identity(
     spelling: str,
 ) -> None:
     body = f"{spelling}('child', globals(), None, ('*',), 1)\n"
-    fake = ast.parse(f"{spelling} = object()\n" + body)
+    fake_source = f"{spelling} = object()\n" + body
+    fake = ast.parse(fake_source)
     projection = _collect_imports_for_graph(
-        fake, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        fake,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            fake_source, fake, module_name="pkg.entry"
+        ),
     )
     assert projection.imports == ()
     assert projection.dynamic_relative_import_candidates == ()
     assert not projection.requires_runtime_package_anchor
     assert _collect_import_star_modules(fake, "pkg.entry") == ()
 
-    canonical = ast.parse(f"from builtins import __import__ as {spelling}\n" + body)
+    canonical_source = f"from builtins import __import__ as {spelling}\n" + body
+    canonical = ast.parse(canonical_source)
     projection = _collect_imports_for_graph(
-        canonical, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        canonical,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            canonical_source, canonical, module_name="pkg.entry"
+        ),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ("pkg.child",)
@@ -1139,6 +1330,7 @@ def test_call_star_uses_live_all_expansion_without_promoting_discovery(
         import_scan_mode=mode,
         purpose=SourceImportPurpose.INVENTORY,
         namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     requests = _collect_import_scan_requests(
         projection,
@@ -1204,13 +1396,18 @@ def test_catchable_call_resolution_errors_require_exact_custody(
     owner, custody = _custody(tmp_path, source)
     tree = ast.parse(source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ()
     assert "child" not in projection.imports
+    tree_source = source
     if claim == "ast":
-        tree = ast.parse(source + "changed = True\n")
+        tree_source = source + "changed = True\n"
+        tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -1220,6 +1417,9 @@ def test_catchable_call_resolution_errors_require_exact_custody(
             module_name,
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":
@@ -1251,13 +1451,18 @@ def test_catchable_relative_statement_errors_require_exact_custody(
     owner, custody = _custody(tmp_path, source)
     tree = ast.parse(source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.imports == ()
     assert projection.dynamic_relative_import_candidates == ()
+    tree_source = source
     if claim == "ast":
-        tree = ast.parse(source + "changed = True\n")
+        tree_source = source + "changed = True\n"
+        tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -1267,6 +1472,9 @@ def test_catchable_relative_statement_errors_require_exact_custody(
             module_name,
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":
@@ -1286,10 +1494,23 @@ def test_relative_statement_invalid_metadata_stays_rejected_under_custody(
     tree = ast.parse(source)
     with pytest.raises(UnresolvedStaticImportError, match="invalid_package"):
         _collect_imports_for_graph(
-            tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+            tree,
+            "pkg.entry",
+            purpose=SourceImportPurpose.INVENTORY,
+            ast_digest_admission=seeded_admission(
+                source, tree, module_name="pkg.entry"
+            ),
         )
     with pytest.raises(UnresolvedStaticImportError, match="invalid_package"):
-        scan_as_runtime_owner(tree, "pkg.entry", source_path=owner, custody=custody)
+        scan_as_runtime_owner(
+            tree,
+            "pkg.entry",
+            source_path=owner,
+            custody=custody,
+            ast_digest_admission=seeded_admission(
+                source, tree, module_name="pkg.entry"
+            ),
+        )
 
 
 @pytest.mark.parametrize("damage", [None, "missing", "invalid", "old_schema"])
@@ -1408,12 +1629,15 @@ def test_known_scalar_import_errors_keep_no_candidate_and_exact_custody(
         "pkg.entry",
         purpose=SourceImportPurpose.INVENTORY,
         namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ()
     assert "child" not in projection.imports
+    tree_source = source
     if claim == "ast":
-        tree = ast.parse(source + "changed = True\n")
+        tree_source = source + "changed = True\n"
+        tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -1424,6 +1648,9 @@ def test_known_scalar_import_errors_keep_no_candidate_and_exact_custody(
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
             namespace_premise=WHOLE_PROGRAM,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":
@@ -1433,7 +1660,14 @@ def test_known_scalar_import_errors_keep_no_candidate_and_exact_custody(
             collect()
     else:
         _assert_not_admitted(
-            collect(), tree, module_name, error=error, namespace_premise=WHOLE_PROGRAM
+            collect(),
+            tree,
+            module_name,
+            error=error,
+            namespace_premise=WHOLE_PROGRAM,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
 
@@ -1441,11 +1675,15 @@ def test_known_scalar_import_errors_keep_no_candidate_and_exact_custody(
 def test_numeric_unary_and_bool_import_levels_preserve_foreign_package(
     level: str,
 ) -> None:
-    tree = ast.parse(
-        f"__import__('child', {{'__package__': 'foreign'}}, level={level})\n"
-    )
+    tree_source = f"__import__('child', {{'__package__': 'foreign'}}, level={level})\n"
+    tree = ast.parse(tree_source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     assert "foreign.child" in projection.imports
     assert "pkg.child" not in projection.imports
@@ -1457,9 +1695,13 @@ def test_numeric_unary_and_bool_import_levels_preserve_foreign_package(
 def test_proven_falsy_fromlist_is_not_an_unknown_import_operand(
     expression: str,
 ) -> None:
-    tree = ast.parse(f"__import__('pkg.child', fromlist={expression})\n")
+    tree_source = f"__import__('pkg.child', fromlist={expression})\n"
+    tree = ast.parse(tree_source)
     projection = _collect_imports_for_graph(
-        tree, "entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(tree_source, tree, module_name="entry"),
     )
     assert "pkg.child" in projection.imports
     assert not projection.requires_runtime_package_anchor
@@ -1468,25 +1710,96 @@ def test_proven_falsy_fromlist_is_not_an_unknown_import_operand(
 
 
 def test_bound_none_fromlist_retains_the_null_fact() -> None:
-    tree = ast.parse("children = None\n__import__('pkg.child', fromlist=children)\n")
+    tree_source = "children = None\n__import__('pkg.child', fromlist=children)\n"
+    tree = ast.parse(tree_source)
     projection = _collect_imports_for_graph(
-        tree, "entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(tree_source, tree, module_name="entry"),
     )
     assert "pkg.child" in projection.imports
     assert not projection.requires_runtime_package_anchor
 
 
 def test_local_package_parameter_never_borrows_module_metadata() -> None:
-    tree = ast.parse(
+    tree_source = (
         "import importlib\ndef load(__package__):\n"
         "    return importlib.import_module('.child', __package__)\n"
     )
+    tree = ast.parse(tree_source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="pkg.entry"
+        ),
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ()
     assert "pkg.child" not in projection.imports
+
+
+def test_graph_cache_reuses_only_still_valid_premise_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "import os\n__all__ = ['VALUE']\nVALUE = 1\ndef helper():\n    return 2\n"
+    path = tmp_path / "mod.py"
+    path.write_text(source, encoding="utf-8")
+    tree = ast.parse(source)
+    admission = seeded_admission(source, tree, module_name="mod")
+    cache = _ModuleResolutionCache()
+    base = replace(WHOLE_PROGRAM, opaque_activation_sources=()).scan_view(
+        frozenset({"__all__", "VALUE", "helper", "os"})
+    )
+    exposed = replace(
+        base, opaque_activation_sources=(python_node_source_key(tree.body[-1]),)
+    )
+    writer = replace(exposed, foreign_writes=("__all__",))
+    checks = 0
+    original = ScanPremiseReads.holds_under
+
+    def holds_under(
+        self: ScanPremiseReads, premise: PythonNamespacePremise | None
+    ) -> bool:
+        nonlocal checks
+        checks += 1
+        return original(self, premise)
+
+    monkeypatch.setattr(
+        _source_import_scan.ScanPremiseReads, "holds_under", holds_under
+    )
+
+    def scan(premise: PythonNamespacePremise) -> _ImportDiscoveryProjection:
+        return cache.collect_graph_imports(
+            path,
+            tree,
+            collector=_collect_imports_for_graph,
+            module_name="mod",
+            import_scan_mode="module_init",
+            ast_digest_admission=admission,
+            namespace_premise=premise,
+        )
+
+    initial = scan(base)
+    assert initial.all_exports.status == "known"
+    assert scan(base) is initial
+    assert checks == 0
+    with collect_scan_premise_reads(exposed) as freeze:
+        assert scan(exposed) is initial
+        replay = freeze()
+    assert checks == 1
+    assert replay.bindings
+    assert replay.export_answers == frozenset({False})
+    assert scan(exposed) is initial
+    assert checks == 1
+
+    changed = scan(writer)
+    assert changed is not initial
+    assert changed.all_exports.status == "unknown"
+    assert scan(writer) is changed
+    assert scan(base) is initial
 
 
 def test_star_requests_share_one_cached_custodied_graph_pass(
@@ -1541,7 +1854,9 @@ def test_star_requests_share_one_cached_custodied_graph_pass(
         assert "bundle.child" in loaded.scan.imports
         assert "bundle.child" not in loaded.scan.dynamic_relative_import_candidates
     assert calls == 1
-    projection, _reads = next(iter(cache.graph_import_scan_cache.values()))
+    ((projection, _reads),) = next(
+        iter(cache.graph_import_scan_cache.values())
+    ).values()
     assert "bundle" in projection.star_modules
     assert projection.dynamic_star_modules == ()
 
@@ -1549,8 +1864,14 @@ def test_star_requests_share_one_cached_custodied_graph_pass(
 @pytest.mark.parametrize("operator", ["+", "-", "~"])
 def test_unary_index_callbacks_keep_dynamic_level_custody(operator: str) -> None:
     source = "level = unknown\n__import__('child', level=" + operator + "level)\n"
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ("child",)
@@ -1559,8 +1880,14 @@ def test_unary_index_callbacks_keep_dynamic_level_custody(operator: str) -> None
 
 def test_shadowed_globals_call_never_acquires_current_package_authority() -> None:
     source = "def globals():\n    return foreign_mapping\n__import__('child', globals(), level=1)\n"
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ()
@@ -1569,8 +1896,14 @@ def test_shadowed_globals_call_never_acquires_current_package_authority() -> Non
 
 def test_current_globals_alias_preserves_its_canonical_package_identity() -> None:
     source = "namespace = globals\n__import__('child', namespace(), level=1)\n"
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert "pkg.child" in projection.imports
     assert not projection.requires_runtime_package_anchor
@@ -1587,15 +1920,12 @@ def test_current_globals_alias_preserves_its_canonical_package_identity() -> Non
     ],
 )
 def test_possible_globals_provenance_is_only_a_discovery_alternative(source) -> None:
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
     from molt.compiler_analysis.python_imports import (
         dunder_globals_state_from_expression,
     )
 
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     expression = tree.body[0].body[-1].value
     context = ModuleImportContext("pkg.entry", False)
     assert (
@@ -1620,16 +1950,13 @@ def test_possible_globals_provenance_is_only_a_discovery_alternative(source) -> 
 def test_explicit_metadata_global_load_requires_stable_activation(
     name, expected
 ) -> None:
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
     from molt.compiler_analysis.python_imports import metadata_value_from_expression
 
     context = ModuleImportContext("pkg.entry", False)
     source = f"def read():\n    return {name}\n"
     tree = ast.parse(source)
     expression = tree.body[0].body[0].value
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(expression)
     assert fact is not None and not fact.module_metadata.activation_namespace_stable
     assert (
@@ -1653,8 +1980,14 @@ def test_deferred_import_module_package_load_keeps_candidate_without_authority()
         "import importlib\ndef load():\n"
         "    return importlib.import_module('.child', __package__)\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert "pkg.child" in projection.dynamic_relative_import_candidates
@@ -1670,11 +2003,15 @@ def test_proven_local_metadata_remains_authoritative_in_deferred_activation() ->
         "    __package__ = 'explicit.pkg'\n"
         "    return loader('.child', __package__)\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source),
+        parsed_admission.tree,
         "pkg.entry",
         purpose=SourceImportPurpose.INVENTORY,
         namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=parsed_admission,
     )
     assert "explicit.pkg.child" in projection.imports
     assert not projection.requires_runtime_package_anchor
@@ -1685,8 +2022,14 @@ def test_definitely_shadowed_globals_never_acquires_discovery_namespace() -> Non
         "def load(globals):\n"
         "    return __import__('child', globals(), None, ('*',), 1)\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.entry"
+    )
     projection = _collect_imports_for_graph(
-        ast.parse(source), "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        parsed_admission.tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert projection.requires_runtime_package_anchor
     assert projection.dynamic_relative_import_candidates == ()
@@ -1718,15 +2061,20 @@ def test_statement_and_expression_metadata_share_exact_catalog_custody(
     )
     tree = ast.parse(source)
     projection = _collect_imports_for_graph(
-        tree, "pkg.entry", purpose=SourceImportPurpose.INVENTORY
+        tree,
+        "pkg.entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
     )
     assert projection.requires_runtime_package_anchor
     assert "pkg.child" in projection.dynamic_relative_import_candidates
     assert "pkg.child" not in projection.imports
     assert "other.child" not in projection.imports
     assert "other.child" not in projection.dynamic_relative_import_candidates
+    tree_source = source
     if claim == "ast":
-        tree = ast.parse(source + "changed = True\n")
+        tree_source = source + "changed = True\n"
+        tree = ast.parse(tree_source)
 
     module_name = "other.entry" if claim == "name" else "pkg.entry"
 
@@ -1736,6 +2084,9 @@ def test_statement_and_expression_metadata_share_exact_catalog_custody(
             module_name,
             source_path=tmp_path / "other.py" if claim == "path" else owner,
             custody=None if claim == "missing" else custody,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name=module_name
+            ),
         )
 
     if claim == "matching":

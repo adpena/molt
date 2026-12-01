@@ -16,8 +16,9 @@ never need Python; the compiler still does, and Python sets its cost floor.
 | Same, at one fixpoint per scan unit (best Python design) | about 70 s (5,891 units x 12.4 ms) | about 1 CPU s at Pyrefly's rate |
 | No-change rebuild | 0.20-0.29 s, mostly interpreter startup and imports | uv, Ruff and ty answer in about 10 ms |
 
-The owner's target is 100x: cold SQLGlot discovery at or below 0.3 s and an edit's discovery at or
-below 30 ms. No Python design reaches it; the discovery lane measured the floor above.
+The owner's target is 1000x for discovery (integrator, 2026-11-29): cold SQLGlot discovery at or
+below 0.69 s and an edit's discovery at or below 30 ms, with peak memory near Pyrefly's. No Python
+design reaches it; the discovery lane measured the floor above.
 
 ## Decision
 
@@ -134,8 +135,9 @@ Work on translating code into Rust with language models, and on Python analyzers
 - **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
   equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
   (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
-  oracle. The Rust phase must reproduce every recorded vector, extended by generated inputs, before
-  the Python phase is deleted.
+  oracle. Before removing a Python phase, account for every recorded and generated vector. Where
+  the old producer is wrong, keep the old observation alongside a CPython witness, the corrected
+  expectation, and the affected product test.
 - **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
   94.8% compile errors when repository context is missing. Port leaf types first and the solver
   last, with each unit's callers and callees in view and the compiler in the loop.
@@ -159,6 +161,23 @@ defect is corrected to CPython's behavior, not reproduced.
 | No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
 
 ## Building for the far road
+
+HF-285, HF-926 and HF-938 require two different checks on incremental discovery. Within one
+revision, propagate new member and activation facts to a fixed point. Across edits, removing a
+writer or import can retract facts, including facts that a cycle appears to support by itself.
+Compare each edited solve with a fresh solve after inserting, removing and restoring a member.
+Include a cycle with one external support and another with two. An unchanged published answer
+can stop propagation to its readers. Measure the affected computation and retained state before
+choosing finer-grained maintenance over recomputing an affected component.
+[Szabó et al., OOPSLA 2018](https://real.mtak.hu/113768/1/3276509.pdf) ·
+[Szabó et al., PLDI 2021](https://www.pl.informatik.uni-mainz.de/files/2021/04/inca-whole-program.pdf) ·
+[Salsa revision algorithm](https://github.com/salsa-rs/salsa/blob/master/book/src/reference/algorithm.md)
+
+A provider's normal exit describes its completed namespace. A circular import can bind a
+different object earlier through a module getter. Check the intermediate binding and the final
+binding in one executable trace before consuming an exit fact at a cross-module call. Include
+failed initialization and retry in import-order qualification.
+[CPython import initialization](https://github.com/python/cpython/blob/v3.12.0/Lib/importlib/_bootstrap.py)
 
 The Rust compiler is written for uses that do not exist yet. Each constraint below costs little now
 and is expensive to retrofit:
@@ -188,6 +207,85 @@ and is expensive to retrofit:
 9. **IR that tools and models can operate on.** Stable, versioned, serializable IR with checked
    rewrites (HF-204), so learned heuristics and AI agents can propose optimizations that the
    compiler verifies instead of trusts.
+
+### Query dependencies and persisted answers
+
+HF-938 and HF-285 can exploit equality at two boundaries. Within the compiler, a reader
+can depend on a projection such as import candidates or source demands. In storage, different
+query keys can address the same verified answer. Neither requires weakening the premise of a
+query. A change in a dependency must still reach the producer so it can validate or recompute
+its result. A learned predictor may select an encoding or suggest work to prefetch. Semantic
+reuse requires current evidence for every dependency the query read, including negative answers.
+
+On the 2026-12-01 discovery recordings, group by source path and digest, producer, parser,
+module and package context, selected body and arguments, scan mode, target, platform and
+purpose. Compare consecutive distinct premises within each group in recording order. Compare
+canonical structured output, including source coordinates and list order.
+
+| Workload | Changes of premise | Equal complete answers | Equal imports | Equal source sites | Equal source demands |
+|---|---:|---:|---:|---:|---:|
+| Five-import | 18 | 14 | 18 | 18 | 14 |
+| SQLGlot | 4,777 | 4,620 | 4,772 | 4,770 | 4,631 |
+
+Foreign writes and opaque activation sources changed together on 2,944 SQLGlot transitions.
+These counts measure potential downstream cutoff after validation. They do not establish
+that either input can be removed. An edit trial should count executions of readers of each
+projection and compare the final product with a fresh solve, including deletions.
+
+The corresponding SQLGlot product cache had 51,148 import-scan keys referencing 10,367
+physical extents and 6,053 distinct payloads. Reading the extents and verifying their
+SHA-256 digests accounted for 94,131,395 payload bytes, of which 55,813,142 were unique.
+Five-import already shared all 769 distinct payloads across 2,358 keys. Reusing an extent
+across packs needs a live base for the lifetime of every reference. Charge pinning, index
+bytes, lookup and collection time before treating the 38,318,253-byte difference as savings.
+
+In a separate bounded cache sample, training a 16 KiB Zstandard dictionary with every SQLGlot
+module excluded reduced indexed storage on 28 held-out SQLGlot extents from 35,108 to
+30,890 bytes, including the dictionary. Resident median verification and JSON parse took
+20.44 µs raw, 26.19 µs with the prepared dictionary and 28.90 µs with standalone Zstandard.
+A learned reference selector on 149 disjoint-source recorded scans saved 1,266 bytes versus
+a shared dictionary while introducing four cold base reads totaling 6,088 compressed bytes.
+Compare absolute bytes and first-read latency on the product storage tier before introducing
+a format dependency. Preserve direct lookup by typed key and verify the reconstructed payload.
+
+### Checking the discovery result
+
+Use a positive rule stratum for current reachability. A candidate set closed under the rules
+covers every derivable fact. To claim exact closure, every retained fact also needs support
+from current inputs. A derivation rank can check this independently of solver order: each
+proof cites a rule and lower-ranked premises. The rank belongs to the derivation, so cyclic
+source graphs can still have finite proofs. An unknown runtime writer or unresolved request
+remains an explicit obligation outside such an exact claim. Check negative conclusions only
+after their supporting stratum settles.
+[Szabó et al., OOPSLA](https://real.mtak.hu/113768/1/3276509.pdf)
+
+For a call-time binding, check the emitted event ID, source generation and transfer across
+each incoming normal or exceptional edge. Lean can prove coverage by induction over paths
+once those transfer rules have concrete semantics. The existing TIR translation validator and
+Python expression model cover narrower domains. An import removed from the graph requires a
+forward coverage argument for every realized request. Use the existing independent-checker
+policy and TIR proof-kind registry when a TIR pass consumes such a fact.
+[Typed identity and independent checks](foundation/typed_identity_state_machines.md)
+
+The default Lean build proves ranked closure for positive rules and specializes it to a
+directed graph of roots and admitted candidates. The Rust fixture checker independently
+resolves names in initializer, owner and contextual-call scans against the supplied catalog
+and checks reachability with petgraph. It detects both an omitted reachable module and a
+retained cycle whose last external root disappeared. Both checks take the emitted candidate
+edges as input. Proving that every realized import produces an edge or runtime obligation
+remains HF-938 work.
+[Lean reachability theorem](../../formal/lean/MoltTIR/AbstractInterp/DiscoveryCertificate.lean) ·
+[Rust discovery checks](../../runtime/molt-discovery/src/closed_world/tests.rs)
+
+The product regression removes one, then both, external calls into mutually recursive
+functions and restores one call. It compares fresh and reused discovery, including
+deferred body demands, and observes persisted scan and Rust syntax-store hits. Quint models
+publication under concurrency. Its named runs finish old work after a source or dependency
+edit, finish unaffected work after a sibling edit, and publish identical work from two
+builders. The proof gate checks which schedules actually ran. Production correspondence for
+these overlapping schedules and the cost of a Rust incremental solver remain open.
+[Discovery regression](../../tests/cli/test_cli_import_collection.py) ·
+[Quint cache model](../../formal/quint/molt_cache_coherence.qnt)
 
 ## Phase 1 progress
 
@@ -220,16 +318,118 @@ and is expensive to retrofit:
 - The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) become part of
   the one request per build when the binding solve moves into the Rust process; batching waves
   earlier was measured and refused (it described 308 sources instead of 42 and raised warm CPU).
-- Next (HF-938): scan records keyed by unit in the Rust content-addressed store, each carrying its
-  M1 premise read set, so the Python solver reuses them warm; then the binding solve itself over
-  the per-module tables. The namespace summary moves where the solver needs it.
-- R3 (HF-938): guarded module-local binding tables in the crate, reproducing every recorded scan
-  vector.
-- R4, the switch (HF-938): the global solve moves to the crate, discovery runs entirely in the Rust
-  process, and the Python scan path (`python_import_scan`, `python_binding_flow`'s discovery use,
-  `module_graph_discovery`) is deleted in that change.
-- Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+- Q1, the raw namespace summary (HF-938 R3, 2026-11-29): `molt-discovery` computes each source's
+  namespace-write summary (`src/namespace_summary.rs`) over the canonical tree
+  (`src/canonical.rs`: CPython private-name mangling and the function-body annotated-assignment
+  rewrite), with the lexical regions and declarations it reads (`src/lexical.rs`) and native support
+  slices (`src/support_slice.rs`). The record is keyed by producer, minor, text, package and support
+  selection, and travels in protocol 9 (`ModuleSyntaxFacts.namespace`). Scans seed their AST
+  admission from it, frontend lowering reads the module's own writes from the source catalog
+  (`PythonOwnNamespaceWrites`), and the intrinsic record and release stdlib archive no longer store
+  summaries. The Python producer (`_NamespaceWriteCollector`, `_MappingFlow`, `_star_local_names`,
+  `python_namespace_summary` and their helpers, about 2,090 lines) is deleted. The list and dict
+  native-method write table and the import-spec attributes moved into the identity catalog, which
+  projects them to Python and Rust. Before deletion the Rust summary matched the Python one on
+  3,212 of 3,212 comparable sources (host stdlib at minors 12 and 14, Ruff's corpus, SQLGlot, and
+  1,064 native support slices); 431 of those cases (Ruff's corpus and construct-covering stdlib
+  sources, 1.98 MB of JSON lines) are the recorded vectors of `namespace_summary_vectors.rs`. Measurements: see
+  the HF-938 row.
+- Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
+  closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
+  one source (scopes, graphs in evaluation order, SSA); part 2 is one least-fixpoint solve over the
+  program's tables (Andersen-style points-to, an on-the-fly call graph, and the premise, demands and
+  module graph as derived relations), whose typed facts TIR reads directly. Its crate-only parts
+  land first: C1 tables, C2 unit transfer (with the recorded-premise adapter), C3 rules and final
+  state, C4 the second stratum and the facts schema; then the switch deletes the Python producers;
+  then TIR consumers T1-T4. The recorded scan vectors (five-import 783, SQLGlot 10,673) stay the
+  exact oracle.
+- C1, tables (HF-938 core, 2026-11-30): `src/closed_world/` builds the scope tree and each name's
+  storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
+  that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
+  with memory variables clobbered at effect points). Crate-only; no product consumer. Every SSA form
+  agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
+  sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
+  canonicalize; 110 ms for tables (1.30 us per line).
+- C2, the unit transfer for module and class bodies (HF-938 core, 2026-11-30):
+  `src/closed_world/transfer/` evaluates a unit's SSA values and expressions to identities and
+  hash-consed static results under a premise. Effect points run code only where the transfer proves
+  it (canonical imports and known wrapper decorations do not); activity and values are solved
+  together to their least fixpoint, and loops by rounds. It covers name resolution with the builtins
+  fallback and dirty-slot widening, star imports, imports and member values, displays, arithmetic,
+  comparisons, subscripts, iteration and unpacking, target-property and intrinsic-acquisition calls,
+  the builtin call and method shapes (`facts/builtin_shapes.rs`, ported from
+  `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
+  captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
+  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
+  program's 163 module-body binding analyses recorded from the Python producer
+  (`tests/fixtures/molt_discovery/module_bindings.jsonl.gz`, 278 KB, written by
+  `tools/record_discovery_vectors.py`); 35,245 of 35,377 module- and class-body expression identities
+  agree, and the crate test fails below that count. The Rust transfer also projects function,
+  lambda, and generator-expression units. The five-import and SQLGlot replays agree on import
+  lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
+  projections still differ, including callable and element provenance, call imports, and demands.
+  Product discovery still uses the Python binding solve.
+- C3, initializer calls and publications (HF-938). A direct zero-argument local call can
+  activate a function with the captured globals reaching its callee read. Its evaluator and
+  nested scopes belong to that call. An unresolved loader or callback keeps the import at runtime.
+  A from-import used as a callee can also carry a module-qualified candidate from its provider's
+  normal exit. The publication retains its initialization-order, resolver and mutation obligations.
+  Import-cycle membership comes from one strong-component decomposition of the admitted graph.
+  Reexports now propagate possible declarations through demanded provider members. Each
+  intermediate from-import retains its own unresolved binding. Member demands and exit
+  origins meet once per pair in one solve generation. Two disjoint joins cover old demands
+  with new candidates and new demands with all candidates. The discovery certificate proves
+  this set equality, and the Rust tests compare dispatch with the Cartesian product across
+  arrival orders. On SQLGlot 30.24.0, the package's `diff` export led to the declaration
+  in `sqlglot.diff` at line 67, in agreement with isolated CPython.
+- C1 construction at the current C3 semantics (2026-12-01). SSA forwards a sole
+  reachable predecessor in forward control flow, then lays each value directly into its
+  event's interval in reverse postorder. The standard-library oracle also compares that
+  schedule with a reference sort, including ties and exception edges. Eight interleaved
+  runs per build on the same 184 SQLGlot sources, macOS arm64, release-fast, one thread,
+  measured median table construction of 399.91 ms before and 314.43 ms after. Median
+  process peak RSS was 208.09 and 158.15 MiB. Blocks stayed at 40,624 and SSA values
+  fell from 3,229,951 to 2,959,717. These measurements cover the crate's table builder.
+- C2 now projects the metadata of an explicit globals dictionary with proved keys on
+  absolute import calls. It also keeps positional source provenance for compatible
+  immutable tuple alternatives. SQLGlot's full 10,665 selected scans and the five-import
+  corpus's 777 agree on imports, bindings and import sites. Of 10,306 SQLGlot owner scans,
+  10,298 agree on conditional call imports and 10,288 on demands. Two remaining
+  demand differences concern SQLGlot's DNF normalization. CPython distinguishes the
+  positions of the two member reads when the expression classes swap across branches,
+  while the Python analysis merges both positions.
+- C1–C3 now record truth conversion as a Python effect on both normal and exceptional
+  paths. Specializing an initializer call across that effect requires a proof that
+  conversion is inert. Both sides of the performance comparison implement this rule.
+  Scope CFGs assign stable names eagerly. The module builds SSA immediately and each
+  nested scope builds its SSA on first demand. SSA stores phi operands in a scope-owned
+  array and indexes writes and deletes by captured variable. An analysis of 70,137
+  capture lookups on the SQLGlot replay found that the previous implementation scanned
+  2,497,817,101 SSA values to retain 11,068 results.
+- Forcing every SSA on the same 184 SQLGlot sources took 316.98 ms before and
+  159.97 ms after these changes (median of eight alternating-order pairs, release-fast,
+  one thread). Peak process RSS fell from 158.70 to 107.78 MiB. Both produced 40,656
+  blocks and 3,086,027 values. In a separate three-pair experiment isolating lazy
+  construction, 359 actual initializer scans demanded 3,858 of 21,936 scope SSAs.
+  Initializer replay fell from 8.69 to 7.98 s. The median first access to a demanded
+  owner rose from 210 to 237 µs on 141 sources.
+- Complete Rust scan replay fell from 0.830 to 0.437 s for the five-import recording
+  (four pairs) and from 24.63 to 14.75 s for SQLGlot (three pairs). Each run checked
+  the same selected rows. All exposed field counts and the multiset of reported
+  discrepancies matched between builds. The SQLGlot process peaked at 3.04 and
+  2.91 GiB respectively, including the recording reader. These measurements cover
+  the Rust discovery workload. Product compilation still executes the Python solve.
+- Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
+
+## Phase 3 progress
+
+- S1 installs the native `molt` executable and S2 makes v19 MessagePack the build-record format.
+  S3 moves replay to the launcher and keeps the Python writer on the same generated schema.
+  A POSIX hit returns before the interpreter starts. On the five-import native Cranelift dev
+  checkpoint, 20 interleaved samples per side measured 421.78 ms to 16.17 ms median wall time.
+  The [build-record design](build_early_cutoff.md) records the proof scope and remaining latency
+  work. The Windows port remains under HF-1040.
 
 ## Invariants
 
@@ -240,4 +440,5 @@ and is expensive to retrofit:
   scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
   before the Python code is deleted.
 - One typed boundary schema, generated from one source for both sides.
-- Emitted programs are unchanged: this moves compiler work only.
+- A semantic correction has a CPython witness and an executable differential on each affected
+  product target. Performance-only changes preserve the supported program behavior.

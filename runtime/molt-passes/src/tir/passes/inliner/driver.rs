@@ -160,6 +160,20 @@ enum InlineBudget {
     NeedsBenefit { numeric: bool, within_hot_cap: bool },
 }
 
+/// Retry only when removing observable sites changes a nonempty attempt.
+/// The reduced attempt can itself leave a hot frame (for example, a packed
+/// wrapper's exceptional continuation), so the observer check still applies.
+pub(super) fn retain_retry_sites(admitted: &mut [bool], observable: &[bool]) -> bool {
+    let mut removed = false;
+    let mut remaining = false;
+    for (admitted, &observable) in admitted.iter_mut().zip(observable) {
+        removed |= *admitted && observable;
+        *admitted &= !observable;
+        remaining |= *admitted;
+    }
+    removed && remaining
+}
+
 /// Run the inliner over `module` in **bottom-up SCC order** (callees finalized
 /// before callers). After a function has one or more sites inlined, re-run the
 /// per-function pipeline on the merged function so the inlined body is optimized
@@ -555,15 +569,12 @@ pub fn run_inliner(
                     }
                     module.functions[caller_idx] = original.clone();
                     stats = original_stats.clone();
-                    for (admitted, &observable) in admitted.iter_mut().zip(&observable_sites) {
-                        *admitted &= !observable;
-                    }
-                    for (poll, &admitted) in site_polls.iter_mut().zip(&admitted) {
-                        if !admitted {
-                            *poll = None;
+                    if retain_retry_sites(&mut admitted, &observable_sites) {
+                        for (poll, &admitted) in site_polls.iter_mut().zip(&admitted) {
+                            if !admitted {
+                                *poll = None;
+                            }
                         }
-                    }
-                    if admitted.iter().any(|&admitted| admitted) {
                         continue;
                     }
                 }

@@ -27,6 +27,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     BinaryIO,
+    NamedTuple,
     Protocol,
     TypeVar,
     assert_never,
@@ -35,6 +36,7 @@ from typing import (
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
+    from molt.build_record_schema_generated import ListingEntry
     from molt.durable_file_identity import StatToken
 
 # A lookup's resolved target and file type; an empty target carries the errno
@@ -125,10 +127,15 @@ def resolved_probe(path: Path | str) -> ProbeOutcome:
         return "", errno.ELOOP
 
 
+class ImportTopologyFacts(NamedTuple):
+    probes: dict[Path, ProbeOutcome]
+    listings: dict[Path, tuple[ListingEntry, ...]]
+
+
 class ImportTopologyEvidence(Protocol):
     """The import resolver's own validated semantic snapshot."""
 
-    def lookup_paths(self) -> tuple[tuple[Path, ...], tuple[Path, ...]]: ...
+    def build_record_facts(self) -> ImportTopologyFacts: ...
 
 
 class FactSink(Protocol):

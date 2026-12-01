@@ -391,7 +391,7 @@ impl GilGuard {
         let guard = take_gil(tls);
         tls.native_gil.install(guard);
         tls.set_gil_depth(1);
-        crate::state::thread_state::publish_gil_holder(tls);
+        crate::state::thread_state::acquire_gil_holder(tls);
         Self {
             lane: GilGuardLane::Main,
             tls,
@@ -569,7 +569,7 @@ impl Drop for GilReleaseGuard {
         let guard = take_gil(tls);
         tls.native_gil.install(guard);
         tls.set_gil_depth(saved.depth);
-        crate::state::thread_state::publish_gil_holder(tls);
+        crate::state::thread_state::acquire_gil_holder(tls);
         tls.native_gil.persistent.set(saved.persistent);
         let retired_storage = {
             let mut stack = tls.native_gil.saved.borrow_mut();

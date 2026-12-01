@@ -50,6 +50,11 @@ from molt.compiler_analysis.python_imports import (
 )
 
 from molt.compiler_analysis.python_lexical_scope import python_eager_nodes
+from molt.compiler_analysis.python_namespace_writes import (
+    PythonNamespaceSummary,
+    PythonOwnNamespaceWrites,
+    python_package_name,
+)
 
 
 _IMPORT_PROJECTION_SCHEMA: Final = 2
@@ -109,6 +114,12 @@ def _local_import_binding_policy() -> PythonBindingPolicy:
     return PythonBindingPolicy(target_python=(sys.version_info[0], sys.version_info[1]))
 
 
+def _syntax_facts_producer() -> str:
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    return default_syntax_facts_table().producer_fingerprint()
+
+
 def local_import_analysis_identity() -> tuple[object, ...]:
     """Use the parser and binding authority's own versions in persisted graphs."""
     return (
@@ -117,6 +128,7 @@ def local_import_analysis_identity() -> tuple[object, ...]:
         tuple(sys.version_info),
         python_binding_flow._ANALYSIS_SCHEMA,
         python_namespace_writes.SUMMARY_SCHEMA,
+        _syntax_facts_producer(),
         asdict(_local_import_binding_policy()),
     )
 
@@ -710,6 +722,30 @@ def _relative_source_obligation(
     )
 
 
+def local_namespace_summary(
+    source: PythonSourceSnapshot,
+    module: str,
+    *,
+    is_package: bool,
+    target_python: tuple[int, int],
+) -> PythonNamespaceSummary:
+    """The raw namespace summary of a tooling source, from the Rust producer."""
+    from molt.cli.syntax_facts import SyntaxFactsError, default_syntax_facts_table
+    from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
+
+    major, minor = target_python
+    summary = default_syntax_facts_table().namespace_summary(
+        source.text,
+        _SUPPORTED_TARGET_PYTHON_BY_SHORT[f"{major}.{minor}"],
+        source.path,
+        utf8_file=source.utf8_file,
+        package=python_package_name(module, is_package=is_package),
+    )
+    if summary is None:
+        raise SyntaxFactsError(f"the parser refuses a tooling source: {source.path}")
+    return summary
+
+
 def analyze_local_imports(
     source: PythonSourceSnapshot,
     module_source: LocalPythonModuleSource,
@@ -755,6 +791,20 @@ def analyze_local_imports(
         nonlocal binding_index
         if binding_index is None:
             admission = source.ast_admission
+            # A closed foreign write set reads the module's own writes from
+            # its raw summary (the Rust producer, HF-938 Q1).
+            own_writes = (
+                None
+                if namespace_premise is None
+                else PythonOwnNamespaceWrites.of(
+                    local_namespace_summary(
+                        source,
+                        module,
+                        is_package=path.name == "__init__.py",
+                        target_python=binding_policy.target_python,
+                    )
+                )
+            )
             binding_index = analyze_python_bindings(
                 tree,
                 source_digest=admission.digest,
@@ -773,6 +823,7 @@ def analyze_local_imports(
                             else None
                         ),
                         include_import_discovery=policy.purpose == "source_dependency",
+                        own_namespace_writes=own_writes,
                     ),
                     namespace_premise,
                 ),

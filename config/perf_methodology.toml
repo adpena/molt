@@ -101,9 +101,17 @@ schema = "molt-perf-methodology-v1"
 # v183: an unchanged build checks a v19 MessagePack record of plain rows
 # (listings instead of import-topology replay; HF-250 S2), so no-change
 # rebuild axes can move. JSON requests are no longer recorded.
+# v184: the native launcher checks the record before Python starts and
+# dx_build_timer runs it as the user's command (HF-250 S3), so no-change
+# rebuild axes move.
 # Earlier records keep their identity.
-version = 183
-content_sha256 = "a64bd70924afa6640f4ebbc8305b58d3cb7e52b33af376a22660b96ae2a2c4b8"
+# v185: the Rust namespace-summary producer replaces its Python counterpart
+# (HF-938 Q1), changing the work measured by compile-latency benchmarks.
+# v186: Rust discovery and Python binding flow share generated identity,
+# effect, and demand vocabularies (HF-938 C2). The product binding analysis
+# and the inputs it reads can affect measured build work.
+version = 186
+content_sha256 = "f4bd2ae59a07fdd3bc4fe7333ebd49732d84f5b63e0957914178092f8adc1ada"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -432,6 +440,22 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/cli/python_import_resolution.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
+
+[[methodology]]
+path = "src/molt/cli/project_roots.py"
+role = "selects the project root and its configuration for compiler benchmark builds"
+
+[[mechanics]]
+path = "src/molt/cli/compiler_identity.py"
+reason = "used by project-root command readiness checks; benchmark project selection reads only the root markers and explicit override"
+
+[[mechanics]]
+path = "src/molt/cli/output.py"
+reason = "formats project-root diagnostics after the command decides success or failure"
+
+[[mechanics]]
+path = "src/molt/build_record_schema_generated.py"
+reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
 
 [[methodology]]
 path = "src/molt/cli/python_import_topology.py"
@@ -796,3 +820,31 @@ reason = "non-build CLI guest defaults; benchmark builds bind their oracle minor
 [[mechanics]]
 path = "src/molt/type_facts.py"
 reason = "type-hint vocabulary; effective request intent is selected by the governed public resolver"
+
+[[mechanics]]
+path = "src/molt/backend_protocol.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/backend_protocol_generated.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/backend_compile.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/build_inputs.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/cache_fingerprints.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/rust_cpu_policy.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[methodology]]
+path = "src/molt/cli/syntax_facts.py"
+role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
