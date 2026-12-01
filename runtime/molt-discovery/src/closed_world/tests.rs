@@ -2402,14 +2402,14 @@ fn owner_scans_fixture_agrees_with_python() {
 /// wider than a JSON number: every integer of 16 or more digits outside a
 /// string is read as decimal text ([`mask_of`] parses it).
 fn recorded_scan_line(line: &str) -> serde_json::Value {
-    let mut quoted = String::with_capacity(line.len());
+    let mut quoted = Vec::with_capacity(line.len());
     let (mut in_string, mut escaped) = (false, false);
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
         if in_string {
-            quoted.push(byte as char);
+            quoted.push(byte);
             match (escaped, byte) {
                 (true, _) => escaped = false,
                 (false, b'\\') => escaped = true,
@@ -2423,10 +2423,7 @@ fn recorded_scan_line(line: &str) -> serde_json::Value {
             in_string = true;
         }
         let starts_number = byte.is_ascii_digit()
-            && !matches!(
-                quoted.as_bytes().last(),
-                Some(b'.' | b'e' | b'E' | b'-' | b'+')
-            );
+            && !matches!(quoted.last(), Some(b'.' | b'e' | b'E' | b'-' | b'+'));
         if starts_number {
             let end = bytes[index..]
                 .iter()
@@ -2434,21 +2431,35 @@ fn recorded_scan_line(line: &str) -> serde_json::Value {
                 .map_or(bytes.len(), |offset| index + offset);
             let fractional = matches!(bytes.get(end), Some(b'.' | b'e' | b'E'));
             if end - index >= 16 && !fractional {
-                quoted.push('"');
-                quoted.push_str(&line[index..end]);
-                quoted.push('"');
+                quoted.push(b'"');
+                quoted.extend_from_slice(&bytes[index..end]);
+                quoted.push(b'"');
             } else {
-                quoted.push_str(&line[index..end]);
+                quoted.extend_from_slice(&bytes[index..end]);
             }
             index = end;
             continue;
         }
-        // Copy one whole UTF-8 character.
-        let width = line[index..].chars().next().map_or(1, char::len_utf8);
-        quoted.push_str(&line[index..index + width]);
-        index += width;
+        quoted.push(byte);
+        index += 1;
     }
-    serde_json::from_str(&quoted).expect("a JSON line")
+    serde_json::from_slice(&quoted).expect("a JSON line")
+}
+
+#[test]
+fn recorded_scan_lines_keep_unicode_spellings_and_wide_masks() {
+    let literal = "\u{feff}café\" 🐍12345678901234567890";
+    let key = "clé";
+    let expected = serde_json::json!({
+        key: literal,
+        "mask": "123456789012345678901234567890",
+    });
+    let line = format!(
+        "{{{}:{},\"mask\":123456789012345678901234567890}}",
+        serde_json::to_string(key).unwrap(),
+        serde_json::to_string(literal).unwrap()
+    );
+    assert_eq!(recorded_scan_line(&line), expected);
 }
 
 /// Development harness for the scan projection over a scratch recording
