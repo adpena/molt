@@ -15,7 +15,9 @@ use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInpu
 use crate::tree::{NodeId, SourceKey, Tree};
 
 mod publication;
-pub use publication::{ImportedFunctionPublication, PublicationObligation, PublishedFunction};
+pub use publication::{
+    ImportedCallContext, ImportedFunctionPublication, PublicationObligation, PublishedFunction,
+};
 
 /// A module's position in this solve's admitted catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -359,6 +361,52 @@ mod tests {
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
+        }
+    }
+
+    #[test]
+    fn resident_publications_withdraw_unreached_owner_calls() {
+        let sources = [
+            "def run():\n    from bridge import dispatch\n    dispatch()\nrun()\n",
+            "def run():\n    from bridge import dispatch\n    dispatch()\nif False:\n    run()\n",
+            "from implementation import dispatch\n",
+            "def dispatch():\n    pass\n",
+        ];
+        let target = TargetMinor::from_minor(12).unwrap();
+        let trees = sources.map(|source| tree_of(source, 12));
+        let tables = trees.each_ref().map(|tree| module_table(tree, target));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let mut cache = ProgramScanCache::default();
+        for (entry_version, active) in [(0, true), (0, true), (1, false), (0, true)] {
+            let modules = [
+                ("entry", entry_version),
+                ("bridge", 2),
+                ("implementation", 3),
+            ]
+            .map(|(name, version)| ProgramModule {
+                name,
+                tree: &trees[version],
+                table: &tables[version],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let actual = cache.discover(&modules, &[ENTRY]).unwrap();
+            assert_eq!(actual, discover_program(&modules, &[ENTRY]).unwrap());
+            if active {
+                let [row] = actual[&ENTRY].imported_functions.as_slice() else {
+                    panic!("expected one reached lexical owner call");
+                };
+                assert_eq!(row.functions.len(), 1);
+                assert_eq!(row.functions[0].module, ModuleId(2));
+            } else {
+                assert_eq!(actual.keys().copied().collect::<Vec<_>>(), [ENTRY]);
+                assert!(actual[&ENTRY].imported_functions.is_empty());
+            }
         }
     }
 

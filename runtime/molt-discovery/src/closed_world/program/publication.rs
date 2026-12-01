@@ -12,7 +12,7 @@ use super::{ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDisco
 use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::incidences::Incidences;
-use crate::closed_world::scan::UnitScan;
+use crate::closed_world::scan::{SourceBinding, UnitScan};
 use crate::closed_world::scope::{ScopeId, Storage};
 use crate::closed_world::transfer::ModuleEvaluation;
 use crate::tree::SourceKey;
@@ -52,6 +52,14 @@ pub enum PublicationObligation {
     ReexportBinding { module: ModuleId, alias: SourceKey },
 }
 
+/// Where an observed call executes in the importing module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportedCallContext {
+    Initializer,
+    Owner(SourceKey),
+    Contextual { site: SourceKey, owner: SourceKey },
+}
+
 /// Possible function origins for a from-import binding used by one or more
 /// reached calls. An empty candidate list leaves the read unresolved.
 ///
@@ -63,6 +71,7 @@ pub enum PublicationObligation {
 pub struct ImportedFunctionPublication {
     /// The alias and call sites belong to the importing module.
     pub binding: SourceKey,
+    pub context: ImportedCallContext,
     pub call_sites: Vec<SourceKey>,
     pub provider: SourceAdmission,
     pub functions: Vec<PublishedFunction>,
@@ -168,57 +177,91 @@ pub(super) fn project_calls(
     let components = import_components(modules.len(), discovered);
     let mut requests = VecDeque::new();
     for (&importer, module) in discovered.iter_mut() {
-        let sites = calls_by_alias(&module.initializer);
-        if sites.is_empty() {
-            continue;
-        }
-        let direct: HashSet<_> = admitted_providers(&module.initializer).collect();
-        for binding in &module.initializer.scan().bindings {
-            let (Some(member), Some(call_sites)) =
-                (binding.member.as_deref(), sites.get(&binding.alias))
-            else {
+        let tree = modules[importer.0].tree;
+        let initializer = &module.initializer;
+        let initializer_bindings = from_import_bindings(initializer);
+        let initializer_direct: HashSet<_> = admitted_providers(initializer).collect();
+        let units =
+            std::iter::once((ImportedCallContext::Initializer, initializer))
+                .chain(module.owners.iter().map(|(&owner, unit)| {
+                    (ImportedCallContext::Owner(tree.source_key(owner)), unit)
+                }))
+                .chain(module.contextual_calls.iter().map(|(&site, activation)| {
+                    (
+                        ImportedCallContext::Contextual {
+                            site: tree.source_key(site),
+                            owner: tree.source_key(activation.definition),
+                        },
+                        &activation.unit,
+                    )
+                }));
+        for (context, unit) in units {
+            if unit.scan().reached_call_sites.is_empty() {
                 continue;
+            }
+            let owner_bindings = if context == ImportedCallContext::Initializer {
+                HashMap::new()
+            } else {
+                from_import_bindings(unit)
             };
-            for base in &binding.bases {
-                let mut row = ImportedFunctionPublication {
-                    binding: binding.alias,
-                    call_sites: call_sites.clone(),
-                    provider: SourceAdmission::RequiresResolver,
-                    functions: Vec::new(),
-                    unresolved: vec![
-                        PublicationObligation::ImportResolution,
-                        PublicationObligation::InitializationOrder,
-                        PublicationObligation::ModuleGetattr,
-                    ],
-                };
-                if let Some(&provider) = catalog.get(base.as_str())
-                    && let Some(publication) = &publications[provider.0]
-                {
-                    let member_name = qualify_provider(
-                        &mut row,
-                        provider,
-                        &modules[provider.0],
-                        publication,
-                        member,
-                        direct.contains(&provider)
-                            && components[importer.0] == components[provider.0],
-                    );
-                    if let Some(name) = member_name {
-                        requests.push_back((
-                            Member {
-                                module: provider,
-                                name,
-                            },
-                            CallBinding {
-                                importer,
-                                index: module.imported_functions.len(),
-                            },
-                        ));
-                    }
+            let sites = calls_by_alias(unit, &owner_bindings, &initializer_bindings);
+            if sites.is_empty() {
+                continue;
+            }
+            let owner_direct: HashSet<_> = if owner_bindings.is_empty() {
+                HashSet::new()
+            } else {
+                admitted_providers(unit).collect()
+            };
+            for (alias, call_sites) in sites {
+                let (binding, direct) = if let Some(binding) = owner_bindings.get(&alias) {
+                    (binding, &owner_direct)
                 } else {
-                    row.unresolved.push(PublicationObligation::NamespaceWrites);
+                    (&initializer_bindings[&alias], &initializer_direct)
+                };
+                let member = binding.member.as_deref().expect("from-import member");
+                for base in &binding.bases {
+                    let mut row = ImportedFunctionPublication {
+                        binding: binding.alias,
+                        context,
+                        call_sites: call_sites.clone(),
+                        provider: SourceAdmission::RequiresResolver,
+                        functions: Vec::new(),
+                        unresolved: vec![
+                            PublicationObligation::ImportResolution,
+                            PublicationObligation::InitializationOrder,
+                            PublicationObligation::ModuleGetattr,
+                        ],
+                    };
+                    if let Some(&provider) = catalog.get(base.as_str())
+                        && let Some(publication) = &publications[provider.0]
+                    {
+                        let member_name = qualify_provider(
+                            &mut row,
+                            provider,
+                            &modules[provider.0],
+                            publication,
+                            member,
+                            direct.contains(&provider)
+                                && components[importer.0] == components[provider.0],
+                        );
+                        if let Some(name) = member_name {
+                            requests.push_back((
+                                Member {
+                                    module: provider,
+                                    name,
+                                },
+                                CallBinding {
+                                    importer,
+                                    index: module.imported_functions.len(),
+                                },
+                            ));
+                        }
+                    } else {
+                        row.unresolved.push(PublicationObligation::NamespaceWrites);
+                    }
+                    module.imported_functions.push(row);
                 }
-                module.imported_functions.push(row);
             }
         }
     }
@@ -323,11 +366,8 @@ fn propagate_origins(
     }
 }
 
-/// SourceCall already owns the callee's provenance. Restrict the join to
-/// actual call expressions in the initializer's reached immediate regions.
-fn calls_by_alias(unit: &UnitDiscovery) -> HashMap<SourceKey, Vec<SourceKey>> {
-    let scan = unit.scan();
-    let mut sites: HashMap<_, Vec<_>> = scan
+fn from_import_bindings(unit: &UnitDiscovery) -> HashMap<SourceKey, &SourceBinding> {
+    unit.scan()
         .bindings
         .iter()
         .filter(|binding| {
@@ -336,22 +376,33 @@ fn calls_by_alias(unit: &UnitDiscovery) -> HashMap<SourceKey, Vec<SourceKey>> {
                 .as_deref()
                 .is_some_and(|member| member != "*")
         })
-        .map(|binding| (binding.alias, Vec::new()))
-        .collect();
-    if sites.is_empty() {
+        .map(|binding| (binding.alias, binding))
+        .collect()
+}
+
+/// SourceCall owns the selected callee origins. A lexical site becomes
+/// a caller in this relation only when its particular unit reached it.
+fn calls_by_alias(
+    unit: &UnitDiscovery,
+    owner_bindings: &HashMap<SourceKey, &SourceBinding>,
+    initializer_bindings: &HashMap<SourceKey, &SourceBinding>,
+) -> BTreeMap<SourceKey, Vec<SourceKey>> {
+    let scan = unit.scan();
+    let mut sites = BTreeMap::<_, Vec<_>>::new();
+    if owner_bindings.is_empty() && initializer_bindings.is_empty() {
         return sites;
     }
-    let flow = scan.initializer_flow.as_ref().expect("an initializer scan");
     for call in &scan.calls {
-        if flow.call_sites.binary_search(&call.owner).is_ok() {
-            for callee in &call.callees {
-                if let Some(call_sites) = sites.get_mut(callee) {
-                    call_sites.push(call.owner);
+        if scan.reached_call_sites.binary_search(&call.owner).is_ok() {
+            for &callee in &call.callees {
+                if owner_bindings.contains_key(&callee)
+                    || initializer_bindings.contains_key(&callee)
+                {
+                    sites.entry(callee).or_default().push(call.owner);
                 }
             }
         }
     }
-    sites.retain(|_, call_sites| !call_sites.is_empty());
     sites
 }
 

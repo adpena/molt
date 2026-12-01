@@ -397,3 +397,102 @@ fn cyclic_reexports_require_a_rooted_definition() {
         }
     }
 }
+
+#[test]
+fn reached_owner_call_joins_reexports_without_admitting_the_callee_body() {
+    use super::ImportedCallContext;
+
+    let entry = ModuleId(0);
+    let provider = ModuleId(2);
+    let reached = run_program_fixture(
+        &[
+            (
+                "entry",
+                "def run():\n    from bridge import dispatch\n    dispatch()\n    if False:\n        dispatch()\ndef dormant():\n    from bridge import dispatch\n    dispatch()\nrun()\n",
+            ),
+            ("bridge", "from provider import dispatch\n"),
+            ("provider", "def dispatch():\n    import only_if_called\n"),
+            ("only_if_called", "pass\n"),
+        ],
+        &[entry],
+        &[],
+    )
+    .unwrap();
+    let entry = &reached[&entry];
+    let [row] = entry.imported_functions.as_slice() else {
+        panic!("only the executed owner contributes a call");
+    };
+    let owner = entry.initializer.scan().declarations[0].owner;
+    assert_eq!(row.context, ImportedCallContext::Owner(owner));
+    assert_eq!(row.binding.line, 2);
+    assert_eq!(row.call_sites.len(), 1);
+    assert_eq!(row.call_sites[0].line, 3);
+    assert_eq!(row.provider, SourceAdmission::Admitted(ModuleId(1)));
+    assert_eq!(
+        row.functions,
+        [PublishedFunction {
+            module: provider,
+            declaration: reached[&provider].initializer.scan().declarations[0].owner,
+        }],
+    );
+    assert!(
+        row.unresolved
+            .contains(&PublicationObligation::ReexportBinding {
+                module: ModuleId(1),
+                alias: reached[&ModuleId(1)].initializer.scan().bindings[0].alias,
+            }),
+    );
+    assert!(
+        row.unresolved
+            .contains(&PublicationObligation::InitializationOrder)
+    );
+    assert!(reached[&provider].owners.is_empty());
+    assert!(!reached.contains_key(&ModuleId(3)));
+}
+
+#[test]
+fn captured_calls_keep_the_activation_site_and_selected_import() {
+    use super::ImportedCallContext;
+    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::tests::run_program_fixture_with_callback;
+
+    let entry = ModuleId(0);
+    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    for (pick, binding, provider) in [("True", 4, ModuleId(1)), ("False", 6, ModuleId(2))] {
+        let source = format!(
+            "pick_first = {pick}\ndef run():\n    if pick_first:\n        from first import dispatch\n    else:\n        from second import dispatch\n    dispatch()\nrun()\n"
+        );
+        let reached = run_program_fixture_with_callback(
+            &[
+                ("entry", &source),
+                ("first", "def dispatch():\n    pass\n"),
+                ("second", "def dispatch():\n    pass\n"),
+            ],
+            &[entry],
+            &[],
+            &callback,
+        )
+        .unwrap();
+        let entry = &reached[&entry];
+        let [row] = entry.imported_functions.as_slice() else {
+            panic!("expected only the selected import in the captured call");
+        };
+        let ImportedCallContext::Contextual { site, owner } = row.context else {
+            panic!("expected a captured call context");
+        };
+        assert_eq!(owner, entry.initializer.scan().declarations[0].owner);
+        assert_eq!(site.line, 8);
+        assert_eq!(row.binding.line, binding);
+        assert_eq!(row.call_sites.len(), 1);
+        assert_eq!(row.call_sites[0].line, 7);
+        assert_eq!(row.provider, SourceAdmission::Admitted(provider));
+        assert_eq!(
+            row.functions,
+            [PublishedFunction {
+                module: provider,
+                declaration: reached[&provider].initializer.scan().declarations[0].owner,
+            }],
+        );
+        assert_eq!(reached.len(), 2);
+    }
+}
