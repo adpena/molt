@@ -166,6 +166,21 @@ fn text_key(text: &str) -> String {
         .collect()
 }
 
+#[cfg(test)]
+pub(super) fn inline_test_request(source: &str) -> SyntaxFactsRequest {
+    SyntaxFactsRequest {
+        target_minor: 15,
+        store: None,
+        sources: vec![SyntaxFactsSource {
+            key: text_key(source),
+            path: None,
+            text: Some(source.to_owned()),
+            package: None,
+            support_roots: Vec::new(),
+        }],
+    }
+}
+
 fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path>) -> Described {
     let read = match store {
         None => SyntaxFactsStoreRead::Disabled,
