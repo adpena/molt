@@ -60,12 +60,14 @@ from molt.cli.cache_fingerprints import (
 )
 from molt.cli import module_source as _module_source
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceProjection,
     PythonSourceKey,
     PythonSourceLocations,
     decode_python_source_key,
     python_source_contains,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (
@@ -84,8 +86,6 @@ from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     decode_python_namespace_write,
     python_namespace_write_payload,
-    python_namespace_summary,
-    python_package_name,
 )
 from molt.compiler_analysis.python_imports import (
     _ImportScanRequests,
@@ -98,7 +98,6 @@ from molt.compiler_analysis.python_imports import (
 from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
-    _parse_source_for_target,
 )
 from molt import stdlib_intrinsic_policy as _intrinsic_policy
 from molt.compiler_analysis.python_imports import (
@@ -441,7 +440,6 @@ def _encode_intrinsic_source_facts(
 
     return {
         "status": facts.status,
-        "namespace_summary": _encode_namespace_summary(facts.namespace_summary),
         "private_imports": [list(item) for item in sorted(evidence.private_imports)],
         "used": sorted(use.used),
         "unread": [
@@ -466,15 +464,20 @@ def _encode_intrinsic_source_facts(
 
 
 def _decode_intrinsic_source_facts(
-    payload: Any, path: Path, source_scan: _ImportScanRequests
+    payload: object,
+    path: Path,
+    source_scan: _ImportScanRequests,
+    namespace_summary: PythonNamespaceSummary,
 ) -> _intrinsic_policy.StdlibModuleIntrinsicFacts:
-    """Admit only source facts; graph-resolved facade children are never stored."""
+    """Admit only source facts; graph-resolved facade children are never stored.
+
+    The raw namespace summary is the Rust producer's record, never persisted
+    here a second time."""
 
     value = _source_cache_record(
         payload,
         {
             "status",
-            "namespace_summary",
             "private_imports",
             "used",
             "unread",
@@ -545,7 +548,7 @@ def _decode_intrinsic_source_facts(
             path, source_scan, facade, private_imports
         ),
         use,
-        _decode_namespace_summary(value["namespace_summary"]),
+        namespace_summary,
     )
 
 
@@ -742,7 +745,7 @@ def _intrinsic_source_identity(
     namespace_premise: PythonNamespacePremise | None,
 ) -> dict[str, Any]:
     return {
-        "schema": "molt.stdlib-intrinsic-source.v10",
+        "schema": "molt.stdlib-intrinsic-source.v11",
         "source_sha256": snapshot.sha256,
         "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
         "module_name": module_name,
@@ -754,8 +757,8 @@ def _intrinsic_source_identity(
 
 
 def _intrinsic_facts_record_key(identity: Mapping[str, object]) -> str:
-    # The syntax-only projection may read the latest facts for this source
-    # regardless of the premise used to prove its intrinsic custody.
+    # One record per source: the latest premise's facts replace the previous
+    # ones, and a read admits them only under its own premise.
     inputs = {
         key: value for key, value in identity.items() if key != "namespace_premise"
     }
@@ -763,7 +766,6 @@ def _intrinsic_facts_record_key(identity: Mapping[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()[:24]
 
 
-@_source_tree_fingerprint_transaction()
 def _stdlib_intrinsic_namespace_summary(
     module_name: str,
     path: Path,
@@ -771,53 +773,8 @@ def _stdlib_intrinsic_namespace_summary(
     target_python: TargetPythonVersion,
 ) -> PythonNamespaceSummary:
     """Read syntax-only facts without requiring or inventing a graph premise."""
-    try:
-        snapshot = _module_source.PythonSourceSnapshot.capture(path)
-    except OSError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}, "
-            f"Python {target_python.short}) cannot read source: {exc}"
-        ) from exc
-    expected = _intrinsic_source_identity(snapshot, module_name, target_python, None)
-    record_key = _intrinsic_facts_record_key(expected)
-    record = _read_intrinsic_facts_record(record_key)
-    payload = _decode_source_record_json(None if record is None else record.payload)
-    if payload is not None:
-        identity = payload.get("identity")
-        if (
-            isinstance(identity, dict)
-            and identity.keys() == expected.keys()
-            and all(
-                identity[key] == value
-                for key, value in expected.items()
-                if key != "namespace_premise"
-            )
-        ):
-            try:
-                facts = payload.get("facts")
-                if not isinstance(facts, dict):
-                    raise ValueError("invalid intrinsic source facts")
-                summary = _decode_namespace_summary(facts.get("namespace_summary"))
-            except ValueError:
-                # Malformed syntax facts are a miss, never an empty summary.
-                pass
-            else:
-                assert record is not None
-                record.refresh()
-                return summary
-    try:
-        tree = _parse_source_for_target(
-            snapshot.content, filename=str(path), target_python=target_python
-        )
-    except SyntaxError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}:{exc.lineno}, "
-            f"Python {target_python.short}) cannot parse source: {exc.msg}"
-        ) from exc
-    return python_namespace_summary(
-        tree,
-        package=python_package_name(module_name, is_package=path.name == "__init__.py"),
-        target_python=target_python.feature_version,
+    return _intrinsic_policy.stdlib_module_namespace_summary(
+        module_name, path, target_python=target_python
     )
 
 
@@ -872,7 +829,17 @@ def _stdlib_intrinsic_source_facts(
             )
             if scan is None:
                 raise ValueError("intrinsic metadata lacks current source requests")
-            facts = _decode_intrinsic_source_facts(payload.get("facts"), path, scan)
+            facts = _decode_intrinsic_source_facts(
+                payload.get("facts"),
+                path,
+                scan,
+                _intrinsic_policy.stdlib_module_namespace_summary(
+                    module_name,
+                    path,
+                    target_python=target_python,
+                    source=snapshot.content,
+                ),
+            )
         except ValueError:
             # A malformed cache is a miss. Source analysis errors still escape.
             count("rejected")

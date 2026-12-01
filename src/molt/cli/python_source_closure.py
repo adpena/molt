@@ -33,12 +33,11 @@ from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceWrite,
     decode_python_namespace_write,
     python_namespace_write_payload,
-    _resolved_python_namespace_summary,
-    python_package_name,
 )
 from molt.cli.python_import_resolution import (
     python_package_child_names,
     _local_import_binding_policy,
+    local_namespace_summary,
     LocalPythonModuleResolver,
     LocalPythonModuleSource,
     LocalPythonImportAnalysis,
@@ -1119,12 +1118,13 @@ def local_python_import_closure(
                         nonliteral_dynamic_import_targets=dynamic_targets,
                         namespace_premise=premise,
                     )
-                    # The analysis parsed this snapshot; summarize the same AST.
+                    # The Rust producer summarizes the same captured text.
                     writes = writes_by_source.get(module_source)
                     if writes is None:
-                        writes = _resolved_python_namespace_summary(
-                            parsed.tree,
-                            package=python_package_name(module, is_package=is_package),
+                        writes = local_namespace_summary(
+                            parsed,
+                            module,
+                            is_package=is_package,
                             target_python=_local_import_binding_policy().target_python,
                         ).foreign_writes
                     del parsed

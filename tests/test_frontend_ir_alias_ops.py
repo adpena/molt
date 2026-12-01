@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator, compile_to_tir
 from molt.frontend.class_model import GuardedInitializerCandidate
@@ -21,8 +23,10 @@ def _compile_whole_program(source: str) -> dict[str, Any]:
     """Lower ``source`` as the whole closed program (``compile_to_tir``'s
     defaults with the ``WHOLE_PROGRAM`` premise)."""
     generator = SimpleTIRGenerator(
-        type_hint_policy="ignore", namespace_premise=WHOLE_PROGRAM
+        type_hint_policy="ignore",
+        namespace_premise=WHOLE_PROGRAM,
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     return generator.to_json()
 
@@ -244,18 +248,21 @@ def test_retired_frontend_kinds_are_refused(kind: str) -> None:
 
 def _raw_kinds(source: str, **kwargs: object) -> set[str]:
     gen = SimpleTIRGenerator(**kwargs)
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     return {op.kind for data in gen.funcs_map.values() for op in data["ops"]}
 
 
 def _raw_ops(source: str, **kwargs: object) -> list[MoltOp]:
     gen = SimpleTIRGenerator(**kwargs)
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     return [op for data in gen.funcs_map.values() for op in data["ops"]]
 
 
 def _raw_function_ops(source: str, **kwargs: object) -> list[MoltOp]:
     gen = SimpleTIRGenerator(module_name="__main__", **kwargs)
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     return gen.funcs_map["py.__main__.f"]["ops"]
 
@@ -278,6 +285,7 @@ def _lowered_kinds(source: str, **kwargs: object) -> set[str]:
 
 def _lowered_ops(source: str, **kwargs: object) -> list[dict]:
     gen = SimpleTIRGenerator(**kwargs)
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ir = gen.to_json()
     return [op for fn in ir["functions"] for op in fn["ops"]]
@@ -622,6 +630,7 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
             native_callable_exports=exports,
             namespace_premise=WHOLE_PROGRAM,
         )
+        gen.namespace_own_writes = rust_own_namespace_writes(source)
         gen.visit(ast.parse(source))
         ir = gen.to_json()
         ops = [op for fn in ir["functions"] for op in fn["ops"]]
@@ -735,6 +744,12 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
         namespace_premise=WHOLE_PROGRAM,
     )
 
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def f(data, sampling):\n    import nativepkg.ndimage as ndi\n"
+            "    return ndi.distance_transform_edt(data, sampling)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def f(data, sampling):\n    import nativepkg.ndimage as ndi\n"
@@ -765,6 +780,12 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
         namespace_premise=WHOLE_PROGRAM,
     )
 
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def f(data):\n    import nativepkg.ndimage as ndi\n"
+            "    return ndi.distance_transform_edt(data)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def f(data):\n    import nativepkg.ndimage as ndi\n"
@@ -796,6 +817,12 @@ def test_native_callable_dotted_import_export_uses_normal_dispatch() -> None:
         namespace_premise=WHOLE_PROGRAM,
     )
 
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def f(data):\n    import nativepkg.ndimage\n"
+            "    return nativepkg.ndimage.distance_transform_edt(data)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def f(data):\n    import nativepkg.ndimage\n"
@@ -821,6 +848,12 @@ def test_native_callable_dotted_chain_requires_imported_child_module() -> None:
         namespace_premise=WHOLE_PROGRAM,
     )
 
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def f(data):\n    import nativepkg\n"
+            "    return nativepkg.ndimage.distance_transform_edt(data)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def f(data):\n    import nativepkg\n"

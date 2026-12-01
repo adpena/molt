@@ -25,6 +25,13 @@ def resolve_path_override(env_var: str) -> Path | None:
     path = Path(override).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
+    from molt import input_report
+
+    if input_report.active():
+        observed = input_report.report_probe(path)
+        if observed is not None and observed[0]:
+            return Path(observed[0])
+        input_report.refuse(f"explicit root could not be resolved: {path}")
     return path.resolve(strict=False)
 
 

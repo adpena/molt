@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 
 from molt import input_report as _input_report
@@ -39,7 +40,25 @@ def _has_molt_repo_markers(path: Path) -> bool:
     return all((path / marker).is_file() for marker in _MOLT_REPO_MARKERS)
 
 
+def _recorded_project_markers(path: Path) -> bool:
+    def marker_type(name: str) -> int:
+        candidate = path / name
+        observed = _input_report.report_probe(candidate)
+        if observed is None:
+            return 0
+        if observed[0]:
+            return observed[1]
+        _input_report.refuse(f"project marker lookup failed: {candidate}")
+        return 0
+
+    project_markers = tuple(map(marker_type, _PROJECT_MARKERS))
+    molt_markers = tuple(map(marker_type, _MOLT_REPO_MARKERS))
+    return any(project_markers) or all(map(stat.S_ISREG, molt_markers))
+
+
 def _has_project_markers(path: Path) -> bool:
+    if _input_report.active():
+        return _recorded_project_markers(path)
     return any(
         (path / marker).exists() for marker in _PROJECT_MARKERS
     ) or _has_molt_repo_markers(path)
@@ -55,18 +74,23 @@ def _find_project_root(start: Path) -> Path:
     if override is not None:
         return override
     start = start.expanduser()
-    if _input_report.active():
+    recording = _input_report.active()
+    if recording:
         # The walk starts at the resolved start and its kind: a retargeted
         # link or a file replaced by a directory moves the root.
-        _input_report.report_probe(start)
-    start = start.resolve()
-    directory = start if start.is_dir() else start.parent
+        outcome = _input_report.report_probe(start)
+    else:
+        outcome = None
+    if outcome is not None and outcome[0]:
+        resolved = Path(outcome[0])
+        directory = resolved if stat.S_ISDIR(outcome[1]) else resolved.parent
+    else:
+        if recording:
+            _input_report.refuse(f"project root start could not be resolved: {start}")
+        resolved = start.resolve()
+        directory = resolved if resolved.is_dir() else resolved.parent
     for parent in (directory, *directory.parents):
-        found = _has_project_markers(parent)
-        if _input_report.active():
-            for marker in (*_PROJECT_MARKERS, *_MOLT_REPO_MARKERS):
-                _input_report.report_probe(parent / marker)
-        if found:
+        if _has_project_markers(parent):
             return parent
     return directory
 

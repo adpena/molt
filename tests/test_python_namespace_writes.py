@@ -11,16 +11,20 @@ from tests.process_guard_common import run_guarded_test_process
 
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
+    admitted_namespace_summary,
     own_namespace_literal_delete,
     decode_python_namespace_write,
     python_namespace_write_payload,
-    python_namespace_summary,
 )
 from molt.compiler_analysis.python_source_keys import python_node_source_key
+from tests.namespace_summary_test_support import (
+    rust_namespace_summary,
+    seeded_admission,
+)
 
 
 def _summary(source: str, package: str | None = "pkg.sub") -> PythonNamespaceSummary:
-    return python_namespace_summary(ast.parse(source), package=package)
+    return rust_namespace_summary(source, package=package)
 
 
 # Rows that are not writes of a module namespace by themselves: the graph joins
@@ -61,50 +65,40 @@ def _reflections(source: str, package: str | None = "pkg.sub") -> set[str | None
     }
 
 
-def test_admitted_namespace_syntax_qualifies_package_target_and_tree(monkeypatch):
-    from molt.compiler_analysis import python_namespace_writes as syntax
+def test_seeded_namespace_syntax_qualifies_package_and_target() -> None:
     from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
     source = "from . import target\ndef callback():\n    target.flag = 1\n"
-    tree = ast.parse(source)
-    admission = _PythonAstDigestAdmission(tree)
-    collected = []
-    original = syntax._NamespaceWriteCollector.collect
-
-    def collect(collector):
-        collected.append(collector.tree)
-        return original(collector)
-
-    monkeypatch.setattr(syntax._NamespaceWriteCollector, "collect", collect)
     for minor in (12, 13, 14, 15):
-        options = dict(target_python=(3, minor), ast_digest_admission=admission)
-        first = python_namespace_summary(tree, package="left", **options)
-        assert python_namespace_summary(tree, package="left", **options) is first
-        second = python_namespace_summary(tree, package="right", **options)
+        tree = ast.parse(source)
+        left = seeded_admission(
+            source, tree, module_name="left.mod", target_python=(3, minor)
+        )
+        first = admitted_namespace_summary(
+            left, target_python=(3, minor), package="left"
+        )
         assert {write.module for write in first.foreign_writes} == {"left.target"}
-        assert {write.module for write in second.foreign_writes} == {"right.target"}
-    assert len(collected) == 8
-    with pytest.raises(ValueError, match="different tree"):
-        python_namespace_summary(ast.parse(source), ast_digest_admission=admission)
-    assert len(collected) == 8
+        right = rust_namespace_summary(
+            source, package="right", target_python=(3, minor)
+        )
+        assert {write.module for write in right.foreign_writes} == {"right.target"}
+        # No package: the relative import binds no module reference.
+        orphan = rust_namespace_summary(source, target_python=(3, minor))
+        assert [write.construct for write in orphan.foreign_writes] == ["member_store"]
+    # An unseeded generation never recomputes the summary.
+    with pytest.raises(LookupError, match="not seeded"):
+        admitted_namespace_summary(
+            _PythonAstDigestAdmission(ast.parse(source)),
+            target_python=(3, 12),
+            package="left",
+        )
 
-    # Mutable callers have no admission: their next query must see the edit.
-    tree.body[1].body[0].targets[0].attr = "changed"
-    fresh = python_namespace_summary(tree, package="left")
-    assert {write.name for write in fresh.foreign_writes} == {"changed"}
-    generation = _PythonAstDigestAdmission(tree)
-    assert (
-        python_namespace_summary(tree, package="left", ast_digest_admission=generation)
-        == fresh
-    )
 
-
-@pytest.mark.parametrize("admitted", [False, True])
-def test_namespace_syntax_uses_cpython_private_bindings(monkeypatch, admitted):
+def test_namespace_syntax_uses_cpython_private_bindings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import sys
     from types import ModuleType
-
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
     target = ModuleType("private_namespace_target")
     monkeypatch.setitem(sys.modules, target.__name__, target)
@@ -129,9 +123,7 @@ def test_namespace_syntax_uses_cpython_private_bindings(monkeypatch, admitted):
         "__spec__",
     }
     own = set(namespace) - {"__builtins__", "target", "_Writer"}
-    tree = ast.parse(source)
-    admission = _PythonAstDigestAdmission(tree) if admitted else None
-    summary = python_namespace_summary(tree, ast_digest_admission=admission)
+    summary = rust_namespace_summary(source)
     assert {
         write.name
         for write in summary.foreign_writes
@@ -165,7 +157,7 @@ def test_foreign_writer_owners_match_real_definition_execution(monkeypatch) -> N
         "    return inner\n"
     )
     tree = ast.parse(source)
-    summary = python_namespace_summary(tree, target_python=(3, 12))
+    summary = rust_namespace_summary(source, target_python=(3, 12))
     named = {
         node.name: python_node_source_key(node)
         for node in ast.walk(tree)
@@ -213,12 +205,13 @@ def test_foreign_writer_owners_match_real_definition_execution(monkeypatch) -> N
 
 
 def test_foreign_write_dedup_keeps_eager_and_distinct_deferred_owners() -> None:
-    tree = ast.parse(
+    source = (
         "import target\ntarget.flag = 1\n"
         "def first():\n    target.flag = 2\n    target.flag = 3\n"
         "def second():\n    target.flag = 4\n"
     )
-    writes = python_namespace_summary(tree).foreign_writes
+    tree = ast.parse(source)
+    writes = rust_namespace_summary(source).foreign_writes
     assert len(writes) == 3
     assert [write.source_owner for write in writes] == [
         None,
@@ -245,8 +238,8 @@ def test_unscheduled_lazy_annotation_writers_keep_enclosing_owner(future) -> Non
     tree = ast.parse(source)
     writes = [
         write
-        for write in python_namespace_summary(
-            tree, target_python=(3, 14)
+        for write in rust_namespace_summary(
+            source, target_python=(3, 14)
         ).foreign_writes
         if write.construct not in _ESCAPE_ROWS
     ]
@@ -479,12 +472,13 @@ def test_immediate_namespace_mutation_keeps_actual_branch_imports(
     index = PythonGraphNamespaceIndex()
     index.merge(
         graph_python_namespace_writes(
-            python_namespace_summary(tree).foreign_writes, lambda _name: None
+            rust_namespace_summary(source).foreign_writes, lambda _name: None
         )
     )
     imports = _collect_imports(
         tree,
         import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(source, tree),
         namespace_premise=index.premise(tmp_path / "entry.py", frozenset()),
     )
     assert "namespace_mutation_leaf" in imports
@@ -526,12 +520,13 @@ def test_unknown_namespace_key_preserves_actual_importer_default(method):
     index = PythonGraphNamespaceIndex()
     index.merge(
         graph_python_namespace_writes(
-            python_namespace_summary(tree).foreign_writes, lambda _name: None
+            rust_namespace_summary(source).foreign_writes, lambda _name: None
         )
     )
     assert "math" in _collect_imports(
         tree,
         import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(source, tree),
         namespace_premise=index.premise(Path("entry.py"), frozenset()),
     )
 
@@ -588,10 +583,11 @@ def test_namespace_collision_keeps_relative_import_metadata_custody(
     index = PythonGraphNamespaceIndex()
     index.merge(
         graph_python_namespace_writes(
-            python_namespace_summary(tree).foreign_writes, lambda _name: None
+            rust_namespace_summary(source).foreign_writes, lambda _name: None
         )
     )
     premise = index.premise(tmp_path / "pkg" / "worker.py", frozenset())
+    admission = seeded_admission(source, tree, module_name="pkg.worker")
     if collision:
         with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
             _collect_imports(
@@ -599,6 +595,7 @@ def test_namespace_collision_keeps_relative_import_metadata_custody(
                 module_name="pkg.worker",
                 import_scan_mode="module_init",
                 namespace_premise=premise,
+                ast_digest_admission=admission,
             )
     else:
         assert "pkg.leaf" in _collect_imports(
@@ -606,16 +603,16 @@ def test_namespace_collision_keeps_relative_import_metadata_custody(
             module_name="pkg.worker",
             import_scan_mode="module_init",
             namespace_premise=premise,
+            ast_digest_admission=admission,
         )
 
 
 @pytest.mark.parametrize("future", [False, True])
 def test_lazy_own_namespace_writer_remains_a_callback_without_a_body_job(future):
-    tree = ast.parse(
-        ("from __future__ import annotations\n" if future else "")
-        + "def function(value: globals().pop('flag', None)):\n    pass\n"
+    source = ("from __future__ import annotations\n" if future else "") + (
+        "def function(value: globals().pop('flag', None)):\n    pass\n"
     )
-    summary = python_namespace_summary(tree, target_python=(3, 14))
+    summary = rust_namespace_summary(source, target_python=(3, 14))
     assert summary.own_names == (frozenset() if future else frozenset({"flag"}))
 
 
@@ -1254,11 +1251,12 @@ def test_import_cache_key_survives_alias_only_when_frame_is_sealed(
     from molt.compiler_analysis.python_string_facts import PythonStringBound
     from molt.target_python import TargetPythonVersion
 
-    tree = ast.parse(
+    source = (
         "import sys as original_sys\ndef publish(suffix, value):\n"
         "    key = f'plugins.{suffix}'\n"
         "    original_sys.modules[key] = value\n"
     )
+    tree = ast.parse(source)
     # The receiver's global read can run arbitrary code because this import
     # may be redirected. Its key is still scoped unless that code can edit
     # the publisher's active frame.
@@ -1266,6 +1264,9 @@ def test_import_cache_key_survives_alias_only_when_frame_is_sealed(
         tree,
         module_name="publisher",
         target_python=TargetPythonVersion(3, 13, 0),
+        ast_digest_admission=seeded_admission(
+            source, tree, module_name="publisher", target_python=(3, 13)
+        ),
         namespace_premise=PythonNamespacePremise(
             (), 0, 0, ("sys",), frame_locals_writer=frame_writer
         ),
@@ -1284,8 +1285,7 @@ def test_module_escape_consumes_only_exact_borrowed_call_operands() -> None:
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.target_python import TargetPythonVersion
 
-    tree = ast.parse(
-        """\
+    source = """\
 import sys
 from _intrinsics import require_intrinsic as require
 read = require("molt_namespace_entry_get")
@@ -1303,8 +1303,8 @@ def mixed(key, callback, flag):
 def dispatches_getattribute(key):
     return read_globals(sys.modules[key])
 """
-    )
-    raw = python_namespace_summary(tree)
+    tree = ast.parse(source)
+    raw = rust_namespace_summary(source)
     candidates = {
         row.line: row for row in raw.foreign_writes if row.construct == "module_escape"
     }
@@ -1323,6 +1323,9 @@ def dispatches_getattribute(key):
             tree,
             module_name="probe",
             target_python=TargetPythonVersion(3, 15, 0),
+            ast_digest_admission=seeded_admission(
+                source, tree, module_name="probe", target_python=(3, 15)
+            ),
             namespace_premise=PythonNamespacePremise(
                 foreign_writes, 0, 0, (), opaque_activation_sources=()
             ),
@@ -1344,19 +1347,21 @@ def test_computed_store_uses_the_attribute_operand_at_its_source_point() -> None
     from molt.compiler_analysis.python_string_facts import PythonStringBound
     from molt.target_python import TargetPythonVersion
 
-    tree = ast.parse(
-        """\
+    source = """\
 def assign(instance, suffix):
     name = f"public_{suffix}"
     setattr(instance, name, 1)
     name = "__class__"
     object.__setattr__(instance, name, 2)
 """
-    )
+    tree = ast.parse(source)
     scan = _collect_imports_for_graph(
         tree,
         module_name="producer",
         target_python=TargetPythonVersion(3, 15, 0),
+        ast_digest_admission=seeded_admission(
+            source, tree, module_name="producer", target_python=(3, 15)
+        ),
         namespace_premise=PythonNamespacePremise(
             (), 0, 0, (), opaque_activation_sources=()
         ),
@@ -1377,13 +1382,12 @@ def test_same_line_namespace_cache_writes_keep_source_site_order():
         refine_namespace_writes,
     )
 
-    tree = ast.parse(
-        "import sys\nsys.modules[key] = first; sys.modules[key] = second\n"
-    )
+    source = "import sys\nsys.modules[key] = first; sys.modules[key] = second\n"
+    tree = ast.parse(source)
     first, second = (
         python_node_source_key(statement.targets[0]) for statement in tree.body[1:]
     )
-    summary = python_namespace_summary(tree)
+    summary = rust_namespace_summary(source)
     assert {write.source_site for write in summary.foreign_writes} == {first, second}
     refined = refine_namespace_writes(
         summary,

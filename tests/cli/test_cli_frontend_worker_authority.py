@@ -133,6 +133,7 @@ def test_lowering_reuses_inventory_binding_facts_for_the_same_source(
     from molt.compiler_analysis.python_import_scan import SourceImportPurpose
     from molt.cli.syntax_facts import default_syntax_facts_table
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+    from tests.namespace_summary_test_support import rust_own_namespace_writes
 
     path = tmp_path / "app.py"
     source = "base = (1, 2, 3)\ndef total():\n    return len(base)\n"
@@ -141,9 +142,11 @@ def test_lowering_reuses_inventory_binding_facts_for_the_same_source(
     premise = PythonNamespacePremise(("unspelled_writer",), 0, 0, ())
     names = default_syntax_facts_table().names(source, target)
     assert names is not None
+    own_writes = rust_own_namespace_writes(source, target_python=target)
     catalog = _ModuleSourceCatalog(
         {"app": _ModuleSourceLease.path_backed(path)},
         namespace_declarations={"app": names},
+        namespace_own_writes={"app": own_writes},
     )
     _load_module_import_scan(
         path,
@@ -163,6 +166,7 @@ def test_lowering_reuses_inventory_binding_facts_for_the_same_source(
         module_name="app",
         target_python=target.feature_version,
         namespace_premise=premise,
+        namespace_own_writes=catalog.own_namespace_writes("app"),
         binding_namespace_view=catalog.binding_namespace_view("app", premise),
     )
     projected.visit(ast.parse(source))
@@ -173,6 +177,7 @@ def test_lowering_reuses_inventory_binding_facts_for_the_same_source(
         module_name="app",
         target_python=target.feature_version,
         namespace_premise=premise,
+        namespace_own_writes=own_writes,
     )
     original.visit(ast.parse(source))
     assert original.to_json(scope="module") == projected.to_json(scope="module")

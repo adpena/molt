@@ -2,6 +2,8 @@
   "authority": "tools/proof_plan.toml",
   "authority_inputs": [
     "src/molt/cli/module_source.py",
+    "src/molt/cli/project_roots.py",
+    "src/molt/cli/syntax_facts.py",
     "src/molt/typed_cache.py",
     "src/molt/cli/python_import_resolution.py",
     "src/molt/cli/python_import_topology.py",
@@ -215,6 +217,8 @@
     "src/molt/durable_file_identity.py",
     "src/molt/toolchain_facts.py",
     "src/molt/input_report.py",
+    "src/molt/build_record_schema_generated.py",
+    "src/molt/artifact_publication_names_generated.py",
     "src/molt/rust_toolchain.py",
     "src/molt/llvm_linker_roles.py",
     "src/molt/file_hashing.py",
@@ -5710,7 +5714,6 @@
         "tests/cli/test_cli_backend_output_pipeline_authority.py",
         "tests/cli/test_cli_backend_pipeline_authority.py",
         "tests/cli/test_cli_backend_prewarm.py",
-        "tests/cli/test_cli_binary_image_closure.py",
         "tests/cli/test_cli_build_diagnostics_authority.py",
         "tests/cli/test_cli_build_inputs_authority.py",
         "tests/cli/test_cli_build_output_layout_authority.py",
@@ -5880,7 +5883,6 @@
         "tests/cli/test_cli_backend_output_pipeline_authority.py",
         "tests/cli/test_cli_backend_pipeline_authority.py",
         "tests/cli/test_cli_backend_prewarm.py",
-        "tests/cli/test_cli_binary_image_closure.py",
         "tests/cli/test_cli_build_diagnostics_authority.py",
         "tests/cli/test_cli_build_inputs_authority.py",
         "tests/cli/test_cli_build_output_layout_authority.py",
@@ -6042,7 +6044,8 @@
       "family": "python_unit_collection",
       "id": "python.unit.cli.import-collection",
       "pytest": [
-        "tests/cli/test_cli_import_collection.py"
+        "tests/cli/test_cli_import_collection.py",
+        "tests/cli/test_cli_binary_image_closure.py"
       ],
       "pytest_observed_inputs": true,
       "pytest_worker_memory_gb": 6.25,
@@ -9620,11 +9623,12 @@
       "local.backend-ir-framing.0": "shared",
       "local.backend-llvm.0": "shared",
       "local.backend-native.0": "shared",
+      "local.backend-protocol-schema-authority.0": "shared",
       "local.backend-protocol-schema-authority.pytest": "shared",
       "local.browser-loader-deployment.pytest": "none",
       "local.browser-loader-deployment.pytest-select-0": "none",
       "local.browser-simd.pytest": "shared",
-      "local.build-early-cutoff.pytest-select-0": "none",
+      "local.build-early-cutoff.pytest-select-0": "shared",
       "local.build-output-identity.pytest": "shared",
       "local.builtin-binding-guard-authority.0": "shared",
       "local.builtin-binding-guard-authority.pytest": "shared",
@@ -9781,6 +9785,7 @@
       "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
+      "local.backend-protocol-schema-authority.0": "cargo test --locked -p molt-discovery --lib",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_syntax_facts.py",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
       "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
@@ -10328,10 +10333,13 @@
       },
       {
         "command_ids": [
+          "local.backend-protocol-schema-authority.0",
           "local.backend-protocol-schema-authority.pytest"
         ],
-        "description": "The CLI-to-backend protocol (protocol 8) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
-        "gates": [],
+        "description": "The CLI-to-backend protocol (protocol 9) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
+        "gates": [
+          "cargo test --locked -p molt-discovery --lib"
+        ],
         "globs": [
           "runtime/backend_protocol.toml",
           "tools/gen_backend_protocol.py",
@@ -10340,7 +10348,9 @@
           "runtime/molt-backend/src/backend_process/syntax_facts.rs",
           "src/molt/backend_protocol_generated.py",
           "src/molt/cli/syntax_facts.py",
-          "runtime/molt-discovery/**"
+          "runtime/molt-discovery/**",
+          "tests/fixtures/molt_discovery/**",
+          "tools/record_discovery_vectors.py"
         ],
         "name": "backend-protocol-schema-authority",
         "pytest": [
@@ -11276,18 +11286,26 @@
         ]
       },
       {
+        "cargo_target_access": "shared",
         "command_ids": [
           "local.build-early-cutoff.pytest-select-0"
         ],
         "description": "Source-bound build records and default outputs preserve early reuse and failure admission.",
         "gates": [],
         "globs": [
+          "runtime/molt-launcher/**",
+          "runtime/build_record_schema.toml",
           "src/molt/build_record.py",
+          "src/molt/build_record_handoff.py",
           "src/molt/input_report.py",
           "src/molt/cli/module_source.py",
+          "src/molt/cli/python_import_topology.py",
           "src/molt/build_output_selection.py",
           "src/molt/cli/build_command.py",
           "src/molt/cli/build_output_layout.py",
+          "src/molt/cli/config_resolution.py",
+          "src/molt/cli/project_roots.py",
+          "tests/build_record_launcher.py",
           "tests/test_build_record.py",
           "tests/cli/test_build_early_cutoff.py",
           "tests/cli/test_compiler_source_root.py",
@@ -11297,7 +11315,7 @@
         "pytest_select": [
           {
             "all": true,
-            "cargo_target_access": "none",
+            "cargo_target_access": "shared",
             "targets": [
               "tests/test_build_record.py",
               "tests/cli/test_build_early_cutoff.py",
@@ -11310,12 +11328,16 @@
               "tests/cli/test_cli_import_collection.py::test_new_source_hash_namespace_starts_cold"
             ],
             "toolchains": [
-              "python"
+              "python",
+              "cargo",
+              "rustc"
             ]
           }
         ],
         "toolchains": [
-          "python"
+          "python",
+          "cargo",
+          "rustc"
         ]
       },
       {
@@ -12644,6 +12666,7 @@
           "src/molt/compiler_analysis/python_effects_generated.py",
           "runtime/molt-ir/src/python_effects_generated.rs",
           "runtime/molt-ir/src/lib.rs",
+          "runtime/molt-discovery/src/effects_generated.rs",
           "tests/test_gen_python_effects.py"
         ],
         "name": "python-effect-capability-authority",
@@ -13260,6 +13283,14 @@
         "git",
         "kache"
       ],
+      "local.backend-protocol-schema-authority.0": [
+        "python",
+        "rustfmt",
+        "cargo",
+        "rustc",
+        "git",
+        "kache"
+      ],
       "local.backend-protocol-schema-authority.pytest": [
         "python",
         "rustfmt",
@@ -13289,7 +13320,11 @@
         "node"
       ],
       "local.build-early-cutoff.pytest-select-0": [
-        "python"
+        "python",
+        "cargo",
+        "rustc",
+        "git",
+        "kache"
       ],
       "local.build-output-identity.pytest": [
         "python",

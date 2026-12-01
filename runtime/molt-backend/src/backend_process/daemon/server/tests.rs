@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
+use crate::backend_process::syntax_facts::inline_test_request;
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -231,16 +232,11 @@ fn exchange(stream: &mut UnixStream, line: &str) -> serde_json::Value {
 /// A syntax-facts request for inline source with no store: real work that
 /// needs no compile.
 fn syntax_facts_request(source: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let key: String = Sha256::digest(source.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!(
-        "{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},\"syntax_facts\":{{\"target_minor\":15,\
-         \"store\":null,\"sources\":[{{\"key\":\"{key}\",\"path\":null,\"text\":{}}}]}}}}",
-        serde_json::to_string(source).expect("json string")
-    )
+    serde_json::json!({
+        "version": BACKEND_DAEMON_PROTOCOL_VERSION,
+        "syntax_facts": inline_test_request(source),
+    })
+    .to_string()
 }
 
 #[test]

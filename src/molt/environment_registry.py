@@ -34,6 +34,39 @@ from molt.process_environment import (
     ProcessEnvironmentBuilder,
 )
 
+# Keys that name the terminal or login session. No build step reads them for
+# its artifact (`TERM` only styles progress output); they change between
+# shells and would defeat every hit. Everything else is keyed, `PWD` included:
+# compilers may take the debug-info directory from it.
+SESSION_ENVIRONMENT_KEYS = frozenset(
+    {
+        "_",
+        # The agent's execution request id changes on every shell command.
+        "CODEX_TOOL_CALL_ID",
+        "COLORTERM",
+        "COLUMNS",
+        "ITERM_PROFILE",
+        "ITERM_SESSION_ID",
+        "LINES",
+        "OLDPWD",
+        # pytest's temporary root, which the memory guard rebinds to each
+        # guarded child's scratch lease; only pytest reads it.
+        "PYTEST_DEBUG_TEMPROOT",
+        "SECURITYSESSIONID",
+        "SHLVL",
+        "SSH_AGENT_PID",
+        "SSH_AUTH_SOCK",
+        "TERM",
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "TERM_SESSION_ID",
+        "TMUX",
+        "TMUX_PANE",
+        "__CFBundleIdentifier",
+        "__CF_USER_TEXT_ENCODING",
+    }
+)
+
 AUDIENCES: tuple[str, ...] = ("user", "developer", "ci", "internal")
 KINDS: tuple[str, ...] = (
     "bool",

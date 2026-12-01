@@ -18,13 +18,15 @@ from molt.compiler_analysis.builtin_binding_guards_generated import (
 )
 import pytest
 
-from molt.compiler_analysis.python_binding_flow import analyze_python_source_bindings
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_identity_catalog_generated import (
     BUILTIN_IDENTITIES,
     PythonMember,
 )
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 GUARD = "molt_guard_builtin_bindings"
 MATRIX_SUPPORT = (
@@ -77,7 +79,11 @@ def test_implicit_class_builder_guard_precedes_base_evaluation():
 def _premise_ops(
     source: str, suffix: str, premise: PythonNamespacePremise = CLOSED
 ) -> list[dict]:
-    generator = SimpleTIRGenerator(module_name="mod", namespace_premise=premise)
+    generator = SimpleTIRGenerator(
+        module_name="mod",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     (function,) = [
         f for f in generator.to_json()["functions"] if f["name"].endswith(suffix)
@@ -140,7 +146,7 @@ def work(xs):
 max = 3
 top = len([1])
 """
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     bits: dict[tuple[int, str], int] = {}
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):

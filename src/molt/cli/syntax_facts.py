@@ -1,12 +1,14 @@
-"""Module-local syntax facts from the Rust compiler process (HF-938 R2).
+"""Module-local syntax facts from the Rust compiler process (HF-938 R2, Q1).
 
 Discovery asks the backend binary (``molt-backend --stdio``) for each
-source's namespace declarations: the universe of names its code can spell,
+source's namespace declarations (the universe of names its code can spell,
 its initializer bindings, its isolate spawn line and its flat callable
-declarations. One request carries one discovery wave: every source the
-operation expects and has not described yet. The Rust side parses each new
-source once, in parallel, and keeps a content-addressed record per producer,
-target minor and text, so a warm build reads records without parsing.
+declarations) and its raw namespace-write summary (``PythonNamespaceSummary``,
+HF-226). One request carries one discovery wave: every source the operation
+expects and has not described yet. The Rust side parses each new source once,
+in parallel, and keeps a content-addressed record per producer, target minor,
+text, package and support selection, so a warm build reads records without
+parsing.
 
 The child speaks the daemon protocol (one JSON line each way;
 ``runtime/backend_protocol.toml``) and exits when its stdin closes, so it
@@ -15,12 +17,15 @@ never outlives the operation that started it.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,18 +36,30 @@ from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
     ModuleNamesFacts,
     ModuleSyntaxFacts,
+    NamespaceSummaryFacts,
+    SourceKey,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
     SyntaxFactsSource,
     SyntaxFactsStoreRead,
 )
 from molt.compiler_analysis.python_namespace_graph import SourceModuleNames
-from molt.target_python import TargetPythonVersion
+from molt.compiler_analysis.python_namespace_writes import (
+    PythonNamespaceSummary,
+    decode_python_namespace_write,
+)
+from molt.target_python import (
+    _DEFAULT_TARGET_PYTHON_VERSION,
+    TargetPythonVersion,
+)
 from molt.typed_cache import typed_cache
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from molt.backend_executable_names import CodegenBackend
     from molt.cli.rust_cpu_policy import RustCpuPolicy
+    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
 
 class SyntaxFactsError(RuntimeError):
@@ -64,7 +81,9 @@ _RESPONSE = msgspec.json.Decoder(_Response)
 
 
 class _StdioHost:
-    """One ``molt-backend --stdio`` child: a request line in, a response line out."""
+    """One ``molt-backend --stdio`` child: a request line in, a response line out.
+
+    The producer slot owns it for an entire request."""
 
     def __init__(self, binary: Path) -> None:
         # A file, not a pipe: the child's diagnostics can never fill a buffer
@@ -115,6 +134,74 @@ class _StdioHost:
             process.wait()
         self._stderr.close()
 
+    def close_inherited_streams(self) -> None:
+        # In the forked process only close its copies. The child still belongs
+        # to the parent, which will wait for it.
+        for stream in (self._process.stdin, self._process.stdout, self._stderr):
+            if stream is not None:
+                stream.close()
+
+
+class _HostSlot:
+    """The process's one producer child, keyed by (backend binary, record
+    root). Every table shares it: tools and tests build many tables, and a
+    child per table outlived its table (2,550 children in one test cohort).
+    A table that needs another key closes the old child first, and the
+    process closes the last one at exit."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.key: tuple[Path, Path | None] | None = None
+        self.host: _StdioHost | None = None
+
+
+_HOST_SLOT = _HostSlot()
+
+
+@contextmanager
+def _producer_host(producer: SyntaxFactsProducer) -> Generator[_StdioHost]:
+    """Hold the slot until the caller finishes using its child."""
+    slot = _HOST_SLOT
+    key = (producer.binary, producer.store)
+    with slot.lock:
+        if slot.host is None or slot.key != key:
+            if slot.host is not None:
+                slot.host.close()
+            slot.key, slot.host = key, None
+            slot.host = _StdioHost(producer.binary)
+        yield slot.host
+
+
+def close_producer_host() -> None:
+    """Close the process's producer child now, if it has one; the next wave
+    starts a fresh one."""
+    slot = _HOST_SLOT
+    with slot.lock:
+        host = slot.host
+        slot.key, slot.host = None, None
+        if host is not None:
+            host.close()
+
+
+def _after_fork_in_child() -> None:
+    # The before hook froze I/O at a request boundary.
+    slot = _HOST_SLOT
+    try:
+        if slot.host is not None:
+            slot.host.close_inherited_streams()
+    finally:
+        slot.key, slot.host = None, None
+        slot.lock.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_HOST_SLOT.lock.acquire,
+        after_in_parent=_HOST_SLOT.lock.release,
+        after_in_child=_after_fork_in_child,
+    )
+atexit.register(close_producer_host)
+
 
 def text_key(text: str) -> str:
     """The store key of a source text: SHA-256 of its UTF-8 bytes."""
@@ -141,6 +228,46 @@ class SyntaxFactsStats:
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
         }
+
+
+def _key(key: SourceKey | None) -> list[object] | None:
+    return (
+        None
+        if key is None
+        else [key.line, key.col, key.end_line, key.end_col, key.kind]
+    )
+
+
+def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
+    """Decode the Rust summary into the domain type through its one validator."""
+    return PythonNamespaceSummary(
+        None if facts.own_names is None else frozenset(facts.own_names),
+        tuple(
+            decode_python_namespace_write(
+                [
+                    row.module,
+                    row.name,
+                    row.construct,
+                    row.line,
+                    _key(row.source_owner),
+                    _key(row.source_site),
+                    None
+                    if row.key_bound is None
+                    else [
+                        row.key_bound.prefix,
+                        row.key_bound.suffix,
+                        row.key_bound.minimum,
+                    ],
+                    list(row.initialized),
+                    _key(row.key_source),
+                    [[_key(item.call), item.position] for item in row.borrowed_if],
+                ]
+            )
+            for row in facts.foreign_writes
+        ),
+        facts.own_reflection_line,
+        facts.own_namespace_line,
+    )
 
 
 def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
@@ -178,9 +305,15 @@ class _Pending:
     text: str
     path: Path | None
     utf8_file: bool
+    package: str | None
+    support_roots: tuple[str, ...]
 
 
-type _Slot = tuple[int, str]
+# A record's identity within one target minor: text key, package and sorted
+# native support roots (empty for the complete source).
+type _Record = tuple[str, str | None, tuple[str, ...]]
+type _Slot = tuple[int, str, str | None, tuple[str, ...]]
+type _TextSlot = tuple[int, str]
 
 
 class SyntaxFactsTable:
@@ -193,15 +326,22 @@ class SyntaxFactsTable:
 
     def __init__(self, producer: Callable[[], SyntaxFactsProducer]) -> None:
         self._producer = producer
-        self._store: Path | None = None
-        self._host: _StdioHost | None = None
-        self._facts: dict[_Slot, ModuleSyntaxFacts] = {}
+        self._resolved: SyntaxFactsProducer | None = None
+        self._fingerprint: str | None = None
+        # Each answered record's wire value waits here until its first read,
+        # which decodes it and drops the wire value: an operation holds one
+        # copy of each fact, never the wire form beside the decoded one.
+        # Declarations do not depend on the package or selection: the first
+        # record of a text answers for all of them.
+        self._wire_names: dict[_TextSlot, ModuleNamesFacts | None] = {}
+        self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # One decoded value per source: premises built from a universe keep
         # this one frozenset (identity makes their equality checks cheap and
         # their memory shared), never a fresh copy per caller.
-        self._names: dict[_Slot, SourceModuleNames | None] = {}
+        self._names: dict[_TextSlot, SourceModuleNames | None] = {}
+        self._summaries: dict[_Slot, PythonNamespaceSummary | None] = {}
         self._keys: dict[str, str] = {}
-        self._pending: dict[int, dict[str, _Pending]] = {}
+        self._pending: dict[int, dict[_Record, _Pending]] = {}
         self.stats = SyntaxFactsStats()
 
     def _key(self, text: str) -> str:
@@ -217,14 +357,54 @@ class SyntaxFactsTable:
         path: Path | None = None,
         *,
         utf8_file: bool = False,
+        package: str | None = None,
+        support_roots: tuple[str, ...] = (),
     ) -> None:
         """Add a source to the next wave. ``utf8_file`` says ``path`` holds
-        UTF-8 bytes that decode to ``text``; otherwise the text is sent."""
+        UTF-8 bytes that decode to ``text``; otherwise the text is sent.
+        ``package`` and ``support_roots`` select the namespace summary."""
         minor = target_python.feature_version[1]
         key = self._key(text)
+        record = (key, package, support_roots)
         pending = self._pending.setdefault(minor, {})
-        if (minor, key) not in self._facts and key not in pending:
-            pending[key] = _Pending(key, text, path, utf8_file)
+        if not self._answered((minor, *record)) and record not in pending:
+            pending[record] = _Pending(
+                key, text, path, utf8_file, package, support_roots
+            )
+
+    def _answered(self, slot: _Slot) -> bool:
+        return slot in self._summaries or slot in self._wire_summaries
+
+    def _record(
+        self,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path | None,
+        *,
+        utf8_file: bool,
+        package: str | None,
+        support_roots: tuple[str, ...],
+    ) -> _Slot:
+        """The record's slot, after asking the producer if it is unanswered."""
+        slot = (
+            target_python.feature_version[1],
+            self._key(text),
+            package,
+            support_roots,
+        )
+        if not self._answered(slot):
+            self.expect(
+                text,
+                target_python,
+                path,
+                utf8_file=utf8_file,
+                package=package,
+                support_roots=support_roots,
+            )
+            self.flush()
+            if not self._answered(slot):
+                raise SyntaxFactsError("the syntax facts producer skipped a source")
+        return slot
 
     def names(
         self,
@@ -238,14 +418,89 @@ class SyntaxFactsTable:
         slot = (target_python.feature_version[1], self._key(text))
         if slot in self._names:
             return self._names[slot]
-        facts = self._facts.get(slot)
-        if facts is None:
-            self.expect(text, target_python, path, utf8_file=utf8_file)
-            self.flush()
-            facts = self._facts[slot]
-        decoded = None if facts.names is None else _decode_names(facts.names)
+        if slot not in self._wire_names:
+            self._record(
+                text,
+                target_python,
+                path,
+                utf8_file=utf8_file,
+                package=None,
+                support_roots=(),
+            )
+        wire = self._wire_names.pop(slot)
+        decoded = None if wire is None else _decode_names(wire)
         self._names[slot] = decoded
         return decoded
+
+    def namespace_summary(
+        self,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path | None = None,
+        *,
+        utf8_file: bool = False,
+        package: str | None,
+        support_roots: tuple[str, ...] = (),
+    ) -> PythonNamespaceSummary | None:
+        """The raw namespace-write summary of the source (or of its native
+        support slice) under ``package``; None when the target minor's parser
+        refuses the source or a support root names no top-level binding."""
+        slot = self._record(
+            text,
+            target_python,
+            path,
+            utf8_file=utf8_file,
+            package=package,
+            support_roots=support_roots,
+        )
+        if slot in self._summaries:
+            return self._summaries[slot]
+        wire = self._wire_summaries.pop(slot)
+        decoded = None if wire is None else _decode_namespace(wire)
+        self._summaries[slot] = decoded
+        return decoded
+
+    def seed_namespace_summary(
+        self,
+        admission: _PythonAstDigestAdmission,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path | None = None,
+        *,
+        utf8_file: bool = False,
+        package: str | None,
+        support_roots: tuple[str, ...] = (),
+    ) -> PythonNamespaceSummary:
+        """Seed a scan generation's admission with its source's summary
+        (``admitted_namespace_summary`` reads it)."""
+        context = (target_python.feature_version, package)
+        known = admission.namespace_summaries.get(context)
+        if known is not None:
+            return known
+        summary = self.namespace_summary(
+            text,
+            target_python,
+            path,
+            utf8_file=utf8_file,
+            package=package,
+            support_roots=support_roots,
+        )
+        if summary is None:
+            raise SyntaxFactsError(
+                "the syntax facts producer has no namespace summary for a source"
+                " the scan admitted"
+            )
+        admission.namespace_summaries[context] = summary
+        return summary
+
+    def producer_fingerprint(self) -> str:
+        """The fingerprint of the Rust producer that answers this table: the
+        digest of the molt-discovery sources (``SyntaxFactsResponse.producer``).
+        Records derived from its facts are keyed by it."""
+        if self._fingerprint is None:
+            self._request(_DEFAULT_TARGET_PYTHON_VERSION.feature_version[1], [])
+        assert self._fingerprint is not None
+        return self._fingerprint
 
     def universe(
         self,
@@ -275,6 +530,8 @@ class SyntaxFactsTable:
                         key=item.key,
                         path=str(item.path) if item.utf8_file and item.path else None,
                         text=None if item.utf8_file and item.path else item.text,
+                        package=item.package,
+                        support_roots=item.support_roots,
                     )
                     for item in pending
                 ],
@@ -287,37 +544,51 @@ class SyntaxFactsTable:
                 self._request(
                     minor,
                     [
-                        SyntaxFactsSource(key=item.key, path=None, text=item.text)
+                        SyntaxFactsSource(
+                            key=item.key,
+                            path=None,
+                            text=item.text,
+                            package=item.package,
+                            support_roots=item.support_roots,
+                        )
                         for item in changed
                     ],
                 )
 
     def start(self) -> None:
-        """Resolve the producer and start its child now.
+        """Resolve the producer and start (or share) its child now.
 
         A build calls this before discovery: admitting the backend compiler
         allocates transiently, and done first that memory is reused by
         discovery instead of adding to its peak.
         """
-        if self._host is None:
-            producer = self._producer()
-            self._store = producer.store
-            self._host = _StdioHost(producer.binary)
+        if self._resolved is None:
+            self._resolved = self._producer()
+        with _producer_host(self._resolved):
+            pass
 
     def _request(
         self, minor: int, sources: list[SyntaxFactsSource]
     ) -> list[ModuleSyntaxFacts | None]:
-        self.start()
-        assert self._host is not None
+        if self._resolved is None:
+            self._resolved = self._producer()
+        producer = self._resolved
         started = time.perf_counter()
-        response = self._host.request(
-            SyntaxFactsRequest(
-                target_minor=minor,
-                store=None if self._store is None else str(self._store),
-                sources=tuple(sources),
+        with _producer_host(producer) as host:
+            response = host.request(
+                SyntaxFactsRequest(
+                    target_minor=minor,
+                    store=None if producer.store is None else str(producer.store),
+                    sources=tuple(sources),
+                )
             )
-        )
         self.stats.round_trip_s += time.perf_counter() - started
+        if self._fingerprint is None:
+            self._fingerprint = response.producer
+        elif self._fingerprint != response.producer:
+            raise SyntaxFactsError(
+                "the syntax facts producer changed within an operation"
+            )
         self.stats.waves += 1
         self.stats.sources += len(sources)
         self.stats.producer_us += response.elapsed_us
@@ -328,18 +599,23 @@ class SyntaxFactsTable:
         for source, result in zip(sources, response.results):
             reads[result.store] = reads.get(result.store, 0) + 1
             if result.facts is not None:
-                if result.facts.key != source.key:
+                facts = result.facts
+                if (
+                    facts.key != source.key
+                    or facts.package != source.package
+                    or facts.support_roots != source.support_roots
+                ):
                     raise SyntaxFactsError(
                         "the syntax facts producer answered another source"
                     )
-                self._facts[minor, source.key] = result.facts
+                slot = (minor, source.key, source.package, source.support_roots)
+                if not self._answered(slot):
+                    self._wire_summaries[slot] = facts.namespace
+                text_slot = (minor, source.key)
+                if text_slot not in self._names:
+                    self._wire_names.setdefault(text_slot, facts.names)
             out.append(result.facts)
         return out
-
-    def close(self) -> None:
-        if self._host is not None:
-            self._host.close()
-            self._host = None
 
 
 def build_syntax_facts_table(

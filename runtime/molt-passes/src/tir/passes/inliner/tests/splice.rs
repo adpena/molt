@@ -1220,6 +1220,68 @@ fn framed_caller(local: bool, guarded: bool) -> TirFunction {
 }
 
 #[test]
+fn refused_observable_splice_retries_only_the_ordinary_sibling() {
+    let mut caller = framed_caller(true, true);
+    let result = caller.fresh_value();
+    caller.value_types.insert(result, TirType::I64);
+    let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
+    let mut call = TirOp::new(OpCode::Call, vec![], vec![result]);
+    call.attrs
+        .insert("s_value".into(), AttrValue::Str("constfn".into()));
+    block.ops.push(call);
+
+    let mut module = module(vec![caller, framed_callee("target"), const_callee()]);
+    let (graph, summaries) = analysis(&module);
+    let caller = id_of(&module, "caller");
+    assert_eq!(graph.static_call_sites(caller).len(), 2);
+    let stats = run_inliner(
+        &mut module,
+        &graph,
+        &summaries,
+        &TargetInfo::native_release_fast(),
+        &HashSet::default(),
+    );
+
+    assert_eq!(stats.sites_inlined, 1);
+    assert_eq!(stats.changed_functions, [caller]);
+    let body = &module.functions[0];
+    crate::tir::verify::verify_function(body).unwrap();
+    let call_graph = CallGraph::build(&module);
+    let sites = call_graph.static_call_sites(caller);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].callee, id_of(&module, "target"));
+    assert!(
+        body.blocks
+            .values()
+            .flat_map(|block| &block.ops)
+            .any(|op| op.exception_edge_kind()
+                == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin))
+    );
+}
+
+#[test]
+fn a_refused_mixed_splice_cannot_retry_the_same_remaining_sites() {
+    use super::super::driver::retain_retry_sites;
+
+    let callee = framed_callee("target");
+    let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
+    let first = caller.next_value;
+    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
+    crate::tir::verify::verify_function(&caller).unwrap();
+    assert!(crate::tir::passes::spliced_frame::hot_observer_bracket(&caller, first).is_some());
+
+    // A retry can have an observer of its own (for example from a packed
+    // projection). The same refusal cannot schedule a third attempt.
+    let observable = [true, false];
+    let mut admitted = [true, true];
+    assert!(retain_retry_sites(&mut admitted, &observable));
+    assert_eq!(admitted, [false, true]);
+    assert!(!retain_retry_sites(&mut admitted, &observable));
+    assert_eq!(admitted, [false, true]);
+    assert!(!retain_retry_sites(&mut [true, false], &observable));
+}
+
+#[test]
 fn a_frame_entering_callee_splices_with_its_frame_observable() {
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let callee = framed_callee("target");

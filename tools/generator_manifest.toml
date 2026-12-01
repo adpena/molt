@@ -266,6 +266,7 @@ tool = "tools/gen_python_effects.py"
 outputs = [
   "src/molt/compiler_analysis/python_effects_generated.py",
   "runtime/molt-ir/src/python_effects_generated.rs",
+  "runtime/molt-discovery/src/effects_generated.rs",
 ]
 source = "runtime/python_effects.toml + tools/generator_io.py"
 check_mode = true
@@ -380,6 +381,8 @@ outputs = [
   "src/molt/backend_protocol_generated.py",
   "src/molt/backend_daemon_protocol_version.txt",
   "src/molt/build_record_schema_generated.py",
+  "src/molt/artifact_publication_names_generated.py",
+  "runtime/molt-launcher/src/schema_generated.rs",
 ]
 source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + tools/generator_io.py"
 check_mode = true
@@ -1109,8 +1112,9 @@ outputs = [
   "docs/environment-variables.generated.md",
   "runtime/molt-runtime/src/runtime_flags_generated.rs",
   "runtime/molt-host-process/src/host_process_environment_generated.rs",
+  "runtime/molt-launcher/src/selection_generated.rs",
 ]
-source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + tools/generator_io.py"
+source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + src/molt/disk_capacity.py + src/molt/durable_file_identity.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_environment_registry.py --check"

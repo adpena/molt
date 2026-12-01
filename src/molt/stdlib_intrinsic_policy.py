@@ -20,7 +20,6 @@ from molt.compiler_analysis.python_namespace_graph import (
 )
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
-    python_namespace_summary,
     python_package_name,
 )
 from collections import deque
@@ -676,13 +675,49 @@ def stdlib_module_namespace_summary(
     path: Path,
     *,
     target_python: TargetPythonVersion,
+    source: str | bytes | None = None,
+    admission: _PythonAstDigestAdmission | None = None,
 ) -> PythonNamespaceSummary:
-    tree = _stdlib_module_source_tree(module_name, path, target_python=target_python)
-    return python_namespace_summary(
-        tree,
-        package=python_package_name(module_name, is_package=path.name == "__init__.py"),
-        target_python=target_python.feature_version,
+    """The module's raw namespace summary from the Rust producer, seeded into
+    ``admission`` when the caller scans the same source."""
+    from molt.cli.module_source import PythonSourceSnapshot
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    try:
+        if isinstance(source, str):
+            text, file_path, utf8_file = source, None, False
+        else:
+            snapshot = PythonSourceSnapshot(
+                path, path.read_bytes() if source is None else source
+            )
+            text = snapshot.text
+            file_path = path if source is None else None
+            utf8_file = source is None and snapshot.utf8_file
+    except (OSError, UnicodeError, SyntaxError) as exc:
+        raise UnresolvedStaticImportError(
+            f"stdlib intrinsic import evidence ({module_name}: {path}, "
+            f"Python {target_python.short}) cannot read source: {exc}"
+        ) from exc
+    table = default_syntax_facts_table()
+    package = python_package_name(module_name, is_package=path.name == "__init__.py")
+    if admission is not None:
+        return table.seed_namespace_summary(
+            admission,
+            text,
+            target_python,
+            file_path,
+            utf8_file=utf8_file,
+            package=package,
+        )
+    summary = table.namespace_summary(
+        text, target_python, file_path, utf8_file=utf8_file, package=package
     )
+    if summary is None:
+        raise UnresolvedStaticImportError(
+            f"stdlib intrinsic import evidence ({module_name}: {path}, "
+            f"Python {target_python.short}) cannot parse source"
+        )
+    return summary
 
 
 @dataclass(frozen=True, slots=True)
@@ -756,6 +791,13 @@ def stdlib_module_intrinsic_facts(
     )
     use = _intrinsic_use_from_tree(tree)
     admission = _PythonAstDigestAdmission(tree)
+    namespace_summary = stdlib_module_namespace_summary(
+        module_name,
+        path,
+        target_python=target_python,
+        source=source,
+        admission=admission,
+    )
     evidence = _stdlib_module_import_evidence_from_tree(
         module_name,
         path,
@@ -763,12 +805,6 @@ def stdlib_module_intrinsic_facts(
         target_python=target_python,
         namespace_premise=namespace_premise,
         admission=admission,
-    )
-    namespace_summary = python_namespace_summary(
-        tree,
-        package=python_package_name(module_name, is_package=path.name == "__init__.py"),
-        target_python=target_python.feature_version,
-        ast_digest_admission=admission,
     )
     return StdlibModuleIntrinsicFacts(
         _stdlib_module_intrinsic_status_from_tree(tree, path.name, use),

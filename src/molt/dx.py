@@ -255,7 +255,12 @@ class _ArtifactRootBinding:
 
 
 _ARTIFACT_BINDING_SCHEMA = "molt.artifact-root-binding.v2"
+# The family binding record beside the Git common directory's molt state.
+ARTIFACT_BINDING_NAME = "artifact-root.v2.json"
+_ARTIFACT_BINDING_LEGACY_NAME = "artifact-root.json"
 _ARTIFACT_BINDING_MAX_BYTES = 16 * 1024
+_ARTIFACT_FREE_ENV = "MOLT_EXTERNAL_MIN_FREE_GB"
+_ARTIFACT_FREE_DEFAULT_GIB = 20.0
 _ARTIFACT_BINDING_REMEDY = (
     "Mount/restore the bound directory or free space there; to change the binding run "
     "`python -m molt.checkout_provisioning artifact-root --bind /absolute/root` "
@@ -283,7 +288,7 @@ def artifact_root_binding_path(
         )
     except (OSError, ValueError, RuntimeError) as exc:
         raise DxConfigError(str(exc)) from exc
-    return None if state is None else state / "artifact-root.v2.json"
+    return None if state is None else state / ARTIFACT_BINDING_NAME
 
 
 def _read_artifact_root_binding(
@@ -333,7 +338,7 @@ def _provision_artifact_root_binding(record: Path) -> None:
     from molt.exact_json import read_exact, write_exact
     from molt.file_locks import _acquire_file_lock, _release_file_lock
 
-    legacy = record.with_name("artifact-root.json")
+    legacy = record.with_name(_ARTIFACT_BINDING_LEGACY_NAME)
     if record.exists() or not legacy.exists():
         return
     try:
@@ -409,7 +414,7 @@ def _load_artifact_root_binding(
         try:
             record.lstat()
         except FileNotFoundError:
-            if record.with_name("artifact-root.json").exists():
+            if record.with_name(_ARTIFACT_BINDING_LEGACY_NAME).exists():
                 raise ValueError(
                     "legacy binding requires canonical provisioning: "
                     "`python -m molt.checkout_provisioning artifact-root`"
@@ -447,12 +452,14 @@ def _load_artifact_root_binding(
 
 
 def _external_artifact_required_bytes(env: Mapping[str, str]) -> int:
-    configured = env.get("MOLT_EXTERNAL_MIN_FREE_GB", "").strip()
+    configured = env.get(_ARTIFACT_FREE_ENV, "").strip()
     try:
-        return capacity_bytes_from_gib(float(configured) if configured else 20.0)
+        return capacity_bytes_from_gib(
+            float(configured) if configured else _ARTIFACT_FREE_DEFAULT_GIB
+        )
     except ValueError as exc:
         raise DxConfigError(
-            f"invalid MOLT_EXTERNAL_MIN_FREE_GB value {configured!r}: {exc}"
+            f"invalid {_ARTIFACT_FREE_ENV} value {configured!r}: {exc}"
         ) from None
 
 
@@ -541,7 +548,7 @@ def set_artifact_root_binding(
             )
         if binding is None:
             durable_remove_path(record)
-            durable_remove_path(record.with_name("artifact-root.json"))
+            durable_remove_path(record.with_name(_ARTIFACT_BINDING_LEGACY_NAME))
         else:
             _validate_artifact_binding(
                 binding, os.environ if env is None else env, use=ArtifactRootUse.BUILD

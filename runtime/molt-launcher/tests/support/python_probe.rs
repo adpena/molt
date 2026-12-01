@@ -8,6 +8,11 @@ const BOOTSTRAP: &str = include_str!("../../../../packaging/bootstrap.py");
 
 fn main() {
     let args: Vec<OsString> = env::args_os().collect();
+    #[cfg(unix)]
+    if args.get(5).and_then(|argument| argument.to_str()) == Some(BOOTSTRAP) {
+        report_bundle_admission(&args);
+        return;
+    }
     let expected_guest = [
         OsString::from("literal [x] & y.py"),
         OsString::from("--output"),
@@ -61,4 +66,83 @@ fn main() {
     }
     println!("transport-ok");
     std::process::exit(23);
+}
+
+#[cfg(unix)]
+fn report_bundle_admission(args: &[OsString]) {
+    use molt_launcher::schema_generated::{
+        BUNDLE_ADMISSION_LENGTH_BYTES, BundleAdmission, EnvEntry, SCHEMA_DIGEST,
+    };
+    use serde_bytes::{ByteArray, ByteBuf};
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let descriptor = args[6].to_str().expect("admission fd").parse().expect("fd");
+    // SAFETY: the launcher passed the sole inherited writer for this test.
+    let mut channel = unsafe { File::from_raw_fd(descriptor) };
+    let frame = env::var("PROBE_ADMISSION_FRAME").ok();
+    if frame.is_some() {
+        // SAFETY: this single-threaded stand-in only polls and exits in the
+        // forked child. It holds this process's descriptor copies until the
+        // test closes stdin. The timeout also bounds a failed test's helper.
+        let holder = unsafe { libc::fork() };
+        assert!(holder >= 0, "fork descriptor holder");
+        if holder == 0 {
+            let mut release = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: release is a valid descriptor for this bounded poll.
+            unsafe {
+                libc::poll(&mut release, 1, 30_000);
+                libc::_exit(0);
+            }
+        }
+    }
+    let interpreter = env::var_os("PROBE_FINAL_INTERPRETER").expect("compiler probe");
+    let response = BundleAdmission {
+        schema_digest: ByteArray::new(SCHEMA_DIGEST),
+        bundle_generation: "a".repeat(64),
+        interpreter: ByteBuf::from(interpreter.as_bytes().to_vec()),
+        cwd: ByteBuf::from(
+            env::current_dir()
+                .expect("cwd")
+                .as_os_str()
+                .as_bytes()
+                .to_vec(),
+        ),
+        argv: args[8..]
+            .iter()
+            .map(|argument| ByteBuf::from(argument.as_bytes().to_vec()))
+            .collect(),
+        compiler_args: args[8..]
+            .iter()
+            .map(|argument| ByteBuf::from(argument.as_bytes().to_vec()))
+            .collect(),
+        environment: env::vars_os()
+            .map(|(name, value)| EnvEntry {
+                name: ByteBuf::from(name.as_bytes().to_vec()),
+                value: ByteBuf::from(value.as_bytes().to_vec()),
+            })
+            .collect(),
+    };
+    let mut payload = serde_json::to_vec(&response).expect("encode admission response");
+    let length = u32::try_from(payload.len()).expect("response length");
+    let header: [u8; BUNDLE_ADMISSION_LENGTH_BYTES as usize] = length.to_be_bytes();
+    if frame.as_deref() == Some("short-header") {
+        channel.write_all(&header[..2]).expect("partial header");
+        return;
+    }
+    channel.write_all(&header).expect("write admission header");
+    if frame.as_deref() == Some("short-body") {
+        payload.truncate(payload.len() - 1);
+    }
+    channel.write_all(&payload).expect("write admission body");
+    let refusal = env::var_os("PROBE_ADMISSION_REFUSAL").expect("refusal sentinel");
+    if PathBuf::from(refusal).exists() {
+        std::process::exit(31);
+    }
 }

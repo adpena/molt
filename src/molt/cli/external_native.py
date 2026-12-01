@@ -1331,9 +1331,19 @@ def _validate_external_package_native_artifact(
         return None
 
     def _package_module_imports(module_name: str, source_path: Path) -> set[str]:
+        from molt.cli.syntax_facts import default_syntax_facts_table
+        from molt.compiler_analysis.python_namespace_writes import (
+            python_package_name,
+        )
+        from molt.compiler_analysis.python_source_keys import (
+            _PythonAstDigestAdmission,
+        )
+
+        is_package = source_path.name == "__init__.py"
         try:
+            text = source_path.read_text(encoding="utf-8", errors="replace")
             tree = _parse_source_for_target(
-                source_path.read_text(encoding="utf-8", errors="replace"),
+                text,
                 filename=str(source_path),
                 target_python=expected_target_python,
             )
@@ -1342,15 +1352,23 @@ def _validate_external_package_native_artifact(
                 f"{package}: cannot read runtime import source {source_path}: {exc}"
             )
             return set()
+        admission = _PythonAstDigestAdmission(tree)
+        default_syntax_facts_table().seed_namespace_summary(
+            admission,
+            text,
+            expected_target_python,
+            package=python_package_name(module_name, is_package=is_package),
+        )
         # This closure captures source files for support custody. Discovery
         # candidates are not sealed execution imports; the product graph still
         # establishes exact source/AST/catalog custody before compiling them.
         projection = _source_import_scan._collect_imports_for_graph(
             tree,
             module_name=module_name,
-            is_package=source_path.name == "__init__.py",
+            is_package=is_package,
             import_scan_mode="module_init",
             target_python=expected_target_python,
+            ast_digest_admission=admission,
         )
         names = set(projection.imports) | set(
             projection.dynamic_relative_import_candidates

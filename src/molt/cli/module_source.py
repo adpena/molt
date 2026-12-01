@@ -27,6 +27,9 @@ if TYPE_CHECKING:
         PythonNamespacePremise,
         SourceModuleNames,
     )
+    from molt.compiler_analysis.python_namespace_writes import (
+        PythonOwnNamespaceWrites,
+    )
     from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
 
@@ -306,6 +309,11 @@ class _ModuleSourceCatalog:
     namespace_declarations: Mapping[str, SourceModuleNames] = field(
         default_factory=dict
     )
+    # Each module's own namespace writes for the selection it lowers, from
+    # its raw namespace summary (the Rust producer, HF-938 Q1).
+    namespace_own_writes: Mapping[str, PythonOwnNamespaceWrites] = field(
+        default_factory=dict
+    )
 
     def binding_namespace_view(
         self, module_name: str, premise: PythonNamespacePremise | None
@@ -315,6 +323,9 @@ class _ModuleSourceCatalog:
         if premise is None or names is None:
             return premise
         return premise.scan_view(names.universe)
+
+    def own_namespace_writes(self, module_name: str) -> PythonOwnNamespaceWrites | None:
+        return self.namespace_own_writes.get(module_name)
 
     def lease_for(self, module_name: str, module_path: Path) -> _ModuleSourceLease:
         lease = self.leases.get(module_name)

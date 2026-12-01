@@ -16,9 +16,9 @@ Landing checks execute the generator and authority inputs captured from the exac
 |---|---:|---:|
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
-| Hashed executable authority inputs | 1 | 432 |
+| Hashed executable authority inputs | 1 | 436 |
 | Local path rules | 35 | 85 |
-| Unique local commands | 73 | 82 |
+| Unique local commands | 73 | 83 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -370,7 +370,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `backend-environment-contract` | 20 | 0 |
 | `stdlib-intrinsic-contracts` | 7 | 1 |
 | `host-capability-authority` | 10 | 0 |
-| `backend-protocol-schema-authority` | 8 | 0 |
+| `backend-protocol-schema-authority` | 10 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
@@ -396,7 +396,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `guard-wiring-source-observation` | 3 | 0 |
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
-| `build-early-cutoff` | 10 | 0 |
+| `build-early-cutoff` | 17 | 0 |
 | `runtime-wasm-signatures` | 27 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `rust-toolchain` | 11 | 1 |
@@ -433,7 +433,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `gpu-runtime` | 3 | 1 |
 | `runtime-vfs` | 4 | 2 |
 | `runtime-lib` | 5 | 1 |
-| `python-effect-capability-authority` | 6 | 1 |
+| `python-effect-capability-authority` | 7 | 1 |
 | `python-identity-catalog-authority` | 9 | 0 |
 | `builtin-binding-guard-authority` | 9 | 1 |
 | `wasm-optimizer-policy` | 6 | 1 |

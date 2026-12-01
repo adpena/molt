@@ -140,6 +140,9 @@ def _hot_volume_free(root: Path) -> int:
 _HEX2 = re.compile(r"[0-9a-f]{2}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _PY3_MINOR = re.compile(r"py3[0-9]{2}")
+# A syntax facts record: its text key, then whether it names a package and
+# the digest of its package and native support selection.
+_SYNTAX_FACTS_RECORD = re.compile(r"[0-9a-f]{64}\.[np][0-9a-f]{16}")
 _BACKEND_IDLE_SECONDS = 5 * 24 * 60 * 60
 
 
@@ -731,9 +734,10 @@ def _collect_entries(
                     and not leaf.is_symlink()
                 ):
                     append(leaf)
-    # Module syntax facts (HF-938 R2): immutable records the Rust producer
-    # writes, one file per producer digest, target minor and source text. A
-    # reader that loses one recomputes it, so each file is its own entry.
+    # Module syntax facts (HF-938 R2, Q1): immutable records the Rust producer
+    # writes, one file per producer digest, target minor, source text, package
+    # and support selection. A reader that loses one recomputes it, so each
+    # file is its own entry.
     for store in sorted(
         {syntax_facts_store_root(cache_root), cache_root / SYNTAX_FACTS_DIRECTORY}
     ):
@@ -755,7 +759,7 @@ def _collect_entries(
                     for leaf in _children(shard):
                         if (
                             leaf.suffix == ".json"
-                            and _HEX64.fullmatch(leaf.stem)
+                            and _SYNTAX_FACTS_RECORD.fullmatch(leaf.stem)
                             and leaf.stem.startswith(shard.name)
                             and leaf.is_file()
                             and not leaf.is_symlink()

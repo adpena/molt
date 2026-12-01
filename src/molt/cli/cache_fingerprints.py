@@ -254,6 +254,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/output.py": _FrontendInputRole.REPORTING,
         "cli/progress.py": _FrontendInputRole.REPORTING,
         "input_report.py": _FrontendInputRole.REPORTING,
+        # Topology reports directory entries to the unchanged-build record.
+        "build_record_schema_generated.py": _FrontendInputRole.REPORTING,
         "backend_environment.py": _BUILD,
         "backend_executable_names.py": _BUILD,
         "browser_asset_closure.py": _BUILD,
@@ -836,7 +838,11 @@ def _frontend_semantic_tooling_fingerprint() -> str:
 
 
 def _import_scan_tooling_fingerprint() -> str:
-    """Identify the source request producer, its codec and source decoder."""
+    """Identify the source request producer, its codec and source decoder.
+
+    Scans read each source's raw namespace summary from the Rust producer
+    (HF-938 Q1), so its fingerprint is an input beside the Python sources.
+    """
     # The operation pins the source layout for each selected compiler.
     root = _compiler_root()
     scope = "import-scan-tooling"
@@ -854,10 +860,12 @@ def _import_scan_tooling_fingerprint() -> str:
     hashes = {
         path: _file_content_signature(path) for path in files if path.suffix == ".py"
     }
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
     fingerprint = _compute_source_tree_content_digest(
         _source_tree_content_signature(source_root, (), hashes),
         scope,
-        "analysis-package-v1",
+        "analysis-package-v2:" + default_syntax_facts_table().producer_fingerprint(),
     )
     if transaction is not None:
         transaction.fingerprints[key] = fingerprint

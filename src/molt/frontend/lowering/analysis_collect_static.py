@@ -1101,16 +1101,14 @@ class AnalysisCollectStaticMixin(GeneratorMixinBase):
                 return set()
             writers = frozenset()
         else:
-            from molt.compiler_analysis.python_namespace_writes import (
-                _resolved_python_namespace_summary,
-            )
-
-            summary = _resolved_python_namespace_summary(
-                node, target_python=self.target_python
-            )
-            if summary.own_names is None:
+            own_writes = self.namespace_own_writes
+            if own_writes is None:
+                raise ValueError(
+                    "a closed namespace premise needs the module's own writes"
+                )
+            if own_writes.names is None:
                 return set()
-            writers = summary.own_names | frozenset(premise.foreign_writes)
+            writers = own_writes.names | frozenset(premise.foreign_writes)
         class_defs: dict[str, int] = {}
         rebound: set[str] = set()
         deleted: set[str] = set()

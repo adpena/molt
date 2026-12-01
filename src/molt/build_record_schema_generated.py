@@ -10,10 +10,20 @@ import msgspec
 
 # The SHA-256 of the schema TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "3f4c18c9b55d57b6bce7bd655a8d7c0b0025d3b7d29567f41ec35d43d1a69ff5"
+    "e20a83c0da67a4a445a5c265725d54deca47c2eb383f5b38e7ce906d84e62115"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
+# Maximum encoded build-record size. Larger records take the full build path.
+MAX_BUILD_RECORD_BYTES: Final = 0x1000000
+# Width of the unsigned big-endian JSON body length in the bootstrap frame.
+BUNDLE_ADMISSION_LENGTH_BYTES: Final = 0x4
+# Maximum JSON payload returned by the admitted bundle bootstrap.
+MAX_BUNDLE_ADMISSION_BYTES: Final = 0x1000000
+# A hit renews its record's mtime at most this often; trimming runs at most this often.
+RECORD_REFRESH_INTERVAL_NS: Final = 3_600_000_000_000
+# A record whose writer last ran checkout-state and cache maintenance longer ago than this is a miss (`maintenance_due`), so maintenance never starves behind hits.
+MAINTENANCE_INTERVAL_NS: Final = 86_400_000_000_000
 
 U8 = Annotated[int, msgspec.Meta(ge=0, le=0xFF)]
 U32 = Annotated[int, msgspec.Meta(ge=0, le=0xFFFF_FFFF)]
@@ -28,6 +38,30 @@ class FileValidation(enum.IntEnum):
 
     METADATA = 0
     CHECKSUM = 1
+
+
+class MissKind(enum.IntEnum):
+    """Why a record does not hold: the first failing check, by row order."""
+
+    NO_RECORD = 0
+    UNREADABLE = 1
+    SCHEMA_MISMATCH = 2
+    KEY_MISMATCH = 3
+    OUTPUT_CHANGED = 4
+    PRODUCT_CHANGED = 5
+    PUBLICATION_RESIDUE = 6
+    FILE_CHANGED = 7
+    DIRECTORY_CHANGED = 8
+    LOOKUP_CHANGED = 9
+    LISTING_CHANGED = 10
+    MAINTENANCE_DUE = 11
+
+
+class LaunchMode(enum.IntEnum):
+    """How the native launcher reached Python: a release bundle's bootstrap, or a Python environment's interpreter."""
+
+    BUNDLE = 0
+    ENVIRONMENT = 1
 
 
 class ProbeKind(enum.IntEnum):
@@ -189,3 +223,90 @@ class BuildRecord(
     directories: tuple[DirectoryRow, ...]
     probes: tuple[ProbeRow, ...]
     listings: tuple[ListingRow, ...]
+    # The environment's checkout-state use stamp a hit renews, never creates.
+    use_stamp: bytes | None
+    # Successful record publication time; one-day expiry lets the ordinary build schedule maintenance.
+    maintained_at_ns: I64
+
+
+class Handoff(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """What the launcher tells Python after a miss, in MOLT_BUILD_RECORD_HANDOFF (hex of this value)."""
+
+    schema_digest: Bytes32
+    key: Bytes32
+    # Where the record lives; Python writes only if its own selection agrees.
+    record_path: bytes
+    miss: MissKind
+    # The path of the miss, or empty.
+    miss_detail: bytes
+
+
+class EnvEntry(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """One keyed environment variable (OS bytes)."""
+
+    name: bytes
+    value: bytes
+
+
+class BundleAdmission(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """State returned by the embedded bootstrap after live bundle and dependency admission."""
+
+    schema_digest: Bytes32
+    # The verified bootstrap inputs and outer CPython generation.
+    bundle_generation: str
+    # The selected dependency environment interpreter.
+    interpreter: bytes
+    # The working directory after outer Python startup and bootstrap.
+    cwd: bytes
+    # The final interpreter's arguments after its executable.
+    argv: tuple[bytes, ...]
+    # The effective CLI arguments after outer Python startup, used for request identity.
+    compiler_args: tuple[bytes, ...]
+    # The final interpreter's effective environment after bootstrap.
+    environment: tuple[EnvEntry, ...]
+
+
+class KeyMaterial(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """Everything a request's key covers; the key is the SHA-256 of this value's encoding."""
+
+    schema_digest: Bytes32
+    # The command's arguments after the program name.
+    argv: tuple[bytes, ...]
+    cwd: bytes
+    # Sorted by name bytes, without session, output-neutral and handoff names.
+    environment: tuple[EnvEntry, ...]
+    mode: LaunchMode
+    # The canonical executable selecting the compiler install.
+    launcher: bytes
+    # The selected launcher generation; replacement invalidates reuse.
+    launcher_token: StatToken
+    # Verified release bootstrap generation, present for admitted bundles.
+    bundle_generation: str | None
+    # The interpreter path as selected, before resolution.
+    interpreter: bytes
+    # uname sysname, release, machine and the CPU identity.
+    host: tuple[bytes, ...]

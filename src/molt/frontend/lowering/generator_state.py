@@ -13,6 +13,7 @@ from molt._python_release_generated import CPYTHON_C_MODULES
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
@@ -318,6 +319,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         module_source_role: ModuleSourceRole = "user",
         namespace_premise: PythonNamespacePremise | None = None,
         binding_namespace_view: PythonNamespacePremise | None = None,
+        namespace_own_writes: PythonOwnNamespaceWrites | None = None,
         enable_phi: bool = True,
         known_modules: set[str] | None = None,
         direct_call_modules: set[str] | None = None,
@@ -468,6 +470,10 @@ class GeneratorStateMixin(GeneratorMixinBase):
         )
         self.namespace_premise: PythonNamespacePremise | None = namespace_premise
         self.binding_namespace_view = binding_namespace_view
+        # The module's own namespace writes for its selection (HF-938 Q1).
+        self.namespace_own_writes: PythonOwnNamespaceWrites | None = (
+            namespace_own_writes
+        )
         # A bundled stdlib module is identified by its logical source path,
         # which only the CLI's toolchain-root mapping assigns (HF-372).
         self.stdlib_hint_trust = source_path is not None and is_stdlib_logical_path(

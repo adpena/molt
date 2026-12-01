@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,7 +30,14 @@ SCHEMA = "molt.test-result-cache.v1"
 # through a child process. A change here reruns every cached file.
 COMPILER_SURFACE_PREFIXES = ("src/", "runtime/", "vendor/rust/", "config/")
 COMPILER_SURFACE_FILES = frozenset(
-    {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".python-version", "uv.lock"}
+    {
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".python-version",
+        "uv.lock",
+        "packaging/bootstrap.py",  # Embedded into the native launcher.
+    }
 )
 
 
@@ -45,23 +50,10 @@ def compiler_surface_digest(blobs: Mapping[str, str]) -> str:
 
 
 def environment_key() -> str:
-    """The request-key authority's identity of the environment and interpreter.
+    """Bind a test result to the host environment and interpreter."""
+    from tools.test_environment_identity import environment_identity
 
-    The checkout path is left out so a pass is reusable across landing
-    worktrees; a test whose outcome depends on it is found by postsubmit.
-    """
-    from molt.build_record import request_key
-
-    key = request_key(
-        {"schema": SCHEMA},
-        environment=os.environ,
-        cwd="<checkout>",
-        interpreter=sys.executable,
-        interpreter_version=sys.version,
-        host={"platform": sys.platform},
-    )
-    assert key is not None
-    return key
+    return environment_identity(cwd="<checkout>")
 
 
 def file_key(

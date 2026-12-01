@@ -40,9 +40,11 @@ from molt.compiler_analysis.python_imports import (
 )
 from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceKey,
     PythonSourceProjection,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 from molt.compiler_analysis.python_parameter_classes import representative_arguments
 from molt.compiler_analysis.python_identity_catalog_generated import (

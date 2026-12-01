@@ -271,6 +271,7 @@ def user_state_location(
             "MOLT_CACHE",
             "MOLT_HOME",
             "MOLT_EXT_ROOT",
+            "MOLT_EXTERNAL_MIN_FREE_GB",
             "XDG_CACHE_HOME",
             "LOCALAPPDATA",
             "HOME",

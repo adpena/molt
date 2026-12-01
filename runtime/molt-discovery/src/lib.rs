@@ -8,14 +8,22 @@
 //! before that implementation is deleted.
 
 pub mod admission;
+pub mod canonical;
 pub mod catalog_generated;
+pub mod closed_world;
+pub mod effects_generated;
 pub mod facts;
+pub mod lexical;
 pub mod lower;
 pub mod mask;
 pub mod module_names;
+pub mod namespace_summary;
+#[cfg(test)]
+mod namespace_summary_vectors;
 #[cfg(test)]
 mod producer_inputs;
 pub mod source;
+pub mod support_slice;
 pub mod symtable;
 pub mod tree;
 pub mod value;

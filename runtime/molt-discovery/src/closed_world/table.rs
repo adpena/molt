@@ -1,0 +1,222 @@
+//! A module table: everything part 1 derives from one source text
+//! (`rsolve.core.design.md` 5.2). It holds no premise and no other module's
+//! facts, so it is a pure function of (text, target key) and can be stored
+//! by content.
+//!
+//! The constraint rows of the design are the tree's own expression nodes,
+//! addressed by `NodeId`, with every name read resolved to an SSA value
+//! here. A separate row encoding would copy the tree.
+
+use std::sync::OnceLock;
+
+use crate::TargetMinor;
+use crate::closed_world::cfg::{self, Cfg, Names};
+use crate::closed_world::scope::{ScopeId, ScopeTree};
+use crate::closed_world::ssa::{self, Ssa};
+use crate::lexical;
+use crate::tree::{Node, NodeId, SourceKey, Tree};
+
+/// One scope's graph and SSA form.
+#[derive(Clone, Debug)]
+pub struct ScopeTable {
+    cfg: Cfg,
+    ssa: OnceLock<Ssa>,
+}
+
+impl ScopeTable {
+    pub fn cfg(&self) -> &Cfg {
+        &self.cfg
+    }
+
+    /// The scope's syntax-only SSA, shared by every evaluation of it.
+    pub fn ssa(&self) -> &Ssa {
+        self.ssa.get_or_init(|| ssa::build_body(&self.cfg))
+    }
+}
+
+/// The syntax-only facts of one module.
+pub struct ModuleTable {
+    pub scopes: ScopeTree,
+    /// One entry per scope, indexed by `ScopeId`.
+    pub graphs: Vec<ScopeTable>,
+    pub names: Names,
+    /// Per node, indexed by `NodeId`: the scope whose code evaluates it.
+    owners: Vec<ScopeId>,
+    /// The `*` alias of every `from m import *` in the module, in key order
+    /// (`PythonModuleLexicalPlan.star_import_origins`).
+    pub star_import_origins: Vec<SourceKey>,
+}
+
+impl ModuleTable {
+    /// The scope whose code evaluates `node`: the nearest enclosing scope,
+    /// except that a definition's enclosing expressions (decorators,
+    /// defaults, bases, a generator expression's first iterable) run in the
+    /// scope around it, the defining node itself belongs to that scope, and
+    /// a list, set or dict comprehension's code belongs to its definer.
+    pub fn owner(&self, node: NodeId) -> ScopeId {
+        self.owners[node.index()]
+    }
+}
+
+/// [`ModuleTable::owner`] for every node, in one pass from the root.
+fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
+    let mut owners = vec![ScopeId::MODULE; tree.len()];
+    // An enclosing expression runs in its definition's surrounding scope.
+    let mut outside: std::collections::HashMap<NodeId, ScopeId> = Default::default();
+    let mut work = vec![(Tree::ROOT, ScopeId::MODULE)];
+    while let Some((node, inherited)) = work.pop() {
+        let owner = outside.remove(&node).unwrap_or(inherited);
+        owners[node.index()] = owner;
+        let inner = match scopes.scope_of(node) {
+            // A list, set or dict comprehension runs inline in its
+            // definer's graph (PEP 709), so its definer evaluates it.
+            Some(_)
+                if matches!(
+                    tree.node(node),
+                    Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
+                ) =>
+            {
+                owner
+            }
+            Some(scope) if node != Tree::ROOT => {
+                if let Some(regions) = &scopes.scope(scope).regions {
+                    for &expression in &regions.enclosing {
+                        outside.insert(expression, owner);
+                    }
+                }
+                scope
+            }
+            _ => owner,
+        };
+        tree.node(node)
+            .for_each_child(|child| work.push((child, inner)));
+    }
+    owners
+}
+
+/// Build the table of one canonical module tree.
+///
+/// Requires: `tree` is canonical and admitted for `target`. Ensures: one
+/// [`ScopeTable`] per scope of the module, in `ScopeId` order; pure in
+/// (`tree`, `target`).
+pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
+    let scopes = ScopeTree::build(tree, lexical::module_annotation_execution(tree, target));
+    let mut names = Names::default();
+    let graphs = (0..scopes.scopes.len())
+        .map(|index| {
+            let scope = ScopeId(index as u32);
+            let cfg = cfg::build(tree, &scopes, scope, &mut names);
+            let ssa = if scope == ScopeId::MODULE {
+                OnceLock::from(ssa::build(tree, &cfg))
+            } else {
+                OnceLock::new()
+            };
+            ScopeTable { cfg, ssa }
+        })
+        .collect();
+    let owners = owners(tree, &scopes);
+    let mut star_import_origins: Vec<SourceKey> = tree
+        .walk(Tree::ROOT)
+        .into_iter()
+        .filter_map(|node| match tree.node(node) {
+            Node::ImportFrom { names, .. } => Some(names.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|&alias| matches!(tree.node(alias), Node::Alias { name, .. } if &**name == "*"))
+        .map(|alias| tree.source_key(alias))
+        .collect();
+    star_import_origins.sort();
+    ModuleTable {
+        scopes,
+        graphs,
+        names,
+        owners,
+        star_import_origins,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
+    use crate::closed_world::tests::tree_of;
+    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    #[test]
+    fn owner_ssa_is_shared_and_only_materializes_when_queried() {
+        let tree = tree_of(
+            "def queried():\n    import leaf\ndef dormant():\n    import other\n",
+            12,
+        );
+        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let [initializer, queried, dormant] = table.graphs.as_slice() else {
+            panic!("expected the initializer and two function scopes");
+        };
+        let clone = dormant.clone();
+        assert!(initializer.ssa.get().is_some());
+        assert!(queried.ssa.get().is_none());
+        assert!(dormant.ssa.get().is_none());
+        assert!(clone.ssa.get().is_none());
+        let policy = UnitPolicy {
+            callback: &CallbackWritable::All,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let context = ModuleContext {
+            module_name: Some("entry"),
+            is_package: false,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let initialization = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .unwrap();
+        assert!(initialization.imports.is_empty());
+        assert!(queried.ssa.get().is_none());
+        assert!(dormant.ssa.get().is_none());
+        let owner = table.scopes.scope(queried.cfg().scope).node;
+        let scan = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .unwrap();
+        assert_eq!(scan.imports, ["leaf"]);
+        assert!(queried.ssa.get().is_some());
+        assert!(dormant.ssa.get().is_none());
+
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            let initialize = || {
+                start.wait();
+                dormant.ssa()
+            };
+            let first = threads.spawn(initialize);
+            let second = threads.spawn(initialize);
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(std::ptr::eq(first, second));
+        });
+        assert!(clone.ssa.get().is_none());
+        assert_eq!(clone.ssa().values, dormant.ssa().values);
+        assert!(dormant.clone().ssa.get().is_some());
+    }
+}
