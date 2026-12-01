@@ -146,7 +146,9 @@ pub struct TirPipelineRunOptions<'a> {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirOwnedModulePipelineMode {
     ModulePhase,
-    TerminalDropsOnly,
+    /// An independently emitted object binds published callees against
+    /// its declarations, then finalizes lifetimes in its own bodies.
+    ObjectConstituent,
 }
 
 pub struct TirOwnedModulePipelineOptions<'a> {
@@ -956,20 +958,19 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         };
         (func.name.as_str(), kind)
     }));
+    let mut rows = Vec::with_capacity(tir_functions.len());
+    let mut bodies = Vec::new();
+    for (index, (external, function)) in tir_functions.into_iter().enumerate() {
+        if external {
+            rows.push(Some((true, function)));
+        } else {
+            rows.push(None);
+            bodies.push((molt_ir::FunctionId::from_index(index), function));
+        }
+    }
+    let mut module = TirModule::from_document(options.module_name, table, bodies);
     match options.mode {
         TirOwnedModulePipelineMode::ModulePhase => {
-            let mut rows: Vec<Option<(bool, TirFunction)>> =
-                Vec::with_capacity(tir_functions.len());
-            let mut bodies = Vec::new();
-            for (index, (is_extern, tir_func)) in tir_functions.into_iter().enumerate() {
-                if is_extern {
-                    rows.push(Some((true, tir_func)));
-                } else {
-                    rows.push(None);
-                    bodies.push((molt_ir::FunctionId::from_index(index), tir_func));
-                }
-            }
-            let mut module = TirModule::from_document(options.module_name, table, bodies);
             let outcome = super::module_phase::run_module_pipeline(
                 &mut module,
                 target_info,
@@ -981,30 +982,26 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
             // Specialized clones are rows after the source rows.
             rows.resize_with(module.table.len(), || None);
             clones = outcome.clones;
-            // Document order: the result's position is each function's id.
-            for (id, func) in module.ids.into_iter().zip(module.functions) {
-                rows[id.index()] = Some((false, func));
-            }
-            tir_functions = rows
-                .into_iter()
-                .map(|row| row.expect("every row returns from the module phase"))
-                .collect();
         }
-        TirOwnedModulePipelineMode::TerminalDropsOnly => {
-            super::drop_phase::finalize_document_drops(
-                tir_functions
-                    .iter_mut()
-                    .enumerate()
-                    .filter_map(|(index, (external, body))| {
-                        (!*external).then_some((molt_ir::FunctionId::from_index(index), body))
-                    }),
+        TirOwnedModulePipelineMode::ObjectConstituent => {
+            // Publication supplies the signature and the declaration supplies
+            // the physical entry. Neither requires the callee's body here.
+            super::module_phase::bind_module_calls(&mut module, options.linkage);
+            super::drop_phase::finalize_module_drops(
+                &mut module,
                 target_info,
                 options.linkage,
-                &table,
                 finalization_cache.as_mut(),
             );
         }
     }
+    for (id, function) in module.ids.into_iter().zip(module.functions) {
+        rows[id.index()] = Some((false, function));
+    }
+    tir_functions = rows
+        .into_iter()
+        .map(|row| row.expect("every row returns from call binding and finalization"))
+        .collect();
     TirOwnedModule {
         functions: tir_functions,
         clones,
@@ -1161,6 +1158,88 @@ mod tests {
     }
 
     #[test]
+    fn constituent_binds_only_proven_keyword_calls_to_an_external_entry() {
+        use molt_ir::call_binding::{KeywordNames, PythonSignature};
+        use molt_ir::ir::ParameterCustody::Transferred;
+        use molt_ir::{FunctionId, OpKind};
+
+        let signature = PythonSignature {
+            positional: vec!["x".into()],
+            positional_only: 0,
+            keyword_only: vec!["key".into()],
+            positional_defaults: 0,
+            keyword_only_defaults: vec!["key".into()],
+            var_positional: false,
+            var_keyword: false,
+        };
+        let external = FunctionIR {
+            name: "provider.lookup".into(),
+            params: vec!["x".into(), "key".into()],
+            parameter_custody: vec![Transferred; 2],
+            return_abi: molt_ir::FunctionReturnAbi::Value,
+            is_extern: true,
+            ..Default::default()
+        };
+        for target in [
+            TargetInfo::native_release_fast(),
+            TargetInfo::llvm_release_fast(),
+        ] {
+            for (proven, keyword, direct) in [
+                (true, "key", true),
+                (false, "key", false),
+                (true, "x", false),
+            ] {
+                let mut call = OpIR::new(OpKind::CallKeywords);
+                call.callee = Some(FunctionId(0));
+                call.proven_target = proven;
+                call.args = Some(vec!["callable".into(), "x".into(), "arg".into()]);
+                call.out = Some("result".into());
+                call.cold_mut().keyword_names = Some(KeywordNames(vec![keyword.into()]));
+                call.cold_mut().python_signature = proven.then(|| signature.clone());
+                call.cold_mut().argument_custody = Some(vec![Transferred; 3]);
+                let mut ret = OpIR::new(OpKind::Ret);
+                ret.args = Some(vec!["result".into()]);
+                let caller = FunctionIR {
+                    name: "consumer.run".into(),
+                    params: call.args.clone().unwrap(),
+                    execution_context: crate::ExecutionContextPolicy::Inherited,
+                    return_abi: molt_ir::FunctionReturnAbi::Value,
+                    ops: vec![call, ret],
+                    ..Default::default()
+                };
+                let mut cache = CachedTirCustody::new(target.clone());
+                cache.insert(
+                    caller.name.clone(),
+                    super::super::lower_from_simple::lower_to_tir(&caller),
+                );
+                let functions = vec![external.clone(), caller];
+                let linkage = molt_ir::linkage_abi::document_signatures(&functions);
+                let final_module = run_owned_module_pipeline_from_cached_tir(
+                    &functions,
+                    &mut cache,
+                    TirOwnedModulePipelineOptions {
+                        cell_registry: None,
+                        module_name: "consumer",
+                        non_inlinable: &Default::default(),
+                        missing_tir_context: "cross-object keyword binding",
+                        mode: TirOwnedModulePipelineMode::ObjectConstituent,
+                        linkage: Some(&linkage),
+                    },
+                );
+                let body = &final_module.functions[1].1;
+                let calls_entry = body.blocks.values().flat_map(|block| &block.ops).any(|op| {
+                    op.opcode == super::super::OpCode::DirectCall
+                        && op.callee == Some(FunctionId(0))
+                });
+                assert_eq!(
+                    calls_entry, direct,
+                    "{target:?}, proven={proven}, keyword={keyword}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn body_edit_reuses_unchanged_tir_without_copying_prepared_sources() {
         let cache_dir =
             std::env::temp_dir().join(format!("molt-tir-borrowed-edit-{}", std::process::id()));
@@ -1223,7 +1302,7 @@ mod tests {
         assert_eq!(cached_body_bytes(&diagnostic), expected_tir);
         for mode in [
             TirOwnedModulePipelineMode::ModulePhase,
-            TirOwnedModulePipelineMode::TerminalDropsOnly,
+            TirOwnedModulePipelineMode::ObjectConstituent,
         ] {
             let directory = cache_dir.join(format!("{mode:?}"));
             let non_inlinable = HashSet::default();
@@ -1387,7 +1466,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for mode in [
-            TirOwnedModulePipelineMode::TerminalDropsOnly,
+            TirOwnedModulePipelineMode::ObjectConstituent,
             TirOwnedModulePipelineMode::ModulePhase,
         ] {
             let options = || TirOwnedModulePipelineOptions {
@@ -1543,7 +1622,7 @@ mod tests {
                     module_name: "split_test",
                     non_inlinable: &HashSet::default(),
                     missing_tir_context: "partition test",
-                    mode: TirOwnedModulePipelineMode::TerminalDropsOnly,
+                    mode: TirOwnedModulePipelineMode::ObjectConstituent,
                     linkage: Some(&signatures),
                 },
             );
@@ -2225,7 +2304,7 @@ mod tests {
                 module_name: "fact_graph_module",
                 non_inlinable: &non_inlinable,
                 missing_tir_context: "source-file test",
-                mode: TirOwnedModulePipelineMode::TerminalDropsOnly,
+                mode: TirOwnedModulePipelineMode::ObjectConstituent,
                 linkage: None,
             },
         )

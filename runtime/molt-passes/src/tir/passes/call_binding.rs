@@ -269,7 +269,22 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
     for (index, function) in module.functions.iter_mut().enumerate() {
         let mut changed = false;
         let mut keyword_builders: HashSet<ValueId> = HashSet::default();
-        let block_ids: Vec<_> = function.blocks.keys().copied().collect();
+        let block_ids: Vec<_> = function
+            .blocks
+            .iter()
+            .filter_map(|(&id, block)| {
+                block
+                    .ops
+                    .iter()
+                    .any(|op| {
+                        matches!(
+                            op.origin,
+                            Some(OpKind::CallKeywords | OpKind::CallargsPushKw)
+                        )
+                    })
+                    .then_some(id)
+            })
+            .collect();
         for block_id in block_ids {
             let mut ops = std::mem::take(&mut function.blocks.get_mut(&block_id).unwrap().ops);
             let mut spliced = Vec::with_capacity(ops.len());

@@ -115,7 +115,7 @@ impl SimpleBackend {
                 non_inlinable: &non_inlinable,
                 missing_tir_context: "final TIR preparation",
                 mode: if self.program_scope == NativeProgramScope::ObjectConstituent {
-                    TirOwnedModulePipelineMode::TerminalDropsOnly
+                    TirOwnedModulePipelineMode::ObjectConstituent
                 } else {
                     TirOwnedModulePipelineMode::ModulePhase
                 },
