@@ -483,7 +483,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.target_sys_platform = target_sys_platform
         self.global_dict_key_hints: dict[str, TypeHint] = {}
         self.global_dict_value_hints: dict[str, TypeHint] = {}
-        self.type_facts = type_facts
+        self.type_facts: TypeFacts | None = type_facts
         self._init_module_lifecycle_state(
             source_path=source_path,
             module_name=module_name,
@@ -496,7 +496,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
             stdlib_allowlist=stdlib_allowlist,
             target_python=target_python,
         )
-        self.type_facts_module = type_facts_module or self.module_name
+        self.type_facts_module: str = type_facts_module or self.module_name
         self.enable_phi = enable_phi
         self.known_func_defaults: dict[str, dict[str, dict[str, Any]]] = (
             known_func_defaults or {}
@@ -575,4 +575,4 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self._sema: SemaResult | None = None
         self._register_code_symbol("molt_main")
         self._emit_initial_module_object()
-        self._apply_type_facts("molt_main")
+        self._apply_type_facts(None)

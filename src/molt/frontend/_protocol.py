@@ -203,8 +203,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     try_handler_scopes: list[TryScope]
     try_scopes: list[TryScope]
     try_suppress_depth: int | None
-    type_facts: Any
-    type_facts_module: Any
+    type_facts: TypeFacts | None
+    type_facts_module: str
     type_hint_policy: Any
     type_parameter_bindings: dict[str, TypeParameterBinding]
     unbound_check_names: set[str]
@@ -283,7 +283,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, _name: str | None, value: MoltValue, hint: TypeHint
     ) -> None: ...
 
-    def _apply_type_facts(self, func_name: str) -> None: ...
+    def _apply_type_facts(self, func_name: str | None) -> None: ...
 
     def _async_binding_hint(self, name: str) -> TypeHint: ...
 
@@ -302,6 +302,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _begin_module_provenance_flow(
         self, *, record_exception_prefixes: bool
     ) -> list[dict[str, frozenset[str]]]: ...
+
+    def _bind_parameter_hint(
+        self, arg: ast.arg, arguments: ast.arguments
+    ) -> TypeHint | None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
 
@@ -1800,9 +1804,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _function_binds_homes(self, name: str) -> bool: ...
 
     def _function_needs_frame_trace(self, name: str | None = ...) -> bool: ...
-
-    @classmethod
-    def _function_param_names(cls, args: ast.arguments) -> list[str]: ...
 
     def _function_result_hint(self, func_symbol: str) -> str: ...
 

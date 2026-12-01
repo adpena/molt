@@ -110,8 +110,10 @@ schema = "molt-perf-methodology-v1"
 # v186: Rust discovery and Python binding flow share generated identity,
 # effect, and demand vocabularies (HF-938 C2). The product binding analysis
 # and the inputs it reads can affect measured build work.
-version = 186
-content_sha256 = "f4bd2ae59a07fdd3bc4fe7333ebd49732d84f5b63e0957914178092f8adc1ada"
+# v187: Coalesce top-level syntax facts across discovery waves (HF-938).
+# v188: Empty effect-owner lookups skip iterator construction during binding.
+version = 188
+content_sha256 = "2c36a3a6f5e1ff1d324637c72b52553d1f56565a321900b793d27b4423ef0e4d"
 
 [[methodology]]
 path = "tools/safe_run.py"

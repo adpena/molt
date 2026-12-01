@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from molt.backend_protocol_generated import SyntaxFactsSource
 from molt.cli import syntax_facts
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.cli.syntax_facts import (
@@ -147,6 +148,29 @@ def test_cache_eviction_sees_each_record_file(tmp_path: Path) -> None:
     assert store not in collected
 
 
+def test_wire_top_level_package_spellings_describe_the_same_source() -> None:
+    text = "from . import sibling\nsibling.flag = 1\n"
+    facts = _table(None)._request(
+        15,
+        [
+            SyntaxFactsSource(
+                key=text_key(text),
+                path=None,
+                text=text,
+                package=package,
+                support_roots=(),
+            )
+            for package in (None, "")
+        ],
+    )
+    unspecified, top_level = facts
+    assert unspecified is not None and top_level is not None
+    assert unspecified.package is None and top_level.package == ""
+    assert unspecified.outcome == top_level.outcome
+    assert unspecified.names == top_level.names
+    assert unspecified.namespace == top_level.namespace
+
+
 def test_one_record_per_package_and_support_selection(tmp_path: Path) -> None:
     store = tmp_path / "store"
     text = (
@@ -163,6 +187,7 @@ def test_one_record_per_package_and_support_selection(tmp_path: Path) -> None:
     left = table.namespace_summary(text, PY315, package="left")
     right = table.namespace_summary(text, PY315, package="right")
     orphan = table.namespace_summary(text, PY315, package=None)
+    assert table.namespace_summary(text, PY315, package="") is orphan
     kept = table.namespace_summary(text, PY315, package="left", support_roots=("kept",))
     assert left is not None and right is not None and orphan is not None
     assert kept is not None
@@ -184,7 +209,7 @@ def test_one_record_per_package_and_support_selection(tmp_path: Path) -> None:
     # the next request; a second table's wave is that next request, and it
     # reads all four selections back from the store.
     again = _table(store)
-    for package in ("left", "right", None):
+    for package in ("left", "right", "", None):
         again.expect(text, PY315, package=package)
     again.expect(text, PY315, package="left", support_roots=("kept",))
     again.flush()

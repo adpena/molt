@@ -949,11 +949,19 @@ def _proven_call_reason(
         return f"the call passes {supplied} of {producer.get('value')} parameters"
     if callee_entry is None:
         return f"{target} has no function record"
-    entry_adopts = "transferred" in (callee_entry.get("parameter_custody") or ())
-    # The direct call borrows its callable, so only the arguments' custody
-    # meets the entry's: a zero-argument call adopts nothing.
-    call_adopts = "transferred" in (call.get("argument_custody") or ())[1:]
-    if entry_adopts != call_adopts:
+    parameters = callee_entry.get("parameter_custody") or ()
+    arguments = (call.get("argument_custody") or ())[1:]
+    # Source calls transfer every supplied argument, while synthesized calls
+    # borrow them all. Keyword binding may permute arguments or construct
+    # collection parameters, so every bound entry slot must agree.
+    if keyword_call:
+        expected = arguments[0] if arguments else "borrowed"
+        mismatch = any(item != expected for item in (parameters or ("borrowed",)))
+    else:
+        mismatch = tuple(parameters or ("borrowed",) * supplied) != tuple(
+            arguments or ("borrowed",) * supplied
+        )
+    if mismatch:
         return f"{target}'s entry custody differs from the call's"
     return None
 

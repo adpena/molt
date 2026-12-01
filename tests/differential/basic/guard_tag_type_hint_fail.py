@@ -51,3 +51,18 @@ payload = [4]
 print("method-identity", AnnotatedMethod().original(payload) is payload)
 print("generator-identity", next(annotated_generator(payload)) is payload)
 print("annotations", add_one.__annotations__ == {"x": int, "return": int})
+
+
+def with_offset(offset):
+    def packed(x: float, /, *items: int, scale: int = 2, **labels: str):
+        print(offset, x, items, scale, labels)
+        items = "rebound"
+        labels = (1, 2, 3)
+        return items[2], labels[1]
+
+    return packed
+
+
+packed = with_offset(3)
+print(packed(1.5, 4, 5, scale=7, key="ok"))
+print(packed.__annotations__ == {"x": float, "items": int, "scale": int, "labels": str})

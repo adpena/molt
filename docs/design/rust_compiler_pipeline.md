@@ -33,9 +33,12 @@ design reaches it; the discovery lane measured the floor above.
    query, in one switch that wires the Rust answers and deletes the Python. Its Rust parts do not
    wait for the switch: each lands on main as soon as it reproduces its recorded vectors in a
    crate-local differential test, with no product consumer, so the lane never holds unlanded work
-   and each part reports its own measured factor. Measured 2026-11-29: discovery's binding
-   analysis (262 s), demand solver (185.5 s) and scan records (58.9 s) of SQLGlot's 553 s cold
-   discovery form one such component; nothing outside it moves the target.
+   and each part reports its own measured factor. On 2026-11-29 at `608fa893dc`, cold discovery of SQLGlot's 181-module
+   graph took 552.937 s under cProfile. Binding took 261.999 s and demand solving took 185.461 s.
+   Scan writes, alias publication and key construction together took 40.795 s. Of the 19.950 s
+   building keys, 18.046 s was already charged inside writes and alias publication. These three
+   groups account for 488.255 s (88.3%) and leave 64.682 s elsewhere in discovery. Cold-build
+   qualification also measures lowering, code generation and linking through the public CLI.
 2. **One boundary, crossed once per build, priced by what Python still reads.** The Rust compiler
    process (the `molt-backend` binary and daemon) owns the query database. The Python CLI sends
    one request per build naming the entry and target, and receives one content-addressed result
@@ -78,6 +81,33 @@ once the driver moves (today `molt` is the native launcher `runtime/molt-launche
 stays only where its answer is a fact (the pinned CPython stdlib read as data, the CPython oracle
 in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
 own before and after measurement.
+
+### Sharing the parsed module with ty
+
+For each admitted file and target Python version, the resident Rust frontend can hold
+one `ruff_db::parsed::ParsedModuleRef` while ty builds its semantic index and Molt
+lowers the same borrowed `ModModule`. The reference keeps the AST live through both
+reads. Molt still checks Ruff's parse errors, target-version syntax and its own
+CPython admission rules. The source text passed to lowering must come from the same
+database revision. [Upstream parsed module ownership](https://github.com/astral-sh/ruff/blob/481071f9f57999c484d5920b5d6ca8f97b132f20/crates/ruff_db/src/parsed.rs)
+
+A December 1 Rust differential linked Molt discovery at `c36b1488fb6` against the
+Ruff revision used by ty 1.0.0, `481071f9f579`, with Molt's existing Unicode-name
+repair. The resolver matched 192 SQLGlot queries covering 184 distinct files.
+For Python 3.12, the shared and standalone parse paths produced identical canonical
+nodes and source positions across all 291,699 nodes. On a separate three-revision
+import edit, ty's binding query accepted the retained AST node, the withdrawn
+name disappeared, and Molt lowered that same AST on each revision. This qualifies
+the borrowed-AST interface. Whole-build latency and peak memory remain open.
+
+Keep the annotation's declaration, the value Python binds at the call, and the
+optimizer's exact class and range facts distinct. For example, `*args: int`
+annotates supplied elements, while the bound local is a tuple. An `int` declaration
+admits an overriding subclass. Rust's existing exact-parameter contexts and
+representation solver can consume stronger caller evidence. Runtime import order
+also matters. In a circular import, ty 1.0 inferred `Literal[42]` for a name that
+CPython and the Molt native executable both observed as the earlier string.
+Molt's executable import and publication analysis owns that distinction.
 
 ## Python-to-Rust transpilers
 

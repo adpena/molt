@@ -8,6 +8,7 @@ visit_Lambda, and visit_Return. Async function/generator visitor methods live in
 from __future__ import annotations
 
 
+from molt.compiler_analysis.python_signature import physical_parameter_nodes
 from molt.compiler_analysis.python_lexical_scope import (
     expression_contains_yield,
     function_contains_yield,
@@ -20,7 +21,6 @@ from molt.python_private_names import python_definition_name
 from molt.frontend._types import (
     _MOLT_CLOSURE_PARAM,
     GEN_CONTROL_SIZE,
-    DeclaredClass,
     FuncInfo,
     MoltOp,
     MoltValue,
@@ -124,13 +124,8 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             posonly_names = [arg.arg for arg in posonly]
             pos_or_kw_names = [arg.arg for arg in pos_or_kw]
             kwonly_names = [arg.arg for arg in kwonly]
-            params = self._function_param_names(node.args)
-            arg_nodes: list[ast.arg] = posonly + pos_or_kw
-            if node.args.vararg is not None:
-                arg_nodes.append(node.args.vararg)
-            arg_nodes.extend(kwonly)
-            if node.args.kwarg is not None:
-                arg_nodes.append(node.args.kwarg)
+            arg_nodes = physical_parameter_nodes(node.args)
+            params = [arg.arg for arg in arg_nodes]
 
             free_vars, free_var_hints, closure_val, has_closure = (
                 self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -205,7 +200,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                     python_first_arg=self._python_first_positional_arg(node.args),
                     params=["self"],
                     compiler_params={"self"},
-                    type_facts_name=func_name,
+                    type_facts_name=qualname,
                 )
                 self._inherit_free_var_import_resolution(free_vars, prev_state)
                 self.global_decls = self._collect_global_decls(node.body)
@@ -223,11 +218,9 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 for i, arg in enumerate(arg_nodes):
                     self._async_local_offset(arg.arg)
                     if self._hints_enabled():
-                        hint = self.explicit_type_hints.get(arg.arg)
-                        if hint is None:
-                            hint = self._annotation_to_hint(arg.annotation)
-                            if hint is not None:
-                                self.explicit_type_hints[arg.arg] = hint
+                        hint = self._bind_parameter_hint(arg, node.args)
+                        if hint is not None:
+                            self.async_public_hints[arg.arg] = hint
                 self.emit(
                     MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none"))
                 )
@@ -290,13 +283,8 @@ class FunctionVisitorMixin(GeneratorMixinBase):
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(node.args)
-        arg_nodes: list[ast.arg] = posonly + pos_or_kw
-        if node.args.vararg is not None:
-            arg_nodes.append(node.args.vararg)
-        arg_nodes.extend(kwonly)
-        if node.args.kwarg is not None:
-            arg_nodes.append(node.args.kwarg)
+        arg_nodes = physical_parameter_nodes(node.args)
+        params = [arg.arg for arg in arg_nodes]
 
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -381,23 +369,11 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 params,
                 has_closure=has_closure,
             )
-            # Extract type hints from parameter annotations for fast-path codegen.
-            _param_type_hints: list[str] = []
-            if self._hints_enabled():
-                for arg in arg_nodes:
-                    hint = (
-                        self._annotation_to_hint(arg.annotation)
-                        if arg.annotation
-                        else None
-                    )
-                    wire_hint = self._wire_type_hint(hint) if hint is not None else None
-                    _param_type_hints.append(wire_hint or "Any")
             self.start_function(
                 func_symbol,
                 python_first_arg=self._python_first_positional_arg(node.args),
                 params=func_params,
-                param_types=_param_type_hints if _param_type_hints else None,
-                type_facts_name=func_name,
+                type_facts_name=qualname,
                 has_exception_handlers=self._body_has_exception_handlers(node.body),
                 code_slots=code_slots,
                 source_node=node,
@@ -417,23 +393,15 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             self.del_targets = self._collect_deleted_names(node.body)
             self.scope_assigned = assigned - self.nonlocal_decls - self.global_decls
             self.unbound_check_names = set(self.scope_assigned)
+            wire_hints = self.funcs_map[func_symbol]["param_types"]
+            use_hints = self._hints_enabled()
+            if has_closure and use_hints:
+                wire_hints.append("i64")
             for arg in arg_nodes:
-                hint = None
-                if self.type_hint_policy == "ignore" and arg.annotation is not None:
-                    inferred = self._annotation_to_hint(arg.annotation)
-                    if (
-                        isinstance(inferred, DeclaredClass)
-                        and inferred.class_id in self.classes
-                    ):
-                        hint = inferred
-                if self._hints_enabled():
-                    hint = self.explicit_type_hints.get(arg.arg)
-                    if hint is None:
-                        hint = self._annotation_to_hint(arg.annotation)
-                        if hint is not None:
-                            self.explicit_type_hints[arg.arg] = hint
-                if hint is None and self._hints_enabled():
-                    hint = "Any"
+                hint = self._bind_parameter_hint(arg, node.args)
+                if use_hints:
+                    hint = hint or "Any"
+                    wire_hints.append(self._wire_type_hint(hint) or "Any")
                 value = self._parameter_value(
                     arg.arg,
                     type_hint=hint or "Unknown",
@@ -448,7 +416,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             # local is unbound until its first store, as its home is: a read
             # that may precede that store loads the home, so no missing value
             # seeds its SSA transport.
-            self._emit_frame_home_prologue([arg.arg for arg in arg_nodes])
+            self._emit_frame_home_prologue(params)
             self._publish_python_frame_context()
             self._push_qualname(python_definition_name(node), True, qualname=qualname)
             body_terminated = False
@@ -506,13 +474,8 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             posonly_names = [arg.arg for arg in posonly]
             pos_or_kw_names = [arg.arg for arg in pos_or_kw]
             kwonly_names = [arg.arg for arg in kwonly]
-            params = self._function_param_names(node.args)
-            arg_nodes: list[ast.arg] = posonly + pos_or_kw
-            if node.args.vararg is not None:
-                arg_nodes.append(node.args.vararg)
-            arg_nodes.extend(kwonly)
-            if node.args.kwarg is not None:
-                arg_nodes.append(node.args.kwarg)
+            arg_nodes = physical_parameter_nodes(node.args)
+            params = [arg.arg for arg in arg_nodes]
 
             defaults = self._emit_function_default_values(
                 node.args.defaults, node.args.kw_defaults, kwonly_names
@@ -608,11 +571,9 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 for i, arg in enumerate(arg_nodes):
                     self._async_local_offset(arg.arg)
                     if self._hints_enabled():
-                        hint = self.explicit_type_hints.get(arg.arg)
-                        if hint is None:
-                            hint = self._annotation_to_hint(arg.annotation)
-                            if hint is not None:
-                                self.explicit_type_hints[arg.arg] = hint
+                        hint = self._bind_parameter_hint(arg, node.args)
+                        if hint is not None:
+                            self.async_public_hints[arg.arg] = hint
                 self.emit(
                     MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none"))
                 )
@@ -656,13 +617,8 @@ class FunctionVisitorMixin(GeneratorMixinBase):
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(node.args)
-        arg_nodes: list[ast.arg] = posonly + pos_or_kw
-        if node.args.vararg is not None:
-            arg_nodes.append(node.args.vararg)
-        arg_nodes.extend(kwonly)
-        if node.args.kwarg is not None:
-            arg_nodes.append(node.args.kwarg)
+        arg_nodes = physical_parameter_nodes(node.args)
+        params = [arg.arg for arg in arg_nodes]
 
         defaults = self._emit_function_default_values(
             node.args.defaults, node.args.kw_defaults, kwonly_names
@@ -750,20 +706,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 )
             self.global_decls = set()
             for arg in arg_nodes:
-                hint = None
-                if self.type_hint_policy == "ignore" and arg.annotation is not None:
-                    inferred = self._annotation_to_hint(arg.annotation)
-                    if (
-                        isinstance(inferred, DeclaredClass)
-                        and inferred.class_id in self.classes
-                    ):
-                        hint = inferred
-                if self._hints_enabled():
-                    hint = self.explicit_type_hints.get(arg.arg)
-                    if hint is None:
-                        hint = self._annotation_to_hint(arg.annotation)
-                        if hint is not None:
-                            self.explicit_type_hints[arg.arg] = hint
+                hint = self._bind_parameter_hint(arg, node.args)
                 if hint is None and self._hints_enabled():
                     hint = "Any"
                 value = self._parameter_value(
@@ -777,7 +720,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 cell_plan.captured, private_cells=cell_plan.private
             )
             # A lambda's locals live in its frame home, as a function's do.
-            self._emit_frame_home_prologue([arg.arg for arg in arg_nodes])
+            self._emit_frame_home_prologue(params)
             self._publish_python_frame_context()
             self._push_qualname("<lambda>", True)
             try:

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import ast
 import json
-import tokenize
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 
 TrustLevel = Literal["advisory", "guarded", "trusted"]
 TypeHintPolicy = Literal["ignore", "trust", "check"]
@@ -15,7 +14,7 @@ TypeHintPolicy = Literal["ignore", "trust", "check"]
 @dataclass
 class Fact:
     type: str
-    trust: TrustLevel
+    trust: TrustLevel = "guarded"
 
 
 @dataclass
@@ -29,11 +28,12 @@ class FunctionFacts:
 class ModuleFacts:
     globals: dict[str, Fact] = field(default_factory=dict)
     functions: dict[str, FunctionFacts] = field(default_factory=dict)
+    source_sha256: str | None = None
 
 
 @dataclass
 class TypeFacts:
-    schema_version: int = 1
+    schema_version: Literal[1] = 1
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -47,8 +47,14 @@ class TypeFacts:
         return self.modules[name]
 
     def merge(self, other: TypeFacts) -> None:
+        for name in self.modules.keys() & other.modules.keys():
+            if self.modules[name].source_sha256 != other.modules[name].source_sha256:
+                raise ValueError(
+                    f"Type facts for {name!r} describe different source generations"
+                )
         for name, module in other.modules.items():
             target = self.module(name)
+            target.source_sha256 = module.source_sha256
             target.globals.update(module.globals)
             for func_name, func in module.functions.items():
                 if func_name not in target.functions:
@@ -83,94 +89,40 @@ class TypeFacts:
         return hints
 
     def to_dict(self) -> dict[str, Any]:
-        def fact_dict(fact: Fact) -> dict[str, str]:
-            return {"type": fact.type, "trust": fact.trust}
+        import msgspec
 
-        modules: dict[str, Any] = {}
-        for name, module in self.modules.items():
-            functions: dict[str, Any] = {}
-            for func_name, func in module.functions.items():
-                functions[func_name] = {
-                    "params": {k: fact_dict(v) for k, v in func.params.items()},
-                    "locals": {k: fact_dict(v) for k, v in func.locals.items()},
-                    "returns": fact_dict(func.returns) if func.returns else None,
-                }
-            modules[name] = {
-                "globals": {k: fact_dict(v) for k, v in module.globals.items()},
-                "functions": functions,
-            }
-        return {
-            "schema_version": self.schema_version,
-            "created_at": self.created_at,
-            "tool": self.tool,
-            "strict": self.strict,
-            "modules": modules,
-        }
+        return msgspec.to_builtins(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TypeFacts:
-        facts = cls(
-            schema_version=int(data.get("schema_version", 1)),
-            created_at=str(data.get("created_at", "")) or cls().created_at,
-            tool=str(data.get("tool", "molt-check")),
-            strict=bool(data.get("strict", False)),
-        )
-        modules = data.get("modules", {})
-        if isinstance(modules, dict):
-            for name, module in modules.items():
-                mod_facts = facts.module(str(name))
-                globals_data = module.get("globals", {})
-                if isinstance(globals_data, dict):
-                    for key, val in globals_data.items():
-                        fact = _fact_from_dict(val)
-                        if fact:
-                            mod_facts.globals[str(key)] = fact
-                functions_data = module.get("functions", {})
-                if isinstance(functions_data, dict):
-                    for func_name, func_data in functions_data.items():
-                        func_facts = FunctionFacts()
-                        params = func_data.get("params", {})
-                        if isinstance(params, dict):
-                            for key, val in params.items():
-                                fact = _fact_from_dict(val)
-                                if fact:
-                                    func_facts.params[str(key)] = fact
-                        locals_data = func_data.get("locals", {})
-                        if isinstance(locals_data, dict):
-                            for key, val in locals_data.items():
-                                fact = _fact_from_dict(val)
-                                if fact:
-                                    func_facts.locals[str(key)] = fact
-                        returns_data = func_data.get("returns")
-                        if isinstance(returns_data, dict):
-                            func_facts.returns = _fact_from_dict(returns_data)
-                        mod_facts.functions[str(func_name)] = func_facts
-        return facts
+        import msgspec
+
+        return msgspec.convert(data, type=cls)
 
 
 def load_type_facts(path: Path) -> TypeFacts:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return TypeFacts.from_dict(data)
+    import msgspec
+
+    return msgspec.json.decode(path.read_bytes(), type=TypeFacts)
 
 
 def write_type_facts(path: Path, facts: TypeFacts) -> None:
-    path.write_text(
-        json.dumps(facts.to_dict(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    from molt.file_publication import atomic_write_bytes
+
+    payload = json.dumps(facts.to_dict(), indent=2, sort_keys=True) + "\n"
+    atomic_write_bytes(path, payload.encode("utf-8"))
 
 
-def collect_type_facts_from_paths(
-    paths: Iterable[Path], trust: TrustLevel
-) -> TypeFacts:
-    facts = TypeFacts(strict=(trust == "trusted"))
-    for path in paths:
-        module_name = path.stem
-        with tokenize.open(path) as handle:
-            source = handle.read()
-        module = facts.module(module_name)
-        _collect_module_facts(module, source, trust)
-    return facts
+_NORMALIZED_NAMES = {"NoneType": "None", "object": "Any"}
+_TYPING_CONTAINERS = {
+    "List": "list",
+    "Tuple": "tuple",
+    "Set": "set",
+    "FrozenSet": "frozenset",
+    "Dict": "dict",
+}
+
+_SCALAR_ELEMENTS = frozenset({"int", "float", "str", "bytes", "bytearray", "bool"})
 
 
 def normalize_type_hint(value: str | None) -> str | None:
@@ -179,109 +131,51 @@ def normalize_type_hint(value: str | None) -> str | None:
     text = value.strip()
     if not text:
         return None
-    text = text.replace("typing.", "").replace("builtins.", "")
+    text = text.removeprefix("typing.").removeprefix("builtins.")
     if text.startswith("Literal[") and text.endswith("]"):
-        inner = text[len("Literal[") : -1].strip()
-        if inner.startswith(("'", '"')) and inner.endswith(("'", '"')):
-            return "str"
-        if inner in {"True", "False"}:
-            return "bool"
-        if inner.lstrip("-").isdigit():
-            return "int"
+        try:
+            literal = ast.literal_eval(text[len("Literal[") : -1].strip())
+        except (ValueError, SyntaxError):
+            return "Any"
+        members = literal if isinstance(literal, tuple) else (literal,)
+        if not members:
+            return "Any"
+        kind = type(members[0])
+        if kind in (str, bool, int) and all(type(item) is kind for item in members):
+            return kind.__name__
         return "Any"
     if "|" in text or "Union[" in text or "Optional[" in text:
         return "Any"
     if "[" in text and text.endswith("]"):
         base, inner = text.split("[", 1)
-        base = base.strip().lower()
+        base = base.strip()
+        base = _TYPING_CONTAINERS.get(base, base)
         inner = inner[:-1].strip()
-        inner = inner.replace("typing.", "").replace("builtins.", "")
-        inner_lower = inner.lower()
+        elem = inner.removeprefix("builtins.")
         if base in {"list", "tuple", "set", "frozenset"}:
-            inner_mapping = {
-                "int": "int",
-                "float": "float",
-                "str": "str",
-                "bytes": "bytes",
-                "bytearray": "bytearray",
-                "bool": "bool",
-            }
-            if inner_lower in inner_mapping:
-                return f"{base}[{inner_mapping[inner_lower]}]"
+            if elem in _SCALAR_ELEMENTS:
+                return f"{base}[{elem}]"
             if base == "tuple" and "," in inner:
                 parts = [part.strip() for part in inner.split(",") if part.strip()]
                 if len(parts) == 2 and parts[1] in {"...", "Ellipsis"}:
-                    elem = parts[0].lower()
-                    if elem in inner_mapping:
-                        return f"{base}[{inner_mapping[elem]}]"
-            if inner_lower in {"any", "object"}:
-                return base
+                    elem = parts[0].removeprefix("builtins.")
+                    if elem in _SCALAR_ELEMENTS:
+                        return f"{base}[{elem}]"
             return base
         if base == "dict":
             if "," in inner:
                 parts = [part.strip() for part in inner.split(",") if part.strip()]
                 if len(parts) == 2:
-                    key_lower = parts[0].lower()
-                    val_lower = parts[1].lower()
-                    if key_lower == "str":
-                        value_mapping = {
-                            "int": "int",
-                            "float": "float",
-                            "str": "str",
-                            "bytes": "bytes",
-                            "bytearray": "bytearray",
-                            "bool": "bool",
-                        }
-                        val = value_mapping.get(val_lower)
-                        if val:
-                            return f"dict[str,{val}]"
-            if inner_lower in {"any", "object"}:
-                return "dict"
+                    key, value_type = (part.removeprefix("builtins.") for part in parts)
+                    if key == "str" and value_type in _SCALAR_ELEMENTS:
+                        return f"dict[str,{value_type}]"
             return "dict"
-        if base == "final":
+        if base == "Final":
             # typing.Final[X] -> resolve the inner type for constant propagation
             resolved = normalize_type_hint(inner)
             return resolved if resolved else "Any"
         text = base
-    base = text.strip()
-    base_lower = base.lower()
-    mapping = {
-        "int": "int",
-        "float": "float",
-        "str": "str",
-        "bytes": "bytes",
-        "bytearray": "bytearray",
-        "bool": "bool",
-        "list": "list",
-        "tuple": "tuple",
-        "dict": "dict",
-        "set": "set",
-        "frozenset": "frozenset",
-        "range": "range",
-        "slice": "slice",
-        "memoryview": "memoryview",
-        "none": "None",
-        "nonetype": "None",
-        "any": "Any",
-        "object": "Any",
-    }
-    if base_lower == "buffer2d" and base == base_lower:
-        return "buffer2d"
-    return mapping.get(base_lower, base)
-
-
-def _fact_from_dict(data: Any) -> Fact | None:
-    if not isinstance(data, dict):
-        return None
-    type_text = data.get("type")
-    trust = data.get("trust", "guarded")
-    if not isinstance(type_text, str) or not isinstance(trust, str):
-        return None
-    if normalize_type_hint(type_text) is None:
-        return None
-    if trust not in {"advisory", "guarded", "trusted"}:
-        trust = "guarded"
-    return Fact(type_text, trust)
+    return _NORMALIZED_NAMES.get(text, text)
 
 
 def _filter_hints(facts: dict[str, Fact], policy: TypeHintPolicy) -> dict[str, str]:
@@ -295,53 +189,3 @@ def _filter_hints(facts: dict[str, Fact], policy: TypeHintPolicy) -> dict[str, s
             if normalized is not None:
                 hints[name] = normalized
     return hints
-
-
-def _annotation_to_string(node: ast.expr) -> str | None:
-    try:
-        return ast.unparse(node)
-    except Exception:
-        return None
-
-
-def _collect_module_facts(module: ModuleFacts, source: str, trust: TrustLevel) -> None:
-    tree = ast.parse(source)
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            module.functions[stmt.name] = _collect_function_facts(stmt, trust)
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            hint = _annotation_to_string(stmt.annotation)
-            normalized = normalize_type_hint(hint)
-            if normalized and hint is not None:
-                module.globals[stmt.target.id] = Fact(hint, trust)
-
-
-def _collect_function_facts(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, trust: TrustLevel
-) -> FunctionFacts:
-    facts = FunctionFacts()
-    for arg in node.args.args:
-        if arg.annotation is None:
-            continue
-        hint = _annotation_to_string(arg.annotation)
-        normalized = normalize_type_hint(hint)
-        if normalized and hint is not None:
-            facts.params[arg.arg] = Fact(hint, trust)
-    if node.returns is not None:
-        hint = _annotation_to_string(node.returns)
-        normalized = normalize_type_hint(hint)
-        if normalized and hint is not None:
-            facts.returns = Fact(hint, trust)
-
-    stack: list[ast.AST] = list(node.body)
-    while stack:
-        inner = stack.pop()
-        if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(inner, ast.AnnAssign) and isinstance(inner.target, ast.Name):
-            hint = _annotation_to_string(inner.annotation)
-            normalized = normalize_type_hint(hint)
-            if normalized and hint is not None:
-                facts.locals[inner.target.id] = Fact(hint, trust)
-        stack.extend(ast.iter_child_nodes(inner))
-    return facts

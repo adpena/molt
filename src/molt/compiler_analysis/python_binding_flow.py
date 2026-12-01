@@ -10139,7 +10139,7 @@ class _Analyzer:
         # Two finite summaries per existing lexical scope: direct execution,
         # and an escaped value that may expose descendants/returned callables.
         # Build reverse edges once; each effect bit traverses each edge once.
-        owners = {}
+        owners: dict[PythonSourceKey, list[int]] = {}
         for (key, _parent, _kind), scope in self._source_scopes.items():
             owners.setdefault(key, []).append(scope.scope_id)
         effects = [
@@ -10194,7 +10194,10 @@ class _Analyzer:
             )
             if ref.source in result_indices:
                 return (result_indices[ref.source] + escaped,)
-            return tuple(2 * owner + escaped for owner in owners.get(ref.source, ()))
+            scopes = owners.get(ref.source)
+            if not scopes:
+                return ()
+            return tuple(2 * owner + escaped for owner in scopes)
 
         for source, origins in result_sources.items():
             target = result_indices[source]
