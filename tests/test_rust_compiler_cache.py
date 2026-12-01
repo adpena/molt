@@ -17,6 +17,7 @@ import tempfile
 import pytest
 
 from molt import default_paths
+from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV, minimum_headroom_bytes
 from molt.cargo_execution_policy import (
     KACHE_ENV_NAMES,
     RUST_COMPILER_CACHE_ENV,
@@ -63,6 +64,7 @@ def test_selection_names_the_attested_pin_and_the_store_beside_targets(
     assert env["KACHE_CONFIG"] == os.devnull
     assert env["KACHE_HOST_CONFIG"] == ""
     assert env["KACHE_LOCAL_ONLY"] == "1"
+    assert int(env["KACHE_AUTO_RECOVER_MIN_FREE_BYTES"]) == minimum_headroom_bytes(env)
     assert int(env["KACHE_MAX_SIZE"]) > 0
     for name in (
         "KACHE_AUTO_CLEAN_ORPHANED_TARGETS",
@@ -77,14 +79,20 @@ def test_selection_names_the_attested_pin_and_the_store_beside_targets(
     assert dict(again) == dict(env)
 
 
+@pytest.mark.parametrize("reserve_gib, expected_gib", [(10, 25), (40, 40)])
 def test_store_follows_the_hot_state_root(
-    artifact: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    artifact: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reserve_gib: int,
+    expected_gib: int,
 ) -> None:
     tools, _executable = provision_fixture_kache(monkeypatch, tmp_path)
+    monkeypatch.setenv(DISK_GUARD_HIGH_WATER_ENV, "25")
     hot = artifact / "hot"
     (artifact / default_paths.HOT_STATE_RECORD).write_text(
-        '{"schema": "%s", "root": "%s", "budget_bytes": 1073741824}'
-        % (default_paths.HOT_STATE_SCHEMA, hot.as_posix()),
+        '{"schema": "%s", "root": "%s", "budget_bytes": 1073741824, "reserve_bytes": %d}'
+        % (default_paths.HOT_STATE_SCHEMA, hot.as_posix(), reserve_gib * 1024**3),
         encoding="utf-8",
     )
     default_paths.forget_hot_state(artifact)
@@ -95,6 +103,7 @@ def test_store_follows_the_hot_state_root(
     finally:
         default_paths.forget_hot_state(artifact)
     assert Path(env["KACHE_CACHE_DIR"]) == hot / ".kache"
+    assert int(env["KACHE_AUTO_RECOVER_MIN_FREE_BYTES"]) == expected_gib * 1024**3
 
 
 def test_every_cargo_launcher_inherits_the_selection(
