@@ -8,6 +8,7 @@
 use std::io::{self, Write};
 
 use super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
+use super::owner_scans::OwnerSession;
 use super::protocol::schema_generated::SyntaxFactsRequest;
 use super::protocol::{
     DaemonHealthResponse, DaemonRequest, DaemonResponse, daemon_response_payload,
@@ -24,16 +25,18 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         error,
         health: None,
         syntax_facts: None,
+        owner_scans: None,
     }
 }
 
 /// Answer one syntax-facts request on either carrier, with the records to
 /// persist once the response is on its way.
-pub(crate) fn serve_protocol_syntax_facts(
+pub(super) fn serve_protocol_syntax_facts(
     request: &SyntaxFactsRequest,
     health: Option<DaemonHealthResponse>,
+    owners: &mut OwnerSession,
 ) -> (DaemonResponse, Option<PendingRecords>) {
-    match syntax_facts::serve_syntax_facts(request) {
+    match syntax_facts::serve_syntax_facts(request, owners) {
         Ok((facts, records)) => (
             DaemonResponse {
                 syntax_facts: Some(facts),
@@ -52,7 +55,10 @@ pub(crate) fn serve_protocol_syntax_facts(
     }
 }
 
-fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
+fn handle_answer(
+    raw: &[u8],
+    owners: &mut OwnerSession,
+) -> (DaemonResponse, Option<PendingRecords>) {
     let request = match DaemonRequest::from_json_bytes(raw) {
         Ok(request) => request,
         Err(error) => {
@@ -77,8 +83,20 @@ fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
     if request.ping.unwrap_or(false) {
         return (response(None, true), None);
     }
+    if let Some(batch) = &request.owner_scans {
+        return (
+            match owners.answer(batch) {
+                Ok(batch) => DaemonResponse {
+                    owner_scans: Some(batch),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
+    }
     if let Some(facts) = &request.syntax_facts {
-        return serve_protocol_syntax_facts(facts, None);
+        return serve_protocol_syntax_facts(facts, None, owners);
     }
     (
         response(
@@ -94,6 +112,7 @@ fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
 /// Serve requests until stdin closes.
 pub(crate) fn run_stdio() -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
+    let mut owners = OwnerSession::default();
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut out = io::stdout().lock();
@@ -102,7 +121,7 @@ pub(crate) fn run_stdio() -> io::Result<()> {
         if raw.is_empty() {
             return Ok(());
         }
-        let (answer, records) = handle_answer(&raw);
+        let (answer, records) = handle_answer(&raw, &mut owners);
         let mut payload = daemon_response_payload(&answer)?;
         payload.push(b'\n');
         out.write_all(&payload)?;
@@ -122,7 +141,8 @@ mod tests {
     fn request(mut body: Value) -> Value {
         body["version"] = json!(BACKEND_DAEMON_PROTOCOL_VERSION);
         let raw = serde_json::to_vec(&body).expect("request encodes");
-        let payload = daemon_response_payload(&handle_answer(&raw).0).expect("encodes");
+        let payload = daemon_response_payload(&handle_answer(&raw, &mut OwnerSession::default()).0)
+            .expect("encodes");
         serde_json::from_slice(&payload).expect("one JSON object")
     }
 
@@ -150,8 +170,14 @@ mod tests {
 
     #[test]
     fn a_wrong_version_and_compile_jobs_are_refused() {
-        let payload = daemon_response_payload(&handle_answer(b"{\"version\":1,\"ping\":true}").0)
-            .expect("encodes");
+        let payload = daemon_response_payload(
+            &handle_answer(
+                b"{\"version\":1,\"ping\":true}",
+                &mut OwnerSession::default(),
+            )
+            .0,
+        )
+        .expect("encodes");
         let response: serde_json::Value = serde_json::from_slice(&payload).expect("json");
         assert_eq!(response["ok"], false);
         let response = request(json!({"jobs": []}));

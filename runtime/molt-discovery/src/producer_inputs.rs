@@ -28,6 +28,11 @@ pub fn producer_inputs(crate_root: &Path) -> io::Result<Vec<PathBuf>> {
     let workspace = workspace_root(crate_root)?;
     let mut inputs = vec![crate_root.join("Cargo.toml"), crate_root.join("build.rs")];
     files_with_extension(&crate_root.join("src"), "rs", &mut inputs)?;
+    // These projections choose which Rust facts become public scan records.
+    let carrier = workspace.join("runtime/molt-backend/src/backend_process");
+    inputs.push(carrier.join("protocol/schema_generated.rs"));
+    inputs.push(carrier.join("syntax_facts.rs"));
+    files_with_extension(&carrier.join("owner_scans"), "rs", &mut inputs)?;
     let unicode = workspace.join("runtime/molt-obj-model/src");
     inputs.push(unicode.join("unicode.rs"));
     inputs.push(unicode.join("unicode_generated.rs"));
@@ -134,6 +139,11 @@ mod tests {
             &names.join("data/UnicodeData.txt"),
             "0041;LATIN CAPITAL LETTER A\n",
         );
+        let carrier = workspace.join("runtime/molt-backend/src/backend_process");
+        let protocol = carrier.join("protocol/schema_generated.rs");
+        write(&protocol, "pub struct OwnerScanAnswer {}\n");
+        write(&carrier.join("syntax_facts.rs"), "\n");
+        write(&carrier.join("owner_scans/mod.rs"), "\n");
         let (clean_inputs, clean_bytes) = covered(&crate_root);
         assert_eq!(
             clean_inputs,
@@ -142,6 +152,9 @@ mod tests {
                 crate_root.join("build.rs"),
                 crate_root.join("src/facts/mod.rs"),
                 crate_root.join("src/lib.rs"),
+                protocol,
+                carrier.join("syntax_facts.rs"),
+                carrier.join("owner_scans/mod.rs"),
                 unicode.join("unicode.rs"),
                 unicode.join("unicode_generated.rs"),
                 names.join("Cargo.toml"),

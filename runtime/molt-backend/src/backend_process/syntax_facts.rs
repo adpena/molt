@@ -15,12 +15,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use super::owner_scans::{OwnerSession, PreparedSource};
+use molt_discovery::closed_world::program::ProgramSyntax;
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
-use molt_discovery::{
-    ModuleNames, TargetMinor, canonical, lower, module_names, parse_module, support_slice,
-};
+use molt_discovery::{ModuleNames, TargetMinor, support_slice};
 use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
@@ -47,6 +47,7 @@ impl PendingRecords {
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
+    owners: &mut OwnerSession,
 ) -> Result<(SyntaxFactsResponse, PendingRecords), String> {
     let started = Instant::now();
     let target = TargetMinor::from_minor(request.target_minor).ok_or_else(|| {
@@ -101,10 +102,19 @@ pub(crate) fn serve_syntax_facts(
             })
             .collect()
     };
+    if let Some(operation) = request.operation {
+        owners.begin(operation);
+    }
     let mut records = Vec::new();
     let results = described
         .into_iter()
-        .map(|item| {
+        .zip(&request.sources)
+        .map(|(item, source)| {
+            if request.operation.is_some()
+                && let Some(program) = item.program
+            {
+                owners.admit(target, source, program);
+            }
             if let Some(record) = item.record {
                 records.push(record);
             }
@@ -129,10 +139,11 @@ fn parallelism() -> usize {
 /// One source's answer and, when it was computed, the record to persist.
 struct Described {
     result: SyntaxFactsResult,
+    program: Option<PreparedSource>,
     record: Option<(PathBuf, ModuleSyntaxFacts)>,
 }
 
-fn is_sha256(text: &str) -> bool {
+pub(super) fn is_sha256(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -159,7 +170,7 @@ fn record_path(store: &Path, source: &SyntaxFactsSource) -> PathBuf {
         .join(format!("{key}.{package}{selection}.json"))
 }
 
-fn text_key(text: &str) -> String {
+pub(super) fn text_key(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -169,6 +180,7 @@ fn text_key(text: &str) -> String {
 #[cfg(test)]
 pub(super) fn inline_test_request(source: &str) -> SyntaxFactsRequest {
     SyntaxFactsRequest {
+        operation: None,
         target_minor: 15,
         store: None,
         sources: vec![SyntaxFactsSource {
@@ -199,6 +211,7 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
                             store: SyntaxFactsStoreRead::Hit,
                         },
                         record: None,
+                        program: None,
                     };
                 }
                 _ => SyntaxFactsStoreRead::InvalidRecord,
@@ -212,10 +225,12 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
                 store: read,
             },
             record: None,
+            program: None,
         };
     };
-    let facts = compute(source, &text, target);
+    let (facts, program) = compute(source, &text, target);
     Described {
+        program,
         record: store.map(|store| (record_path(store, source), facts.clone())),
         result: SyntaxFactsResult {
             facts: Some(facts),
@@ -227,7 +242,7 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
 /// The source text, normalized as `PythonSourceSnapshot.text` is: UTF-8
 /// without its BOM and with `\n` line ends. `None` when a file's text no
 /// longer has the requested key (it changed, or it is not UTF-8).
-fn source_text(source: &SyntaxFactsSource) -> Option<String> {
+pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<String> {
     if let Some(text) = &source.text {
         return Some(text.clone());
     }
@@ -242,7 +257,11 @@ fn source_text(source: &SyntaxFactsSource) -> Option<String> {
     (text_key(&text) == source.key).then_some(text)
 }
 
-fn compute(source: &SyntaxFactsSource, text: &str, target: TargetMinor) -> ModuleSyntaxFacts {
+fn compute(
+    source: &SyntaxFactsSource,
+    text: &str,
+    target: TargetMinor,
+) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
     let record = |outcome, names, namespace, refusal| ModuleSyntaxFacts {
         key: source.key.clone(),
         package: source.package.clone(),
@@ -252,28 +271,56 @@ fn compute(source: &SyntaxFactsSource, text: &str, target: TargetMinor) -> Modul
         namespace,
         refusal,
     };
-    let parsed = match parse_module(text, target) {
-        Ok(parsed) => parsed,
+    let syntax = match ProgramSyntax::parse(text, target) {
+        Ok(syntax) => syntax,
         Err(refusal) => {
-            return record(
-                SyntaxFactsOutcome::ParseRefused,
+            return (
+                record(
+                    SyntaxFactsOutcome::ParseRefused,
+                    None,
+                    None,
+                    Some(format!("{refusal:?}")),
+                ),
                 None,
-                None,
-                Some(format!("{refusal:?}")),
             );
         }
     };
-    let mut tree = lower::lower_module(parsed.parsed.syntax(), text);
-    // Declarations read the source spelling; the summary reads the canonical
-    // tree, as every analysis does.
-    let names = module_names(&tree, target);
-    canonical::canonicalize(&mut tree);
+    let names = syntax.declarations();
+    let (outcome, refusal) = if names.is_some() {
+        (SyntaxFactsOutcome::Facts, None)
+    } else {
+        (
+            SyntaxFactsOutcome::SymtableRefused,
+            Some(String::from("the symbol table refuses the module")),
+        )
+    };
+    let retain = source.support_roots.is_empty()
+        && names
+            .as_ref()
+            .is_some_and(|n| !n.transfer_owners.is_empty());
+    let mut tree = match syntax.into_program() {
+        Ok(program) if retain => {
+            let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
+            let prepared = PreparedSource::new(program, &summary);
+            return (
+                record(
+                    outcome,
+                    names.map(names_facts),
+                    Some(namespace_facts(summary)),
+                    refusal,
+                ),
+                Some(prepared),
+            );
+        }
+        Ok(program) => program.into_tree(),
+        Err(refusal) => refusal.0,
+    };
     let roots: Vec<Box<str>> = source
         .support_roots
         .iter()
         .map(|root| root.as_str().into())
         .collect();
-    let namespace =
+    let summary =
         if roots.is_empty() || support_slice::prune_support_slice(&mut tree, &roots).is_ok() {
             Some(namespace_facts(namespace_summary(
                 &tree,
@@ -283,23 +330,13 @@ fn compute(source: &SyntaxFactsSource, text: &str, target: TargetMinor) -> Modul
         } else {
             None
         };
-    match names {
-        None => record(
-            SyntaxFactsOutcome::SymtableRefused,
-            None,
-            namespace,
-            Some(String::from("the symbol table refuses the module")),
-        ),
-        Some(names) => record(
-            SyntaxFactsOutcome::Facts,
-            Some(names_facts(names)),
-            namespace,
-            None,
-        ),
-    }
+    (
+        record(outcome, names.map(names_facts), summary, refusal),
+        None,
+    )
 }
 
-fn source_key(key: molt_discovery::SourceKey) -> SourceKey {
+pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {
     SourceKey {
         line: key.line,
         col: key.col,
@@ -367,6 +404,7 @@ fn namespace_facts(summary: NamespaceSummary) -> NamespaceSummaryFacts {
 
 fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
     ModuleNamesFacts {
+        transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
         universe: names.universe.into_iter().map(String::from).collect(),
         initializer_bindings: names
             .initializer_bindings

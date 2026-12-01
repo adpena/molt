@@ -17,13 +17,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::closed_world::cfg::NameId;
+use crate::closed_world::cfg::{NameId, Names};
 
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
     foreign: Option<HashSet<NameId>>,
+    /// Out-of-table provider names whose explicit answer differs from the
+    /// default for an uninterned member. These reads cross source generations.
+    other_members: Option<HashSet<Box<str>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +45,7 @@ impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
         foreign: None,
+        other_members: None,
     };
 
     /// Build the set from a premise's parts.
@@ -65,7 +69,49 @@ impl CallbackWritable {
         Self {
             writes,
             foreign: foreign.map(|names| names.iter().copied().collect()),
+            other_members: None,
         }
+    }
+
+    /// Resolve a graph premise against a source-owned, immutable name table.
+    /// Provider reads can spell arbitrary names, including ones absent from
+    /// the tree and its implicit loader slots.
+    pub fn from_spelled_premise(
+        names: &Names,
+        foreign: Option<&[Box<str>]>,
+        universe: Option<&[Box<str>]>,
+        own: Option<&[Box<str>]>,
+    ) -> Self {
+        let interned = |words: &[Box<str>]| {
+            words
+                .iter()
+                .filter_map(|word| names.find(word.as_ref()))
+                .collect::<Vec<_>>()
+        };
+        let mut result = Self::from_premise(
+            foreign.map(interned).as_deref(),
+            universe.map(interned).as_deref(),
+            own.map(interned).as_deref(),
+        );
+        if let (Some(foreign), Some(own)) = (foreign, own) {
+            let written: HashSet<_> = foreign
+                .iter()
+                .chain(own)
+                .filter(|word| names.find(word.as_ref()).is_none())
+                .collect();
+            let exceptions: HashSet<Box<str>> = match universe {
+                None => written.into_iter().cloned().collect(),
+                Some(known) => known
+                    .iter()
+                    .filter(|word| names.find(word.as_ref()).is_none() && !written.contains(word))
+                    .cloned()
+                    .collect(),
+            };
+            if !exceptions.is_empty() {
+                result.other_members = Some(exceptions);
+            }
+        }
+        result
     }
 
     #[cfg(test)]
@@ -80,11 +126,17 @@ impl CallbackWritable {
 
     /// A from-import may name a member absent from the provider's interner.
     /// A whole bounded premise accounts for it; a scan view does not.
-    pub(super) fn admits_provider_member(&self, name: Option<NameId>) -> bool {
-        self.answer(name.map_or(
-            CallbackQuestion::UninternedProviderMember,
-            CallbackQuestion::MayRebind,
-        ))
+    pub(super) fn admits_provider_member(&self, name: Option<NameId>, spelling: &str) -> bool {
+        match name {
+            Some(name) => self.answer(CallbackQuestion::MayRebind(name)),
+            None => {
+                self.answer(CallbackQuestion::UninternedProviderMember)
+                    ^ self
+                        .other_members
+                        .as_ref()
+                        .is_some_and(|members| members.contains(spelling))
+            }
+        }
     }
 
     fn answer(&self, question: CallbackQuestion) -> bool {
@@ -136,6 +188,16 @@ enum CallbackQuestion {
 pub(super) struct CallbackReads(HashMap<CallbackQuestion, bool>);
 
 impl CallbackReads {
+    /// Foreign-slot membership is the only part of a bounded local premise
+    /// a change to one spelled foreign name can affect.
+    pub(super) fn named_slots(&self) -> impl Iterator<Item = NameId> + '_ {
+        self.0.keys().filter_map(|question| match *question {
+            CallbackQuestion::ForeignWrite(name) => name,
+            CallbackQuestion::MayRebind(name) | CallbackQuestion::ExplicitSlot(name) => Some(name),
+            CallbackQuestion::Unrestricted | CallbackQuestion::UninternedProviderMember => None,
+        })
+    }
+
     pub(super) fn holds_under(&self, premise: &CallbackWritable) -> bool {
         self.0
             .iter()
@@ -147,6 +209,10 @@ impl CallbackReads {
 pub(super) struct CallbackReadLog(RefCell<CallbackReads>);
 
 impl CallbackReadLog {
+    pub(super) fn extend(&self, reads: CallbackReads) {
+        self.0.borrow_mut().0.extend(reads.0);
+    }
+
     pub(super) fn finish(self) -> CallbackReads {
         self.0.into_inner()
     }

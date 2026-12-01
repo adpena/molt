@@ -348,6 +348,10 @@ pub struct UnitScan {
     pub imports: Vec<String>,
     /// A reachable call may invoke the runtime import protocol.
     pub uses_runtime_import_protocol: bool,
+    /// A loaded expression may expose the runtime import cache.
+    pub reads_import_cache: bool,
+    /// An operand exposure consulted the opaque activation premise.
+    pub read_opaque: bool,
     /// The module-level export proof shared by its initializer and owner scans.
     pub all_exports: SourceAllExports,
     pub star_modules: Vec<String>,
@@ -591,9 +595,27 @@ pub fn scan_unit(
             ancestor = table.scopes.scope(scope).parent;
         }
     }
+    let mut annotations: Vec<_> = declared
+        .iter()
+        .filter_map(|node| table.scopes.annotation_scope(*node))
+        .collect();
+    annotations.sort_unstable();
+    while let Some(annotation) = annotations.pop() {
+        if !scopes.insert(annotation) {
+            continue;
+        }
+        let (nodes, annotation_scopes, _) = executed_nodes(table, evaluation, annotation);
+        annotations.extend(
+            nodes
+                .iter()
+                .filter_map(|node| table.scopes.annotation_scope(*node)),
+        );
+        declared.extend(nodes);
+        scopes.extend(annotation_scopes);
+    }
     evaluation.solve_scopes(&scopes);
     let declarations = declarations(tree, table, &declared, unit);
-    let callables = source_reads(tree, evaluation, &declared);
+    let (callables, reads_import_cache) = source_reads(tree, evaluation, &declared);
     let function = match unit {
         ScanUnit::Owner(owner) => function_result(tree, table, evaluation, &executed, owner, root),
         ScanUnit::Module => None,
@@ -628,6 +650,7 @@ pub fn scan_unit(
         ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
     };
     out.callables = callables;
+    out.reads_import_cache = reads_import_cache;
     let roots: Vec<NodeId> = match unit {
         ScanUnit::Module => match tree.node(Tree::ROOT) {
             Node::Module { body } => body.clone(),
@@ -704,7 +727,11 @@ pub fn scan_unit(
     out.attribute_writes = attribute_writes(tree, evaluation, &executed, &regions, owner_key);
     out.call_imports = call_imports(tree, evaluation, reachable_calls);
     evaluation.prepare_iterations(&scopes);
-    (out.demands, out.uses_runtime_import_protocol) = Demands {
+    (
+        out.demands,
+        out.uses_runtime_import_protocol,
+        out.read_opaque,
+    ) = Demands {
         tree,
         table,
         evaluation,
@@ -713,6 +740,7 @@ pub fn scan_unit(
         owner: owner_key,
         opaque,
         rows: Vec::new(),
+        read_opaque: false,
         uses_runtime_import_protocol: false,
     }
     .project(&regions, unit);
@@ -764,7 +792,7 @@ fn source_reads(
     tree: &Tree,
     evaluation: &mut ModuleEvaluation<'_>,
     evaluated: &HashSet<NodeId>,
-) -> Vec<(SourceKey, IdentityMask)> {
+) -> (Vec<(SourceKey, IdentityMask)>, bool) {
     let mut nodes: Vec<NodeId> = evaluated
         .iter()
         .copied()
@@ -772,6 +800,7 @@ fn source_reads(
         .collect();
     nodes.sort_by_key(|&node| tree.source_key(node));
     let mut callables = Vec::new();
+    let mut reads_import_cache = false;
     for node in nodes {
         if !is_loaded(tree, node) {
             // A member or subscript store or delete publishes the member
@@ -784,12 +813,14 @@ fn source_reads(
             }
             continue;
         }
-        let followed = evaluation.identities(node) & SOURCE_CALLABLE_IDENTITIES;
+        let identities = evaluation.identities(node);
+        reads_import_cache |= identities.intersects(PythonIdentity::SYS_MODULES.mask());
+        let followed = identities & SOURCE_CALLABLE_IDENTITIES;
         if !followed.is_empty() {
             callables.push((tree.source_key(node), followed));
         }
     }
-    callables
+    (callables, reads_import_cache)
 }
 
 /// The demand projection of one unit (`_visit`'s `demand` calls and
@@ -803,6 +834,7 @@ struct Demands<'t, 'e, 'a> {
     owner: Option<SourceKey>,
     /// The unit's opaque activation sources (`opaque_activation_sources`).
     opaque: Option<&'t [SourceKey]>,
+    read_opaque: bool,
     rows: Vec<SourceDemand>,
     uses_runtime_import_protocol: bool,
 }
@@ -812,7 +844,7 @@ impl Demands<'_, '_, '_> {
         mut self,
         regions: &[(NodeId, RegionPhase)],
         unit: ScanUnit,
-    ) -> (Vec<SourceDemand>, bool) {
+    ) -> (Vec<SourceDemand>, bool, bool) {
         // A generator expression's clauses advance with its body, never
         // with the creation of the generator: their facts come first and
         // name no consumer.
@@ -840,7 +872,11 @@ impl Demands<'_, '_, '_> {
                 row.argument_call,
             ))
         });
-        (self.rows, self.uses_runtime_import_protocol)
+        (
+            self.rows,
+            self.uses_runtime_import_protocol,
+            self.read_opaque,
+        )
     }
 
     /// The rows of one loop's iteration fact, for `owner`.
@@ -964,9 +1000,9 @@ impl Demands<'_, '_, '_> {
         }
         // The statement's or expression's recorded executions; the call
         // visit below owns the invocation demand.
-        for deferred in self
-            .evaluation
-            .node_deferred(node, self.scopes, self.opaque)
+        for deferred in
+            self.evaluation
+                .node_deferred(node, self.scopes, self.opaque, &mut self.read_opaque)
         {
             if deferred.phase != DemandPhase::Call {
                 self.rows.push(SourceDemand {

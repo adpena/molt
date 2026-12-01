@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+from itertools import count
 import os
 import subprocess
 import tempfile
@@ -32,8 +33,13 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
+from molt.cli.owner_scans import ResidentOwnerScans
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
+    DeferredOwnerQuery,
+    OwnerScansRequest,
+    OwnerScansResponse,
+    OwnerScanPremise,
     ModuleNamesFacts,
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
@@ -59,7 +65,10 @@ if TYPE_CHECKING:
 
     from molt.backend_executable_names import CodegenBackend
     from molt.cli.rust_cpu_policy import RustCpuPolicy
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
+    from molt.compiler_analysis.python_source_keys import (
+        PythonSourceKey,
+        _PythonAstDigestAdmission,
+    )
 
 
 class SyntaxFactsError(RuntimeError):
@@ -74,6 +83,7 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     jobs: tuple[object, ...] = ()
     error: str | None = None
     syntax_facts: SyntaxFactsResponse | None = None
+    owner_scans: OwnerScansResponse | None = None
 
 
 _ENCODER = msgspec.json.Encoder()
@@ -97,10 +107,24 @@ class _StdioHost:
         )
 
     def request(self, request: SyntaxFactsRequest) -> SyntaxFactsResponse:
+        response, _, _ = self._exchange("syntax_facts", request)
+        if response.syntax_facts is None:
+            raise SyntaxFactsError("the producer omitted its syntax facts")
+        return response.syntax_facts
+
+    def owners(self, request: OwnerScansRequest) -> tuple[OwnerScansResponse, int, int]:
+        response, sent, received = self._exchange("owner_scans", request)
+        if response.owner_scans is None:
+            raise SyntaxFactsError("the producer omitted its owner scans")
+        return response.owner_scans, sent, received
+
+    def _exchange(
+        self, operation: str, request: SyntaxFactsRequest | OwnerScansRequest
+    ) -> tuple[_Response, int, int]:
         process = self._process
         assert process.stdin is not None and process.stdout is not None
         line = _ENCODER.encode(
-            {"version": BACKEND_DAEMON_PROTOCOL_VERSION, "syntax_facts": request}
+            {"version": BACKEND_DAEMON_PROTOCOL_VERSION, operation: request}
         )
         try:
             process.stdin.write(line + b"\n")
@@ -117,11 +141,11 @@ class _StdioHost:
                 + stderr.decode("utf-8", "replace").strip()
             )
         response = _RESPONSE.decode(raw)
-        if not response.ok or response.syntax_facts is None:
+        if not response.ok:
             raise SyntaxFactsError(
                 f"the syntax facts producer refused the wave: {response.error}"
             )
-        return response.syntax_facts
+        return response, len(line) + 1, len(raw)
 
     def close(self) -> None:
         process = self._process
@@ -218,10 +242,28 @@ class SyntaxFactsStats:
     producer_us: int = 0
     round_trip_s: float = 0.0
     resent_text: int = 0
+    owner_waves: int = 0
+    owner_queries: int = 0
+    owner_transfers: int = 0
+    owner_consumed: int = 0
+    owner_request_bytes: int = 0
+    owner_round_trip_s: float = 0.0
+    owner_response_bytes: int = 0
+    owner_source_parses: int = 0
+    owner_initializer_solves: int = 0
 
     def payload(self) -> dict[str, object]:
         return {
             "waves": self.waves,
+            "owner_waves": self.owner_waves,
+            "owner_queries": self.owner_queries,
+            "owner_transfers": self.owner_transfers,
+            "owner_consumed": self.owner_consumed,
+            "owner_request_bytes": self.owner_request_bytes,
+            "owner_round_trip_ms": round(self.owner_round_trip_s * 1000, 3),
+            "owner_response_bytes": self.owner_response_bytes,
+            "owner_source_parses": self.owner_source_parses,
+            "owner_initializer_solves": self.owner_initializer_solves,
             "sources": self.sources,
             "store_reads": dict(sorted(self.store_reads.items())),
             "producer_ms": round(self.producer_us / 1000, 3),
@@ -316,6 +358,9 @@ type _Slot = tuple[int, str, str | None, tuple[str, ...]]
 type _TextSlot = tuple[int, str]
 
 
+_OPERATIONS = count(1)
+
+
 class SyntaxFactsTable:
     """The operation's syntax facts, by target minor and text key, fetched
     one wave at a time.
@@ -326,6 +371,9 @@ class SyntaxFactsTable:
 
     def __init__(self, producer: Callable[[], SyntaxFactsProducer]) -> None:
         self._producer = producer
+        self._operation = next(_OPERATIONS)
+        self.resident_owners = ResidentOwnerScans()
+        self._owner_candidates: dict[_TextSlot, frozenset[PythonSourceKey]] = {}
         self._resolved: SyntaxFactsProducer | None = None
         self._fingerprint: str | None = None
         # Each answered record's wire value waits here until its first read,
@@ -558,6 +606,81 @@ class SyntaxFactsTable:
                     ],
                 )
 
+    def candidate_owners(
+        self, text: str, target_python: TargetPythonVersion
+    ) -> frozenset[PythonSourceKey]:
+        return self._owner_candidates.get(
+            (target_python.feature_version[1], self._key(text)), frozenset()
+        )
+
+    def scan_owners(
+        self,
+        text: str,
+        path: Path,
+        target_python: TargetPythonVersion,
+        platform: str | None,
+        module_name: str,
+        is_package: bool,
+        package: str | None,
+        premise: OwnerScanPremise,
+        queries: tuple[DeferredOwnerQuery, ...],
+    ) -> OwnerScansResponse:
+        digest = self._key(text)
+        source = SyntaxFactsSource(
+            key=digest,
+            path=str(path),
+            text=None,
+            package=package,
+            support_roots=(),
+        )
+        from molt.compiler_analysis.python_import_scan import (
+            _STATIC_SOURCE_EXECUTION_NAMES,
+        )
+
+        request = OwnerScansRequest(
+            source_execution_names=tuple(sorted(_STATIC_SOURCE_EXECUTION_NAMES)),
+            operation=self._operation,
+            target_minor=target_python.feature_version[1],
+            target_sys_platform=platform,
+            module_name=module_name,
+            source=source,
+            is_package=is_package,
+            premise=premise,
+            queries=queries,
+        )
+        if self._resolved is None:
+            self._resolved = self._producer()
+        started = time.perf_counter()
+        with _producer_host(self._resolved) as host:
+            response, sent, received = host.owners(request)
+            if response.source_missing:
+                source = msgspec.structs.replace(source, text=text)
+                response, retry_sent, retry_received = host.owners(
+                    msgspec.structs.replace(request, source=source)
+                )
+                sent += retry_sent
+                received += retry_received
+            if (
+                response.source_missing
+                or response.producer != self._fingerprint
+                or response.source_key != digest
+                or len(response.answers) != len(queries)
+            ):
+                raise SyntaxFactsError(
+                    "the producer returned owner scans for another source"
+                )
+        self.stats.owner_waves += 1
+        self.stats.owner_queries += len(queries)
+        self.stats.owner_source_parses += int(response.source_parsed)
+        self.stats.owner_initializer_solves += response.initializer_solves
+        self.stats.owner_transfers += sum(
+            a.transfer is not None for a in response.answers
+        )
+        self.stats.owner_request_bytes += sent
+        self.stats.owner_response_bytes += received
+        self.stats.owner_round_trip_s += time.perf_counter() - started
+        return response
+
     def start(self) -> None:
         """Resolve the producer and start (or share) its child now.
 
@@ -580,6 +703,7 @@ class SyntaxFactsTable:
         with _producer_host(producer) as host:
             response = host.request(
                 SyntaxFactsRequest(
+                    operation=self._operation,
                     target_minor=minor,
                     store=None if producer.store is None else str(producer.store),
                     sources=tuple(sources),
@@ -615,6 +739,15 @@ class SyntaxFactsTable:
                 if not self._answered(slot):
                     self._wire_summaries[slot] = facts.namespace
                 text_slot = (minor, source.key)
+                if text_slot not in self._owner_candidates:
+                    self._owner_candidates[text_slot] = (
+                        frozenset(
+                            (k.line, k.col, k.end_line, k.end_col, k.kind)
+                            for k in facts.names.transfer_owners
+                        )
+                        if facts.names is not None
+                        else frozenset()
+                    )
                 if text_slot not in self._names:
                     self._wire_names.setdefault(text_slot, facts.names)
             out.append(result.facts)

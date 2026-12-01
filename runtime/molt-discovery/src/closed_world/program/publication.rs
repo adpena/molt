@@ -112,7 +112,7 @@ pub(super) fn normal_exit(
     if !flow.normal_exit {
         return InitializerPublication::NoNormalExit;
     }
-    let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
+    let ssa = module.source.table().graphs[ScopeId::MODULE.index()].ssa();
     let aliases: HashMap<_, _> = scan
         .bindings
         .iter()
@@ -125,8 +125,8 @@ pub(super) fn normal_exit(
         })
         .map(|(index, binding)| (binding.alias, FromImport(index)))
         .collect();
-    let mut names = Vec::with_capacity(module.table.names.len());
-    names.resize_with(module.table.names.len(), || None);
+    let mut names = Vec::with_capacity(module.source.table().names.len());
+    names.resize_with(module.source.table().names.len(), || None);
     for &(var, value) in &ssa.exits {
         let var = ssa.var(var);
         if var.storage != Storage::Global {
@@ -177,7 +177,7 @@ pub(super) fn project_calls(
     let components = import_components(modules.len(), discovered);
     let mut requests = VecDeque::new();
     for (&importer, module) in discovered.iter_mut() {
-        let tree = modules[importer.0].tree;
+        let tree = modules[importer.0].source.tree();
         let initializer = &module.initializer;
         let initializer_bindings = from_import_bindings(initializer);
         let initializer_direct: HashSet<_> = admitted_providers(initializer).collect();
@@ -319,7 +319,7 @@ fn propagate_origins(
                         alias.member.as_deref().expect("from-import member").into();
                     for base in &alias.bases {
                         if let Some(&provider) = catalog.get(base.as_str())
-                            && let Some(name) = modules[provider.0].table.names.find(&name)
+                            && let Some(name) = modules[provider.0].source.table().names.find(&name)
                         {
                             row.publish(Origin::Provider(Member {
                                 module: provider,
@@ -458,8 +458,8 @@ fn qualify_provider(
     }
     // A source binding crosses module-local interners here. The remaining
     // lookup and write-premise queries use the provider's typed NameId.
-    let name = module.table.names.find(member);
-    if module.policy.callback.admits_provider_member(name) {
+    let name = module.source.table().names.find(member);
+    if module.policy.callback.admits_provider_member(name, member) {
         row.unresolved.push(PublicationObligation::NamespaceWrites);
     }
     let InitializerPublication::Normal {

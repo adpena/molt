@@ -1,0 +1,315 @@
+//! Deferred source scans keyed by the source revision's own CPython positions.
+
+use std::collections::HashMap;
+
+use std::sync::{Arc, OnceLock, Weak};
+
+use super::{ProgramModule, ProgramSource};
+use crate::TargetMinor;
+use crate::closed_world::premise::{CallbackReadLog, CallbackReads};
+use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
+use crate::closed_world::scope::ScopeKind;
+use crate::closed_world::table::ModuleTable;
+use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy};
+use crate::closed_world::transfer::{SolvedModule, UnitPolicyInputs};
+use crate::lexical::parameter_nodes;
+use crate::tree::{Node, NodeId, SourceKey, Tree};
+
+struct OwnerEntry {
+    node: NodeId,
+    transfer: OnceLock<Option<OwnerTransferKind>>,
+}
+
+pub(super) struct OwnerIndex(HashMap<SourceKey, Option<OwnerEntry>>);
+
+impl OwnerIndex {
+    pub(super) fn new(tree: &Tree, table: &ModuleTable) -> Self {
+        let mut owners = HashMap::new();
+        for scope in &table.scopes.scopes {
+            if scope.kind == ScopeKind::Function
+                || (scope.kind == ScopeKind::Comprehension
+                    && matches!(tree.node(scope.node), Node::GeneratorExp { .. }))
+            {
+                // Ambiguous keys cannot establish a particular declaration.
+                owners
+                    .entry(tree.source_key(scope.node))
+                    .and_modify(|node| *node = None)
+                    .or_insert_with(|| {
+                        Some(OwnerEntry {
+                            node: scope.node,
+                            transfer: OnceLock::new(),
+                        })
+                    });
+            }
+        }
+        Self(owners)
+    }
+}
+
+impl ProgramSource {
+    /// A coordinate uniquely names one executable deferred body in this revision.
+    pub fn has_owner(&self, key: SourceKey) -> bool {
+        self.owner_index().0.get(&key).is_some_and(Option::is_some)
+    }
+
+    pub fn transfer_kind(&self, key: SourceKey) -> Option<OwnerTransferKind> {
+        let entry = self.owner_index().0.get(&key)?.as_ref()?;
+        *entry
+            .transfer
+            .get_or_init(|| owner_transfer_kind(&self.tree, entry.node))
+    }
+
+    /// The normalized names, attributes and import aliases inspected by the
+    /// static file-execution resolver in the complete source revision.
+    pub fn references_any(&self, spellings: &[String]) -> bool {
+        self.tree.nodes.iter().any(|node| {
+            let name = match node {
+                Node::Name { id, .. } | Node::Alias { name: id, .. } => {
+                    id.rsplit('.').next().expect("split yields the name")
+                }
+                Node::Attribute { attr, .. } => attr,
+                _ => return false,
+            };
+            spellings.iter().any(|spelling| spelling == name)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerTransferKind {
+    CallFree,
+    StraightLineCalls,
+}
+
+/// Match the same owner shape at syntax admission and deferred evaluation.
+pub(crate) fn owner_transfer_kind(tree: &Tree, node: NodeId) -> Option<OwnerTransferKind> {
+    let mut pending = vec![node];
+    let mut has_call = false;
+    let mut straight_line = true;
+    while let Some(child) = pending.pop() {
+        let current = tree.node(child);
+        match current {
+            Node::FunctionDef { type_params, .. } if child == node && type_params.is_empty() => {}
+            Node::Lambda { .. } | Node::GeneratorExp { .. } if child == node => {}
+            Node::Call { .. } => has_call = true,
+            Node::Return { .. }
+            | Node::Name { .. }
+            | Node::Attribute { .. }
+            | Node::Arguments { .. }
+            | Node::Arg { .. }
+            | Node::Keyword { .. }
+            | Node::Constant { .. }
+            | Node::Expr { .. }
+            | Node::Tuple { .. }
+            | Node::List { .. } => {}
+            Node::FunctionDef { .. }
+            | Node::Lambda { .. }
+            | Node::GeneratorExp { .. }
+            | Node::ClassDef { .. }
+            | Node::TypeAlias { .. }
+            | Node::TemplateStr { .. }
+            | Node::Import { .. }
+            | Node::ImportFrom { .. } => return None,
+            _ => straight_line = false,
+        }
+        if has_call && !straight_line {
+            return None;
+        }
+        current.for_each_child(|child| pending.push(child));
+    }
+    Some(if has_call {
+        OwnerTransferKind::StraightLineCalls
+    } else {
+        OwnerTransferKind::CallFree
+    })
+}
+
+/// One demand for the deferred body at `owner`, with its proved finite strings
+/// in the declaration's parameter order. Each query carries the activation
+/// visibility used by the scan projection.
+pub struct OwnerQuery<'a> {
+    pub owner: SourceKey,
+    pub arguments: &'a [(usize, Box<str>)],
+    pub opaque_activation_sources: Option<&'a [SourceKey]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerQueryError {
+    TargetMismatch {
+        source: TargetMinor,
+        policy_minor: u8,
+    },
+    ContextualBasePolicy,
+    UnknownOwner(SourceKey),
+    UnsupportedOwner(SourceKey),
+    AmbiguousOwner(SourceKey),
+    NonFunctionArguments(SourceKey),
+    InvalidArgumentSlot {
+        owner: SourceKey,
+        slot: usize,
+    },
+}
+
+/// Most recent context-free local evaluation. Bounded to one active source,
+/// and detached from the temporary views used by each request.
+#[derive(Default)]
+pub struct OwnerEvaluationCache {
+    retained: Option<ResidentEvaluation>,
+    initializer_solves: u64,
+    foreign_slots: Vec<Box<str>>,
+}
+
+impl OwnerEvaluationCache {
+    pub fn foreign_slots(&self) -> &[Box<str>] {
+        &self.foreign_slots
+    }
+
+    pub fn initializer_solves(&self) -> u64 {
+        self.initializer_solves
+    }
+}
+
+struct ResidentEvaluation {
+    source: Weak<ProgramSource>,
+    inputs: UnitPolicyInputs,
+    reads: CallbackReads,
+    solved: SolvedModule,
+}
+
+impl ProgramModule<'_, '_> {
+    /// Answer one batch under the module's base premise, in request order.
+    /// Context-free queries share the module binding evaluation. Each distinct
+    /// contextual query receives its own argument facts and evaluator.
+    pub fn scan_owners(
+        &self,
+        queries: &[OwnerQuery<'_>],
+    ) -> Result<Vec<UnitScan>, OwnerQueryError> {
+        self.scan_owners_resident(queries, &mut OwnerEvaluationCache::default())
+    }
+
+    /// Resume the immediately preceding local fixpoint when every source and
+    /// binding input agrees. Contextual activations always own a fresh solve.
+    pub fn scan_owners_resident(
+        &self,
+        queries: &[OwnerQuery<'_>],
+        cache: &mut OwnerEvaluationCache,
+    ) -> Result<Vec<UnitScan>, OwnerQueryError> {
+        let source = self.source;
+        if source.target.minor() != self.policy.target_minor {
+            return Err(OwnerQueryError::TargetMismatch {
+                source: source.target,
+                policy_minor: self.policy.target_minor,
+            });
+        }
+        if !self.policy.activation_arguments.is_empty() {
+            return Err(OwnerQueryError::ContextualBasePolicy);
+        }
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inputs = UnitPolicyInputs::from(self.policy);
+        let log = CallbackReadLog::default();
+        let mut shared = cache.retained.take().and_then(|prior| {
+            (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
+                && prior.inputs == inputs
+                && prior.reads.holds_under(self.policy.callback))
+            .then(|| {
+                log.extend(prior.reads);
+                ModuleEvaluation::resume(
+                    &source.tree,
+                    source.table(),
+                    self.policy,
+                    prior.solved,
+                    &log,
+                )
+            })
+        });
+        let mut result = Vec::with_capacity(queries.len());
+        for query in queries {
+            if !matches!(
+                query.owner.kind,
+                "FunctionDef" | "AsyncFunctionDef" | "Lambda" | "GeneratorExp"
+            ) {
+                return Err(OwnerQueryError::UnsupportedOwner(query.owner));
+            }
+            let owner = match source.owner_index().0.get(&query.owner) {
+                Some(Some(entry)) => entry.node,
+                Some(None) => return Err(OwnerQueryError::AmbiguousOwner(query.owner)),
+                None => return Err(OwnerQueryError::UnknownOwner(query.owner)),
+            };
+            let scan = |evaluation: &mut ModuleEvaluation<'_>| {
+                scan_unit(
+                    &source.tree,
+                    source.table(),
+                    evaluation,
+                    &self.context,
+                    ScanUnit::Owner(owner),
+                    query.opaque_activation_sources,
+                )
+                .expect("the source owner index contains scope nodes")
+            };
+            let unit = if query.arguments.is_empty() {
+                scan(shared.get_or_insert_with(|| {
+                    cache.initializer_solves += 1;
+                    ModuleEvaluation::observing(
+                        &source.tree,
+                        source.table(),
+                        self.policy,
+                        Some(&log),
+                    )
+                }))
+            } else {
+                let args = match *source.tree.node(owner) {
+                    Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => args,
+                    _ => return Err(OwnerQueryError::NonFunctionArguments(query.owner)),
+                };
+                let parameters = parameter_nodes(&source.tree, args);
+                let mut values = Vec::with_capacity(query.arguments.len());
+                let mut previous = None;
+                for (slot, spelling) in query.arguments {
+                    let invalid = || OwnerQueryError::InvalidArgumentSlot {
+                        owner: query.owner,
+                        slot: *slot,
+                    };
+                    if previous.is_some_and(|last| last >= *slot) {
+                        return Err(invalid());
+                    }
+                    let parameter = parameters.get(*slot).ok_or_else(invalid)?;
+                    values.push((*parameter, spelling.clone()));
+                    previous = Some(*slot);
+                }
+                let policy = UnitPolicy {
+                    activation_arguments: &values,
+                    ..*self.policy
+                };
+                cache.initializer_solves += 1;
+                scan(&mut ModuleEvaluation::observing(
+                    &source.tree,
+                    source.table(),
+                    &policy,
+                    Some(&log),
+                ))
+            };
+            result.push(unit);
+        }
+        let retained = shared.map(ModuleEvaluation::retain);
+        let reads = log.finish();
+        cache.foreign_slots = reads
+            .named_slots()
+            .map(|id| source.table().names.get(id).clone())
+            .collect();
+        // UnitPolicy reads this spelling before constructing the evaluator.
+        cache.foreign_slots.push("__builtins__".into());
+        cache.foreign_slots.sort_unstable();
+        cache.foreign_slots.dedup();
+        if let Some(solved) = retained {
+            cache.retained = Some(ResidentEvaluation {
+                source: Arc::downgrade(source),
+                inputs,
+                reads,
+                solved,
+            });
+        }
+        Ok(result)
+    }
+}

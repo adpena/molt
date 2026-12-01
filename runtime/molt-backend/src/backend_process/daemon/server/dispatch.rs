@@ -15,6 +15,7 @@ use super::responses::{
 pub(crate) fn handle_daemon_request_bytes(
     raw_bytes: &[u8],
     state: &DaemonState,
+    owners: &mut crate::backend_process::owner_scans::OwnerSession,
 ) -> (DaemonResponse, RequestActivity) {
     if raw_bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
         return (
@@ -61,7 +62,7 @@ pub(crate) fn handle_daemon_request_bytes(
             RequestActivity::Probe,
         );
     }
-    handle_versioned_request(req, state)
+    handle_versioned_request(req, state, owners)
 }
 
 /// Serves syntax facts or compile jobs. Only a request the daemon admits is
@@ -69,6 +70,7 @@ pub(crate) fn handle_daemon_request_bytes(
 fn handle_versioned_request(
     req: DaemonRequest,
     state: &DaemonState,
+    owners: &mut crate::backend_process::owner_scans::OwnerSession,
 ) -> (DaemonResponse, RequestActivity) {
     let include_health = req.include_health.unwrap_or(false);
     let refuse = |message: String| {
@@ -78,10 +80,22 @@ fn handle_versioned_request(
         )
     };
 
+    if let Some(batch) = &req.owner_scans {
+        return match owners.answer(batch) {
+            Ok(answer) => {
+                let mut response =
+                    daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
+                response.owner_scans = Some(answer);
+                (response, RequestActivity::Work)
+            }
+            Err(error) => refuse(error),
+        };
+    }
     if let Some(request) = &req.syntax_facts {
         let (response, records) = crate::backend_process::serve_protocol_syntax_facts(
             request,
             include_health.then(|| state.health()),
+            owners,
         );
         if let Some(records) = records {
             // Publish off the connection: the caller already has its answer.
