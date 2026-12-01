@@ -816,6 +816,7 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
         | OpCode::Free
         | OpCode::LoadAttr
         | OpCode::LoadMethod
+        | OpCode::LoadSpecialMethod
         | OpCode::LoadSuperMethod
         | OpCode::StoreAttr
         | OpCode::DelAttr

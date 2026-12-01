@@ -3036,14 +3036,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_configparser_write_string),
     },
     IntrinsicSpec {
-        name: "molt_context_null",
-        symbol: "molt_context_null",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_context_null),
-    },
-    IntrinsicSpec {
         name: "molt_contextlib_abstract_aenter",
         symbol: "molt_contextlib_abstract_aenter",
         arity: 1,
@@ -3154,14 +3146,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextlib_chdir_exit),
-    },
-    IntrinsicSpec {
-        name: "molt_contextlib_closing",
-        symbol: "molt_contextlib_closing",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextlib_closing),
     },
     IntrinsicSpec {
         name: "molt_contextlib_contextdecorator_call",
@@ -18877,4 +18861,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x91aa5ffbb4205776;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x40637a7d91bd4857;

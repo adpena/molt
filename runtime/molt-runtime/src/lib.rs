@@ -653,8 +653,6 @@ pub(crate) use crate::builtins::containers::{
     set_len, set_method_bits, set_next_entry, set_storage, set_table, set_table_ptr, tuple_len,
 };
 pub(crate) use crate::builtins::containers_alloc::{DictSeqError, dict_pair_from_item};
-pub(crate) use crate::builtins::context::context_stack_unwind;
-pub use crate::builtins::context::*;
 pub use crate::builtins::contextlib::*;
 pub use crate::builtins::contextvars::*;
 pub use crate::builtins::copy_mod::*;
@@ -881,11 +879,10 @@ pub(crate) use crate::state::names::{NameId, RuntimeNames};
 pub(crate) use crate::state::runtime_state::{runtime_state, runtime_state_for_gil};
 #[allow(unused_imports)]
 pub(crate) use crate::state::{
-    CONTEXT_STACK, DEFAULT_RECURSION_LIMIT, EXPECTED_LIVE_OBJECTS, PARSE_ARENA, REPR_DEPTH,
-    REPR_SET, REPR_STACK, leak_assertion_enabled, process_memory_snapshot, profile_enabled,
-    profile_enabled_unchecked, profile_hit, profile_hit_bytes, profile_hit_bytes_unchecked,
-    profile_hit_unchecked, recursion_guard_enter, recursion_guard_exit, recursion_limit_get,
-    recursion_limit_set,
+    DEFAULT_RECURSION_LIMIT, EXPECTED_LIVE_OBJECTS, PARSE_ARENA, REPR_DEPTH, REPR_SET, REPR_STACK,
+    leak_assertion_enabled, process_memory_snapshot, profile_enabled, profile_enabled_unchecked,
+    profile_hit, profile_hit_bytes, profile_hit_bytes_unchecked, profile_hit_unchecked,
+    recursion_guard_enter, recursion_guard_exit, recursion_limit_get, recursion_limit_set,
 };
 #[allow(unused_imports)]
 pub(crate) use molt_obj_model::{

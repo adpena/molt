@@ -492,7 +492,6 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/compression_bridge.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/concurrent.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/containers_alloc.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/context.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/contextlib.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/contextvars/native.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/copy_mod.rs",

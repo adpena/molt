@@ -6,7 +6,9 @@
 //! representation and never licenses raw storage by itself.
 
 use crate::deterministic_hash::HashMap;
-use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::op_kinds_generated::{
+    MethodLookupRule, ProofKind, opcode_method_lookup_rule_table,
+};
 
 use super::op_kinds_generated::{
     OPCODE_EFFECTS_IMPURE, OPCODE_EFFECTS_PURE, OpcodeEffects, PredicateSemantics,
@@ -419,7 +421,7 @@ pub fn op_instance_effects_for_op(
     effects.nothrow |= op.has_proof(ProofKind::Nothrow);
     // Its only callback was a release that runs no code (design 79, part 3).
     effects.may_call_python &= !op.has_proof(ProofKind::CallbackFree);
-    if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod) && op.proven_target() {
+    if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None && op.proven_target() {
         // The frontend proved the selection (design 78, 3.8; `super()`: 5.9 B):
         // the exact receiver's namespace-closed class resolves the name to a
         // plain function no code rebinds or shadows. Resolving it runs no Python

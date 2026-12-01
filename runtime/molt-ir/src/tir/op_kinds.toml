@@ -565,7 +565,8 @@ simpleir_out_metadata_kinds = [
 ]
 simpleir_var_definition_kinds = ["delete_var", "store_fast", "store_var"]
 simpleir_var_result_kinds = [
-    "checked_add", "checked_mul", "iter_next_unboxed", "load_method", "load_super_method",
+    "checked_add", "checked_mul", "iter_next_unboxed", "load_method", "load_special_method",
+    "load_super_method",
 ]
 simpleir_var_metadata_when_args_kinds = ["copy_var", "load_var"]
 # Canonical shaped kinds whose args are their sole input carrier. Aliases
@@ -593,7 +594,8 @@ simpleir_object_model_semantics_kinds = [
     "set_item", "store_subscript", "store_index", "dict_set", "del_index",
     "dict_unpack", "dict_update", "dict_update_missing", "dict_update_kwstar", "dict_popitem",
     "get_attr", "load_attr", "get_attr_name", "get_attr_name_default",
-    "get_attr_generic_obj", "get_attr_generic_ptr", "load_method", "load_super_method",
+    "get_attr_generic_obj", "get_attr_generic_ptr", "load_method", "load_special_method",
+    "load_super_method",
     "set_attr", "store_attr", "set_attr_name", "set_attr_generic_obj", "set_attr_generic_ptr",
     "del_attr_name", "del_attr_generic_obj", "del_attr_generic_ptr",
     "zip", "sorted", "builtin_sorted", "reversed", "builtin_reversed",
@@ -733,6 +735,7 @@ ssa_s_value_attr_keys = [
     { opcode = "CallBuiltin", attr = "name" },
     { opcode = "CallMethod", attr = "method" },
     { opcode = "LoadMethod", attr = "name" },
+    { opcode = "LoadSpecialMethod", attr = "name" },
     { opcode = "LoadSuperMethod", attr = "name" },
 ]
 
@@ -925,8 +928,6 @@ classifier_owned_value = [
     "code_slots_init",
     "complex_from_obj",
     "contains",
-    "context_enter",
-    "context_exit",
     "dict_clear",
     "dict_copy",
     "dict_from_obj",
@@ -1385,6 +1386,7 @@ tir_verify_attr_rules = [
     { opcode = "CallBuiltin", rule = "call_callee" },
     { opcode = "CallMethod", rule = "call_method" },
     { opcode = "LoadMethod", rule = "method_load" },
+    { opcode = "LoadSpecialMethod", rule = "method_load" },
     { opcode = "LoadSuperMethod", rule = "method_load" },
     { opcode = "UnpackSequence", rule = "unpack_sequence_shape" },
 ]
@@ -1420,6 +1422,7 @@ checked_demotion_rules = [
 
 method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
+    { opcode = "LoadSpecialMethod", rule = "special" },
     { opcode = "LoadSuperMethod", rule = "zero_argument_super" },
 ]
 
@@ -1997,6 +2000,7 @@ alias_slot_direct_observer_opcodes = [
     "Index",
     "LoadAttr",
     "LoadMethod",
+    "LoadSpecialMethod",
     "LoadSuperMethod",
     "Raise",
     "StoreIndex",
@@ -3342,6 +3346,21 @@ result_absorbs_operands = false
 # operand 1 of CallLoadedMethod or CallargsPushMethodReceiver may consume it.
 [[opcode]]
 name = "LoadMethod"
+may_call_python = true
+operand_arity = 1
+operand_independent_result_types = ["dynbox", "dynbox"]
+may_throw = true
+side_effecting = true
+purity = "impure"
+result_arity = "two"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+# CPython's LOAD_SPECIAL: a special method (`__enter__`, `__exit__`) found by
+# type-only lookup, never the instance, in LoadMethod's pair form:
+# [receiver] -> (callable, self_or_null). A missing method raises TypeError.
+[[opcode]]
+name = "LoadSpecialMethod"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["dynbox", "dynbox"]
@@ -4883,6 +4902,11 @@ aliases = []
 mapper_opcode = "LoadMethod"
 
 [[kind]]
+canonical = "load_special_method"
+aliases = []
+mapper_opcode = "LoadSpecialMethod"
+
+[[kind]]
 canonical = "load_super_method"
 aliases = []
 mapper_opcode = "LoadSuperMethod"
@@ -5677,6 +5701,10 @@ opcode = "CallMethod"
 [[frontend_raising_kind]]
 kind = "LOAD_METHOD"
 opcode = "LoadMethod"
+
+[[frontend_raising_kind]]
+kind = "LOAD_SPECIAL_METHOD"
+opcode = "LoadSpecialMethod"
 
 [[frontend_raising_kind]]
 kind = "LOAD_SUPER_METHOD"
@@ -6610,10 +6638,6 @@ reason = "structural: set __context__ on an exception object"
 [[frontend_check_exception_skip]]
 kind = "EXCEPTION_MATCH_BUILTIN"
 reason = "structural: except-clause type match test (pure predicate)"
-
-[[frontend_check_exception_skip]]
-kind = "CONTEXT_EXIT"
-reason = "control-flow: propagation check is owned by with cleanup after exception frame release"
 
 [[frontend_check_exception_skip]]
 kind = "LINE"

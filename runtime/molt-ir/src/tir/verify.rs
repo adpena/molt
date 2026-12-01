@@ -13,9 +13,10 @@ use super::blocks::{BlockId, Terminator};
 use super::dominators::{self, ProgramPointDominance};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
-    TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
+    MethodLookupRule, TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
     opcode_canonical_kind_table, opcode_fixed_result_count_table,
-    opcode_is_late_compiled_function_reference_table, opcode_tir_verify_attr_rule_table,
+    opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
+    opcode_tir_verify_attr_rule_table,
 };
 use super::ops::{AttrValue, OpCode, TirOp};
 use super::types::TirType;
@@ -863,7 +864,7 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
     let mut origins: [HashMap<ValueId, PairOrigin>; 2] = [HashMap::default(), HashMap::default()];
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod)
+            if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
                 && let [callable, self_or_null] = op.results[..]
             {
                 origins[0].insert(callable, PairOrigin::Load(*bid, op_idx));
@@ -945,7 +946,8 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
             && !matches!(origins[1].get(value),
             Some(PairOrigin::Load(block, i)) if {
                 let load = &func.blocks[block].ops[*i];
-                load.opcode == OpCode::LoadMethod && load.proven_target()
+                matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+                    && load.proven_target()
             })
     };
     for (bid, block) in &func.blocks {

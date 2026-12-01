@@ -307,10 +307,6 @@ pub enum OpKind {
     ConstStr,
     #[serde(rename = "contains")]
     Contains,
-    #[serde(rename = "context_enter")]
-    ContextEnter,
-    #[serde(rename = "context_exit")]
-    ContextExit,
     #[serde(rename = "copy")]
     Copy,
     #[serde(rename = "copy_var")]
@@ -693,6 +689,8 @@ pub enum OpKind {
     LoadConst,
     #[serde(rename = "load_method")]
     LoadMethod,
+    #[serde(rename = "load_special_method")]
+    LoadSpecialMethod,
     #[serde(rename = "load_super_method")]
     LoadSuperMethod,
     #[serde(rename = "load_var")]
@@ -1186,8 +1184,6 @@ impl OpKind {
         Self::ConstNotImplemented,
         Self::ConstStr,
         Self::Contains,
-        Self::ContextEnter,
-        Self::ContextExit,
         Self::Copy,
         Self::CopyVar,
         Self::DecRef,
@@ -1379,6 +1375,7 @@ impl OpKind {
         Self::LoadAttr,
         Self::LoadConst,
         Self::LoadMethod,
+        Self::LoadSpecialMethod,
         Self::LoadSuperMethod,
         Self::LoadVar,
         Self::LoopBreak,
@@ -1700,8 +1697,6 @@ impl OpKind {
             Self::ConstNotImplemented => "const_not_implemented",
             Self::ConstStr => "const_str",
             Self::Contains => "contains",
-            Self::ContextEnter => "context_enter",
-            Self::ContextExit => "context_exit",
             Self::Copy => "copy",
             Self::CopyVar => "copy_var",
             Self::DecRef => "dec_ref",
@@ -1893,6 +1888,7 @@ impl OpKind {
             Self::LoadAttr => "load_attr",
             Self::LoadConst => "load_const",
             Self::LoadMethod => "load_method",
+            Self::LoadSpecialMethod => "load_special_method",
             Self::LoadSuperMethod => "load_super_method",
             Self::LoadVar => "load_var",
             Self::LoopBreak => "loop_break",
@@ -2225,8 +2221,6 @@ impl std::str::FromStr for OpKind {
             "const_not_implemented" => Ok(Self::ConstNotImplemented),
             "const_str" => Ok(Self::ConstStr),
             "contains" => Ok(Self::Contains),
-            "context_enter" => Ok(Self::ContextEnter),
-            "context_exit" => Ok(Self::ContextExit),
             "copy" => Ok(Self::Copy),
             "copy_var" => Ok(Self::CopyVar),
             "dec_ref" => Ok(Self::DecRef),
@@ -2418,6 +2412,7 @@ impl std::str::FromStr for OpKind {
             "load_attr" => Ok(Self::LoadAttr),
             "load_const" => Ok(Self::LoadConst),
             "load_method" => Ok(Self::LoadMethod),
+            "load_special_method" => Ok(Self::LoadSpecialMethod),
             "load_super_method" => Ok(Self::LoadSuperMethod),
             "load_var" => Ok(Self::LoadVar),
             "loop_break" => Ok(Self::LoopBreak),
@@ -2762,8 +2757,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -2955,6 +2948,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -3165,7 +3159,6 @@ pub fn kind_defers_source_exception_check(kind: OpKind) -> bool {
             | OpKind::ConstFloat
             | OpKind::ConstNone
             | OpKind::ConstNotImplemented
-            | OpKind::ContextExit
             | OpKind::DecRef
             | OpKind::DeleteVar
             | OpKind::Else
@@ -3372,8 +3365,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -3557,6 +3548,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopIndexNext
@@ -3892,8 +3884,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -4083,6 +4073,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreakIfException
@@ -4411,8 +4402,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -4604,6 +4593,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -4929,8 +4919,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -5122,6 +5110,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -5448,8 +5437,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -5637,6 +5624,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -5967,8 +5955,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -6160,6 +6146,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -6485,8 +6472,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -6677,6 +6662,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -7005,8 +6991,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -7198,6 +7182,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -7523,8 +7508,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -7716,6 +7699,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -8042,8 +8026,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -8234,6 +8216,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -8557,8 +8540,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -8748,6 +8729,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -9079,8 +9061,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -9272,6 +9252,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopEnd
@@ -9598,8 +9579,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -9791,6 +9770,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -10113,8 +10093,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -10303,6 +10281,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -10634,8 +10613,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -10827,6 +10804,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -11157,8 +11135,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -11350,6 +11326,7 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -11681,8 +11658,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -11871,6 +11846,7 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -12197,8 +12173,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -12382,6 +12356,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::Lshift
@@ -12712,8 +12687,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -12904,6 +12877,7 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -13241,8 +13215,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::DecRef
         | OpKind::DelAttr
@@ -13604,6 +13576,7 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::CheckedMul
         | OpKind::IterNextUnboxed
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod => SimpleIrVarFieldRole::Result,
         OpKind::CopyVar | OpKind::LoadVar => SimpleIrVarFieldRole::MetadataWhenArgs,
         OpKind::DeleteVar | OpKind::StoreFast | OpKind::StoreVar => {
@@ -13760,8 +13733,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DelBoundary
@@ -13943,6 +13914,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -14276,8 +14248,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -14468,6 +14438,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -14958,8 +14929,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -15142,6 +15111,7 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -15500,8 +15470,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -15673,6 +15641,7 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::Load
         | OpKind::LoadAttr
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -16234,8 +16203,6 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::ClassDef
         | OpKind::ClassmethodNew
         | OpKind::ComplexFromObj
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::DictClear
         | OpKind::DictCopy
         | OpKind::DictFromObj
@@ -16401,6 +16368,7 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::Load
         | OpKind::LoadAttr
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::ModuleCacheDel
         | OpKind::ModuleCacheGet
@@ -16824,8 +16792,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -17014,6 +16980,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -17350,8 +17317,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -17543,6 +17508,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -17872,8 +17838,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -18062,6 +18026,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -18392,8 +18357,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -18583,6 +18546,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -18911,8 +18875,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -19102,6 +19064,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -19395,8 +19358,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::ConstEllipsis
         | OpKind::ConstNotImplemented
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::DictClear
         | OpKind::DictCopy
         | OpKind::DictFromObj
@@ -19739,6 +19700,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::IterNextUnpack2 => Some(OpCode::IterNextUnpack2),
         OpKind::Le => Some(OpCode::Le),
         OpKind::LoadMethod => Some(OpCode::LoadMethod),
+        OpKind::LoadSpecialMethod => Some(OpCode::LoadSpecialMethod),
         OpKind::LoadSuperMethod => Some(OpCode::LoadSuperMethod),
         OpKind::Lshift | OpKind::Shl => Some(OpCode::Shl),
         OpKind::Lt => Some(OpCode::Lt),
@@ -19852,6 +19814,7 @@ pub const fn opcode_canonical_kind_table(opcode: OpCode) -> Option<OpKind> {
         OpCode::CallClassCandidate => Some(OpKind::CallClassCandidate),
         OpCode::CallMethod => Some(OpKind::CallMethod),
         OpCode::LoadMethod => Some(OpKind::LoadMethod),
+        OpCode::LoadSpecialMethod => Some(OpKind::LoadSpecialMethod),
         OpCode::LoadSuperMethod => Some(OpKind::LoadSuperMethod),
         OpCode::CallLoadedMethod => Some(OpKind::CallLoadedMethod),
         OpCode::CallargsPushMethodReceiver => Some(OpKind::CallargsPushMethodReceiver),
@@ -20014,6 +19977,7 @@ pub fn opcode_ssa_s_value_attr_key_table(opcode: OpCode) -> Option<&'static str>
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => Some("method"),
         OpCode::LoadMethod => Some("name"),
+        OpCode::LoadSpecialMethod => Some("name"),
         OpCode::LoadSuperMethod => Some("name"),
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -20257,8 +20221,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -20431,6 +20393,7 @@ impl OpKind {
             | OpKind::ListReverseSlice
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -20828,6 +20791,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -20984,8 +20948,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::CodeSlotsInit
         | OpKind::ComplexFromObj
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::DictClear
         | OpKind::DictCopy
         | OpKind::DictFromObj
@@ -21298,8 +21260,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -21491,6 +21451,7 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -21815,8 +21776,6 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -22003,6 +21962,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -22331,8 +22291,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -22517,6 +22475,7 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -22846,8 +22805,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -23033,6 +22990,7 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -23363,8 +23321,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::DecRef
         | OpKind::DelAttr
         | OpKind::DelAttrGenericObj
@@ -23553,6 +23509,7 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoopBreak
         | OpKind::LoopBreakIfException
@@ -23879,8 +23836,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -24068,6 +24023,7 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -24394,8 +24350,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -24586,6 +24540,7 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -24819,6 +24774,7 @@ pub const ALL_OPCODES: &[OpCode] = &[
     OpCode::CallClassCandidate,
     OpCode::CallMethod,
     OpCode::LoadMethod,
+    OpCode::LoadSpecialMethod,
     OpCode::LoadSuperMethod,
     OpCode::CallLoadedMethod,
     OpCode::CallargsPushMethodReceiver,
@@ -24980,6 +24936,7 @@ pub fn opcode_may_throw_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => true,
+        OpCode::LoadSpecialMethod => true,
         OpCode::LoadSuperMethod => true,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => true,
@@ -25141,6 +25098,7 @@ pub fn opcode_is_side_effecting_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => true,
+        OpCode::LoadSpecialMethod => true,
         OpCode::LoadSuperMethod => true,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => true,
@@ -25302,6 +25260,7 @@ pub fn opcode_may_call_python_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => true,
+        OpCode::LoadSpecialMethod => true,
         OpCode::LoadSuperMethod => true,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => true,
@@ -25504,6 +25463,7 @@ pub fn opcode_effects_table(opcode: OpCode) -> OpcodeEffects {
         OpCode::CallClassCandidate => OPCODE_EFFECTS_IMPURE,
         OpCode::CallMethod => OPCODE_EFFECTS_IMPURE,
         OpCode::LoadMethod => OPCODE_EFFECTS_IMPURE,
+        OpCode::LoadSpecialMethod => OPCODE_EFFECTS_IMPURE,
         OpCode::LoadSuperMethod => OPCODE_EFFECTS_IMPURE,
         OpCode::CallLoadedMethod => OPCODE_EFFECTS_IMPURE,
         OpCode::CallargsPushMethodReceiver => OPCODE_EFFECTS_IMPURE,
@@ -25758,8 +25718,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -25942,6 +25900,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -26275,8 +26234,6 @@ pub const fn copy_kind_is_nothrow_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -26463,6 +26420,7 @@ pub const fn copy_kind_is_nothrow_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -26792,8 +26750,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -26983,6 +26939,7 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -27297,8 +27254,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -27489,6 +27444,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -27824,8 +27780,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -28017,6 +27971,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -28343,8 +28298,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -28536,6 +28489,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -28861,8 +28815,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -29053,6 +29005,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -29378,8 +29331,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -29571,6 +29522,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -29897,8 +29849,6 @@ impl OpKind {
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
             | OpKind::Contains
-            | OpKind::ContextEnter
-            | OpKind::ContextExit
             | OpKind::Copy
             | OpKind::CopyVar
             | OpKind::DecRef
@@ -30089,6 +30039,7 @@ impl OpKind {
             | OpKind::LoadAttr
             | OpKind::LoadConst
             | OpKind::LoadMethod
+            | OpKind::LoadSpecialMethod
             | OpKind::LoadSuperMethod
             | OpKind::LoadVar
             | OpKind::LoopBreak
@@ -30326,6 +30277,7 @@ pub fn opcode_requires_async_work_poll_after_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => false,
@@ -30489,6 +30441,7 @@ pub fn opcode_fixed_result_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallClassCandidate => Some(1),
         OpCode::CallMethod => None,
         OpCode::LoadMethod => Some(2),
+        OpCode::LoadSpecialMethod => Some(2),
         OpCode::LoadSuperMethod => Some(2),
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => Some(0),
@@ -30762,6 +30715,7 @@ pub fn opcode_fuzz_tir_operand_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -30923,6 +30877,7 @@ pub fn opcode_fuzz_tir_attr_payload_rule_table(opcode: OpCode) -> FuzzTirAttrPay
         OpCode::CallClassCandidate => FuzzTirAttrPayloadRule::None,
         OpCode::CallMethod => FuzzTirAttrPayloadRule::None,
         OpCode::LoadMethod => FuzzTirAttrPayloadRule::None,
+        OpCode::LoadSpecialMethod => FuzzTirAttrPayloadRule::None,
         OpCode::LoadSuperMethod => FuzzTirAttrPayloadRule::None,
         OpCode::CallLoadedMethod => FuzzTirAttrPayloadRule::None,
         OpCode::CallargsPushMethodReceiver => FuzzTirAttrPayloadRule::None,
@@ -31091,6 +31046,7 @@ pub fn opcode_predicate_semantics(opcode: OpCode) -> Option<PredicateSemantics> 
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -31469,6 +31425,7 @@ pub fn opcode_accepts_operand_count(opcode: OpCode, count: usize) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => count == 1,
+        OpCode::LoadSpecialMethod => count == 1,
         OpCode::LoadSuperMethod => count == 2,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => count == 2,
@@ -31690,6 +31647,10 @@ pub fn opcode_operand_independent_result_type_table(
             Some(OperandIndependentResultType::DynBox),
             Some(OperandIndependentResultType::DynBox),
         ],
+        OpCode::LoadSpecialMethod => &[
+            Some(OperandIndependentResultType::DynBox),
+            Some(OperandIndependentResultType::DynBox),
+        ],
         OpCode::LoadSuperMethod => &[
             Some(OperandIndependentResultType::DynBox),
             Some(OperandIndependentResultType::DynBox),
@@ -31887,6 +31848,7 @@ pub fn opcode_type_refine_attr_result_type_rule_table(
         OpCode::CallClassCandidate => TypeRefineAttrResultTypeRule::None,
         OpCode::CallMethod => TypeRefineAttrResultTypeRule::CallReturnType,
         OpCode::LoadMethod => TypeRefineAttrResultTypeRule::None,
+        OpCode::LoadSpecialMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::LoadSuperMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::CallLoadedMethod => TypeRefineAttrResultTypeRule::CallReturnType,
         OpCode::CallargsPushMethodReceiver => TypeRefineAttrResultTypeRule::None,
@@ -32073,6 +32035,7 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
         OpCode::CallClassCandidate => TypeRefineOperandTypeRule::None,
         OpCode::CallMethod => TypeRefineOperandTypeRule::None,
         OpCode::LoadMethod => TypeRefineOperandTypeRule::None,
+        OpCode::LoadSpecialMethod => TypeRefineOperandTypeRule::None,
         OpCode::LoadSuperMethod => TypeRefineOperandTypeRule::None,
         OpCode::CallLoadedMethod => TypeRefineOperandTypeRule::None,
         OpCode::CallargsPushMethodReceiver => TypeRefineOperandTypeRule::None,
@@ -32247,6 +32210,7 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::CallClassCandidate => SccpConstantSeedRule::None,
         OpCode::CallMethod => SccpConstantSeedRule::None,
         OpCode::LoadMethod => SccpConstantSeedRule::None,
+        OpCode::LoadSpecialMethod => SccpConstantSeedRule::None,
         OpCode::LoadSuperMethod => SccpConstantSeedRule::None,
         OpCode::CallLoadedMethod => SccpConstantSeedRule::None,
         OpCode::CallargsPushMethodReceiver => SccpConstantSeedRule::None,
@@ -32435,6 +32399,7 @@ pub fn opcode_sccp_constant_eval_rule_table(opcode: OpCode) -> SccpConstantEvalR
         OpCode::CallClassCandidate => SccpConstantEvalRule::None,
         OpCode::CallMethod => SccpConstantEvalRule::None,
         OpCode::LoadMethod => SccpConstantEvalRule::None,
+        OpCode::LoadSpecialMethod => SccpConstantEvalRule::None,
         OpCode::LoadSuperMethod => SccpConstantEvalRule::None,
         OpCode::CallLoadedMethod => SccpConstantEvalRule::None,
         OpCode::CallargsPushMethodReceiver => SccpConstantEvalRule::None,
@@ -32597,6 +32562,7 @@ pub fn opcode_negated_predicate_table(opcode: OpCode) -> Option<OpCode> {
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -32779,6 +32745,7 @@ pub fn opcode_value_range_transfer_rule_table(opcode: OpCode) -> ValueRangeTrans
         OpCode::CallClassCandidate => ValueRangeTransferRule::None,
         OpCode::CallMethod => ValueRangeTransferRule::None,
         OpCode::LoadMethod => ValueRangeTransferRule::None,
+        OpCode::LoadSpecialMethod => ValueRangeTransferRule::None,
         OpCode::LoadSuperMethod => ValueRangeTransferRule::None,
         OpCode::CallLoadedMethod => ValueRangeTransferRule::None,
         OpCode::CallargsPushMethodReceiver => ValueRangeTransferRule::None,
@@ -32956,6 +32923,7 @@ pub fn opcode_fast_path_expansion_rule_table(opcode: OpCode) -> FastPathExpansio
         OpCode::CallClassCandidate => FastPathExpansionRule::None,
         OpCode::CallMethod => FastPathExpansionRule::None,
         OpCode::LoadMethod => FastPathExpansionRule::None,
+        OpCode::LoadSpecialMethod => FastPathExpansionRule::None,
         OpCode::LoadSuperMethod => FastPathExpansionRule::None,
         OpCode::CallLoadedMethod => FastPathExpansionRule::None,
         OpCode::CallargsPushMethodReceiver => FastPathExpansionRule::None,
@@ -33133,6 +33101,7 @@ pub fn opcode_value_range_const_fold_rule_table(opcode: OpCode) -> ValueRangeCon
         OpCode::CallClassCandidate => ValueRangeConstFoldRule::None,
         OpCode::CallMethod => ValueRangeConstFoldRule::None,
         OpCode::LoadMethod => ValueRangeConstFoldRule::None,
+        OpCode::LoadSpecialMethod => ValueRangeConstFoldRule::None,
         OpCode::LoadSuperMethod => ValueRangeConstFoldRule::None,
         OpCode::CallLoadedMethod => ValueRangeConstFoldRule::None,
         OpCode::CallargsPushMethodReceiver => ValueRangeConstFoldRule::None,
@@ -33304,6 +33273,7 @@ pub fn opcode_value_range_cond_narrow_rule_table(opcode: OpCode) -> ValueRangeCo
         OpCode::CallClassCandidate => ValueRangeCondNarrowRule::None,
         OpCode::CallMethod => ValueRangeCondNarrowRule::None,
         OpCode::LoadMethod => ValueRangeCondNarrowRule::None,
+        OpCode::LoadSpecialMethod => ValueRangeCondNarrowRule::None,
         OpCode::LoadSuperMethod => ValueRangeCondNarrowRule::None,
         OpCode::CallLoadedMethod => ValueRangeCondNarrowRule::None,
         OpCode::CallargsPushMethodReceiver => ValueRangeCondNarrowRule::None,
@@ -33479,6 +33449,7 @@ pub fn opcode_value_range_container_length_rule_table(
         OpCode::CallClassCandidate => ValueRangeContainerLengthRule::None,
         OpCode::CallMethod => ValueRangeContainerLengthRule::None,
         OpCode::LoadMethod => ValueRangeContainerLengthRule::None,
+        OpCode::LoadSpecialMethod => ValueRangeContainerLengthRule::None,
         OpCode::LoadSuperMethod => ValueRangeContainerLengthRule::None,
         OpCode::CallLoadedMethod => ValueRangeContainerLengthRule::None,
         OpCode::CallargsPushMethodReceiver => ValueRangeContainerLengthRule::None,
@@ -33651,6 +33622,7 @@ pub fn opcode_range_devirt_role_table(opcode: OpCode) -> RangeDevirtRole {
         OpCode::CallClassCandidate => RangeDevirtRole::None,
         OpCode::CallMethod => RangeDevirtRole::None,
         OpCode::LoadMethod => RangeDevirtRole::None,
+        OpCode::LoadSpecialMethod => RangeDevirtRole::None,
         OpCode::LoadSuperMethod => RangeDevirtRole::None,
         OpCode::CallLoadedMethod => RangeDevirtRole::None,
         OpCode::CallargsPushMethodReceiver => RangeDevirtRole::None,
@@ -34054,6 +34026,11 @@ pub fn opcode_vectorize_facts_table(opcode: OpCode) -> VectorizeOpcodeFacts {
             annotation_target: false,
         },
         OpCode::LoadMethod => VectorizeOpcodeFacts {
+            body_action: VectorizeBodyAction::Reject,
+            reduction_rule: VectorReductionRule::None,
+            annotation_target: false,
+        },
+        OpCode::LoadSpecialMethod => VectorizeOpcodeFacts {
             body_action: VectorizeBodyAction::Reject,
             reduction_rule: VectorReductionRule::None,
             annotation_target: false,
@@ -34634,6 +34611,7 @@ pub fn opcode_repr_raw_i64_full_deopt_seed_rule_table(
         OpCode::CallClassCandidate => ReprRawI64FullDeoptSeedRule::None,
         OpCode::CallMethod => ReprRawI64FullDeoptSeedRule::None,
         OpCode::LoadMethod => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::LoadSpecialMethod => ReprRawI64FullDeoptSeedRule::None,
         OpCode::LoadSuperMethod => ReprRawI64FullDeoptSeedRule::None,
         OpCode::CallLoadedMethod => ReprRawI64FullDeoptSeedRule::None,
         OpCode::CallargsPushMethodReceiver => ReprRawI64FullDeoptSeedRule::None,
@@ -34833,6 +34811,7 @@ pub fn opcode_counted_loop_comparison_role_table(opcode: OpCode) -> CountedLoopC
         OpCode::CallClassCandidate => CountedLoopComparisonRole::None,
         OpCode::CallMethod => CountedLoopComparisonRole::None,
         OpCode::LoadMethod => CountedLoopComparisonRole::None,
+        OpCode::LoadSpecialMethod => CountedLoopComparisonRole::None,
         OpCode::LoadSuperMethod => CountedLoopComparisonRole::None,
         OpCode::CallLoadedMethod => CountedLoopComparisonRole::None,
         OpCode::CallargsPushMethodReceiver => CountedLoopComparisonRole::None,
@@ -34994,6 +34973,7 @@ pub fn opcode_counted_loop_inverted_comparison_table(opcode: OpCode) -> Option<O
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -35175,6 +35155,7 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
         OpCode::CallClassCandidate => GvnNumberingRole::Never,
         OpCode::CallMethod => GvnNumberingRole::Never,
         OpCode::LoadMethod => GvnNumberingRole::Never,
+        OpCode::LoadSpecialMethod => GvnNumberingRole::Never,
         OpCode::LoadSuperMethod => GvnNumberingRole::Never,
         OpCode::CallLoadedMethod => GvnNumberingRole::Never,
         OpCode::CallargsPushMethodReceiver => GvnNumberingRole::Never,
@@ -35367,6 +35348,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -35557,6 +35539,7 @@ pub fn opcode_is_proven_result_type_seed_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -35720,6 +35703,7 @@ pub fn opcode_has_local_only_operands_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -35881,6 +35865,7 @@ pub fn opcode_is_alias_rc_barrier_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => true,
         OpCode::CallMethod => true,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => true,
         OpCode::CallargsPushMethodReceiver => true,
@@ -36043,6 +36028,7 @@ pub fn opcode_is_escape_alloc_site_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -36205,6 +36191,7 @@ pub fn opcode_is_polyhedral_loop_header_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -36367,6 +36354,7 @@ pub fn opcode_is_polyhedral_affine_body_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -36527,6 +36515,7 @@ pub fn opcode_proves_immediate_on_true(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -36723,6 +36712,7 @@ pub fn opcode_refcount_balance_role_table(opcode: OpCode) -> RefcountBalanceRole
         OpCode::CallClassCandidate => RefcountBalanceRole::NotRefcountBalance,
         OpCode::CallMethod => RefcountBalanceRole::NotRefcountBalance,
         OpCode::LoadMethod => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::LoadSpecialMethod => RefcountBalanceRole::NotRefcountBalance,
         OpCode::LoadSuperMethod => RefcountBalanceRole::NotRefcountBalance,
         OpCode::CallLoadedMethod => RefcountBalanceRole::NotRefcountBalance,
         OpCode::CallargsPushMethodReceiver => RefcountBalanceRole::NotRefcountBalance,
@@ -36886,6 +36876,7 @@ pub fn opcode_is_lowered_state_machine_body_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -37048,6 +37039,7 @@ pub fn opcode_is_drop_insertion_return_deferral_barrier_table(opcode: OpCode) ->
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -37232,6 +37224,7 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
         OpCode::CallClassCandidate => GeneratorFusionPollRole::Neutral,
         OpCode::CallMethod => GeneratorFusionPollRole::Neutral,
         OpCode::LoadMethod => GeneratorFusionPollRole::Neutral,
+        OpCode::LoadSpecialMethod => GeneratorFusionPollRole::Neutral,
         OpCode::LoadSuperMethod => GeneratorFusionPollRole::Neutral,
         OpCode::CallLoadedMethod => GeneratorFusionPollRole::Neutral,
         OpCode::CallargsPushMethodReceiver => GeneratorFusionPollRole::Neutral,
@@ -37404,6 +37397,7 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::CallClassCandidate => GeneratorFusionIterUseRole::None,
         OpCode::CallMethod => GeneratorFusionIterUseRole::None,
         OpCode::LoadMethod => GeneratorFusionIterUseRole::None,
+        OpCode::LoadSpecialMethod => GeneratorFusionIterUseRole::None,
         OpCode::LoadSuperMethod => GeneratorFusionIterUseRole::None,
         OpCode::CallLoadedMethod => GeneratorFusionIterUseRole::None,
         OpCode::CallargsPushMethodReceiver => GeneratorFusionIterUseRole::None,
@@ -37568,6 +37562,7 @@ pub fn opcode_is_state_machine_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -37730,6 +37725,7 @@ pub fn opcode_is_temporary_release_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -37923,6 +37919,7 @@ pub fn opcode_module_concurrency_marker_source_facts_table(
         OpCode::CallClassCandidate => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::CallMethod => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::LoadMethod => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
+        OpCode::LoadSpecialMethod => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::LoadSuperMethod => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::CallLoadedMethod => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::CallargsPushMethodReceiver => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
@@ -38104,6 +38101,7 @@ pub fn opcode_module_slot_access_role_table(opcode: OpCode) -> ModuleSlotAccessR
         OpCode::CallClassCandidate => ModuleSlotAccessRole::None,
         OpCode::CallMethod => ModuleSlotAccessRole::None,
         OpCode::LoadMethod => ModuleSlotAccessRole::None,
+        OpCode::LoadSpecialMethod => ModuleSlotAccessRole::None,
         OpCode::LoadSuperMethod => ModuleSlotAccessRole::None,
         OpCode::CallLoadedMethod => ModuleSlotAccessRole::None,
         OpCode::CallargsPushMethodReceiver => ModuleSlotAccessRole::None,
@@ -38276,6 +38274,7 @@ pub fn opcode_boxed_allocation_layout_rule_table(opcode: OpCode) -> BoxedAllocat
         OpCode::CallClassCandidate => BoxedAllocationLayoutRule::None,
         OpCode::CallMethod => BoxedAllocationLayoutRule::None,
         OpCode::LoadMethod => BoxedAllocationLayoutRule::None,
+        OpCode::LoadSpecialMethod => BoxedAllocationLayoutRule::None,
         OpCode::LoadSuperMethod => BoxedAllocationLayoutRule::None,
         OpCode::CallLoadedMethod => BoxedAllocationLayoutRule::None,
         OpCode::CallargsPushMethodReceiver => BoxedAllocationLayoutRule::None,
@@ -38450,6 +38449,7 @@ pub fn opcode_tir_verify_attr_rule_table(opcode: OpCode) -> TirVerifyAttrRule {
         OpCode::CallClassCandidate => TirVerifyAttrRule::None,
         OpCode::CallMethod => TirVerifyAttrRule::CallMethod,
         OpCode::LoadMethod => TirVerifyAttrRule::MethodLoad,
+        OpCode::LoadSpecialMethod => TirVerifyAttrRule::MethodLoad,
         OpCode::LoadSuperMethod => TirVerifyAttrRule::MethodLoad,
         OpCode::CallLoadedMethod => TirVerifyAttrRule::None,
         OpCode::CallargsPushMethodReceiver => TirVerifyAttrRule::None,
@@ -38624,6 +38624,7 @@ pub fn opcode_strength_reduction_rule_table(opcode: OpCode) -> StrengthReduction
         OpCode::CallClassCandidate => StrengthReductionRule::None,
         OpCode::CallMethod => StrengthReductionRule::None,
         OpCode::LoadMethod => StrengthReductionRule::None,
+        OpCode::LoadSpecialMethod => StrengthReductionRule::None,
         OpCode::LoadSuperMethod => StrengthReductionRule::None,
         OpCode::CallLoadedMethod => StrengthReductionRule::None,
         OpCode::CallargsPushMethodReceiver => StrengthReductionRule::None,
@@ -38797,6 +38798,7 @@ pub fn opcode_scev_expr_rule_table(opcode: OpCode) -> ScevExprRule {
         OpCode::CallClassCandidate => ScevExprRule::None,
         OpCode::CallMethod => ScevExprRule::None,
         OpCode::LoadMethod => ScevExprRule::None,
+        OpCode::LoadSpecialMethod => ScevExprRule::None,
         OpCode::LoadSuperMethod => ScevExprRule::None,
         OpCode::CallLoadedMethod => ScevExprRule::None,
         OpCode::CallargsPushMethodReceiver => ScevExprRule::None,
@@ -38970,6 +38972,7 @@ pub fn opcode_checked_int_loop_rule_table(opcode: OpCode) -> CheckedIntLoopRule 
         OpCode::CallClassCandidate => CheckedIntLoopRule::None,
         OpCode::CallMethod => CheckedIntLoopRule::None,
         OpCode::LoadMethod => CheckedIntLoopRule::None,
+        OpCode::LoadSpecialMethod => CheckedIntLoopRule::None,
         OpCode::LoadSuperMethod => CheckedIntLoopRule::None,
         OpCode::CallLoadedMethod => CheckedIntLoopRule::None,
         OpCode::CallargsPushMethodReceiver => CheckedIntLoopRule::None,
@@ -39142,6 +39145,7 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
         OpCode::CallClassCandidate => CheckedDemotionRule::None,
         OpCode::CallMethod => CheckedDemotionRule::None,
         OpCode::LoadMethod => CheckedDemotionRule::None,
+        OpCode::LoadSpecialMethod => CheckedDemotionRule::None,
         OpCode::LoadSuperMethod => CheckedDemotionRule::None,
         OpCode::CallLoadedMethod => CheckedDemotionRule::None,
         OpCode::CallargsPushMethodReceiver => CheckedDemotionRule::None,
@@ -39253,6 +39257,7 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
 pub enum MethodLookupRule {
     None,
     Own,
+    Special,
     ZeroArgumentSuper,
 }
 
@@ -39315,6 +39320,7 @@ pub fn opcode_method_lookup_rule_table(opcode: OpCode) -> MethodLookupRule {
         OpCode::CallClassCandidate => MethodLookupRule::None,
         OpCode::CallMethod => MethodLookupRule::None,
         OpCode::LoadMethod => MethodLookupRule::Own,
+        OpCode::LoadSpecialMethod => MethodLookupRule::Special,
         OpCode::LoadSuperMethod => MethodLookupRule::ZeroArgumentSuper,
         OpCode::CallLoadedMethod => MethodLookupRule::None,
         OpCode::CallargsPushMethodReceiver => MethodLookupRule::None,
@@ -39475,6 +39481,7 @@ pub fn opcode_is_alias_read_only_access_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -39635,6 +39642,7 @@ pub fn opcode_is_ownership_held_view_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -39795,6 +39803,7 @@ pub fn opcode_is_late_compiled_function_reference_table(opcode: OpCode) -> bool 
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -39955,6 +39964,7 @@ pub fn opcode_is_immediate_tag_test_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40115,6 +40125,7 @@ pub fn opcode_is_memory_error_only_throw_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40280,6 +40291,7 @@ pub fn opcode_is_inliner_numeric_raw_lane_consumer_table(opcode: OpCode) -> bool
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40443,6 +40455,7 @@ pub fn opcode_sets_exception_handling_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40605,6 +40618,7 @@ pub fn opcode_is_exception_handler_region_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40767,6 +40781,7 @@ pub fn opcode_is_structured_scf_marker_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -40932,6 +40947,7 @@ pub fn opcode_requires_i64_zero_divisor_guard_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -41094,6 +41110,7 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -41256,6 +41273,7 @@ pub fn opcode_is_literal_materialization_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -41418,6 +41436,7 @@ pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -41580,6 +41599,7 @@ pub fn opcode_is_exception_transfer_edge_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -41749,6 +41769,7 @@ pub fn opcode_exception_region_nesting_role_table(opcode: OpCode) -> ExceptionRe
         OpCode::CallClassCandidate => ExceptionRegionNestingRole::None,
         OpCode::CallMethod => ExceptionRegionNestingRole::None,
         OpCode::LoadMethod => ExceptionRegionNestingRole::None,
+        OpCode::LoadSpecialMethod => ExceptionRegionNestingRole::None,
         OpCode::LoadSuperMethod => ExceptionRegionNestingRole::None,
         OpCode::CallLoadedMethod => ExceptionRegionNestingRole::None,
         OpCode::CallargsPushMethodReceiver => ExceptionRegionNestingRole::None,
@@ -41917,6 +41938,7 @@ pub fn opcode_alias_transparent_alias_role_table(opcode: OpCode) -> AliasTranspa
         OpCode::CallClassCandidate => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::CallMethod => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::LoadMethod => AliasTransparentAliasRole::NotTransparentAlias,
+        OpCode::LoadSpecialMethod => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::LoadSuperMethod => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::CallLoadedMethod => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::CallargsPushMethodReceiver => AliasTransparentAliasRole::NotTransparentAlias,
@@ -42091,6 +42113,7 @@ pub fn opcode_alias_memory_region_table(opcode: OpCode) -> AliasMemoryRegionClas
         OpCode::CallClassCandidate => AliasMemoryRegionClass::GenericHeap,
         OpCode::CallMethod => AliasMemoryRegionClass::GenericHeap,
         OpCode::LoadMethod => AliasMemoryRegionClass::GenericHeap,
+        OpCode::LoadSpecialMethod => AliasMemoryRegionClass::GenericHeap,
         OpCode::LoadSuperMethod => AliasMemoryRegionClass::GenericHeap,
         OpCode::CallLoadedMethod => AliasMemoryRegionClass::GenericHeap,
         OpCode::CallargsPushMethodReceiver => AliasMemoryRegionClass::GenericHeap,
@@ -42264,6 +42287,7 @@ pub fn opcode_alias_slot_observation_table(opcode: OpCode) -> AliasSlotObservati
         OpCode::CallClassCandidate => AliasSlotObservation::DirectObserver,
         OpCode::CallMethod => AliasSlotObservation::DirectObserver,
         OpCode::LoadMethod => AliasSlotObservation::DirectObserver,
+        OpCode::LoadSpecialMethod => AliasSlotObservation::DirectObserver,
         OpCode::LoadSuperMethod => AliasSlotObservation::DirectObserver,
         OpCode::CallLoadedMethod => AliasSlotObservation::DirectObserver,
         OpCode::CallargsPushMethodReceiver => AliasSlotObservation::DirectObserver,
@@ -42479,6 +42503,7 @@ pub fn opcode_pass_delta_facts_table(opcode: OpCode) -> PassDeltaOpcodeFacts {
             ..PASS_DELTA_OPCODE_FACTS_NONE
         },
         OpCode::LoadMethod => PASS_DELTA_OPCODE_FACTS_NONE,
+        OpCode::LoadSpecialMethod => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::LoadSuperMethod => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::CallLoadedMethod => PassDeltaOpcodeFacts {
             generic_call: true,
@@ -42704,6 +42729,7 @@ pub fn opcode_literal_payload_kind_table(opcode: OpCode) -> Option<LiteralPayloa
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -42892,6 +42918,7 @@ pub fn opcode_canonicalize_commutative_domain_table(
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -43053,6 +43080,7 @@ pub fn opcode_swapped_comparison_for_canonicalize_table(opcode: OpCode) -> Optio
         OpCode::CallClassCandidate => None,
         OpCode::CallMethod => None,
         OpCode::LoadMethod => None,
+        OpCode::LoadSpecialMethod => None,
         OpCode::LoadSuperMethod => None,
         OpCode::CallLoadedMethod => None,
         OpCode::CallargsPushMethodReceiver => None,
@@ -43506,6 +43534,7 @@ pub fn opcode_canonicalize_binary_rules_table(opcode: OpCode) -> &'static [Canon
         OpCode::CallClassCandidate => &[],
         OpCode::CallMethod => &[],
         OpCode::LoadMethod => &[],
+        OpCode::LoadSpecialMethod => &[],
         OpCode::LoadSuperMethod => &[],
         OpCode::CallLoadedMethod => &[],
         OpCode::CallargsPushMethodReceiver => &[],
@@ -43758,6 +43787,7 @@ pub fn opcode_operand_ownership_table(opcode: OpCode, operand_idx: usize) -> Ope
         OpCode::CallClassCandidate => OperandOwnership::Borrowed,
         OpCode::CallMethod => OperandOwnership::Borrowed,
         OpCode::LoadMethod => OperandOwnership::Borrowed,
+        OpCode::LoadSpecialMethod => OperandOwnership::Borrowed,
         OpCode::LoadSuperMethod => OperandOwnership::Borrowed,
         OpCode::CallLoadedMethod => OperandOwnership::Borrowed,
         OpCode::CallargsPushMethodReceiver => match operand_idx {
@@ -44027,8 +44057,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -44217,6 +44245,7 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -44533,8 +44562,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -44726,6 +44753,7 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -45051,8 +45079,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -45244,6 +45270,7 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -45575,8 +45602,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -45767,6 +45792,7 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -46003,6 +46029,7 @@ pub fn opcode_result_absorbs_operand_ownership_table(opcode: OpCode) -> bool {
         OpCode::CallClassCandidate => false,
         OpCode::CallMethod => false,
         OpCode::LoadMethod => false,
+        OpCode::LoadSpecialMethod => false,
         OpCode::LoadSuperMethod => false,
         OpCode::CallLoadedMethod => false,
         OpCode::CallargsPushMethodReceiver => false,
@@ -46264,8 +46291,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -46457,6 +46482,7 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -46782,8 +46808,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -46972,6 +46996,7 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -47302,8 +47327,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::ConstNotImplemented
         | OpKind::ConstStr
         | OpKind::Contains
-        | OpKind::ContextEnter
-        | OpKind::ContextExit
         | OpKind::Copy
         | OpKind::CopyVar
         | OpKind::DecRef
@@ -47494,6 +47517,7 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::LoadAttr
         | OpKind::LoadConst
         | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
         | OpKind::LoadSuperMethod
         | OpKind::LoadVar
         | OpKind::LoopBreak
@@ -47845,6 +47869,7 @@ pub fn opcode_result_validity_table(opcode: OpCode, result_idx: usize) -> Result
         OpCode::CallClassCandidate => ResultValidity::AlwaysValid,
         OpCode::CallMethod => ResultValidity::AlwaysValid,
         OpCode::LoadMethod => ResultValidity::AlwaysValid,
+        OpCode::LoadSpecialMethod => ResultValidity::AlwaysValid,
         OpCode::LoadSuperMethod => ResultValidity::AlwaysValid,
         OpCode::CallLoadedMethod => ResultValidity::AlwaysValid,
         OpCode::CallargsPushMethodReceiver => ResultValidity::AlwaysValid,
@@ -48038,6 +48063,7 @@ pub fn opcode_explicit_release_operands_table(
         OpCode::CallClassCandidate => ExplicitReleaseOperands::None,
         OpCode::CallMethod => ExplicitReleaseOperands::None,
         OpCode::LoadMethod => ExplicitReleaseOperands::None,
+        OpCode::LoadSpecialMethod => ExplicitReleaseOperands::None,
         OpCode::LoadSuperMethod => ExplicitReleaseOperands::None,
         OpCode::CallLoadedMethod => ExplicitReleaseOperands::None,
         OpCode::CallargsPushMethodReceiver => ExplicitReleaseOperands::None,

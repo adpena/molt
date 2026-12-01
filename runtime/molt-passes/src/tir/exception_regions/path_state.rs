@@ -43,7 +43,7 @@ impl<'a> ExceptionPathInputs<'a> {
         let label_to_block: BTreeMap<i64, BlockId> = dominators::exception_label_to_block(func)
             .into_iter()
             .collect();
-        let (lazy_labels, level_pushes) = lazy_regions(func, &label_to_block);
+        let (lazy_labels, level_pushes) = lazy_regions(func);
         Self {
             func,
             label_to_block,
@@ -55,44 +55,51 @@ impl<'a> ExceptionPathInputs<'a> {
 }
 
 /// The lazy regions (the frontend's zero-cost try: the protected body pays
-/// no level) and the pushes that open their levels. A region is lazy when its
-/// handler block opens with its `try_end L` and then an `exception_push`; a
-/// local raise into that handler (`local_raise_transfer`) pushes before its
-/// own `try_end L`. Every other push opens the next region's level.
-fn lazy_regions(
-    func: &TirFunction,
-    label_to_block: &BTreeMap<i64, BlockId>,
-) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosition>) {
-    let ends =
-        |op: &TirOp, label: i64| op.opcode == OpCode::TryEnd && label_value(op) == Some(label);
-    let mut labels = BTreeSet::new();
+/// no level) and the pushes that open their levels. The frontend declares a
+/// lazy region on its `try_start` (`LAZY_HANDLER_LEVEL_ATTR`); nothing infers
+/// it from the handler's shape, which the coroutine frame split prefixes
+/// with slot releases. The region's level opens at the push right after its
+/// `try_end L` (the handler's entry) or right before it (a local raise about
+/// to enter the handler's continuation, `local_raise_transfer`).
+fn lazy_regions(func: &TirFunction) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosition>) {
+    let labels: BTreeSet<i64> = func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| {
+            op.opcode == OpCode::TryStart
+                && matches!(
+                    op.attrs.get(molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR),
+                    Some(AttrValue::Bool(true))
+                )
+        })
+        .filter_map(label_value)
+        .collect();
+    let ends_lazy = |op: &TirOp| {
+        op.opcode == OpCode::TryEnd && label_value(op).is_some_and(|label| labels.contains(&label))
+    };
     let mut pushes = BTreeSet::new();
-    for (&label, block) in label_to_block {
-        let Some(body) = func.blocks.get(block) else {
-            continue;
-        };
-        if let [end, push, ..] = body.ops.as_slice()
-            && ends(end, label)
-            && is_exception_push(push)
-        {
-            labels.insert(label);
-            pushes.insert(ExceptionOpPosition {
-                block: *block,
-                op_index: 1,
-            });
-        }
-    }
     for (&block, body) in &func.blocks {
         for (op_index, pair) in body.ops.windows(2).enumerate() {
-            if is_exception_push(&pair[0])
-                && label_value(&pair[1])
-                    .is_some_and(|label| labels.contains(&label) && ends(&pair[1], label))
-            {
+            if is_exception_push(&pair[0]) && ends_lazy(&pair[1]) {
                 pushes.insert(ExceptionOpPosition { block, op_index });
+            }
+            if ends_lazy(&pair[0]) && is_exception_push(&pair[1]) {
+                pushes.insert(ExceptionOpPosition {
+                    block,
+                    op_index: op_index + 1,
+                });
             }
         }
     }
     (labels, pushes)
+}
+
+/// The labels of `func`'s lazy regions ([`lazy_regions`]): the one answer to
+/// "does this region's handler open its level", for every pass that reads a
+/// region's level (the path walk here, `local_raise_transfer::virtualize`).
+pub fn lazy_region_labels(func: &TirFunction) -> BTreeSet<i64> {
+    lazy_regions(func).0
 }
 
 pub(super) fn iter_ops(func: &TirFunction) -> impl Iterator<Item = (ExceptionOpPosition, &TirOp)> {

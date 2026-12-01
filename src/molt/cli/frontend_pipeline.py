@@ -543,6 +543,19 @@ def _prepare_frontend_lowering_config(
             )
         try:
             type_facts = load_type_facts(facts_path)
+            if type_hint_policy != "ignore":
+                for name in (
+                    type_facts.modules.keys() & module_source_catalog.leases.keys()
+                ):
+                    source_hash = type_facts.modules[name].source_sha256
+                    if (
+                        source_hash is not None
+                        and source_hash
+                        != module_source_catalog.leases[name].source_sha256
+                    ):
+                        raise ValueError(
+                            f"source for {name!r} changed since its type facts were exported"
+                        )
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             return None, _fail(
                 f"Failed to load type facts: {exc}",

@@ -161,7 +161,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             // services pending work first.
             OpKind::ExceptionLastPending | OpKind::ExceptionFinallyPendingObserver => {
                 let word = if op.is_async_work_poll() {
-                    self.async_work_poll(b, true, record, op.frame_location(), None)
+                    self.async_work_poll(b, true, record, op.frame_location())
                 } else {
                     b.call_runtime(RuntimeFn::ExceptionLastPending, &[])
                         .expect("molt_exception_last_pending returns a word")
@@ -723,7 +723,6 @@ mod tests {
     fn preserved_runtime_calls_have_exact_arity() {
         for (kind, arity) in [
             (OpKind::Aiter, 1),
-            (OpKind::ContextExit, 2),
             (OpKind::ModuleNew, 1),
             (OpKind::ModuleCacheGet, 1),
             (OpKind::ModuleCacheSet, 2),

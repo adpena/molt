@@ -225,7 +225,6 @@ def test_moved_methods_resolve_on_class() -> None:
     # function metadata
     assert hasattr(SimpleTIRGenerator, "_emit_function_metadata")
     assert hasattr(SimpleTIRGenerator, "_emit_function_default_values")
-    assert hasattr(SimpleTIRGenerator, "_function_param_names")
     assert hasattr(SimpleTIRGenerator, "_known_module_function_type_hint")
     assert hasattr(SimpleTIRGenerator, "_emit_builtin_function")
     # module globals

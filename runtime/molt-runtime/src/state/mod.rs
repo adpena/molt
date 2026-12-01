@@ -48,6 +48,4 @@ pub(crate) use runtime_state::{
 };
 #[cfg(test)]
 pub(crate) use tls::molt_attached_context;
-pub(crate) use tls::{
-    CONTEXT_STACK, ExecutionTls, PARSE_ARENA, REPR_DEPTH, REPR_SET, REPR_STACK, execution_tls,
-};
+pub(crate) use tls::{ExecutionTls, PARSE_ARENA, REPR_DEPTH, REPR_SET, REPR_STACK, execution_tls};

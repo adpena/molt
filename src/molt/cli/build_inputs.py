@@ -217,14 +217,7 @@ def _entry_package_root(
     the search root. This walk never contributes a search location.
     """
     if is_script:
-        directory = source_path.parent
-        package_root = None
-        while import_topology.is_file(directory / "__init__.py"):
-            package_root = directory
-            parent = directory.parent
-            if parent == directory:
-                break
-            directory = parent
+        package_root = import_topology.regular_package_root(source_path.parent)
         if package_root is not None:
             return package_root
     package_parts = entry_module.split(".")

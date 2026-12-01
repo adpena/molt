@@ -2674,8 +2674,6 @@ pub(crate) fn alloc_super_obj(
     ptr
 }
 
-// Context stack helpers moved to runtime/molt-runtime/src/builtins/context.rs.
-
 // Frame stack helpers moved to runtime/molt-runtime/src/builtins/exceptions.rs.
 
 /// The only heap kinds whose payload is InlineBytesStorage, including its NUL.

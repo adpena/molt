@@ -365,6 +365,7 @@ pub(super) fn emit_tir_op<'c, 'a>(
             | OpCode::CallBuiltin
             | OpCode::CallMethod
             | OpCode::LoadMethod
+            | OpCode::LoadSpecialMethod
             | OpCode::LoadSuperMethod
             | OpCode::CallLoadedMethod
             | OpCode::CallargsPushMethodReceiver,

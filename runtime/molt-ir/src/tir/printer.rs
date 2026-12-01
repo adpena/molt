@@ -301,6 +301,7 @@ pub fn opcode_name(op: &OpCode, spelling: OpcodeSpelling) -> &'static str {
         OpCode::Free => "free",
         OpCode::LoadAttr => "load_attr",
         OpCode::LoadMethod => "load_method",
+        OpCode::LoadSpecialMethod => "load_special_method",
         OpCode::LoadSuperMethod => "load_super_method",
         OpCode::StoreAttr => "store_attr",
         OpCode::DelAttr => "del_attr",

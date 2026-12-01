@@ -335,7 +335,10 @@ pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lo
         return None;
     };
     match opcode_method_lookup_rule_table(op.opcode) {
-        MethodLookupRule::Own => {
+        // On an exact, closed instance a candidate exists only where no
+        // instance field shadows the name, so type-only special lookup
+        // selects what ordinary lookup selects.
+        MethodLookupRule::Own | MethodLookupRule::Special => {
             let [receiver] = op.operands[..] else {
                 return None;
             };
@@ -393,7 +396,8 @@ pub(super) fn run_with_cells(
 ) -> (usize, usize) {
     if !func.blocks.values().flat_map(|b| &b.ops).any(|op| {
         (!table.fields.is_empty() && field_rewrite(op).is_some())
-            || (!table.methods.is_empty() && op.opcode == OpCode::LoadMethod)
+            || (!table.methods.is_empty()
+                && matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod))
             || (!table.supers.is_empty() && op.opcode == OpCode::LoadSuperMethod)
     }) {
         return (0, 0);

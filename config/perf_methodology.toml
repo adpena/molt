@@ -112,7 +112,7 @@ schema = "molt-perf-methodology-v1"
 # and the inputs it reads can affect measured build work.
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
 version = 187
-content_sha256 = "3762d68109dbcc2af389db36680b9c6494b0988feab2ec15cda1cc62e862e723"
+content_sha256 = "2e1072f41e7cb716b3d288382ce14bbd8448db113f78f7cda6f970a9eb30bae4"
 
 [[methodology]]
 path = "tools/safe_run.py"

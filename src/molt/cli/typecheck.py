@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from molt.type_facts import collect_type_facts_from_paths, write_type_facts
@@ -37,7 +40,35 @@ def _ty_check_timeout() -> float:
     return timeout
 
 
-def _run_ty_check(path: Path) -> tuple[bool, str]:
+@contextmanager
+def _ty_source_arguments(
+    target: Path, sources: Sequence[Path] | None
+) -> Generator[list[str], None, None]:
+    if sources is None:
+        yield [str(target)]
+        return
+    paths = [str(source.absolute()) for source in sources]
+    if len(paths) == 1:
+        yield ["--no-force-exclude", *paths]
+        return
+    # Astral's response files accept one UTF-8 argument per line. Keep paths
+    # that cannot round-trip through this representation as literal argv entries.
+    literal = []
+    lines = []
+    for path in paths:
+        if not path.isprintable():
+            literal.append(path)
+        else:
+            lines.append(path)
+    with tempfile.TemporaryDirectory(prefix="molt-ty-") as directory:
+        response = Path(directory) / "sources"
+        response.write_text("\n".join(lines), encoding="utf-8")
+        yield ["--no-force-exclude", f"@{response}", *literal]
+
+
+def _run_ty_check(
+    path: Path, *, sources: Sequence[Path] | None = None
+) -> tuple[bool, str]:
     """Validate only when explicitly requested, using Molt's installed dependency.
 
     Isolated Python excludes a caller's cwd/PYTHONPATH from module resolution.
@@ -53,20 +84,18 @@ def _run_ty_check(path: Path) -> tuple[bool, str]:
         "-m",
         "ty",
         "check",
-        str(target),
-        "--output-format",
-        "concise",
     ]
     timeout = _ty_check_timeout()
     try:
-        result = _run_completed_command(
-            cmd,
-            capture_output=True,
-            env=None,
-            cwd=_find_project_root(target),
-            memory_guard_prefix="MOLT_CLI",
-            timeout=timeout,
-        )
+        with _ty_source_arguments(target, sources) as arguments:
+            result = _run_completed_command(
+                [*cmd, *arguments, "--output-format", "concise"],
+                capture_output=True,
+                env=None,
+                cwd=_find_project_root(target),
+                memory_guard_prefix="MOLT_CLI",
+                timeout=timeout,
+            )
     except OSError as exc:
         return False, f"Unable to run Molt's installed ty dependency: {exc}"
     except subprocess.TimeoutExpired:
@@ -112,7 +141,19 @@ def check(
             command="check",
         )
     trust = "trusted" if strict else "guarded"
-    ty_ok, ty_output = _run_ty_check(target)
+    expected_sources = None
+    if strict:
+        from molt.cli.module_source import _sha256_file
+
+        try:
+            expected_sources = {path: _sha256_file(path) for path in files}
+        except (OSError, ValueError) as exc:
+            return _fail(
+                f"Could not read type-check input: {exc}", json_output, command="check"
+            )
+        ty_ok, ty_output = _run_ty_check(target, sources=files)
+    else:
+        ty_ok, ty_output = _run_ty_check(target)
     if not ty_ok:
         warnings.append(ty_output)
         if not json_output:
@@ -127,9 +168,16 @@ def check(
         print("ty check passed; source annotations validated.")
     # ty validates source; it does not expose flow-sensitive inference. A name's
     # first/last literal assignment cannot establish its type for the function.
-    facts = collect_type_facts_from_paths(files, trust)
-    output_path = Path(output)
-    write_type_facts(output_path, facts)
+    try:
+        facts = collect_type_facts_from_paths(
+            files, trust, project_root=project_root, expected_sources=expected_sources
+        )
+        output_path = Path(output)
+        write_type_facts(output_path, facts)
+    except (OSError, SyntaxError, ValueError) as exc:
+        return _fail(
+            f"Could not collect type facts: {exc}", json_output, command="check"
+        )
     if json_output:
         payload = _json_payload(
             "check",

@@ -54,7 +54,9 @@ from molt.frontend._types import (
     FunctionDefinitionValues,
     GeneratedCallableId,
     GeneratedCallableReservation,
+    HandlerLevel,
     ImportForm,
+    LoadedContextExit,
     LoopScope,
     MethodDescriptor,
     MethodInfo,
@@ -64,7 +66,6 @@ from molt.frontend._types import (
     PythonIdentity,
     ScratchCell,
     SimpleIROp,
-    SyncContextExit,
     TryScope,
     TypeHint,
     TypeParameterBinding,
@@ -202,8 +203,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     try_handler_scopes: list[TryScope]
     try_scopes: list[TryScope]
     try_suppress_depth: int | None
-    type_facts: Any
-    type_facts_module: Any
+    type_facts: TypeFacts | None
+    type_facts_module: str
     type_hint_policy: Any
     type_parameter_bindings: dict[str, TypeParameterBinding]
     unbound_check_names: set[str]
@@ -282,7 +283,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, _name: str | None, value: MoltValue, hint: TypeHint
     ) -> None: ...
 
-    def _apply_type_facts(self, func_name: str) -> None: ...
+    def _apply_type_facts(self, func_name: str | None) -> None: ...
 
     def _async_binding_hint(self, name: str) -> TypeHint: ...
 
@@ -301,6 +302,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _begin_module_provenance_flow(
         self, *, record_exception_prefixes: bool
     ) -> list[dict[str, frozenset[str]]]: ...
+
+    def _bind_parameter_hint(
+        self, arg: ast.arg, arguments: ast.arguments
+    ) -> TypeHint | None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
 
@@ -664,6 +669,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _container_elem_hint(self, value: MoltValue) -> TypeHint | None: ...
 
+    def _context_exit_arguments(
+        self, error: MoltValue, exception: MoltValue | None
+    ) -> list[MoltValue]: ...
+
     def _copy_container_hints_for_name_load(
         self, var_name: str, ssa_name: str
     ) -> None: ...
@@ -920,18 +929,19 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self,
         node: ast.With | ast.AsyncWith,
         entered: MoltValue,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
     ) -> None: ...
 
     def _emit_context_entry(
-        self, action: SyncContextExit | AsyncContextExit, enter: MoltValue
+        self, action: AsyncContextExit, enter: MoltValue
     ) -> MoltValue: ...
 
     def _emit_context_exit(
         self,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = ...,
+        level: HandlerLevel = ...,
     ) -> None: ...
 
     def _emit_control_flow_scope_unwind(
@@ -1309,6 +1319,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_list_int_filled(self, count: MoltValue, fill: MoltValue) -> MoltValue: ...
 
+    def _emit_loaded_context_entry(
+        self, manager: MoltValue
+    ) -> tuple[LoadedContextExit, MoltValue]: ...
+
     def _emit_loaded_method_call(
         self, node: ast.Call, pair: MoltValue, load: MoltOp
     ) -> MoltValue: ...
@@ -1547,6 +1561,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_source_callable_ref(self, node: ast.Name) -> MoltValue: ...
 
+    def _emit_special_method_load(self, obj: MoltValue, name: str) -> MoltValue: ...
+
     def _emit_split_dict_increment_for_loop(
         self, node: ast.For, *, loop_break_flag: ScratchCell | None
     ) -> bool: ...
@@ -1613,6 +1629,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _emit_template_interpolation(self, node: Any) -> MoltValue: ...
 
     def _emit_trace_origin(self, exc: MoltValue) -> None: ...
+
+    def _emit_try_start(self, label: int, *, level: HandlerLevel) -> None: ...
 
     def _emit_tuple_from_iter(self, iterable: MoltValue) -> MoltValue: ...
 
@@ -1786,9 +1804,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _function_binds_homes(self, name: str) -> bool: ...
 
     def _function_needs_frame_trace(self, name: str | None = ...) -> bool: ...
-
-    @classmethod
-    def _function_param_names(cls, args: ast.arguments) -> list[str]: ...
 
     def _function_result_hint(self, func_symbol: str) -> str: ...
 

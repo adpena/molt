@@ -79,6 +79,33 @@ stays only where its answer is a fact (the pinned CPython stdlib read as data, t
 in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
 own before and after measurement.
 
+### Sharing the parsed module with ty
+
+For each admitted file and target Python version, the resident Rust frontend can hold
+one `ruff_db::parsed::ParsedModuleRef` while ty builds its semantic index and Molt
+lowers the same borrowed `ModModule`. The reference keeps the AST live through both
+reads. Molt still checks Ruff's parse errors, target-version syntax and its own
+CPython admission rules. The source text passed to lowering must come from the same
+database revision. [Upstream parsed module ownership](https://github.com/astral-sh/ruff/blob/481071f9f57999c484d5920b5d6ca8f97b132f20/crates/ruff_db/src/parsed.rs)
+
+A December 1 Rust differential linked Molt discovery at `c36b1488fb6` against the
+Ruff revision used by ty 1.0.0, `481071f9f579`, with Molt's existing Unicode-name
+repair. The resolver matched 192 SQLGlot queries covering 184 distinct files.
+For Python 3.12, the shared and standalone parse paths produced identical canonical
+nodes and source positions across all 291,699 nodes. On a separate three-revision
+import edit, ty's binding query accepted the retained AST node, the withdrawn
+name disappeared, and Molt lowered that same AST on each revision. This qualifies
+the borrowed-AST interface. Whole-build latency and peak memory remain open.
+
+Keep the annotation's declaration, the value Python binds at the call, and the
+optimizer's exact class and range facts distinct. For example, `*args: int`
+annotates supplied elements, while the bound local is a tuple. An `int` declaration
+admits an overriding subclass. Rust's existing exact-parameter contexts and
+representation solver can consume stronger caller evidence. Runtime import order
+also matters. In a circular import, ty 1.0 inferred `Literal[42]` for a name that
+CPython and the Molt native executable both observed as the earlier string.
+Molt's executable import and publication analysis owns that distinction.
+
 ## Python-to-Rust transpilers
 
 - **Depyler** (paiml): annotated Python to Rust through HIR and type inference. Its README lists

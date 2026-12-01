@@ -167,6 +167,8 @@ class SerializationExceptionOpsMixin(GeneratorMixinBase):
             payload: SimpleIROp = {"kind": frontend_wire_kind(op.kind)}
             if try_region_id(op) is not None:
                 payload["value"] = self._serialization_control_value(op)
+            if op.lazy_handler_level:
+                payload["lazy_handler_level"] = True
             ctx.json_ops.append(payload)
         elif op.kind == FrontendKinds.LABEL:
             ctx.json_ops.append(

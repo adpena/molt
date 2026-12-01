@@ -763,50 +763,6 @@ fn asyncgen_state_closed(_py: &PyToken<'_>, agen_bits: u64) -> Result<bool, u64>
     Ok(state == "AGEN_CLOSED")
 }
 
-extern "C" fn contextlib_closing_enter(__context: u64, payload_bits: u64) -> u64 {
-    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    crate::with_attached_entry_nopanic!(__attached_py, _py, {
-        inc_ref_bits(_py, payload_bits);
-        payload_bits
-    })
-}
-
-extern "C" fn contextlib_closing_exit(__context: u64, payload_bits: u64, _exc_bits: u64) -> u64 {
-    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    crate::with_attached_entry_nopanic!(__attached_py, _py, {
-        let Some(close_name_bits) = crate::NameId::Close.owned_bits(_py) else {
-            return MoltObject::none().bits();
-        };
-        let missing = missing_bits(_py);
-        let close_bits =
-            molt_getattr_builtin_attached_body(_py, payload_bits, close_name_bits, missing);
-        dec_ref_bits(_py, close_name_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let out = unsafe { call_callable0(_py, close_bits) };
-        if !obj_from_bits(out).is_none() {
-            dec_ref_bits(_py, out);
-        }
-        dec_ref_bits(_py, close_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_bool(false).bits()
-    })
-}
-
-pub(crate) fn molt_contextlib_closing_attached_body(
-    _py: &crate::PyToken<'_>,
-    payload_bits: u64,
-) -> u64 {
-    let enter_fn = contextlib_closing_enter as *const ();
-    let exit_fn = contextlib_closing_exit as *const ();
-    crate::molt_context_new_attached_body(_py, enter_fn, exit_fn, payload_bits)
-}
-
 pub(crate) fn molt_contextlib_aclosing_enter_attached_body(
     _py: &crate::PyToken<'_>,
     payload_bits: u64,

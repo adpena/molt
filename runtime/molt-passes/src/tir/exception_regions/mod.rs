@@ -30,7 +30,7 @@ mod path_state;
 #[cfg(test)]
 mod tests;
 
-pub use self::path_state::exception_pop_owner_states;
+pub use self::path_state::{exception_pop_owner_states, lazy_region_labels};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExceptionOpPosition {

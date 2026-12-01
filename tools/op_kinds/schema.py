@@ -298,6 +298,7 @@ _CHECKED_DEMOTION_RULES = {
 }
 _METHOD_LOOKUP_RULES = {
     "own": "Own",
+    "special": "Special",
     "zero_argument_super": "ZeroArgumentSuper",
 }
 _SSA_S_VALUE_ATTR_KEYS = {"module", "name", "method"}
