@@ -615,6 +615,7 @@ def test_failed_startup_customizations_in_zip_cannot_publish_a_record(
 ) -> None:
     import site
     import zipfile
+    from tests.process_guard_common import run_guarded_test_process
 
     archive = tmp_path / "startup.zip"
     marker = tmp_path / "executed"
@@ -623,24 +624,29 @@ def test_failed_startup_customizations_in_zip_cannot_publish_a_record(
             f"{module}.py",
             f"open({str(marker)!r}, 'w').close()\nraise RuntimeError('failed ZIP startup')\n",
         )
+    # The CPython oracle runs without pytest's import hooks or accumulated
+    # startup state. The parent independently exercises recording admission.
+    result = run_guarded_test_process(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import json, site, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "getattr(site, 'exec' + sys.argv[2])()\n"
+            "print(json.dumps(sys.argv[2] not in sys.modules))\n",
+            str(archive),
+            module,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
+    assert marker.exists() and json.loads(result.stdout) is True
     monkeypatch.delitem(sys.modules, module, raising=False)
-    monkeypatch.setattr(sys, "path", [str(archive)])
-    # A guard may recycle a scratch spelling within one pytest worker. Drop
-    # any importer which indexed a previous archive at that coordinate.
-    sys.path_importer_cache.pop(str(archive), None)
-    importlib.invalidate_caches()
+    monkeypatch.setattr(sys, "path", [str(archive), *sys.path])
     monkeypatch.setattr(site, "getsitepackages", lambda: [])
     monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
-    if module == "sitecustomize":
-        site.execsitecustomize()
-    else:
-        site.execusercustomize()
-    assert marker.exists() and module not in sys.modules, (
-        site.__file__,
-        site.execusercustomize,
-        sys.path_hooks,
-        sys.meta_path,
-    )
     ledger = _future_ledger()
     with monkeypatch.context() as patch:
         patch.setattr(input_report, "_SINK", ledger)
