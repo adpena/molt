@@ -4,6 +4,41 @@
 use super::*;
 
 impl<'a> Evaluator<'a> {
+    fn resolution_can_release(results: &Results, previous: Resolution) -> bool {
+        !(previous.identities & !UNBOUND_IDENTITY).is_empty()
+            && effects::identity_can_release(previous.identities)
+            && results.get(previous.result).release_may_call
+    }
+
+    /// A callback may have installed a finalizable value in a dirty slot,
+    /// including one whose prior binding was unbound.
+    pub(super) fn initializer_binding_can_release(
+        &mut self,
+        results: &mut Results,
+        at: EventRef,
+        value: ValueId,
+    ) -> bool {
+        let var = match *event(self.table, self.scope, at) {
+            Event::Write { source, .. }
+                if matches!(source, WriteSource::Parameter(_) | WriteSource::Receiver(_)) =>
+            {
+                return false;
+            }
+            Event::Write { var, .. } | Event::Delete { var, .. } => var,
+            _ => unreachable!("only writes and deletes displace bindings"),
+        };
+        let previous = self.resolve(results, value);
+        let callback_writes = match var.storage {
+            Storage::Global => self.policy.callback.admits(var.name),
+            Storage::ClassNamespace => true,
+            Storage::Cell(_) => self.cell_exposed(var, at),
+            Storage::Fast => false,
+        };
+        !previous.clean && callback_writes
+            || !previous.star_clean && var.storage == Storage::Global
+            || Self::resolution_can_release(results, previous)
+    }
+
     /// Solve every SSA value of the unit to its fixpoint: values only grow
     /// (identities by union, results by join), so rounds of evaluation reach
     /// it. Loops are where a value reads itself.
@@ -199,9 +234,7 @@ impl<'a> Evaluator<'a> {
             .collect();
         overwrites.into_iter().any(|value| {
             let previous = self.resolve(results, value);
-            !(previous.identities & !UNBOUND_IDENTITY).is_empty()
-                && effects::identity_can_release(previous.identities)
-                && results.get(previous.result).release_may_call
+            Self::resolution_can_release(results, previous)
         })
     }
 
@@ -228,10 +261,7 @@ impl<'a> Evaluator<'a> {
             .collect();
         for (node, value) in overwrites {
             let previous = self.resolve(results, value);
-            if (previous.identities & !UNBOUND_IDENTITY).is_empty()
-                || !effects::identity_can_release(previous.identities)
-                || !results.get(previous.result).release_may_call
-            {
+            if !Self::resolution_can_release(results, previous) {
                 continue;
             }
             let refs = crate::closed_world::deferred::operand_dispatch(
@@ -1122,7 +1152,10 @@ impl<'a> Evaluator<'a> {
             results,
             var,
             resolution,
-            class_local || cell || self.has_slot(var),
+            class_local
+                || cell
+                || (self.initializer_globals && var.storage == Storage::Global)
+                || self.has_slot(var),
             dirty,
         );
         if class_local && identities.intersects(UNBOUND_IDENTITY) {
@@ -1140,7 +1173,7 @@ impl<'a> Evaluator<'a> {
                         results,
                         global_var,
                         global,
-                        self.has_slot(global_var),
+                        self.initializer_globals || self.has_slot(global_var),
                         global_dirty,
                     )
                 }

@@ -315,7 +315,6 @@ impl<'a> Evaluator<'a> {
     /// `class_result` through this scope's cache: the class body's captured
     /// bindings and the statement's arguments decide the creation.
     pub(super) fn class_creation(&mut self, results: &mut Results, definition: NodeId) -> ResultId {
-        let mut inputs: Vec<(IdentityMask, ResultId)> = Vec::new();
         let mut captures: Vec<((NodeId, NameId), ValueId)> = self
             .captures
             .iter()
@@ -323,10 +322,11 @@ impl<'a> Evaluator<'a> {
             .map(|(key, value)| (*key, *value))
             .collect();
         captures.sort_by_key(|(_, value)| value.index());
-        for (_, value) in captures {
-            let resolution = self.resolve(results, value);
-            inputs.push((resolution.identities, resolution.result));
-        }
+        let captures: Vec<Resolution> = captures
+            .into_iter()
+            .map(|(_, value)| self.resolve(results, value))
+            .collect();
+        let mut operand_facts = Vec::new();
         if let Node::ClassDef {
             bases, keywords, ..
         } = self.tree.node(definition)
@@ -345,14 +345,15 @@ impl<'a> Evaluator<'a> {
                 .collect();
             for operand in operands {
                 let fact = self.expression(results, operand);
-                inputs.push((fact.identities, fact.result));
+                operand_facts.push((fact.identities, fact.result));
             }
         }
         let tainted = self
             .define_event(definition)
             .is_some_and(|at| self.tainted_before(at));
         if let Some(cached) = self.class_results.get(&definition)
-            && cached.inputs == inputs
+            && cached.captures == captures
+            && cached.operands == operand_facts
             && cached.tainted == tainted
         {
             let (result, records) = (cached.result, cached.records.clone());
@@ -364,7 +365,8 @@ impl<'a> Evaluator<'a> {
         self.class_results.insert(
             definition,
             ClassCreation {
-                inputs,
+                captures,
+                operands: operand_facts,
                 tainted,
                 result,
                 records,

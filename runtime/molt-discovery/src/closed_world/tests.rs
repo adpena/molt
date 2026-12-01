@@ -19,7 +19,7 @@ use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
 use crate::tree::{Node, Tree};
 use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 
-fn tree_of(source: &str, minor: u8) -> Tree {
+pub(super) fn tree_of(source: &str, minor: u8) -> Tree {
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
     let parsed = parse_module(source, target).expect("the source parses");
     let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
@@ -32,12 +32,21 @@ fn scopes_of(tree: &Tree, minor: u8) -> ScopeTree {
     ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
 }
 
-fn run_program_fixture(
+pub(super) fn run_program_fixture(
     sources: &[(&str, &str)],
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
 ) -> Result<std::collections::BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     use super::premise::CallbackWritable;
+    run_program_fixture_with_callback(sources, roots, activation_arguments, &CallbackWritable::All)
+}
+
+pub(super) fn run_program_fixture_with_callback(
+    sources: &[(&str, &str)],
+    roots: &[ModuleId],
+    activation_arguments: &[(crate::tree::NodeId, Box<str>)],
+    callback: &super::premise::CallbackWritable,
+) -> Result<std::collections::BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     use super::program::{ProgramModule, discover_program};
     use super::scan::ModuleContext;
     use super::transfer::{CodeRebinding, UnitPolicy};
@@ -52,7 +61,7 @@ fn run_program_fixture(
         .map(|tree| super::table::module_table(tree, target))
         .collect();
     let policy = UnitPolicy {
-        callback: &CallbackWritable::All,
+        callback,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -205,6 +214,7 @@ fn value_producing_boolean_operations_short_circuit_owner_activation() {
 
 #[test]
 fn program_source_closure_scans_the_proven_capture_free_owner() {
+    use super::premise::CallbackWritable;
     let sources = [
         (
             "entry",
@@ -217,7 +227,8 @@ fn program_source_closure_scans_the_proven_capture_free_owner() {
     let entry = ModuleId(0);
     let peer = ModuleId(1);
     let leaf = ModuleId(2);
-    let reached = run_program_fixture(&sources, &[entry], &[]).unwrap();
+    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    let reached = run_program_fixture_with_callback(&sources, &[entry], &[], &callback).unwrap();
     assert_eq!(
         reached.keys().copied().collect::<Vec<_>>(),
         [entry, peer, leaf]
@@ -236,22 +247,6 @@ fn program_source_closure_scans_the_proven_capture_free_owner() {
         [("leaf", SourceAdmission::Admitted(leaf))]
     );
     assert!(reached[&peer].owners.is_empty());
-}
-
-#[test]
-fn program_source_closure_keeps_call_evidence_when_bindings_are_needed() {
-    let sources = [
-        (
-            "entry",
-            "target = 'leaf'\ndef activate():\n    __import__(target)\nactivate()\n",
-        ),
-        ("leaf", "pass\n"),
-    ];
-    let entry = ModuleId(0);
-    let reached = run_program_fixture(&sources, &[entry], &[]).unwrap();
-    assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [entry]);
-    assert_eq!(reached[&entry].initializer.scan().local_calls.len(), 1);
-    assert!(reached[&entry].owners.is_empty());
 }
 
 #[test]
@@ -2599,9 +2594,8 @@ fn recorded_scan_lines_keep_unicode_spellings_and_wide_masks() {
 #[test]
 #[ignore = "development harness over a scratch recording"]
 fn scans_against_recorded_scans() {
-    let Ok(dir) = std::env::var("MOLT_SCAN_VECTORS") else {
-        return;
-    };
+    let dir =
+        std::env::var_os("MOLT_SCAN_VECTORS").expect("set MOLT_SCAN_VECTORS to the recording");
     let dir = PathBuf::from(dir);
     let text = std::fs::read_to_string(dir.join("scans.jsonl")).expect("scans.jsonl");
     let mut sources: HashMap<String, String> = HashMap::new();
@@ -2623,13 +2617,27 @@ fn scans_against_recorded_scans() {
         let owner = !output["source_owner"].is_null();
         records[usize::from(owner)].push((record, sha));
     }
+    assert!(
+        records.iter().any(|group| !group.is_empty()),
+        "no module_init scans in {}",
+        dir.display()
+    );
     for (label, records) in ["module", "owner"].into_iter().zip(records) {
         let scans: Vec<(serde_json::Value, &str)> = records
             .into_iter()
             .map(|(record, sha)| (record, sources[&sha].as_str()))
             .collect();
         let mut agreeing = [0usize; FIELDS];
-        for agreement in unit_agreements(&scans) {
+        for ((record, _), agreement) in scans.iter().zip(unit_agreements(&scans)) {
+            for (field, &agrees) in UNIT_FIELDS.iter().zip(&agreement) {
+                if matches!(*field, "imports" | "source_sites" | "source_bindings") {
+                    assert!(
+                        agrees,
+                        "{label} {field} disagrees for {} owner {}",
+                        record["output"]["source_sha256"], record["output"]["source_owner"]
+                    );
+                }
+            }
             for (count, agrees) in agreeing.iter_mut().zip(agreement) {
                 *count += usize::from(agrees);
             }

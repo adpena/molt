@@ -357,6 +357,15 @@ impl Builder<'_> {
     /// End the current block (if still open) and continue in a fresh one.
     fn terminate(&mut self, terminator: Terminator) {
         if self.block().terminator == Terminator::Open {
+            // Truth conversion and iteration can raise after their operand's
+            // read has completed. In a protected region the read has its own
+            // block. The branch or iteration step needs its own handler edge.
+            if matches!(
+                terminator,
+                Terminator::Branch { .. } | Terminator::Iterate { .. }
+            ) {
+                self.block().exception = self.handler;
+            }
             self.block().terminator = terminator;
         }
     }

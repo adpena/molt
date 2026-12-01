@@ -21,6 +21,8 @@ ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68
 # Python's unbounded integers for constant folding (the workspace's bigint).
 num-bigint = "0.5"
 num-traits = "0.2"
+# Compute import-cycle membership once for all initializer publications.
+petgraph = { version = "0.6.5", default-features = false }
 # Each target minor's Unicode database (generated from pinned CPython source).
 molt-obj-model = { package = "molt-lang-obj-model", path = "../molt-obj-model" }
 

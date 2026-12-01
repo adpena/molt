@@ -2661,6 +2661,7 @@ dependencies = [
  "molt-lang-obj-model",
  "num-bigint 0.5.1",
  "num-traits",
+ "petgraph",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",

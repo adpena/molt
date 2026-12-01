@@ -31,7 +31,7 @@ mod expressions;
 mod operations;
 mod values;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
     ALL_INTRINSIC_CALLABLE_IDENTITIES, ElementProtocol, IMPORT_MACHINERY_CALL_IDENTITIES,
@@ -44,10 +44,10 @@ use crate::catalog_generated::{
     intrinsic_callable_identity, intrinsic_namespace_entry_read, intrinsic_target_property,
 };
 use crate::closed_world::cfg::{
-    BlockId, EffectKind, Event, NameId, Var, WriteSource, globals_keyed_call,
+    BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::CallbackWritable;
-use crate::closed_world::scope::{ScopeId, Storage};
+use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;
 use crate::effects_generated::PythonEffectMask;
@@ -132,7 +132,7 @@ pub struct NameFact {
 
 /// A value's identities, its static result, and whether no callback ran
 /// since it was written.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Resolution {
     identities: IdentityMask,
     result: ResultId,
@@ -141,6 +141,32 @@ struct Resolution {
     /// No star import ran since it was written (an import-system write of
     /// any module global, whatever callbacks may do).
     star_clean: bool,
+}
+
+/// A callback boundary absent from the reaching-bindings graph.
+#[derive(Clone, Default)]
+struct InitializerBlock {
+    entry: bool,
+    first_event: Option<u32>,
+    continuation: bool,
+}
+
+impl InitializerBlock {
+    fn has_boundary(&self) -> bool {
+        self.first_event.is_some() || self.continuation
+    }
+}
+
+struct InitializerBoundaries {
+    blocks: Vec<InitializerBlock>,
+    nested: Vec<ScopeId>,
+}
+
+impl InitializerBoundaries {
+    fn admits_call(&self, at: EventRef) -> bool {
+        let block = &self.blocks[at.block.index()];
+        !block.entry && block.first_event.is_none_or(|index| at.index <= index)
+    }
 }
 
 /// `_CallSemantics`: what invoking a call does beside its normal result.
@@ -199,7 +225,8 @@ struct GuardedRows {
 
 /// One class statement's creation and the inputs it was made from.
 struct ClassCreation {
-    inputs: Vec<(IdentityMask, ResultId)>,
+    captures: Vec<Resolution>,
+    operands: Vec<(IdentityMask, ResultId)>,
     tainted: bool,
     result: ResultId,
     records: Vec<Deferred>,
@@ -412,6 +439,8 @@ struct Evaluator<'a> {
     reach: HashMap<BlockId, Vec<bool>>,
     /// For a class body: the enclosing bindings it starts from.
     entries: HashMap<NameId, Resolution>,
+    /// This body executes immediately with the initializer's globals mapping.
+    initializer_globals: bool,
     /// For a class body: whether a callback may have run before it starts.
     entry_tainted: bool,
     /// Per block: whether a callback may have run in this body before the
@@ -535,6 +564,133 @@ pub fn module_expression_identities(
 }
 
 impl<'a> Evaluator<'a> {
+    /// Summarize callbacks whose effects the reaching-binding graph omits,
+    /// once for a settled evaluator. Propagate the hazards through normal
+    /// and exceptional edges, including any backedge to a call block.
+    fn initializer_boundaries(&mut self, results: &mut Results) -> Option<InitializerBoundaries> {
+        let graph = &self.table.graphs[self.scope.index()];
+        let cfg = &graph.cfg;
+        let successors = |block: BlockId| {
+            cfg.successors(block)
+                .into_iter()
+                .chain(cfg.blocks[block.index()].exception)
+        };
+        let mut reachable = vec![false; cfg.blocks.len()];
+        let mut work = vec![cfg.entry];
+        while let Some(block) = work.pop() {
+            if !std::mem::replace(&mut reachable[block.index()], true) {
+                work.extend(successors(block));
+            }
+        }
+        let mut blocks = vec![InitializerBlock::default(); cfg.blocks.len()];
+        for &(at, displaced) in &graph.ssa.overwrites {
+            let boundary = &mut blocks[at.block.index()].first_event;
+            if reachable[at.block.index()]
+                && boundary.is_none()
+                && self.initializer_binding_can_release(results, at, displaced)
+            {
+                *boundary = Some(at.index);
+            }
+        }
+        let mut nested = Vec::new();
+        let mut nested_definitions = Vec::new();
+        let mut covered_effects = HashSet::new();
+        for (index, block) in cfg.blocks.iter().enumerate() {
+            if !reachable[index] {
+                continue;
+            }
+            let block_id = BlockId(index as u32);
+            blocks[index].continuation = match block.terminator {
+                Terminator::Branch { test, .. } => {
+                    let fact = self.expression(results, test);
+                    self.truth_test_dispatch(results, test, fact) != NO_EFFECTS
+                        || (!effects::is_exact_scalar(results, fact.result)
+                            && effects::identity_can_release(fact.identities)
+                            && results.get(fact.result).release_may_call
+                            && !self.binding_held(results, test, BindingRead::PlainLoad))
+                }
+                // Iteration can release its iterator on exhaustion.
+                // Dispatch has no expression fact for implicit control.
+                Terminator::Iterate { .. } | Terminator::Dispatch(_) => true,
+                Terminator::Goto(_) | Terminator::Return | Terminator::Raise => false,
+                Terminator::Open => unreachable!("a solved CFG has no open block"),
+            };
+            for (position, operation) in block.events.iter().enumerate() {
+                let at = EventRef {
+                    block: block_id,
+                    index: position as u32,
+                };
+                if let Event::Effect { node, .. } = *operation
+                    && self.active.get(&at).copied().unwrap_or(false)
+                {
+                    covered_effects.insert(node);
+                }
+                if let Event::Define { node } = *operation
+                    && let Some(scope) = self.table.scopes.scope_of(node)
+                    && (self.table.scopes.scope(scope).kind == ScopeKind::Class
+                        || matches!(self.tree.node(node), Node::GeneratorExp { .. }))
+                {
+                    nested.push(scope);
+                    nested_definitions.push((at, node));
+                }
+            }
+        }
+        // Class construction covers its eager body and metaclass. Generator
+        // construction covers its eager iterable; consuming the generator
+        // later runs through the consumer's own effects. Require the outer
+        // CFG boundary before treating either definition as covered.
+        for (at, node) in nested_definitions {
+            if !covered_effects.contains(&node) {
+                let first = &mut blocks[at.block.index()].first_event;
+                *first = Some(first.map_or(at.index, |index| index.min(at.index)));
+            }
+        }
+        // The transfer already identifies callbacks in expressions without
+        // a dedicated CFG operation (e.g. `not`, display key insertion or
+        // dropping a discarded value). An unplaced callback anywhere in
+        // this lexical body prevents use of the narrower prefix proof.
+        let owner = self.table.scopes.scope(self.scope).node;
+        for node in self.tree.walk(owner) {
+            if self.table.owner(node) != self.scope || !self.tree.node(node).is_expr() {
+                continue;
+            }
+            // Boolean and conditional wrappers only select already-staged
+            // operands. Test and release checks above account for that
+            // selection, and the operands account for their own effects.
+            // A grouped comparison or keyword expansion can instead call
+            // back between operands, before the final operation's clobber.
+            let grouped_boundary = match self.tree.node(node) {
+                Node::BoolOp { .. } | Node::IfExp { .. } | Node::NamedExpr { .. } => continue,
+                Node::Compare { ops, .. } => ops.len() > 1,
+                Node::Call { keywords, .. } => keywords.iter().any(|&keyword| {
+                    matches!(self.tree.node(keyword), Node::Keyword { arg: None, .. })
+                }),
+                _ => false,
+            };
+            if (grouped_boundary || !covered_effects.contains(&node))
+                && self.expression(results, node).effects
+                    & effects::CALLEE_RETENTION_FORBIDDEN_EFFECTS
+                    != NO_EFFECTS
+            {
+                return None;
+            }
+        }
+        let mut work: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| block.has_boundary())
+            .map(|(index, _)| BlockId(index as u32))
+            .collect();
+        while let Some(block) = work.pop() {
+            for successor in successors(block) {
+                if !std::mem::replace(&mut blocks[successor.index()].entry, true) {
+                    work.push(successor);
+                }
+            }
+        }
+        Some(InitializerBoundaries { blocks, nested })
+    }
+
     /// An evaluator over the module body with its activity and values solved.
     fn solved_module(
         tree: &'a Tree,
@@ -611,6 +767,7 @@ impl<'a> Evaluator<'a> {
             capture_points: HashMap::new(),
             reach: HashMap::new(),
             entries,
+            initializer_globals: false,
             entry_tainted,
             tainted_local: vec![false; graph.cfg.blocks.len()],
             dynamic_namespace: false,
@@ -773,7 +930,7 @@ impl<'a> Evaluator<'a> {
     /// it from a globals mapping a callback may rebind the name in, or one
     /// code may replace.
     fn activation_lookup(&self, var: Var) -> bool {
-        if self.scope_is_stable() || var.storage != Storage::Global {
+        if self.initializer_globals || self.scope_is_stable() || var.storage != Storage::Global {
             return false;
         }
         if self.policy.callback.admits(var.name) {
@@ -1041,7 +1198,17 @@ impl<'a> Evaluator<'a> {
             body.solve(results);
             return Some(body);
         }
-        let mut parameter_defaults = HashMap::new();
+        let body = Evaluator::new_scope(self.tree, self.table, self.policy, scope, entries, true);
+        Some(self.function_body(results, definition, body))
+    }
+
+    /// Settle a function body's facts owned by its lexical definer.
+    fn function_body(
+        &mut self,
+        results: &mut Results,
+        definition: NodeId,
+        mut body: Evaluator<'a>,
+    ) -> Evaluator<'a> {
         if let Node::FunctionDef { args, .. } | Node::Lambda { args, .. } =
             self.tree.node(definition)
             && let Node::Arguments {
@@ -1065,15 +1232,12 @@ impl<'a> Evaluator<'a> {
                     .collect();
             for (parameter, default) in pairs {
                 let fact = self.expression(results, default);
-                parameter_defaults.insert(parameter, fact);
+                body.parameter_defaults.insert(parameter, fact);
             }
         }
-        let mut body =
-            Evaluator::new_scope(self.tree, self.table, self.policy, scope, entries, true);
-        body.parameter_defaults = parameter_defaults;
         body.plain_classes = self.inherited_plain_classes(results);
         body.solve(results);
-        Some(body)
+        body
     }
 
     fn class_body(&mut self, results: &mut Results, definition: NodeId) -> Option<Evaluator<'a>> {
@@ -1129,6 +1293,7 @@ impl<'a> Evaluator<'a> {
             entry_tainted,
         );
         body.dynamic_namespace = !plain;
+        body.initializer_globals = self.initializer_globals;
         body.outer_futures = outer_futures;
         body.plain_classes = self.inherited_plain_classes(results);
         body.solve(results);
@@ -1568,6 +1733,13 @@ pub struct ModuleEvaluation<'a> {
     /// from the bindings its definition captures.
     evaluators: HashMap<ScopeId, Evaluator<'a>>,
     results: Results,
+    initializer_activation: bool,
+}
+
+pub(super) struct InitializerExitValue<'a> {
+    pub identities: IdentityMask,
+    pub origins: &'a [SourceKey],
+    pub star_clean: bool,
 }
 
 impl<'a> ModuleEvaluation<'a> {
@@ -1579,6 +1751,7 @@ impl<'a> ModuleEvaluation<'a> {
             table,
             evaluators: HashMap::from([(ScopeId::MODULE, evaluator)]),
             results,
+            initializer_activation: false,
         }
     }
 
@@ -1589,6 +1762,134 @@ impl<'a> ModuleEvaluation<'a> {
             .policy
             .activation_arguments
             .is_empty()
+    }
+
+    pub(super) fn has_initializer_activation(&self) -> bool {
+        self.initializer_activation
+    }
+
+    /// The import operation still uses the import system's canonical
+    /// members at this point, after evaluating its operands.
+    pub(super) fn initializer_import_is_canonical(&mut self, call: NodeId) -> bool {
+        self.evaluator(self.table.owner(call)).is_some_and(|owner| {
+            owner
+                .point_of(call)
+                .is_some_and(|at| owner.canonical_imports_available(at))
+        })
+    }
+
+    /// Retain the candidate sites whose callee and captures cannot be
+    /// invalidated before the call by an omitted effect.
+    pub(super) fn safe_initializer_call_sites(
+        &mut self,
+        sites: impl Iterator<Item = NodeId>,
+    ) -> HashSet<NodeId> {
+        let Some(boundaries) = self
+            .evaluators
+            .get_mut(&ScopeId::MODULE)
+            .and_then(|module| module.initializer_boundaries(&mut self.results))
+        else {
+            return HashSet::new();
+        };
+        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        sites
+            .filter(|&site| {
+                ssa.initializer_call(site)
+                    .is_some_and(|row| boundaries.admits_call(row.callee))
+            })
+            .collect()
+    }
+
+    /// Run a scan against the immediate function entry. Only the settled
+    /// module evaluator and result arena are shared with the ordinary scan;
+    /// all evaluated descendants belong to this activation's scope map.
+    pub(super) fn with_initializer_activation<T>(
+        &mut self,
+        site: NodeId,
+        definition: NodeId,
+        scan: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if self.initializer_activation {
+            return None;
+        }
+        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        let row = ssa.initializer_call(site)?;
+        let scope = self.table.scopes.scope_of(definition)?;
+        if row.definition != definition
+            || self.table.owner(site) != ScopeId::MODULE
+            || self.table.scopes.scope(scope).parent != Some(ScopeId::MODULE)
+        {
+            return None;
+        }
+        let module = self.evaluators.get_mut(&ScopeId::MODULE)?;
+        let mut entries = HashMap::new();
+        for &(var, value) in &row.captures {
+            let var = ssa.var(var);
+            if var.storage != Storage::Global {
+                return None;
+            }
+            let mut resolution = module.resolve(&mut self.results, value);
+            let data = self.results.get(resolution.result);
+            if !data.recursively_stable || data.class_call_proofs != 0 {
+                // Keep possible origins while dropping mutable contents and hook contracts.
+                resolution.result = self.results.without_value_facts(resolution.result);
+            }
+            entries.insert(var.name, resolution);
+        }
+        let body = Evaluator::new_scope(
+            self.tree,
+            self.table,
+            module.policy,
+            scope,
+            entries,
+            module.tainted_before(row.callee),
+        );
+        let mut body = body;
+        body.initializer_globals = true;
+        let body = module.function_body(&mut self.results, definition, body);
+        let module = self.evaluators.remove(&ScopeId::MODULE)?;
+        let saved = std::mem::replace(
+            &mut self.evaluators,
+            HashMap::from([(ScopeId::MODULE, module), (scope, body)]),
+        );
+        self.initializer_activation = true;
+        let result = self
+            .initializer_body_is_safe(scope)
+            .then(|| scan(self))
+            .flatten();
+        self.initializer_activation = false;
+        let module = self
+            .evaluators
+            .remove(&ScopeId::MODULE)
+            .expect("the initializer scan retains the module evaluator");
+        self.evaluators = saved;
+        self.evaluators.insert(ScopeId::MODULE, module);
+        result
+    }
+
+    fn initializer_body_is_safe(&mut self, root: ScopeId) -> bool {
+        let mut seen = HashSet::new();
+        let mut work = vec![root];
+        while let Some(scope) = work.pop() {
+            if !seen.insert(scope) {
+                continue;
+            }
+            if self.evaluator(scope).is_none() {
+                return false;
+            }
+            let evaluator = self.evaluators.get_mut(&scope).expect("solved above");
+            if evaluator.dynamic_namespace {
+                return false;
+            }
+            let Some(boundaries) = evaluator.initializer_boundaries(&mut self.results) else {
+                return false;
+            };
+            if boundaries.blocks.iter().any(InitializerBlock::has_boundary) {
+                return false;
+            }
+            work.extend(boundaries.nested);
+        }
+        true
     }
 
     /// The module table the evaluation solves.
@@ -1705,6 +2006,19 @@ impl<'a> ModuleEvaluation<'a> {
             self.results.keys(data.source_origins).to_vec(),
             self.results.keys(data.exposed_source_origins).to_vec(),
         ))
+    }
+
+    /// The solved module-scope value at an SSA exit, without a builtin
+    /// fallback. Return direct origins so a container holding a callable
+    /// does not make that callable the value of the module binding.
+    pub(super) fn initializer_exit_value(&self, value: ValueId) -> InitializerExitValue<'_> {
+        let resolution = self.evaluators[&ScopeId::MODULE].memo[&value];
+        let data = self.results.get(resolution.result);
+        InitializerExitValue {
+            identities: resolution.identities,
+            origins: self.results.keys(data.source_origins),
+            star_clean: resolution.star_clean,
+        }
     }
 
     /// The source origins and exposed source origins of the elements `node`'s
@@ -1994,6 +2308,11 @@ impl<'a> ModuleEvaluation<'a> {
     /// Which loader bindings a relative statement may use at a module-body
     /// effect or class definition. `None` means the node has no such event.
     pub(super) fn relative_import_anchor(&self, node: NodeId) -> Option<LoaderImportAnchor> {
+        if self.initializer_activation {
+            // Definition-time loader bindings cannot witness a call-time
+            // relative import. Retain the site's runtime obligation.
+            return Some(LoaderImportAnchor::UnknownPackage);
+        }
         let evaluator = &self.evaluators[&ScopeId::MODULE];
         let table = evaluator.table;
         let cfg = &table.graphs[ScopeId::MODULE.index()].cfg;

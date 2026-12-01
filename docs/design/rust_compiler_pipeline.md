@@ -290,6 +290,12 @@ and is expensive to retrofit:
   lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
   projections still differ, including callable and element provenance, call imports, and demands.
   Product discovery still uses the Python binding solve.
+- C3, initializer calls and publications (HF-938). A direct zero-argument local call can
+  activate a function with the captured globals reaching its callee read. Its evaluator and
+  nested scopes belong to that call. An unresolved loader or callback keeps the import at runtime.
+  A from-import used as a callee can also carry a module-qualified candidate from its provider's
+  normal exit. The publication retains its initialization-order, resolver and mutation obligations.
+  Import-cycle membership comes from one strong-component decomposition of the admitted graph.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
@@ -311,4 +317,5 @@ and is expensive to retrofit:
   scans, SimpleIR) with the Python implementation's over the stdlib closure and the benchmark corpus
   before the Python code is deleted.
 - One typed boundary schema, generated from one source for both sides.
-- Emitted programs are unchanged: this moves compiler work only.
+- A semantic correction has a CPython witness and an executable differential on each affected
+  product target. Performance-only changes preserve the supported program behavior.

@@ -275,6 +275,15 @@ pub struct LocalFunctionCall {
     pub definition: NodeId,
 }
 
+/// The module initializer's reached regions and completion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InitializerFlow {
+    pub normal_exit: bool,
+    /// Reached call expressions in immediate regions, in source-key order.
+    /// The transfer can also record deferred or dead call expressions.
+    pub call_sites: Vec<SourceKey>,
+}
+
 /// What one scan unit's execution imports and declares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitScan {
@@ -307,6 +316,7 @@ pub struct UnitScan {
     pub calls: Vec<SourceCall>,
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
+    pub(super) initializer_flow: Option<InitializerFlow>,
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
     pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
@@ -426,21 +436,26 @@ fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<boo
 /// those of every class body and generator expression body whose
 /// definition it reaches (the scan visits a generator expression's body
 /// where the expression is evaluated; list, set and dict comprehensions are
-/// already inline in their parent's graph).
+/// already inline in their parent's graph). The last result says whether the
+/// root's fall-through completion is reachable.
 fn executed_nodes(
     table: &ModuleTable,
     evaluation: &mut ModuleEvaluation<'_>,
     root: ScopeId,
-) -> (HashSet<NodeId>, HashSet<ScopeId>) {
+) -> (HashSet<NodeId>, HashSet<ScopeId>, bool) {
     let mut executed = HashSet::new();
     let mut scopes = HashSet::new();
     let mut work = vec![root];
+    let mut normal_exit = false;
     while let Some(scope) = work.pop() {
         if !scopes.insert(scope) {
             continue;
         }
         let cfg = &table.graphs[scope.0 as usize].cfg;
         let reachable = reachable_blocks(cfg, evaluation);
+        if scope == root {
+            normal_exit = cfg.exit.is_some_and(|exit| reachable[exit.index()]);
+        }
         for (block, live) in cfg.blocks.iter().zip(reachable) {
             if !live {
                 continue;
@@ -466,7 +481,7 @@ fn executed_nodes(
             }
         }
     }
-    (executed, scopes)
+    (executed, scopes, normal_exit)
 }
 
 /// What `unit`'s execution imports and declares. `None` when an owner
@@ -488,7 +503,7 @@ pub fn scan_unit(
         ScanUnit::Module => ScopeId::MODULE,
         ScanUnit::Owner(owner) => table.scopes.scope_of(owner)?,
     };
-    let (executed, mut scopes) = executed_nodes(table, evaluation, root);
+    let (executed, mut scopes, normal_exit) = executed_nodes(table, evaluation, root);
     let mut declared = executed.clone();
     if let ScanUnit::Owner(owner) = unit
         && let Some(definer) = table.scopes.scope(root).parent
@@ -498,7 +513,7 @@ pub fn scan_unit(
         // are declared within the owner's region (`in_region`). The
         // definer's own definers run too (the unit's binding path).
         let region: HashSet<NodeId> = tree.walk(owner).into_iter().collect();
-        let (definer_nodes, definer_scopes) = executed_nodes(table, evaluation, definer);
+        let (definer_nodes, definer_scopes, _) = executed_nodes(table, evaluation, definer);
         declared.extend(
             definer_nodes
                 .into_iter()
@@ -570,12 +585,17 @@ pub fn scan_unit(
     );
     if unit == ScanUnit::Module {
         let mut eligible = HashMap::new();
+        let mut call_sites = Vec::new();
         out.local_calls = regions
             .iter()
             .filter_map(|&(site, phase)| {
-                if phase != RegionPhase::Evaluate || !executed.contains(&site) {
+                if phase != RegionPhase::Evaluate
+                    || !executed.contains(&site)
+                    || !matches!(tree.node(site), Node::Call { .. })
+                {
                     return None;
                 }
+                call_sites.push(tree.source_key(site));
                 let definition = evaluation.initializer_function_definition(site)?;
                 if !executed.contains(&definition) {
                     return None;
@@ -596,6 +616,16 @@ pub fn scan_unit(
                 immediate.then_some(LocalFunctionCall { site, definition })
             })
             .collect();
+        call_sites.sort_unstable();
+        out.initializer_flow = Some(InitializerFlow {
+            normal_exit,
+            call_sites,
+        });
+        if !out.local_calls.is_empty() {
+            let safe = evaluation
+                .safe_initializer_call_sites(out.local_calls.iter().map(|call| call.site));
+            out.local_calls.retain(|call| safe.contains(&call.site));
+        }
     }
     let owner_key = match unit {
         ScanUnit::Module => None,
@@ -622,6 +652,7 @@ pub fn scan_unit(
     .project(&regions, unit);
     if let ScanUnit::Owner(owner) = unit
         && !evaluation.binds_activation_arguments()
+        && !evaluation.has_initializer_activation()
         && matches!(
             tree.node(owner),
             Node::FunctionDef { .. } | Node::Lambda { .. }
@@ -1895,10 +1926,18 @@ impl Projector<'_, '_, '_> {
         let Node::Call { func, .. } = tree.node(call) else {
             return;
         };
-        let Some(callable) = static_import_callable(self.evaluation.identities(*func)) else {
+        let callees = self.evaluation.identities(*func);
+        let Some((identity, callable)) = static_import_callable(callees) else {
             return;
         };
         let source = tree.source_key(call);
+        if self.evaluation.has_initializer_activation()
+            && (callees != identity.mask()
+                || !self.evaluation.initializer_import_is_canonical(call))
+        {
+            self.out.sites.push(ImportSite::runtime(source));
+            return;
+        }
         // A failed binding, an operand expansion or a name with no proven
         // string leaves the request to run time.
         let Some(bound) =
@@ -2030,7 +2069,7 @@ fn enclosing_statement(tree: &Tree, node: NodeId) -> Option<NodeId> {
 
 /// The import callable a call's callee is, exactly or possibly
 /// (`_static_import_callable(allow_possible=True)`).
-fn static_import_callable(callee: IdentityMask) -> Option<ImportCallable> {
+fn static_import_callable(callee: IdentityMask) -> Option<(PythonIdentity, ImportCallable)> {
     const IMPORTERS: [PythonIdentity; 3] = [
         PythonIdentity::BUILTINS_IMPORT,
         PythonIdentity::IMPORTLIB_IMPORT_MODULE,
@@ -2044,7 +2083,7 @@ fn static_import_callable(callee: IdentityMask) -> Option<ImportCallable> {
                 .into_iter()
                 .find(|identity| callee.intersects(identity.mask()))
         })?;
-    import_callable(identity)
+    Some((identity, import_callable(identity)?))
 }
 
 /// A call's operands bound to their import roles.
