@@ -2,6 +2,8 @@
   "authority": "tools/proof_plan.toml",
   "authority_inputs": [
     "src/molt/cli/module_source.py",
+    "src/molt/cli/project_roots.py",
+    "src/molt/cli/syntax_facts.py",
     "src/molt/typed_cache.py",
     "src/molt/cli/python_import_resolution.py",
     "src/molt/cli/python_import_topology.py",
