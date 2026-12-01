@@ -18,6 +18,17 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 
+def physical_parameter_nodes(args: ast.arguments) -> list[ast.arg]:
+    """Python parameters in compiled entry order, excluding the hidden closure."""
+    nodes = args.posonlyargs + args.args
+    if args.vararg is not None:
+        nodes.append(args.vararg)
+    nodes.extend(args.kwonlyargs)
+    if args.kwarg is not None:
+        nodes.append(args.kwarg)
+    return nodes
+
+
 class SignatureWire(TypedDict):
     """The wire form of a :class:`PythonSignature` (FunctionIR ``python_signature``)."""
 

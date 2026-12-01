@@ -402,3 +402,18 @@ def test_nested_callables_read_only_their_own_exported_facts(
     assert seen.count(("pkg.sample", "read")) == 1
     assert ("pkg.sample", "outer.<locals>.read") in seen
     assert ("pkg.sample", "outer.<locals>.other") in seen
+
+
+def test_closure_parameter_hints_follow_physical_entry_order() -> None:
+    from molt.frontend import compile_to_tir
+
+    lowered = compile_to_tir(
+        "def outer(n):\n"
+        "    def offset(x: float, /, *items: int, flag: bool, **labels: str):\n"
+        "        return n, x, items, flag, labels\n"
+        "    return offset\n",
+        type_hint_policy="check",
+    )
+    offset = next(f for f in lowered["functions"] if f["name"].endswith(".offset"))
+    assert offset["params"] == ["__molt_closure__", "x", "items", "flag", "labels"]
+    assert offset["param_types"] == ["i64", "float", "tuple", "bool", "dict"]

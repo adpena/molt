@@ -4,9 +4,7 @@ param counts / defaults shapes / generator-vs-async classification").
 Free functions over ``ast`` nodes — the ``cfg_analysis.py`` house shape.  Lifts
 ``SimpleTIRGenerator._collect_module_func_kinds`` /
 ``_collect_module_class_names`` / ``_collect_module_func_defaults`` and their
-pure dependencies (``_function_contains_yield``, ``_function_param_names``,
-``_split_function_args``, ``_default_specs_from_args``,
-``_default_spec_for_expr``) verbatim.  These are pure functions of the AST today;
+pure dependencies. Parameter counts come from the shared Python signature.  These are pure functions of the AST today;
 ``self`` was used only to call other pure helpers.
 
 The defaults table here is the AST-derived value.  The walk prefers an
@@ -406,28 +404,6 @@ def async_generator_contains_return_value(node: ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _split_function_args(
-    args: ast.arguments,
-) -> tuple[list[ast.arg], list[ast.arg], list[ast.arg], str | None, str | None]:
-    posonly = list(args.posonlyargs)
-    pos_or_kw = list(args.args)
-    kwonly = list(args.kwonlyargs)
-    vararg = args.vararg.arg if args.vararg else None
-    varkw = args.kwarg.arg if args.kwarg else None
-    return posonly, pos_or_kw, kwonly, vararg, varkw
-
-
-def _function_param_names(args: ast.arguments) -> list[str]:
-    posonly, pos_or_kw, kwonly, vararg, varkw = _split_function_args(args)
-    names = [arg.arg for arg in posonly + pos_or_kw]
-    if vararg is not None:
-        names.append(vararg)
-    names.extend(arg.arg for arg in kwonly)
-    if varkw is not None:
-        names.append(varkw)
-    return names
-
-
 def _default_spec_for_expr(expr: ast.expr) -> dict[str, Any]:
     if isinstance(expr, ast.Constant):
         return {"const": True, "value": expr.value}
@@ -508,13 +484,13 @@ def collect_module_func_defaults(node: ast.Module) -> dict[str, dict[str, Any]]:
             if stmt.name in bases:
                 defaults[stmt.name]["symbol_base"] = bases[stmt.name]
             continue
-        params = _function_param_names(stmt.args)
+        signature = PythonSignature.from_arguments(stmt.args)
         default_specs = _default_specs_from_args(stmt.args)
         defaults[stmt.name] = {
-            "params": len(params),
+            "params": signature.parameter_count(),
             "defaults": default_specs,
-            "posonly": len(stmt.args.posonlyargs),
-            "kwonly": len(stmt.args.kwonlyargs),
+            "posonly": signature.positional_only,
+            "kwonly": len(signature.keyword_only),
             "kind": kind,
             "has_decorators": has_decorators,
         }

@@ -315,6 +315,33 @@ class TypeAnnotationMixin(GeneratorMixinBase):
             )
         self.explicit_type_hints.update(hints)
 
+    def _bind_parameter_hint(
+        self, arg: ast.arg, arguments: ast.arguments
+    ) -> TypeHint | None:
+        # PEP 484 variadic annotations describe individual arguments. Python
+        # binds the local parameter to a tuple or a dict at every call.
+        # A parameter fact belongs to the entry value. Later assignments to the
+        # same name acquire their own value and cannot reuse that premise.
+        declared = self.explicit_type_hints.pop(arg.arg, None)
+        if arg is arguments.vararg:
+            return "tuple"
+        if arg is arguments.kwarg:
+            return "dict"
+        if self._hints_enabled():
+            return (
+                declared
+                if declared is not None
+                else self._annotation_to_hint(arg.annotation)
+            )
+        if self.type_hint_policy == "ignore" and arg.annotation is not None:
+            inferred = self._annotation_to_hint(arg.annotation)
+            if (
+                isinstance(inferred, DeclaredClass)
+                and inferred.class_id in self.classes
+            ):
+                return inferred
+        return None
+
     def _annotation_to_hint(self, node: ast.expr | None) -> TypeHint | None:
         """A declared class when the annotation names one, else its spelling.
 

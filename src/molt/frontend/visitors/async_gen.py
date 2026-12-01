@@ -13,6 +13,7 @@ from molt.frontend.lowering.op_kinds_generated import (
     FrontendKinds,
 )
 
+from molt.compiler_analysis.python_signature import physical_parameter_nodes
 from molt.compiler_analysis.python_lexical_scope import (
     function_contains_yield,
 )
@@ -89,13 +90,8 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             posonly_names = [arg.arg for arg in posonly]
             pos_or_kw_names = [arg.arg for arg in pos_or_kw]
             kwonly_names = [arg.arg for arg in kwonly]
-            params = self._function_param_names(node.args)
-            arg_nodes: list[ast.arg] = posonly + pos_or_kw
-            if node.args.vararg is not None:
-                arg_nodes.append(node.args.vararg)
-            arg_nodes.extend(kwonly)
-            if node.args.kwarg is not None:
-                arg_nodes.append(node.args.kwarg)
+            arg_nodes = physical_parameter_nodes(node.args)
+            params = [arg.arg for arg in arg_nodes]
 
             free_vars, free_var_hints, closure_val, has_closure = (
                 self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -149,11 +145,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                 for i, arg in enumerate(arg_nodes):
                     self._async_local_offset(arg.arg)
                     if self._hints_enabled():
-                        hint = self.explicit_type_hints.get(arg.arg)
-                        if hint is None:
-                            hint = self._annotation_to_hint(arg.annotation)
-                            if hint is not None:
-                                self.explicit_type_hints[arg.arg] = hint
+                        hint = self._bind_parameter_hint(arg, node.args)
                         if hint is not None:
                             self.async_public_hints[arg.arg] = hint
                 self.emit(
@@ -247,13 +239,8 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(node.args)
-        arg_nodes: list[ast.arg] = posonly + pos_or_kw
-        if node.args.vararg is not None:
-            arg_nodes.append(node.args.vararg)
-        arg_nodes.extend(kwonly)
-        if node.args.kwarg is not None:
-            arg_nodes.append(node.args.kwarg)
+        arg_nodes = physical_parameter_nodes(node.args)
+        params = [arg.arg for arg in arg_nodes]
 
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -307,11 +294,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             for i, arg in enumerate(arg_nodes):
                 self._async_local_offset(arg.arg)
                 if self._hints_enabled():
-                    hint = self.explicit_type_hints.get(arg.arg)
-                    if hint is None:
-                        hint = self._annotation_to_hint(arg.annotation)
-                        if hint is not None:
-                            self.explicit_type_hints[arg.arg] = hint
+                    hint = self._bind_parameter_hint(arg, node.args)
                     if hint is not None:
                         self.async_public_hints[arg.arg] = hint
             self.emit(MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none")))

@@ -114,3 +114,5 @@ to the compiler's shared analysis, independent of whether validation succeeds.
 - IDE replacement
 
 The TFA exists purely to unlock performance safely.
+
+A parameter annotation describes its entry value. A compiled closure prepends a hidden object word before the Python parameters. At function entry, Python binds starred positional arguments to a tuple and starred keyword arguments to a dict. Their annotations describe the supplied elements and remain visible through Python reflection. A subsequent assignment to a parameter binds a new value. Machine representations require exact provenance and any necessary range proof.

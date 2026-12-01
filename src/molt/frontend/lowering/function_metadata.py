@@ -558,23 +558,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
     def _split_function_args(
         args: ast.arguments,
     ) -> tuple[list[ast.arg], list[ast.arg], list[ast.arg], str | None, str | None]:
-        posonly = list(args.posonlyargs)
-        pos_or_kw = list(args.args)
-        kwonly = list(args.kwonlyargs)
+        posonly = args.posonlyargs
+        pos_or_kw = args.args
+        kwonly = args.kwonlyargs
         vararg = args.vararg.arg if args.vararg else None
         varkw = args.kwarg.arg if args.kwarg else None
         return posonly, pos_or_kw, kwonly, vararg, varkw
-
-    @classmethod
-    def _function_param_names(cls, args: ast.arguments) -> list[str]:
-        posonly, pos_or_kw, kwonly, vararg, varkw = cls._split_function_args(args)
-        names = [arg.arg for arg in posonly + pos_or_kw]
-        if vararg is not None:
-            names.append(vararg)
-        names.extend(arg.arg for arg in kwonly)
-        if varkw is not None:
-            names.append(varkw)
-        return names
 
     def _lookup_func_defaults(
         self, module_name: str | None, func_id: str
