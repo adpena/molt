@@ -15897,10 +15897,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "tests/test_a.py::test_one"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
         ),
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "-q", "tests/test_b.py"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
+        ),
+        molt_dev_policy.SelectedGate(
+            command=("python", "-m", "pytest", "tests/test_c.py"),
+            toolchains=("python",),
+            pytest=True,
         ),
         molt_dev_policy.SelectedGate(command="python tools/check.py", toolchains=()),
     ]

@@ -15,7 +15,7 @@
 //! its definition does. A nested function body never executes in its
 //! definer's unit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
     IMPORT_CALLABLE_IDENTITIES, IdentityMask, ImportArgumentRole, ImportBehavior, ImportCallable,
@@ -267,6 +267,14 @@ pub struct FunctionResult {
     pub returns_calls_only: bool,
 }
 
+/// A reachable initializer call whose callee is a specific local synchronous
+/// function. Both nodes belong to the scanned module's canonical tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalFunctionCall {
+    pub site: NodeId,
+    pub definition: NodeId,
+}
+
 /// What one scan unit's execution imports and declares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitScan {
@@ -297,6 +305,8 @@ pub struct UnitScan {
     /// The calls of source callables in the unit's region, in key order
     /// (`source_values.calls`).
     pub calls: Vec<SourceCall>,
+    /// Exact local callees of reachable initializer sites, in evaluation order.
+    pub local_calls: Vec<LocalFunctionCall>,
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
     pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
@@ -558,6 +568,35 @@ pub fn scan_unit(
         unit == ScanUnit::Module,
         table.scopes.annotation_execution,
     );
+    if unit == ScanUnit::Module {
+        let mut eligible = HashMap::new();
+        out.local_calls = regions
+            .iter()
+            .filter_map(|&(site, phase)| {
+                if phase != RegionPhase::Evaluate || !executed.contains(&site) {
+                    return None;
+                }
+                let definition = evaluation.initializer_function_definition(site)?;
+                if !executed.contains(&definition) {
+                    return None;
+                }
+                let immediate = *eligible.entry(definition).or_insert_with(|| {
+                    matches!(
+                        tree.node(definition),
+                        Node::FunctionDef { decorator_list, type_params, .. }
+                        if decorator_list.is_empty() && type_params.is_empty()
+                    ) && declaration(tree, table, definition).is_some_and(|callee| {
+                        callee.kind == FunctionKind::Sync
+                            && callee.positional.is_empty()
+                            && callee.keywords.is_empty()
+                            && callee.vararg.is_none()
+                            && callee.kwarg.is_none()
+                    })
+                });
+                immediate.then_some(LocalFunctionCall { site, definition })
+            })
+            .collect();
+    }
     let owner_key = match unit {
         ScanUnit::Module => None,
         ScanUnit::Owner(owner) => Some(tree.source_key(owner)),

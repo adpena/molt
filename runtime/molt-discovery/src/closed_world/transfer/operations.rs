@@ -643,6 +643,21 @@ impl<'a> Evaluator<'a> {
         subject
     }
 
+    /// The reaching definition of a bare name proven to hold a source
+    /// function for an operand-free call.
+    pub(super) fn source_function_read(
+        &mut self,
+        results: &mut Results,
+        function: NodeId,
+        callee: Fact,
+    ) -> Option<ValueId> {
+        if callee.identities != PythonIdentity::USER_FUNCTION.mask() {
+            return None;
+        }
+        let (at, var, value) = self.reads.get(&function).copied()?;
+        (!self.name_read(results, at, var, value).0.invalidated).then_some(value)
+    }
+
     /// Publish a call of a source callee (`_publish_source_call`): the
     /// callee's origins, the intrinsic acquisition result, each argument's
     /// selector and origins, the known string arguments, the literal update
@@ -682,11 +697,9 @@ impl<'a> Evaluator<'a> {
             })
         {
             dispatch = CallDispatch::ItemgetterIntegerKeys;
-        } else if callee.identities == PythonIdentity::USER_FUNCTION.mask()
-            && args.is_empty()
+        } else if args.is_empty()
             && keywords.is_empty()
-            && let Some((at, var, value)) = self.reads.get(&func).copied()
-            && !self.name_read(results, at, var, value).0.invalidated
+            && self.source_function_read(results, func, callee).is_some()
         {
             dispatch = CallDispatch::SourceFunction;
         }
