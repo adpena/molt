@@ -141,6 +141,42 @@ fn program_source_closure_keeps_unresolved_sites_under_their_module() {
 }
 
 #[test]
+fn initializer_call_evidence_names_the_reachable_local_definition() {
+    let source = "def activate():\n    return 1\nactivate()\n";
+    let module = ModuleId(0);
+    let reached = run_program_fixture(&[("entry", source)], &[module], &[]).unwrap();
+    let [call] = reached[&module].scan().local_calls.as_slice() else {
+        panic!("expected one reachable local call");
+    };
+    let tree = tree_of(source, 12);
+    assert!(matches!(tree.node(call.site), Node::Call { .. }));
+    assert!(matches!(
+        tree.node(call.definition),
+        Node::FunctionDef { name, .. } if name.as_ref() == "activate"
+    ));
+    assert_eq!(tree.source_key(call.site).line, 3);
+    assert_eq!(tree.source_key(call.definition).line, 1);
+}
+
+#[test]
+fn initializer_call_evidence_excludes_uncertain_or_deferred_bodies() {
+    for source in [
+        "def activate():\n    pass\nif False:\n    activate()\n",
+        "def activate(arg):\n    pass\nactivate()\n",
+        "def activate():\n    yield\nactivate()\n",
+        "async def activate():\n    pass\nactivate()\n",
+        "@wrapper\ndef activate():\n    pass\nactivate()\n",
+        "def activate():\n    pass\nactivate = lambda: None\nactivate()\n",
+        "def activate():\n    pass\nopaque()\nactivate()\n",
+        "if cond:\n    def activate():\n        pass\nelse:\n    def activate():\n        pass\nactivate()\n",
+    ] {
+        let module = ModuleId(0);
+        let reached = run_program_fixture(&[("entry", source)], &[module], &[]).unwrap();
+        assert!(reached[&module].scan().local_calls.is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn program_source_closure_retains_imported_call_evidence_without_admitting_its_body() {
     let sources = [
         (

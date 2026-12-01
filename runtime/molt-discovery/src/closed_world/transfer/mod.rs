@@ -1649,6 +1649,43 @@ impl<'a> ModuleEvaluation<'a> {
             .map_or(OTHER_IDENTITY, |fact| fact.identities)
     }
 
+    /// Recover the exact initializer definition read by an operand-free
+    /// call. An intervening clobber or join needs a separate proof.
+    pub(super) fn initializer_function_definition(&mut self, call: NodeId) -> Option<NodeId> {
+        let Node::Call {
+            func,
+            args,
+            keywords,
+        } = self.tree.node(call)
+        else {
+            return None;
+        };
+        if self.table.owner(call) != ScopeId::MODULE
+            || !args.is_empty()
+            || !keywords.is_empty()
+            || !matches!(self.tree.node(*func), Node::Name { .. })
+        {
+            return None;
+        }
+        let evaluator = self.evaluators.get_mut(&ScopeId::MODULE)?;
+        if !matches!(evaluator.policy.code_rebinding, CodeRebinding::Closed) {
+            return None;
+        }
+        let callee = evaluator.expression(&mut self.results, *func);
+        let value = evaluator.source_function_read(&mut self.results, *func, callee)?;
+        let ValueDef::Write(at) = self.table.graphs[ScopeId::MODULE.index()].ssa.value(value)
+        else {
+            return None;
+        };
+        match event(self.table, ScopeId::MODULE, *at) {
+            Event::Write {
+                source: WriteSource::Definition(definition),
+                ..
+            } => Some(*definition),
+            _ => None,
+        }
+    }
+
     /// Every expression identity a function body's activation evaluates
     /// (not a nested scope's body), for the function defined by `definition`.
     pub fn function_identities(&mut self, definition: NodeId) -> Vec<(NodeId, IdentityMask)> {
