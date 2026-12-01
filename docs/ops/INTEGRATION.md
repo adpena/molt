@@ -632,6 +632,18 @@ the detached-run protocol below, under a unique name, from the main worktree,
 which outlives every lane it retires; the runner's OS file lock, not the
 process table, decides which runner works.
 
+Automatic culprit reverts require the exact local pytest call failures from
+postsubmit. The search pins one prepared Python image and disk scratch
+provider across revisions, checks build capacity before and after each probe,
+and corroborates the original JUnit node IDs and failure details. It requires
+a reproduced failure at the reported head, two failures at the culprit,
+and a completed passing parent. Farm failures remain reportable and are
+inconclusive for automatic reverts without a matched farm provider. Missing,
+skipped or ambiguous tests, changed failure details and invalid guard
+outcomes are inconclusive. Capacity checks measure headroom at admission
+and completion without reserving it during execution. Probe streams, JUnit
+and guard evidence live under the postsubmit run's culprit directory.
+
 The runner always runs main's pinned controller. Before each batch it
 classifies every ready request from Git, never from a stored field. Ledger
 lanes run first, one at a time: a ledger lane that closes no row goes ahead of

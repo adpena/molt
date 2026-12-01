@@ -49,12 +49,14 @@ from tools.venv_exec import venv_python
 from tools import finding_status, git_identity
 from tools.molt_dev_policy import (
     GateConfig,
+    GateEnvironment,
     LandingClass,
     LandingMode,
     SelectedGate,
     landing_class,
 )
 from molt.path_custody import host_path_is_within
+from molt.pytest_junit import PytestFailure
 from molt.dx import storage_path
 from molt import process_model
 from molt.file_locks import FileLockTimeout
@@ -324,33 +326,171 @@ def bisect_culprit(
     return candidates[hi], candidates[lo]
 
 
-def _tests_fail_at(sandbox: Git, commit: str, tests: Sequence[str]) -> bool:
-    """Whether ``tests`` fail at ``commit``, run where gates run (gate_host)."""
-    import shlex
+def _culprit_failures(output: Path, tests: Sequence[str]) -> dict[str, PytestFailure]:
+    """Select stable local call failures that the local probe can corroborate."""
+    from molt.pytest_junit import PytestOutcome, junit_results
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, gate_evidence_directories
 
-    from tools.molt_dev_policy import GateConfig
-    from tools.trunk_landing import gate_host, run_remote_keep_going
+    requested = set(tests)
+    evidence: dict[str, PytestFailure] = {}
+    for directory in gate_evidence_directories(output):
+        for report in sorted(directory.glob("gate-*.junit.xml")):
+            for node, result in junit_results(report).items():
+                if node not in requested or result.outcome is not PytestOutcome.FAILED:
+                    continue
+                if directory.is_relative_to(output / FARM_EVIDENCE_DIRECTORY):
+                    raise DriverError(
+                        f"matched farm provider evidence is unavailable for {node}"
+                    )
+                failure = result.failure
+                if failure is None or not (failure.message or failure.traceback):
+                    raise DriverError(f"no original call failure evidence for {node}")
+                if evidence.setdefault(node, failure) != failure:
+                    raise DriverError(f"original call failure changed for {node}")
+    if evidence.keys() != requested:
+        raise DriverError("original call failure evidence is incomplete")
+    return evidence
+
+
+def _culprit_environment(repo: Path, evidence: Path) -> GateEnvironment:
+    """Pin one local interpreter and disk provider before switching revisions."""
+    from molt.disk_capacity import require_build_capacity
+    from molt.dx import scratch_storage
+    from molt.temporary_artifacts import scratch_roots
+    from tools.proof_plan import CargoTargetAccess
+
+    driver = _driver()
+    baseline = driver.gate_environment(
+        repo,
+        session_id="postsubmit-culprit",
+        create_dirs=False,
+        gates=(
+            SelectedGate(
+                "python -m pytest",
+                ("python", "cargo"),
+                cargo_target_access=CargoTargetAccess.SHARED,
+            ),
+        ),
+    )
+    storage = scratch_storage(baseline)
+    if storage.mode != "disk":
+        raise DriverError("culprit probes require disk scratch")
+    root = storage.root or evidence / "scratch"
+    # An explicit selection of the default tmp root still lets the guard
+    # select Hot. Place culprit scratch underneath it to pin the disk.
+    if storage.root is not None and any(
+        not path.is_relative_to(root) for path in scratch_roots(repo, baseline)
+    ):
+        root /= "culprit"
+    require_build_capacity((root,), env=baseline)
+    root.mkdir(parents=True, exist_ok=True)
+    baseline.update(
+        MOLT_SCRATCH_STORAGE=f"disk:{root}",
+        TMPDIR=str(root),
+        TMP=str(root),
+        TEMP=str(root),
+    )
+    return driver.prepare_gate_environment(repo, baseline, requires_python=True)
+
+
+def _tests_fail_at(
+    sandbox: Git,
+    commit: str,
+    failures: Mapping[str, PytestFailure],
+    environment: GateEnvironment,
+    evidence: Path,
+) -> bool:
+    """Return a qualified pytest verdict, or stop bisection on uncertainty."""
+    from pytest import ExitCode
+    from molt.disk_capacity import require_build_capacity
+    from molt.dx import RunContext, artifact_root, scratch_storage
+    from molt.pytest_junit import PytestOutcome, junit_results
+    from molt.temporary_artifacts import scratch_roots
+    from tools import harness_memory_guard
+    from tools.molt_dev_gates import GateOutcome, _classify_gate, gate_output_dir
+    from tools.proof_plan import CargoTargetAccess
 
     sandbox._run(["switch", "--detach", "--quiet", commit])
-    command = ["python", "-m", "pytest", "-q", "-p", "no:randomly", *tests]
-    host = gate_host(sandbox.repo)
-    if host is not None:
-        run = run_remote_keep_going(
-            sandbox.repo,
-            commit,
-            [SelectedGate(shlex.join(command), ("python",), pytest=True)],
-            host=host,
-            config=GateConfig.load(sandbox.repo / "tools" / "proof_plan.toml"),
-        )
-        return run.failure is not None
-    from molt.process_guard import run_completed_command
-
-    proc = run_completed_command(
-        python_command("tools/venv_exec.py", *command),
-        cwd=sandbox.repo,
-        capture_output=True,
+    probe = gate_output_dir(evidence / commit[:12] / "receipt.json")
+    report = probe / "pytest.xml"
+    command, env = _driver()._gate_environment(
+        (
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:randomly",
+            "--run-flaky",
+            "-o",
+            "junit_family=xunit1",
+            f"--junitxml={report}",
+            *failures,
+        ),
+        sandbox.repo,
+        environment,
     )
-    return proc.returncode != 0
+    assert not isinstance(command, str)
+    scratch = scratch_storage(env).root
+    if scratch is None or not all(
+        path.is_relative_to(scratch) for path in scratch_roots(sandbox.repo, env)
+    ):
+        raise DriverError(f"culprit probe cannot bind fixed scratch at {commit}")
+    outputs = (
+        scratch,
+        probe,
+        artifact_root(sandbox.repo, env),
+        Path(env["CARGO_TARGET_DIR"]),
+    )
+    require_build_capacity(outputs, env=env)
+    RunContext(sandbox.repo).materialize_environment(
+        env, protected_python_root=environment.python_root
+    )
+    guard = harness_memory_guard.HarnessExecutionContext.from_env(
+        "MOLT_DEV_TEST", env, repo_root=sandbox.repo
+    )
+    result = guard.run(
+        command,
+        cwd=sandbox.repo,
+        capture_tail_bytes=8192,
+        stdout_capture_path=probe / "stdout.log",
+        stderr_capture_path=probe / "stderr.log",
+        timeout=harness_memory_guard.timeout_from_env(
+            "MOLT_DEV_TEST", env, default=600
+        ),
+    )
+    verdict = _classify_gate(
+        GateOutcome(result),
+        (),
+        cancel_requested=False,
+        cargo_target_access=CargoTargetAccess.SHARED,
+    )
+    _write_json(probe / "guard.json", verdict)
+    require_build_capacity(outputs, env=env)
+    scratch_receipt = (result.temporary_artifacts or {}).get("receipt")
+    if (
+        (
+            scratch_receipt is not None
+            and not Path(str(scratch_receipt)).is_relative_to(scratch)
+        )
+        or verdict["failure_scope"] == "global"
+        or result.child_returncode != result.returncode
+        or result.returncode not in (ExitCode.OK, ExitCode.TESTS_FAILED)
+    ):
+        raise DriverError(f"unqualified culprit probe at {commit}: {probe}")
+    outcomes = junit_results(report, require_call_outcomes=True)
+    if outcomes.keys() == failures.keys():
+        if result.returncode == ExitCode.OK and all(
+            result.outcome is PytestOutcome.PASSED for result in outcomes.values()
+        ):
+            return False
+        if result.returncode == ExitCode.TESTS_FAILED and all(
+            result.failure == failures[node] for node, result in outcomes.items()
+        ):
+            return True
+    raise DriverError(
+        f"culprit probe did not corroborate the original tests at {commit}: {report}"
+    )
 
 
 def find_and_revert_culprit(
@@ -358,16 +498,17 @@ def find_and_revert_culprit(
     sandbox: Git,
     green: str,
     head: str,
-    failing: Sequence[str],
+    failing: Mapping[str, PytestFailure],
     *,
+    evidence: Path,
     remote: str,
     branch: str,
 ) -> dict[str, object]:
     """Find the commit that broke ``failing`` and revert it on main.
 
-    Chromium's auto-revert rule: the culprit fails twice, its parent passes,
-    and the revert applies cleanly on current main; anything less is reported,
-    not reverted. This automates the landing rule "revert within the hour".
+    Corroborate the head, culprit and parent using the same local admitted
+    interpreter and disk. Require the original local call failures twice, a
+    passing parent and a revert that applies on current main.
     """
     outcome: dict[str, object] = {"culprit": None, "reverted": None, "reason": None}
     if not failing or len(failing) > CULPRIT_MAX_TESTS:
@@ -378,19 +519,30 @@ def find_and_revert_culprit(
     chain = git._run(
         ["rev-list", "--first-parent", "--reverse", f"{green}..{head}"]
     ).stdout.split()
-    found = bisect_culprit(
-        [green, *chain], lambda c: _tests_fail_at(sandbox, c, failing)
-    )
-    if found is None:
+    if not chain:
         outcome["reason"] = "no commit between green and head"
         return outcome
-    culprit, parent = found
-    outcome["culprit"] = culprit
-    if not (
-        _tests_fail_at(sandbox, culprit, failing)
-        and not _tests_fail_at(sandbox, parent, failing)
-    ):
-        outcome["reason"] = "culprit not confirmed (fail twice, parent passes)"
+    try:
+        sandbox._run(["switch", "--detach", "--quiet", head])
+        environment = _culprit_environment(sandbox.repo, evidence)
+
+        def fails(commit: str) -> bool:
+            return _tests_fail_at(sandbox, commit, failing, environment, evidence)
+
+        if not fails(head):
+            outcome["reason"] = "head does not reproduce the reported failures"
+            return outcome
+        found = bisect_culprit([green, *chain], fails)
+        assert found is not None
+        culprit, parent = found
+        outcome["culprit"] = culprit
+        # The upper bound was already observed red during this search.
+        if not (fails(culprit) and not fails(parent)):
+            outcome["reason"] = "culprit not confirmed (fail twice, parent passes)"
+            return outcome
+    except (DriverError, OSError, ValueError) as exc:
+        outcome["culprit"] = None
+        outcome["reason"] = f"culprit probe inconclusive: {exc}"
         return outcome
     git.fetch(remote, branch)
     upstream = git.rev_parse(f"{remote}/{branch}")
@@ -716,7 +868,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
                 sandbox,
                 green,
                 head,
-                failed,
+                _culprit_failures(output, failed),
+                evidence=output / "culprit",
                 remote=args.remote,
                 branch=args.branch,
             )
@@ -724,7 +877,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             culprit = {
                 "culprit": None,
                 "reverted": None,
-                "reason": f"search failed: {exc}",
+                "reason": f"culprit probe inconclusive: {exc}",
             }
         finally:
             sandbox._run(["switch", "--detach", "--quiet", head], check=False)
