@@ -2084,7 +2084,7 @@ fn declaration_json(declaration: &super::scan::Declaration) -> serde_json::Value
 
 /// The scan payload fields the projection ports, in [`unit_agreement`]'s
 /// order.
-const FIELDS: usize = 15;
+const FIELDS: usize = 17;
 const UNIT_FIELDS: [&str; FIELDS] = [
     "imports",
     "star_modules",
@@ -2101,6 +2101,8 @@ const UNIT_FIELDS: [&str; FIELDS] = [
     "source_values.completions",
     "source_values.call_imports",
     "source_demands",
+    "uses_runtime_import_protocol",
+    "all_exports",
 ];
 
 /// One function result row as the scan payload spells it, its sets in
@@ -2119,6 +2121,17 @@ fn function_json(function: &super::scan::FunctionResult) -> serde_json::Value {
         keys(&function.yielded_exposed),
         function.returns_calls_only,
     ])
+}
+
+fn exports_json(exports: &super::scan::SourceAllExports) -> serde_json::Value {
+    use super::scan::SourceAllExports::*;
+    let (status, names, reason): (_, &[Box<str>], _) = match exports {
+        Absent => ("absent", &[], None),
+        Known(names) => ("known", names, None),
+        Unknown(reason) => ("unknown", &[], Some(reason.as_str())),
+        Incomplete => ("incomplete", &[], Some("export source is not a module")),
+    };
+    serde_json::json!({ "status": status, "names": names, "reason": reason })
 }
 
 /// Whether the projection `found` for one recorded scan agrees with it, per
@@ -2581,6 +2594,26 @@ fn unit_agreement(
             show(&expected_call_imports)
         );
     }
+    let uses_runtime_import_protocol = output["uses_runtime_import_protocol"]
+        .as_bool()
+        .expect("a recorded runtime import protocol outcome")
+        == found.uses_runtime_import_protocol;
+    if !uses_runtime_import_protocol {
+        eprintln!(
+            "uses_runtime_import_protocol {module} {owner}: found {}, expected {}",
+            found.uses_runtime_import_protocol, output["uses_runtime_import_protocol"]
+        );
+    }
+    let expected_exports = output
+        .get("all_exports")
+        .expect("a recorded export outcome");
+    let actual_exports = exports_json(&found.all_exports);
+    let all_exports = actual_exports == *expected_exports;
+    if !all_exports {
+        eprintln!(
+            "all_exports {module} {owner}: found {actual_exports}, expected {expected_exports}"
+        );
+    }
     [
         imports,
         stars,
@@ -2597,22 +2630,25 @@ fn unit_agreement(
         completions,
         call_imports,
         demands,
+        uses_runtime_import_protocol,
+        all_exports,
     ]
 }
 
 /// [`unit_agreement`] over the fields the module-body fixture records:
-/// (imports, star modules, source bindings).
-fn scan_agreement(record: &serde_json::Value, source: &str) -> [bool; 3] {
+/// (imports, star modules, source bindings, runtime protocol and exports).
+fn scan_agreement(record: &serde_json::Value, source: &str) -> [bool; 5] {
     let found = recorded_unit_scans(&[record], source).pop().flatten();
-    let [imports, stars, bindings, ..] = unit_agreement(record, found);
-    [imports, stars, bindings]
+    let [imports, stars, bindings, .., protocol, exports] = unit_agreement(record, found);
+    [imports, stars, bindings, protocol, exports]
 }
 
 /// The tracked layer oracle of the scan projection: the five-import
 /// program's 40 module-body `module_init` scans as the Python producer
 /// computed them (`tests/fixtures/molt_discovery/module_scans.jsonl.gz`,
 /// written by `tools/record_discovery_vectors.py --compact --scan-fixture`).
-/// Every scan agrees on its imports, star modules and source bindings.
+/// Every scan agrees on its imports, star modules, source bindings,
+/// runtime import protocol outcome and export proof.
 #[test]
 fn module_scans_fixture_agrees_with_python() {
     use std::io::Read;
@@ -2625,7 +2661,7 @@ fn module_scans_fixture_agrees_with_python() {
     let mut lines = text.lines();
     let header: serde_json::Value =
         serde_json::from_str(lines.next().expect("a header")).expect("json");
-    assert_eq!(header["schema"], "molt.discovery-vectors.module-scans.v1");
+    assert_eq!(header["schema"], "molt.discovery-vectors.module-scans.v2");
     let mut sources: HashMap<String, String> = HashMap::new();
     let (mut scans, mut disagreeing) = (0usize, 0usize);
     for line in lines {
@@ -2639,7 +2675,7 @@ fn module_scans_fixture_agrees_with_python() {
         }
         let source = &sources[record["scan"].as_str().expect("a scan")];
         scans += 1;
-        if scan_agreement(&record, source) != [true; 3] {
+        if scan_agreement(&record, source) != [true; 5] {
             disagreeing += 1;
         }
     }
@@ -2660,7 +2696,7 @@ fn module_scans_fixture_agrees_with_python() {
 fn owner_scans_fixture_agrees_with_python() {
     use std::io::Read;
     const FLOORS: [usize; FIELDS] = [
-        737, 737, 737, 737, 737, 737, 737, 733, 733, 737, 737, 737, 737, 737, 737,
+        737, 737, 737, 737, 737, 737, 737, 733, 733, 737, 737, 737, 737, 737, 737, 737, 737,
     ];
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/molt_discovery/owner_scans.jsonl.gz");
@@ -2671,7 +2707,7 @@ fn owner_scans_fixture_agrees_with_python() {
     let mut lines = text.lines();
     let header: serde_json::Value =
         serde_json::from_str(lines.next().expect("a header")).expect("json");
-    assert_eq!(header["schema"], "molt.discovery-vectors.owner-scans.v1");
+    assert_eq!(header["schema"], "molt.discovery-vectors.owner-scans.v2");
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut records = Vec::new();
     for line in lines {
@@ -2937,6 +2973,200 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
         )
         .expect("a module unit");
         assert_eq!(found.imports, expected, "{source}");
+    }
+}
+
+#[test]
+fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
+    use super::scan::{
+        ExportUncertainty::*, ModuleContext, ScanUnit, SourceAllExports::*, scan_unit,
+    };
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    let types = include_str!("../../../../src/molt/stdlib/types.py");
+    let io = include_str!("../../../../src/molt/stdlib/io.py");
+    let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
+    let known = |names: &[&str]| Known(names.iter().copied().map(Box::<str>::from).collect());
+    let cases = [
+        (
+            types,
+            known(&[
+                "AsyncGeneratorType",
+                "BuiltinFunctionType",
+                "BuiltinMethodType",
+                "CapsuleType",
+                "CellType",
+                "ClassMethodDescriptorType",
+                "CodeType",
+                "CoroutineType",
+                "EllipsisType",
+                "FrameType",
+                "FunctionType",
+                "GeneratorType",
+                "MappingProxyType",
+                "MethodType",
+                "MethodDescriptorType",
+                "MethodWrapperType",
+                "ModuleType",
+                "NoneType",
+                "NotImplementedType",
+                "GenericAlias",
+                "GetSetDescriptorType",
+                "LambdaType",
+                "MemberDescriptorType",
+                "SimpleNamespace",
+                "TracebackType",
+                "UnionType",
+                "WrapperDescriptorType",
+                "DynamicClassAttribute",
+                "coroutine",
+                "get_original_bases",
+                "new_class",
+                "prepare_class",
+                "resolve_bases",
+            ]),
+        ),
+        (io, Unknown(NonliteralOrObservableAssignment)),
+        (bootstrap, Unknown(ObservableNamespace)),
+        ("pass", Absent),
+        ("__all__ = ()", known(&[])),
+        (
+            "def deferred():\n    return __all__\n__all__ = ['β', 'a', 'β']",
+            known(&["β", "a", "β"]),
+        ),
+        (
+            "__all__ = ['a']\nalias = __all__",
+            Unknown(ExposedOrMutated),
+        ),
+        (
+            "__all__ = ['a']\nif flag:\n    __all__ = ['b']",
+            Unknown(NonliteralOrConditionalBinding),
+        ),
+        (
+            "__all__ = ['a']\nflag = False\nif flag:\n    alias = __all__",
+            Unknown(ExposedOrMutated),
+        ),
+        (
+            "__all__ = ['a']\nif False:\n    alias = __all__",
+            known(&["a"]),
+        ),
+        (
+            "def __getattr__(name):\n    return 1",
+            Unknown(ModuleGetattr),
+        ),
+        (
+            "globals()\n__all__: tuple = ('restored',)",
+            known(&["restored"]),
+        ),
+    ];
+    for (source, expected) in cases {
+        let tree = tree_of(source, 15);
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(15).unwrap());
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let policy = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 15,
+            target_sys_platform: Some("darwin"),
+            native_class_preparation: true,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let context = ModuleContext {
+            module_name: Some("exports"),
+            is_package: false,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .expect("module scan");
+        assert_eq!(found.all_exports, expected, "{source}");
+    }
+}
+
+#[test]
+fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    // The recorded Python module-init scan finds the source-owned
+    // __import__ call in the frozen bootstrap at module scope.
+    let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
+    let examples = [
+        (bootstrap, None, true),
+        ("import lib", None, false),
+        ("def load(name):\n    return __import__(name)", None, false),
+        (
+            "def load(name):\n    return __import__(name)",
+            Some(0),
+            true,
+        ),
+        (
+            "def load(__import__):\n    return __import__('decimal')",
+            Some(0),
+            false,
+        ),
+        ("if False:\n    __import__('decimal')", None, false),
+        (
+            "from _intrinsics import require_intrinsic\nload = require_intrinsic(\"molt_module_import\")\nload()",
+            None,
+            false,
+        ),
+        (
+            "from _intrinsics import require_intrinsic\nload = require_intrinsic(\"molt_module_import\")\nload(*args)",
+            None,
+            true,
+        ),
+        ("__import__()", None, true),
+    ];
+    for (source, owner, expected) in examples {
+        let target = TargetMinor::from_minor(12).unwrap();
+        let tree = tree_of(source, 12);
+        let table = super::table::module_table(&tree, target);
+        let callback = super::premise::CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+        let policy = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: true,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let context = ModuleContext {
+            module_name: Some("_frozen_importlib_external"),
+            is_package: false,
+        };
+        let unit = owner.map_or(ScanUnit::Module, |index| {
+            let Node::Module { body } = tree.node(Tree::ROOT) else {
+                unreachable!();
+            };
+            ScanUnit::Owner(body[index])
+        });
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut ModuleEvaluation::new(&tree, &table, &policy),
+            &context,
+            unit,
+            None,
+        )
+        .expect("valid scan unit");
+        assert_eq!(found.uses_runtime_import_protocol, expected, "{source}");
     }
 }
 

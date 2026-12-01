@@ -891,6 +891,21 @@ class AttributeAccessMixin(GeneratorMixinBase):
         )
         return pair
 
+    def _emit_special_method_load(self, obj: MoltValue, name: str) -> MoltValue:
+        """CPython's LOAD_SPECIAL in LOAD_METHOD's pair form: `name` found by
+        type-only lookup, which an instance attribute never intercepts
+        (HF-1025). A missing method raises the protocol's TypeError."""
+        pair = MoltValue(self.next_var())
+        self.emit(
+            MoltOp(
+                kind="LOAD_SPECIAL_METHOD",
+                args=[obj, name],
+                result=pair,
+                metadata={"self_or_null": self.next_var()},
+            )
+        )
+        return pair
+
     def _emit_generic_attribute_load(
         self,
         obj: MoltValue,

@@ -41,6 +41,18 @@ pub fn execution_regions(
     module_unit: bool,
     annotation_execution: AnnotationExecution,
 ) -> Vec<(NodeId, RegionPhase)> {
+    execution_regions_with_truth(tree, roots, module_unit, annotation_execution, |node| {
+        evaluation.truth(node)
+    })
+}
+
+pub(super) fn execution_regions_with_truth(
+    tree: &Tree,
+    roots: &[NodeId],
+    module_unit: bool,
+    annotation_execution: AnnotationExecution,
+    mut truth: impl FnMut(NodeId) -> Option<bool>,
+) -> Vec<(NodeId, RegionPhase)> {
     let scope = if module_unit {
         RegionScope::Namespace
     } else {
@@ -96,21 +108,21 @@ pub fn execution_regions(
             }
             Node::If { test, body, orelse } => {
                 let mut children = vec![*test];
-                match evaluation.truth(*test) {
+                match truth(*test) {
                     Some(true) => children.extend(body),
                     Some(false) => children.extend(orelse),
                     None => children.extend(body.iter().chain(orelse)),
                 }
                 children
             }
-            Node::IfExp { test, body, orelse } => match evaluation.truth(*test) {
+            Node::IfExp { test, body, orelse } => match truth(*test) {
                 Some(true) => vec![*test, *body],
                 Some(false) => vec![*test, *orelse],
                 None => vec![*test, *body, *orelse],
             },
             Node::While { test, body, orelse } => {
                 let mut children = vec![*test];
-                if evaluation.truth(*test) != Some(false) {
+                if truth(*test) != Some(false) {
                     children.extend(body);
                 }
                 children.extend(orelse);
@@ -125,7 +137,7 @@ pub fn execution_regions(
                 let mut children = Vec::new();
                 for (index, &value) in values.iter().enumerate() {
                     children.push(value);
-                    match evaluation.truth(value) {
+                    match truth(value) {
                         Some(truth) if truth == stop => break,
                         Some(_) => {}
                         None => {

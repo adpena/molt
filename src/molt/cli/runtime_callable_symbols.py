@@ -413,7 +413,7 @@ def _stage_runtime_callable_symbols_for_native_codegen(
         started = time.perf_counter()
         try:
             projection, failure = _runtime_callable_symbols_file(
-                generation.runtime_lib,
+                generation.members[0][1].path,
                 identity=generation.members[0][1],
                 target_triple=target_triple,
                 capture=capture,

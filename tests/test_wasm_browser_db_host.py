@@ -729,7 +729,7 @@ def test_browser_host_direct_mode_can_invoke_export_with_host_args(
 
     linked_wasm = command.output
     assert linked_wasm is not None
-    manifest_path = tmp_path / "manifest.json"
+    manifest_path = linked_wasm.with_name("manifest.json")
     assert linked_wasm.exists()
     assert manifest_path.exists()
     corrupt_linked_bytes = bytearray(linked_wasm.read_bytes())

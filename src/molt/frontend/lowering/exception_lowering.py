@@ -21,7 +21,8 @@ from molt.frontend._types import (
     HandlerLevel,
     MoltOp,
     MoltValue,
-    SyncContextExit,
+    LoadedContextExit,
+    loaded_method_self_name,
     TryScope,
 )
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -356,6 +357,19 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         ]
         self._emit_active_handler_name_deletes(escaped)
 
+    def _emit_try_start(self, label: int, *, level: HandlerLevel) -> None:
+        """Open the lexical region of `label`. A lazy region declares that
+        its handler opens the level on entry; the exception-region model
+        reads that declaration (op field `lazy_handler_level`)."""
+        self.emit(
+            MoltOp(
+                kind="TRY_START",
+                args=[label],
+                result=MoltValue("none"),
+                lazy_handler_level=level is HandlerLevel.LAZY,
+            )
+        )
+
     def _emit_guarded_body(
         self,
         body: list[ast.stmt],
@@ -368,23 +382,35 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         # can dispatch past the enclosing finally. One scope also avoids the
         # old recursive lowering of long guarded statement lists.
         cleanup_label = self.next_label()
-        scope = TryScope(finalbody=None, handler_label=cleanup_label)
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        # Zero-cost: the body opens no handler level. A normal exit only
+        # closes the region; the failure continuation opens the level after
+        # its region end and releases it.
+        scope = TryScope(
+            finalbody=None, handler_label=cleanup_label, level=HandlerLevel.LAZY
+        )
         self.try_scopes.append(scope)
         self.try_end_labels.append(cleanup_label)
-        self.emit(
-            MoltOp(kind="TRY_START", args=[cleanup_label], result=MoltValue("none"))
-        )
+        self._emit_try_start(cleanup_label, level=scope.level)
         try:
             terminated = self._visit_block(body)
         finally:
             self.try_end_labels.pop()
             self.try_scopes.pop()
+        done_label = None
+        if not terminated:
+            done_label = self.next_label()
+            self.emit(
+                MoltOp(kind="TRY_END", args=[cleanup_label], result=MoltValue("none"))
+            )
+            self.emit(MoltOp(kind="JUMP", args=[done_label], result=MoltValue("none")))
         self.emit(MoltOp(kind="LABEL", args=[cleanup_label], result=MoltValue("none")))
         self.emit(
             MoltOp(kind="TRY_END", args=[cleanup_label], result=MoltValue("none"))
         )
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        if done_label is not None:
+            self.emit(MoltOp(kind="LABEL", args=[done_label], result=MoltValue("none")))
         # Successful nonlocal exits already left. The failure continuation is
         # reachable even if every source-level path ends with return/raise.
         self.block_terminated = False
@@ -411,48 +437,33 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
 
     def _emit_context_entry(
         self,
-        action: SyncContextExit | AsyncContextExit,
+        action: AsyncContextExit,
         enter: MoltValue,
     ) -> MoltValue:
-        """Release captured exit storage if entry fails, without calling exit."""
+        """An `async with` entry: release the captured `__aexit__` if entry
+        fails, without calling it."""
         prior_suppress = self.try_suppress_depth
         self.try_suppress_depth = None
         try:
             failed = self.next_label()
             done = self.next_label()
-            self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+            # Zero-cost: entry opens no handler level; the failure path opens
+            # it after its region end, so a clean entry pays no push or pop.
             self.try_end_labels.append(failed)
-            self.emit(MoltOp(kind="TRY_START", args=[failed], result=MoltValue("none")))
+            self._emit_try_start(failed, level=HandlerLevel.LAZY)
             try:
-                if isinstance(action, SyncContextExit):
-                    hint = (
-                        enter.type_hint
-                        if enter.type_hint in {"file_text", "file_bytes"}
-                        else "Any"
-                    )
-                    entered = MoltValue(self.next_var(), type_hint=hint)
-                    self.emit(
-                        MoltOp(kind="CONTEXT_ENTER", args=[enter], result=entered)
-                    )
-                    self._emit_raise_if_pending()
-                else:
-                    awaitable = self._emit_call_bound_or_func(enter, [])
-                    self._emit_raise_if_pending()
-                    entered = self._emit_await_value(awaitable)
+                awaitable = self._emit_call_bound_or_func(enter, [])
+                self._emit_raise_if_pending()
+                entered = self._emit_await_value(awaitable)
             finally:
                 self.try_end_labels.pop()
             self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
-            self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
             self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
             self.emit(MoltOp(kind="LABEL", args=[failed], result=MoltValue("none")))
             self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
-            capture = (
-                action.manager
-                if isinstance(action, SyncContextExit)
-                else action.callback
-            )
+            self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
             with self._suppress_check_exception(emit_on_exit=False):
-                self._clear_scratch_cell(capture)
+                self._clear_scratch_cell(action.callback)
                 self.emit(
                     MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none"))
                 )
@@ -466,7 +477,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         self,
         node: ast.With | ast.AsyncWith,
         entered: MoltValue,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
     ) -> None:
         """One protected body/cleanup authority for sync and async managers."""
         handler = self.next_label()
@@ -476,17 +487,13 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             handler_label=handler,
             done_label=done,
             context_exit=action,
+            # Zero-cost: the body opens no handler level; the handler opens
+            # it on entry, so a clean exit pays no push or pop.
+            level=HandlerLevel.LAZY,
         )
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         self.try_scopes.append(scope)
         self.try_end_labels.append(handler)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[handler],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(handler, level=scope.level)
         self.control_flow_depth += 1
         unbound_snapshot = set(self.unbound_check_names)
         prior_terminated = self.block_terminated
@@ -504,10 +511,14 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             self.try_scopes.pop()
         if not terminated:
             self.emit(MoltOp(kind="TRY_END", args=[handler], result=MoltValue("none")))
-            self._emit_context_exit(action)
+            self._emit_context_exit(action, level=scope.level)
             self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
         self.emit(MoltOp(kind="LABEL", args=[handler], result=MoltValue("none")))
         self.emit(MoltOp(kind="TRY_END", args=[handler], result=MoltValue("none")))
+        # The handler opens the level the body never paid for, before it
+        # reads the pending exception, so it runs at today's depth.
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
+        scope.level = HandlerLevel.PUSHED
         pending = MoltValue(self.next_var(), type_hint="exception")
         with self._suppress_check_exception(emit_on_exit=False):
             self.emit(MoltOp(kind="EXCEPTION_LAST_PENDING", args=[], result=pending))
@@ -521,19 +532,101 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         self.emit(MoltOp(kind="LABEL", args=[done], result=MoltValue("none")))
         self._expire_exact_class_facts()
 
+    def _emit_loaded_context_entry(
+        self, manager: MoltValue
+    ) -> tuple[LoadedContextExit, MoltValue]:
+        """A synchronous `with`'s entry (HF-1025): `__enter__` and `__exit__`
+        by type-only lookup in the target's order (`__exit__` first from 3.14),
+        either missing raising before `__enter__` runs, then `__enter__`."""
+        names = (
+            ("__exit__", "__enter__")
+            if self.target_python >= (3, 14)
+            else ("__enter__", "__exit__")
+        )
+        pairs: dict[str, MoltValue] = {}
+        for name in names:
+            pairs[name] = self._emit_special_method_load(manager, name)
+            self._emit_raise_if_pending()
+        enter_pair = pairs["__enter__"]
+        exit_pair = pairs["__exit__"]
+        exit_self = loaded_method_self_name(self._op_by_result[exit_pair.name])
+        receiver_builder = None
+        if self.is_async():
+            # The receiver word cannot cross a suspension; the builder can.
+            receiver_builder = self._new_call_args_builder("stack")
+            self.emit(
+                MoltOp(
+                    kind="CALLARGS_PUSH_METHOD_RECEIVER",
+                    args=[receiver_builder],
+                    result=MoltValue("none"),
+                    metadata={"self_or_null": exit_self},
+                )
+            )
+        # A builtin file's `__enter__` returns the file itself.
+        hint = (
+            manager.type_hint
+            if manager.type_hint in {"file_text", "file_bytes"}
+            else "Any"
+        )
+        entered = MoltValue(self.next_var(), type_hint=hint)
+        self.emit(
+            MoltOp(
+                kind="CALL_LOADED_METHOD",
+                args=[enter_pair],
+                result=entered,
+                metadata={
+                    "self_or_null": loaded_method_self_name(
+                        self._op_by_result[enter_pair.name]
+                    ),
+                    # The call consumes the loaded pair, as CPython's does.
+                    "argument_custody": ["transferred", "transferred"],
+                },
+            )
+        )
+        self._emit_raise_if_pending()
+        action = LoadedContextExit(
+            pair=exit_pair,
+            self_or_null=exit_self,
+            receiver_builder=receiver_builder,
+        )
+        return action, entered
+
+    def _context_exit_arguments(
+        self, error: MoltValue, exception: MoltValue | None
+    ) -> list[MoltValue]:
+        """`__exit__`'s positional arguments: three Nones for a clean exit,
+        else the exception's class, the exception and its traceback."""
+        if exception is None:
+            return [error, error, error]
+        kind = MoltValue(self.next_var(), type_hint="Any")
+        self.emit(MoltOp(kind="TYPE_OF", args=[error], result=kind))
+        traceback = MoltValue(self.next_var(), type_hint="Any")
+        self.emit(
+            MoltOp(
+                kind="GETATTR_GENERIC_OBJ",
+                args=[error, "__traceback__"],
+                result=traceback,
+            )
+        )
+        return [kind, error, traceback]
+
     def _emit_context_exit(
         self,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         """Retain handled context through exit invocation, await and truth test.
 
         The consumed body cannot catch an exit failure. A separate cleanup
         continuation restores the enclosing context on every exceptional path.
         Normal exits never truth-test the callback's ignored return value.
+        `level` says whether the body's handler level exists to pop: a clean
+        or nonlocal exit of a zero-cost body has none.
         """
-        self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        if level is HandlerLevel.PUSHED:
+            self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
         guarded = exception is not None
         cleanup = self.next_label() if guarded else None
         done = self.next_label() if guarded else None
@@ -559,31 +652,49 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                             result=MoltValue("none"),
                         )
                     )
-                if isinstance(action, SyncContextExit):
-                    manager = self._consume_scratch_cell(action.manager)
+                if isinstance(action, LoadedContextExit):
+                    # The `__exit__` pair loaded at entry (HF-1025). The call
+                    # adopts its operands; the caller still re-raises the
+                    # exception unless `__exit__` suppresses it.
+                    arguments = self._context_exit_arguments(error, exception)
                     result = MoltValue(self.next_var(), type_hint="Any")
-                    self.emit(
-                        MoltOp(
-                            kind="CONTEXT_EXIT", args=[manager, error], result=result
+                    if action.receiver_builder is None:
+                        self.emit(
+                            MoltOp(
+                                kind="CALL_LOADED_METHOD",
+                                args=[action.pair, *arguments],
+                                result=result,
+                                metadata={
+                                    "self_or_null": action.self_or_null,
+                                    # A dynamic call adopts every operand,
+                                    # as CPython's CALL does; ownership
+                                    # retains what an exit still reads.
+                                    "argument_custody": ["transferred"]
+                                    * (2 + len(arguments)),
+                                },
+                            )
                         )
-                    )
+                    else:
+                        builder = action.receiver_builder
+                        for argument in arguments:
+                            self.emit(
+                                MoltOp(
+                                    kind="CALLARGS_PUSH_POS",
+                                    args=[builder, argument],
+                                    result=MoltValue(self.next_var(), type_hint="None"),
+                                )
+                            )
+                        self.emit(
+                            MoltOp(
+                                kind="CALL_BIND",
+                                args=[action.pair, builder],
+                                result=result,
+                            )
+                        )
                     self._emit_raise_if_pending()
                 else:
                     callback = self._consume_scratch_cell(action.callback)
-                    if exception is None:
-                        args = [error, error, error]
-                    else:
-                        kind = MoltValue(self.next_var(), type_hint="Any")
-                        self.emit(MoltOp(kind="TYPE_OF", args=[error], result=kind))
-                        traceback = MoltValue(self.next_var(), type_hint="Any")
-                        self.emit(
-                            MoltOp(
-                                kind="GETATTR_GENERIC_OBJ",
-                                args=[error, "__traceback__"],
-                                result=traceback,
-                            )
-                        )
-                        args = [kind, error, traceback]
+                    args = self._context_exit_arguments(error, exception)
                     awaitable = self._emit_call_bound_or_func(callback, args)
                     self._emit_raise_if_pending()
                     result = self._emit_await_value(awaitable)
@@ -670,7 +781,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                             result=MoltValue("none"),
                         )
                     )
-                    self._emit_context_exit(scope.context_exit)
+                    self._emit_context_exit(scope.context_exit, level=scope.level)
                 else:
                     if scope.level is HandlerLevel.PUSHED:
                         self.emit(
@@ -678,7 +789,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                                 kind="EXCEPTION_POP", args=[], result=MoltValue("none")
                             )
                         )
-                    else:
+                    elif scope.level is HandlerLevel.LAZY:
                         # No level to pop: close the lexical region, which the
                         # transfer leaves before its own TRY_END.
                         self.emit(
@@ -885,13 +996,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         scope.handler_label = try_exc_label
         scope.done_label = try_pending_cleanup_label
         self.try_end_labels.append(try_exc_label)
-        self.emit(
-            MoltOp(
-                kind="TRY_START",
-                args=[try_exc_label],
-                result=MoltValue("none"),
-            )
-        )
+        self._emit_try_start(try_exc_label, level=scope.level)
         body_terminated = self._visit_block(node.body)
         self.block_terminated = False
         if not body_terminated:
@@ -951,9 +1056,10 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                 )
             )
             if node.orelse:
-                # The normal path never opened the level: a nonlocal exit from
-                # the else body pops none, and the path skips the pending pop.
-                scope.level = HandlerLevel.LAZY
+                # The normal path never opened the level and its region is
+                # closed: a nonlocal exit from the else body undoes nothing of
+                # this try, and the path skips the pending pop.
+                scope.level = HandlerLevel.CLOSED
                 normal_terminated = self._emit_guarded_body(node.orelse)
                 scope.level = HandlerLevel.PUSHED
                 self.emit(

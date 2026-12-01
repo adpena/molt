@@ -3,7 +3,6 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_contextlib_closing" => Some(crate::molt_contextlib_closing as *const ()),
         "molt_contextlib_aclosing_enter" => {
             Some(crate::molt_contextlib_aclosing_enter as *const ())
         }

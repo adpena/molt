@@ -326,22 +326,6 @@ class SerializationFunctionOpsMixin(GeneratorMixinBase):
                     "out": op.result.name,
                 }
             )
-        elif op.kind == FrontendKinds.CONTEXT_ENTER:
-            ctx.json_ops.append(
-                {
-                    "kind": "context_enter",
-                    "args": [op.args[0].name],
-                    "out": op.result.name,
-                }
-            )
-        elif op.kind == FrontendKinds.CONTEXT_EXIT:
-            ctx.json_ops.append(
-                {
-                    "kind": "context_exit",
-                    "args": [op.args[0].name, op.args[1].name],
-                    "out": op.result.name,
-                }
-            )
         else:
             return False
         return True

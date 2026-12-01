@@ -20,9 +20,12 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
-use molt_codegen_abi::method_site::{method_site_record_size, write_method_site_record_image};
+use molt_codegen_abi::method_site::{
+    MethodSiteLookup, SpecialMethod, method_site_record_size, write_method_site_record_image,
+};
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
+use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use molt_ir::tir::ops::BuiltinCallTarget;
 
 /// The runtime's fixed-arity loaded-method calls, the cold path of a method
@@ -1101,21 +1104,30 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// word: one writable record per site, created with the image of the
     /// site's load (its attribute name). None when no load names the site.
     pub(crate) fn method_site_record(&self, b: &mut B, site: u32) -> Option<B::Word> {
-        let name = self
+        let (name, lookup) = self
             .func
             .blocks
             .values()
             .flat_map(|block| &block.ops)
             .find_map(|op| match op.attrs.get("name") {
-                Some(AttrValue::Str(name))
-                    if op.opcode == OpCode::LoadMethod && op.method_site() == Some(site) =>
-                {
-                    Some(name.as_str())
+                Some(AttrValue::Str(name)) if op.method_site() == Some(site) => {
+                    let lookup = match opcode_method_lookup_rule_table(op.opcode) {
+                        MethodLookupRule::Own => MethodSiteLookup::Ordinary,
+                        // The compile-time name decides the typed identity
+                        // once; the record carries it, never the spelling.
+                        MethodLookupRule::Special => {
+                            MethodSiteLookup::Special(SpecialMethod::from_name(name)?)
+                        }
+                        MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => {
+                            return None;
+                        }
+                    };
+                    Some((name.as_str(), lookup))
                 }
                 _ => None,
             })?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
-        write_method_site_record_image(name.as_bytes(), &mut image);
+        write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);
         let record = b.site_record(&symbol, &image);
         let word = b.address_to_word(record);
@@ -1168,7 +1180,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let self_out = b.address_to_word(self_out);
         let named = b.word_value(self_out);
         b.set_name(named, &format!("{lane}_self_ptr"));
-        let callable = if op.opcode == OpCode::LoadMethod {
+        let callable = if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod) {
             let Some(site) = op.method_site() else {
                 self.fatal(format!("{op:?}: a method load is a method site"));
                 return;

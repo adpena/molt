@@ -140,19 +140,25 @@ def _capture_generation(
         target_triple=target_triple,
         artifact_selection=RUNTIME_STATICLIB_ARTIFACTS,
     )
+    # Check the supplied spelling before opening the canonical product members.
+    resolved_runtime_lib = resolve_owned_path(runtime_lib)
     with NativeArtifactCapture(
-        runtime_lib, label="native runtime archive", derive_link_identity=True
+        resolved_runtime_lib,
+        label="native runtime archive",
+        derive_link_identity=True,
     ) as capture:
         archive = capture.identity
         manifest_file, manifest = capture_native_link_dependency_manifest(
-            runtime_lib,
+            resolved_runtime_lib,
             runtime_identity=capture.link_identity,
             cargo_profile=cargo_profile,
             target_triple=target_triple,
             runtime_build_identity=identity,
         )
         try:
-            custody = observe_native_link_custody(runtime_lib, manifest.custody)
+            custody = observe_native_link_custody(
+                resolved_runtime_lib, manifest.custody
+            )
         except NativeLinkCustodyError as exc:
             raise NativeLinkDependencyManifestError(
                 f"native link custody archive is unavailable or invalid: {exc}"

@@ -98,7 +98,6 @@ ALLOWED = {
         "slice",
         "exception",
         "buffer2d",
-        "context_manager",
         "file_handle",
         "memoryview",
         "function",

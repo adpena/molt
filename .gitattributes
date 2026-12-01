@@ -173,7 +173,6 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/compression_bridge.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/concurrent.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/containers_alloc.rs" merge=binary
-"/runtime/molt-runtime/src/attached_exports_generated/builtins/context.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/contextlib.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/contextvars/native.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/copy_mod.rs" merge=binary

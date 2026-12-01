@@ -22,6 +22,7 @@ use crate::catalog_generated::{
     PythonIdentity, SOURCE_CALLABLE_IDENTITIES, import_callable,
 };
 use crate::closed_world::cfg::{Cfg, Event, Terminator};
+pub use crate::closed_world::exports::{ExportUncertainty, SourceAllExports};
 use crate::closed_world::partitions::{CallEvidence, ParameterClass, activation_partition};
 use crate::closed_world::regions::{RegionPhase, execution_regions};
 use crate::closed_world::scope::{ScopeId, ScopeKind};
@@ -348,6 +349,10 @@ pub(super) struct InitializerFlow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitScan {
     pub imports: Vec<String>,
+    /// A reachable call may invoke the runtime import protocol.
+    pub uses_runtime_import_protocol: bool,
+    /// The module-level export proof shared by its initializer and owner scans.
+    pub all_exports: SourceAllExports,
     pub star_modules: Vec<String>,
     pub bindings: Vec<SourceBinding>,
     pub sites: Vec<ImportSite>,
@@ -469,7 +474,7 @@ fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) 
 
 /// The blocks of `cfg` reachable from its entry, with each conditional edge
 /// whose test has a static truth pruned to the taken side.
-fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<bool> {
+pub(super) fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<bool> {
     let mut seen = vec![false; cfg.blocks.len()];
     let mut work = vec![cfg.entry];
     while let Some(block) = work.pop() {
@@ -498,7 +503,7 @@ fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<boo
 /// where the expression is evaluated; list, set and dict comprehensions are
 /// already inline in their parent's graph). The last result says whether the
 /// root's fall-through completion is reachable.
-fn executed_nodes(
+pub(super) fn executed_nodes(
     table: &ModuleTable,
     evaluation: &mut ModuleEvaluation<'_>,
     root: ScopeId,
@@ -615,6 +620,7 @@ pub fn scan_unit(
         },
     }
     let mut out = projector.out;
+    out.all_exports = evaluation.all_exports();
     out.declarations = declarations;
     out.function = function;
     let region = match unit {
@@ -699,7 +705,7 @@ pub fn scan_unit(
         .collect();
     out.call_imports = call_imports(tree, evaluation, &executed, &regions, &source_calls);
     evaluation.prepare_iterations(&scopes);
-    out.demands = Demands {
+    (out.demands, out.uses_runtime_import_protocol) = Demands {
         tree,
         table,
         evaluation,
@@ -708,6 +714,7 @@ pub fn scan_unit(
         owner: owner_key,
         opaque,
         rows: Vec::new(),
+        uses_runtime_import_protocol: false,
     }
     .project(&regions, unit);
     if let ScanUnit::Owner(owner) = unit
@@ -798,10 +805,15 @@ struct Demands<'t, 'e, 'a> {
     /// The unit's opaque activation sources (`opaque_activation_sources`).
     opaque: Option<&'t [SourceKey]>,
     rows: Vec<SourceDemand>,
+    uses_runtime_import_protocol: bool,
 }
 
 impl Demands<'_, '_, '_> {
-    fn project(mut self, regions: &[(NodeId, RegionPhase)], unit: ScanUnit) -> Vec<SourceDemand> {
+    fn project(
+        mut self,
+        regions: &[(NodeId, RegionPhase)],
+        unit: ScanUnit,
+    ) -> (Vec<SourceDemand>, bool) {
         // A generator expression's clauses advance with its body, never
         // with the creation of the generator: their facts come first and
         // name no consumer.
@@ -829,7 +841,7 @@ impl Demands<'_, '_, '_> {
                 row.argument_call,
             ))
         });
-        self.rows
+        (self.rows, self.uses_runtime_import_protocol)
     }
 
     /// The rows of one loop's iteration fact, for `owner`.
@@ -992,6 +1004,21 @@ impl Demands<'_, '_, '_> {
                         matches!(tree.node(keyword), Node::Keyword { arg: None, .. })
                     });
                 let count = (!unpacked).then(|| (args.len() + keywords.len()) as u32);
+                if !self.uses_runtime_import_protocol {
+                    let callees = self.evaluation.identities(*func);
+                    self.uses_runtime_import_protocol =
+                        IMPORT_CALLABLE_IDENTITIES.iter().copied().any(|identity| {
+                            if !callees.intersects(identity.mask()) {
+                                return false;
+                            }
+                            let callable =
+                                import_callable(identity).expect("catalog import callable");
+                            !callable.positional_only
+                                || count.is_none_or(|count| {
+                                    count as usize >= callable.minimum_arguments
+                                })
+                        });
+                }
                 self.demand(*func, DemandPhase::Call, false, count);
                 self.demand(node, DemandPhase::Read, false, None);
             }

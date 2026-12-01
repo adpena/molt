@@ -838,9 +838,6 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             HeapLifecycleHandler::FrameBindings => {
                 crate::builtins::frames::frame_bindings_visit(ptr, &mut |bits| visit(bits));
             }
-            HeapLifecycleHandler::ContextManager => {
-                visit_bits(crate::builtins::context::context_payload_bits(ptr), visit);
-            }
 
             HeapLifecycleHandler::Code => {
                 for slot in [0usize, 1, 3, 4, 5, 12, 13, 14, 15, 16, 19, 20, 22, 23, 24] {
@@ -1942,7 +1939,6 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             | HeapLifecycleHandler::GenericAlias
             | HeapLifecycleHandler::Union
             | HeapLifecycleHandler::TracebackPayload
-            | HeapLifecycleHandler::ContextManager
             | HeapLifecycleHandler::NativeDescriptor
             | HeapLifecycleHandler::String
             | HeapLifecycleHandler::Bytes
@@ -2134,10 +2130,6 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                     crate::builtins::frames::TRACEBACK_PAYLOAD_OWNED_SLOTS,
                     sink,
                 );
-            }
-            HeapLifecycleHandler::ContextManager => {
-                let payload = ptr.add(2 * std::mem::size_of::<*const ()>()) as *mut u64;
-                sink.detach_if_heap(payload.replace(MoltObject::none().bits()));
             }
             HeapLifecycleHandler::Code => {
                 crate::builtins::types::dataclasses::drop_code_init_plan(ptr);

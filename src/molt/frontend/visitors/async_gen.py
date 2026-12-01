@@ -37,6 +37,7 @@ from molt.frontend._types import (
     MoltOp,
     MoltValue,
     FunctionDefinitionValues,
+    HandlerLevel,
     ScratchCell,
     TryScope,
     TypeHint,
@@ -916,13 +917,15 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         # every call/poll exceptional edge, including suspension and resumption.
         failed = self.next_label()
         done = self.next_label()
-        scope = TryScope(finalbody=None, handler_label=failed)
+        # Zero-cost: acquisition opens no handler level; only termination
+        # opens it, after its region end, so a step that yields a value pays
+        # no push or pop and a suspension saves no level.
+        scope = TryScope(finalbody=None, handler_label=failed, level=HandlerLevel.LAZY)
         prior_suppress = self.try_suppress_depth
         self.try_suppress_depth = None
-        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         self.try_scopes.append(scope)
         self.try_end_labels.append(failed)
-        self.emit(MoltOp(kind="TRY_START", args=[failed], result=MoltValue("none")))
+        self._emit_try_start(failed, level=scope.level)
         try:
             awaitable = MoltValue(self.next_var(), type_hint="Future")
             self.emit(MoltOp(kind="ANEXT", args=[iter_obj], result=awaitable))
@@ -935,6 +938,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
         self.emit(MoltOp(kind="LABEL", args=[failed], result=MoltValue("none")))
         self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
+        self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
         with self._suppress_check_exception(emit_on_exit=False):
             if has_default:
                 exc = MoltValue(self.next_var(), type_hint="exception")
@@ -945,8 +949,8 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                     MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none"))
                 )
                 self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="LABEL", args=[done], result=MoltValue("none")))
         self.emit(MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none")))
+        self.emit(MoltOp(kind="LABEL", args=[done], result=MoltValue("none")))
         self.try_suppress_depth = prior_suppress
         self._emit_raise_if_pending()
         return self._emit_cell_get(res_cell)
@@ -1050,13 +1054,8 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             handler_label = scope.handler_label
             if handler_label is None or handler_label not in self.try_end_labels:
                 continue
-            self.emit(
-                MoltOp(
-                    kind="TRY_START",
-                    args=[handler_label],
-                    result=MoltValue("none"),
-                )
-            )
+            # A resumed activation reopens each open region as it was opened.
+            self._emit_try_start(handler_label, level=scope.level)
 
     def _emit_state_yield_resume_entry(self, state_id: int) -> None:
         self.emit(MoltOp(kind="STATE_LABEL", args=[state_id], result=MoltValue("none")))

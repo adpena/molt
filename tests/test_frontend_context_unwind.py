@@ -10,8 +10,9 @@ import pytest
 from molt.frontend import MoltOp, SimpleTIRGenerator, compile_to_tir
 from molt.frontend._types import (
     AsyncContextExit,
+    LoadedContextExit,
+    HandlerLevel,
     MoltValue,
-    SyncContextExit,
     TryScope,
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind, FrontendKinds
@@ -28,12 +29,19 @@ def _function_ops(source: str, suffix: str = ".f_poll") -> list[MoltOp]:
 
 
 def _context_body_start(ops: list[MoltOp]) -> int:
-    # Entry has its own failure guard. The next protected region after the
-    # synchronous enter or asynchronous entry suspension owns the source body.
+    # The next protected region after the entry owns the source body: the
+    # call of the `__enter__` loaded at entry (HF-1025), or the asynchronous
+    # entry's suspension.
+    enter_pairs = {
+        op.result.name
+        for op in ops
+        if op.kind == "LOAD_SPECIAL_METHOD" and op.args[1] == "__enter__"
+    }
     entered = next(
         i
         for i, op in enumerate(ops)
         if op.kind in {"CONTEXT_ENTER", "STATE_TRANSITION"}
+        or (op.kind == "CALL_LOADED_METHOD" and op.args[0].name in enter_pairs)
     )
     return next(i for i in range(entered + 1, len(ops)) if ops[i].kind == "TRY_START")
 
@@ -187,11 +195,13 @@ def test_async_context_nonlocal_exit_uses_captured_exit_before_transfer(
     )
     exit_ops = ops[body_start + 1 : handler]
     close = next(i for i, op in enumerate(exit_ops) if op.kind == "TRY_END")
-    pop = next(i for i, op in enumerate(exit_ops) if op.kind == "EXCEPTION_POP")
     await_exit = next(
         i for i, op in enumerate(exit_ops) if op.kind == "STATE_TRANSITION"
     )
-    assert close < pop < await_exit
+    # Zero-cost: the body opened no handler level, so the exit closes the
+    # region and pops nothing before it awaits __aexit__.
+    assert close < await_exit
+    assert not any(op.kind == "EXCEPTION_POP" for op in exit_ops[:await_exit])
     assert not any(
         op.kind == "CHECK_EXCEPTION" and op.args == [body_label]
         for op in exit_ops[close + 1 :]
@@ -287,9 +297,10 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         if exception is None:
             calls.append(
@@ -310,7 +321,7 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
             assert last_context is not None
             assert isinstance(last_context.args[0], MoltValue)
             assert last_context.args[0].type_hint != "None"
-        original(self, action, exception=exception)
+        original(self, action, exception=exception, level=level)
 
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_exit", emit_exit)
     compile_to_tir(
@@ -342,8 +353,11 @@ def test_sync_context_saved_error_has_independent_post_pop_owner() -> None:
     )
     assert captured < pop
     assert not any(raw in op.args for op in ops[pop + 1 :])
+    # The `__exit__` loaded at entry receives the independent owner as its
+    # exception argument (HF-1025).
     assert any(
-        op.kind == "CONTEXT_EXIT" and op.args[-1] == saved for op in ops[pop + 1 :]
+        op.kind == "CALL_LOADED_METHOD" and saved in op.args[1:]
+        for op in ops[pop + 1 :]
     )
     assert any(op.kind == "RAISE" and op.args == [saved] for op in ops[pop + 1 :])
 
@@ -559,9 +573,10 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         *,
         exception: MoltValue | None = None,
+        level: HandlerLevel = HandlerLevel.PUSHED,
     ) -> None:
         if exception is None:
             assert self.try_end_labels
@@ -569,7 +584,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
             assert guard.handler_label == self.try_end_labels[-1]
             assert guard.context_exit is None and guard.finalbody is None
             continuation_labels.append(guard.handler_label)
-        original(self, action, exception=exception)
+        original(self, action, exception=exception, level=level)
 
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_exit", emit_exit)
     prefix = "async " if mode == "coroutine" else ""
@@ -694,7 +709,7 @@ def test_failed_entry_during_return_uses_live_finally_guard(
 
     def enter(
         self: SimpleTIRGenerator,
-        action: SyncContextExit | AsyncContextExit,
+        action: LoadedContextExit | AsyncContextExit,
         callback: MoltValue,
     ) -> MoltValue:
         start = len(self.current_ops)
@@ -715,7 +730,27 @@ def test_failed_entry_during_return_uses_live_finally_guard(
             observed.append(destination)
         return result
 
+    def loaded_enter(
+        self: SimpleTIRGenerator, manager: MoltValue
+    ) -> tuple[LoadedContextExit, MoltValue]:
+        # A synchronous entry has no guard of its own (HF-1025): a failed
+        # special load or `__enter__` call leaves through the live handler.
+        start = len(self.current_ops)
+        destination = self.try_end_labels[-1]
+        result = original_loaded(self, manager)
+        if self.return_unwind_depth:
+            checks = [
+                op.args
+                for op in self.current_ops[start:]
+                if op.kind == "CHECK_EXCEPTION"
+            ]
+            assert checks and all(args == [destination] for args in checks)
+            observed.append(destination)
+        return result
+
+    original_loaded = SimpleTIRGenerator._emit_loaded_context_entry
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_entry", enter)
+    monkeypatch.setattr(SimpleTIRGenerator, "_emit_loaded_context_entry", loaded_enter)
     prefix = "async " if asynchronous else ""
     _function_ops(
         f"{prefix}def f(cm):\n"

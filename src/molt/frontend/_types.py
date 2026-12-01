@@ -41,6 +41,7 @@ _LOADED_METHOD_SELF_NAME_KINDS_1: frozenset[FrontendOpKind] = frozenset(
     {
         "CALLARGS_PUSH_METHOD_RECEIVER",
         "LOAD_METHOD",
+        "LOAD_SPECIAL_METHOD",
         "CALL_LOADED_METHOD",
         "LOAD_SUPER_METHOD",
     }
@@ -126,6 +127,7 @@ class SimpleIROp(TypedDict):
     arena_eligible: NotRequired[Any]
     state_targets: NotRequired[Any]
     await_slot: NotRequired[int]
+    lazy_handler_level: NotRequired[bool]
     task_closure_size: NotRequired[Any]
     task_vararg_slot: NotRequired[int]
     task_kind: NotRequired[Any]
@@ -464,6 +466,9 @@ class MoltOp:
     exception_edge: ExceptionEdgeKind | None = None
     exception_source: ExceptionEdgeKind | None = None
     unwind: bool = False
+    #: On a TRY_START: the region's handler opens its level on entry
+    #: (`HandlerLevel.LAZY`; op field `lazy_handler_level`).
+    lazy_handler_level: bool = False
     class_frame: ClassId | None = None
 
 
@@ -732,10 +737,17 @@ def _intrinsic_arity_exact(runtime_name: str) -> int | None:
 
 
 @dataclass(frozen=True)
-class SyncContextExit:
-    """Runtime-owned manager consumed by the common context cleanup path."""
+class LoadedContextExit:
+    """A `with` statement's `__exit__`, loaded at entry by type-only lookup
+    (`LOAD_SPECIAL_METHOD`, HF-1025) and called at each exit, never loaded
+    again, as CPython keeps it on the stack. A function with no suspension
+    calls the pair itself. A suspending one pushes the receiver word into
+    `receiver_builder` at entry (a frame slot cannot carry the pair's null
+    sentinel), and each exit binds the callable against that builder."""
 
-    manager: ScratchCell
+    pair: MoltValue
+    self_or_null: str
+    receiver_builder: MoltValue | None = None
 
 
 @dataclass(frozen=True)
@@ -773,8 +785,12 @@ class HandlerLevel(StrEnum):
 
     #: Pushed where the scope opened (a `with`, `finally` or guarded body).
     PUSHED = "pushed"
-    #: Not pushed yet: the handler pushes it on entry.
+    #: Not pushed yet: the handler pushes it on entry. The scope's region is
+    #: open, so a nonlocal exit closes it.
     LAZY = "lazy"
+    #: The normal side after the region closed: no level and no open region,
+    #: so a nonlocal exit has nothing of this scope to undo.
+    CLOSED = "closed"
 
 
 @dataclass
@@ -782,7 +798,7 @@ class TryScope:
     finalbody: list[ast.stmt] | None
     done_label: int | None = None
     handler_label: int | None = None
-    context_exit: SyncContextExit | AsyncContextExit | None = None
+    context_exit: LoadedContextExit | AsyncContextExit | None = None
     finalbody_running: bool = False
     lexical_loops: tuple[LoopScope, ...] = ()
     level: HandlerLevel = HandlerLevel.PUSHED

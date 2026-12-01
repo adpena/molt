@@ -80,13 +80,32 @@ def stored_selector(store: ProductStore, generation) -> Path:
     )
 
 
+@pytest.mark.parametrize(
+    "system_alias",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                sys.platform != "darwin", reason="macOS /tmp link"
+            ),
+        ),
+    ],
+)
 def test_generation_and_callable_projection_share_one_content_capture(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    system_alias: bool,
+) -> None:
     from molt.cli import native_symbol_inspection, runtime_callable_symbols
     from tests.native_artifact_fixtures import native_relocatable_object
 
-    coordinate = tmp_path / "dev-fast" / "libmolt_runtime.micro.a"
+    root = tmp_path
+    if system_alias:
+        cache = request.getfixturevalue("short_cargo_cache")
+        root = Path("/tmp") / cache.relative_to(Path("/tmp").resolve())
+    coordinate = root / "dev-fast" / "libmolt_runtime.micro.a"
     generation = publish(
         coordinate,
         payload=native_relocatable_object(
@@ -94,6 +113,10 @@ def test_generation_and_callable_projection_share_one_content_capture(
         ),
     )
     assert generation is not None
+    assert generation.runtime_lib.is_relative_to(root)
+    canonical_archive = generation.members[0][1].path
+    assert canonical_archive == generation.runtime_lib.resolve()
+    assert (canonical_archive != generation.runtime_lib) == system_alias
     hashed = []
     handles = []
     hash_handle = native_symbol_inspection.capture_archive_artifact_identity
@@ -113,7 +136,7 @@ def test_generation_and_callable_projection_share_one_content_capture(
 
     def consume(admitted, capture):
         projection, failure = runtime_callable_symbols._runtime_callable_symbols_file(
-            admitted.runtime_lib,
+            admitted.members[0][1].path,
             identity=admitted.members[0][1],
             capture=capture,
         )
@@ -126,13 +149,17 @@ def test_generation_and_callable_projection_share_one_content_capture(
         coordinate, cargo_profile="dev-fast", target_triple=None, consume=consume
     )
     assert admitted is not None and admitted.records() == generation.records()
-    assert hashed == [generation.runtime_lib]
+    assert hashed == [canonical_archive]
     assert projections and all(handle.closed for handle in handles)
     # A later action, including a symbol-cache hit, must admit current bytes.
-    generations.read_native_runtime_generation(
-        coordinate, cargo_profile="dev-fast", target_triple=None, consume=consume
+    reopened = generations.read_native_runtime_generation(
+        coordinate.resolve(),
+        cargo_profile="dev-fast",
+        target_triple=None,
+        consume=consume,
     )
-    assert hashed == [generation.runtime_lib, generation.runtime_lib]
+    assert reopened is not None and reopened.records() == generation.records()
+    assert hashed == [canonical_archive, canonical_archive]
 
 
 def test_generation_consumer_failure_does_not_mark_valid_store_corrupt(tmp_path):
@@ -219,6 +246,21 @@ def test_native_selection_is_written_once_and_ignores_cargo_alias(tmp_path):
     assert read(coordinate).runtime_lib == first.runtime_lib
     write_test_static_archive(coordinate, payload=b"untrusted alias")
     assert read(coordinate).runtime_lib == first.runtime_lib
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks require privileges")
+def test_native_generation_rejects_retargeted_lexical_ancestor(tmp_path: Path) -> None:
+    parent = tmp_path / "runtime"
+    coordinate = parent / "dev-fast" / "libmolt_runtime.micro.a"
+    generation = publish(coordinate)
+    assert generation is not None
+    retained = parent.rename(tmp_path / "retained")
+    parent.symlink_to(retained, target_is_directory=True)
+    # All members still name their original files through the new link.
+    with pytest.raises(ValueError, match="owned path traverses a link"):
+        generation.verify()
+    with pytest.raises(ValueError, match="owned path traverses a link"):
+        read(coordinate)
 
 
 @pytest.mark.parametrize("member", ["archive", "manifest"])

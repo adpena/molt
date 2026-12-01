@@ -121,13 +121,17 @@ lookup authority, not individual frontend consumers.
 ## Context-manager scope custody
 
 `TryScope` owns nonlocal cleanup for `return`, `break`, and `continue` in both
-synchronous and suspended functions. An async manager stores its captured
-special `__aexit__` callable in a typed `AsyncContextExit` action before invoking
-`__aenter__`. Successful entry establishes the protected scope before assigning
-the `as` target; failed assignment therefore exits the manager too.
+synchronous and suspended functions. A synchronous manager loads `__exit__`
+and `__enter__` with `LoadSpecialMethod` (type-only lookup, in the target
+version's order: `__enter__` first before 3.14, `__exit__` first from 3.14),
+keeps the loaded `__exit__` pair in a typed `LoadedContextExit` action, and
+calls `__enter__` through `CallLoadedMethod`. An async manager stores its
+captured special `__aexit__` callable in a typed `AsyncContextExit` action
+before invoking `__aenter__`. Successful entry establishes the protected scope
+before assigning the `as` target; failed assignment therefore exits the manager too.
 
 Normal, exceptional and nonlocal exits use one body/cleanup emitter for both
-`SyncContextExit` (runtime-owned manager) and `AsyncContextExit` (captured callable).
+`LoadedContextExit` and `AsyncContextExit`.
 It closes the body region and consumes its exception frame exactly once before
 calling the captured exit. Exceptional cleanup retains the original exception
 across suspension, supplies its actual traceback, and keeps it active during
@@ -143,7 +147,8 @@ errors cross the body pop through an independently retained `BINDING_ALIAS`, not
 the observer's region-owned MatchRef; suspended paths retain them in frame storage.
 Explicit manager actions are the only frontend lexical cleanup authority. Generic
 try/try-star scopes carry no context-depth marks or fallback stack-unwind calls.
-Runtime context stacks still own manager retention and uncaught-error boundaries.
+No runtime state records active managers: the compiled exits are the one
+authority, and an uncaught error runs no manager the program did not exit.
 Entry failure releases captured exit storage without invoking exit. Successful
 entry and failed-entry dispatch ignore suppression inherited from an abandoned
 return path: their fresh guard and remaining outer continuation are authoritative.

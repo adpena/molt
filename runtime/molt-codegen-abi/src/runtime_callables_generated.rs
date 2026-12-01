@@ -788,7 +788,6 @@ pub enum RuntimeCallable {
     molt_configparser_set = 0xFFFFFF3E16481AE8,
     molt_configparser_write_string = 0xFFFFFFB808E37E74,
     molt_contains_builtin = 0xFFFFFFF836300CD1,
-    molt_context_null = 0xFFFFFF61B1C0AD46,
     molt_contextlib_abstract_aenter = 0xFFFFFF1F74BB878A,
     molt_contextlib_abstract_async_subclasshook = 0xFFFFFF944FB150FB,
     molt_contextlib_abstract_enter = 0xFFFFFF89EE921099,
@@ -807,7 +806,6 @@ pub enum RuntimeCallable {
     molt_contextlib_asyncgen_exit_poll = 0xFFFFFF9A45226B1B,
     molt_contextlib_chdir_enter = 0xFFFFFFB522BD45D1,
     molt_contextlib_chdir_exit = 0xFFFFFF7E4E5B796F,
-    molt_contextlib_closing = 0xFFFFFF54F3624094,
     molt_contextlib_contextdecorator_call = 0xFFFFFFED0DB8A03A,
     molt_contextlib_exitstack_drop = 0xFFFFFF9EC6861300,
     molt_contextlib_exitstack_enter_context = 0xFFFFFF11CE33653F,
@@ -3964,7 +3962,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_configparser_set.key() == runtime_callable_key("molt_configparser_set"));
     assert!(RuntimeCallable::molt_configparser_write_string.key() == runtime_callable_key("molt_configparser_write_string"));
     assert!(RuntimeCallable::molt_contains_builtin.key() == runtime_callable_key("molt_contains_builtin"));
-    assert!(RuntimeCallable::molt_context_null.key() == runtime_callable_key("molt_context_null"));
     assert!(RuntimeCallable::molt_contextlib_abstract_aenter.key() == runtime_callable_key("molt_contextlib_abstract_aenter"));
     assert!(RuntimeCallable::molt_contextlib_abstract_async_subclasshook.key() == runtime_callable_key("molt_contextlib_abstract_async_subclasshook"));
     assert!(RuntimeCallable::molt_contextlib_abstract_enter.key() == runtime_callable_key("molt_contextlib_abstract_enter"));
@@ -3983,7 +3980,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_contextlib_asyncgen_exit_poll.key() == runtime_callable_key("molt_contextlib_asyncgen_exit_poll"));
     assert!(RuntimeCallable::molt_contextlib_chdir_enter.key() == runtime_callable_key("molt_contextlib_chdir_enter"));
     assert!(RuntimeCallable::molt_contextlib_chdir_exit.key() == runtime_callable_key("molt_contextlib_chdir_exit"));
-    assert!(RuntimeCallable::molt_contextlib_closing.key() == runtime_callable_key("molt_contextlib_closing"));
     assert!(RuntimeCallable::molt_contextlib_contextdecorator_call.key() == runtime_callable_key("molt_contextlib_contextdecorator_call"));
     assert!(RuntimeCallable::molt_contextlib_exitstack_drop.key() == runtime_callable_key("molt_contextlib_exitstack_drop"));
     assert!(RuntimeCallable::molt_contextlib_exitstack_enter_context.key() == runtime_callable_key("molt_contextlib_exitstack_enter_context"));
