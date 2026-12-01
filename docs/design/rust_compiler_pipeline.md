@@ -208,6 +208,46 @@ and is expensive to retrofit:
    rewrites (HF-204), so learned heuristics and AI agents can propose optimizations that the
    compiler verifies instead of trusts.
 
+### Query dependencies and persisted answers
+
+HF-938 and HF-285 can exploit equality at two boundaries. Within the compiler, a reader
+can depend on a projection such as import candidates or source demands. In storage, different
+query keys can address the same verified answer. Neither requires weakening the premise of a
+query. A change in a dependency must still reach the producer so it can validate or recompute
+its result. A learned predictor may select an encoding or suggest work to prefetch. Semantic
+reuse requires current evidence for every dependency the query read, including negative answers.
+
+On the 2026-12-01 discovery recordings, group by source path and digest, producer, parser,
+module and package context, selected body and arguments, scan mode, target, platform and
+purpose. Compare consecutive distinct premises within each group in recording order. Compare
+canonical structured output, including source coordinates and list order.
+
+| Workload | Changes of premise | Equal complete answers | Equal imports | Equal source sites | Equal source demands |
+|---|---:|---:|---:|---:|---:|
+| Five-import | 18 | 14 | 18 | 18 | 14 |
+| SQLGlot | 4,777 | 4,620 | 4,772 | 4,770 | 4,631 |
+
+Foreign writes and opaque activation sources changed together on 2,944 SQLGlot transitions.
+These counts measure potential downstream cutoff after validation. They do not establish
+that either input can be removed. An edit trial should count executions of readers of each
+projection and compare the final product with a fresh solve, including deletions.
+
+The corresponding SQLGlot product cache had 51,148 import-scan keys referencing 10,367
+physical extents and 6,053 distinct payloads. Reading the extents and verifying their
+SHA-256 digests accounted for 94,131,395 payload bytes, of which 55,813,142 were unique.
+Five-import already shared all 769 distinct payloads across 2,358 keys. Reusing an extent
+across packs needs a live base for the lifetime of every reference. Charge pinning, index
+bytes, lookup and collection time before treating the 38,318,253-byte difference as savings.
+
+In a separate bounded cache sample, training a 16 KiB Zstandard dictionary with every SQLGlot
+module excluded reduced indexed storage on 28 held-out SQLGlot extents from 35,108 to
+30,890 bytes, including the dictionary. Resident median verification and JSON parse took
+20.44 µs raw, 26.19 µs with the prepared dictionary and 28.90 µs with standalone Zstandard.
+A learned reference selector on 149 disjoint-source recorded scans saved 1,266 bytes versus
+a shared dictionary while introducing four cold base reads totaling 6,088 compressed bytes.
+Compare absolute bytes and first-read latency on the product storage tier before introducing
+a format dependency. Preserve direct lookup by typed key and verify the reconstructed payload.
+
 ### Checking the discovery result
 
 Use a positive rule stratum for current reachability. A candidate set closed under the rules
