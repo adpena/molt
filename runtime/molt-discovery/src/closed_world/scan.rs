@@ -511,7 +511,7 @@ fn executed_nodes(
         if !scopes.insert(scope) {
             continue;
         }
-        let cfg = &table.graphs[scope.0 as usize].cfg;
+        let cfg = table.graphs[scope.0 as usize].cfg();
         let reachable = reachable_blocks(cfg, evaluation);
         if scope == root {
             normal_exit = cfg.exit.is_some_and(|exit| reachable[exit.index()]);
@@ -1497,7 +1497,7 @@ fn function_result(
     owner: NodeId,
     scope: ScopeId,
 ) -> Option<FunctionResult> {
-    let cfg = &table.graphs[scope.index()].cfg;
+    let cfg = table.graphs[scope.index()].cfg();
     let reachable = reachable_blocks(cfg, evaluation);
     let mut returned = Vec::new();
     let mut returned_exposed = Vec::new();

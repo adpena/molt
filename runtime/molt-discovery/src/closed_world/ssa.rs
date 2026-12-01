@@ -22,7 +22,8 @@
 //!   own write or delete, and carry the clobber of an effect that can run
 //!   before it raises.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU32;
 
 use crate::closed_world::cfg::{BlockId, Cfg, EffectKind, Event, Var, WriteSource};
 use crate::closed_world::scope::{ScopeId, Storage};
@@ -55,8 +56,21 @@ pub struct EventRef {
     pub index: u32,
 }
 
+/// A phi's input range in its scope's operand arena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhiOperands {
+    start: u32,
+    end: u32,
+}
+
+impl PhiOperands {
+    fn range(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
 /// Where a value comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueDef {
     /// The variable's value when the scope starts: unbound for a local or a
     /// class-namespace entry, the namespace's binding for a memory variable.
@@ -68,7 +82,7 @@ pub enum ValueDef {
     /// A join where control paths meet.
     Phi {
         block: BlockId,
-        operands: Vec<ValueId>,
+        operands: PhiOperands,
     },
     /// A variable after an effect point; `memory`: a callback may also
     /// rebind it there ([`crate::closed_world::cfg::Var::is_memory`]).
@@ -81,12 +95,14 @@ pub enum ValueDef {
     Unreachable,
 }
 
-/// A module initializer's bare, operand-free call with an exact reaching
-/// definition write. Captures are the globals read just before its callee.
+/// A module initializer's bare, operand-free call with a unique reaching
+/// definition write if the intervening truth conversions are inert.
+/// Captures are the globals read just before its callee.
 #[derive(Clone, Debug)]
 pub struct InitializerCall {
     pub definition: NodeId,
     pub callee: EventRef,
+    pub truth_conversions: BTreeSet<EventRef>,
     pub captures: Vec<(VarId, ValueId)>,
 }
 
@@ -95,6 +111,8 @@ pub struct InitializerCall {
 pub struct Ssa {
     pub vars: Vec<Var>,
     pub values: Vec<ValueDef>,
+    phi_operands: Vec<ValueId>,
+    captured_bindings: HashMap<Var, Vec<ValueId>>,
     /// Every read event and the value it reads, in block and event order.
     pub reads: Vec<(EventRef, ValueId)>,
     /// Every write and delete event and the value it replaces, in block and
@@ -134,6 +152,16 @@ impl Ssa {
         &self.values[id.index()]
     }
 
+    /// A phi's input values in predecessor-edge order.
+    pub fn phi_operands(&self, operands: PhiOperands) -> &[ValueId] {
+        &self.phi_operands[operands.range()]
+    }
+
+    /// The writes and deletes of a captured variable, in graph event order.
+    pub(super) fn captured_bindings(&self, var: Var) -> &[ValueId] {
+        self.captured_bindings.get(&var).map_or(&[], Vec::as_slice)
+    }
+
     pub fn initializer_call(&self, call: NodeId) -> Option<&InitializerCall> {
         self.initializer_calls
             .binary_search_by_key(&call, |&(site, _)| site)
@@ -154,12 +182,16 @@ struct Builder<'c> {
     vars: Vec<Var>,
     var_ids: HashMap<Var, VarId>,
     values: Vec<ValueDef>,
+    phi_operands: Vec<ValueId>,
     /// Per block: events as (var, kind) for definitions and effects.
     defs: Vec<Vec<Option<(VarId, ValueId)>>>,
     effects: Vec<Vec<u32>>,
     entry_memo: HashMap<(BlockId, VarId), ValueId>,
     exit_memo: HashMap<(BlockId, VarId), ValueId>,
-    clobbers: HashMap<(EventRef, ValueId), ValueId>,
+    /// The first effect successor of each previous value. A clobber ID
+    /// cannot be zero because it is allocated after its predecessor.
+    first_clobbers: Vec<Option<NonZeroU32>>,
+    other_clobbers: HashMap<(EventRef, ValueId, bool), ValueId>,
     entries: HashMap<VarId, ValueId>,
     unreachable: Option<ValueId>,
     replaced: Vec<Option<ValueId>>,
@@ -171,6 +203,17 @@ struct Builder<'c> {
 /// event maps to the value that reaches it; a phi has one operand per
 /// predecessor edge; no trivial phi remains.
 pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
+    build_scope(cfg, (cfg.scope == ScopeId::MODULE).then_some(tree))
+}
+
+/// Body SSA depends only on its graph. The module initializer additionally
+/// uses the tree to recognize its syntactic call sites.
+pub(super) fn build_body(cfg: &Cfg) -> Ssa {
+    assert_ne!(cfg.scope, ScopeId::MODULE);
+    build_scope(cfg, None)
+}
+
+fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     let rank = block_ranks(cfg);
     let mut builder = Builder {
         cfg,
@@ -179,11 +222,13 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
         vars: Vec::new(),
         var_ids: HashMap::new(),
         values: Vec::new(),
+        phi_operands: Vec::new(),
         defs: Vec::new(),
         effects: Vec::new(),
         entry_memo: HashMap::new(),
         exit_memo: HashMap::new(),
-        clobbers: HashMap::new(),
+        first_clobbers: Vec::new(),
+        other_clobbers: HashMap::new(),
         entries: HashMap::new(),
         unreachable: None,
         replaced: Vec::new(),
@@ -212,8 +257,17 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     let mut captured: Vec<_> = definition_captures.values().flatten().copied().collect();
     captured.sort_unstable();
     captured.dedup();
+    let mut captured_bindings = HashMap::<Var, Vec<ValueId>>::new();
     let mut loop_entries = Vec::new();
     if !captured.is_empty() {
+        for &(var, value) in builder.defs.iter().flatten().flatten() {
+            if captured.binary_search(&var).is_ok() {
+                captured_bindings
+                    .entry(builder.vars[var.index()])
+                    .or_default()
+                    .push(value);
+            }
+        }
         for index in 0..builder.preds.len() {
             let block = BlockId(index as u32);
             let head = builder.preds[index]
@@ -236,7 +290,9 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     }
     builder.remove_trivial_phis();
     let value_count = builder.values.len();
-    let mut initializer_calls = builder.initializer_calls(tree, &reads, &definition_captures);
+    let mut initializer_calls = initializer.map_or_else(Vec::new, |tree| {
+        builder.initializer_calls(tree, &reads, &definition_captures)
+    });
     if builder.values.len() != value_count {
         builder.remove_trivial_phis();
     }
@@ -261,21 +317,21 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
         .map(|(block, var, value)| (block, var, builder.find(value)))
         .collect();
     let mut values = std::mem::take(&mut builder.values);
-    for value in values.iter_mut() {
-        match value {
-            ValueDef::Phi { operands, .. } => {
-                for operand in operands.iter_mut() {
-                    *operand = builder.find(*operand);
-                }
-            }
-            ValueDef::Clobber { prev, .. } => *prev = builder.find(*prev),
-            _ => {}
+    let mut phi_operands = std::mem::take(&mut builder.phi_operands);
+    for operand in &mut phi_operands {
+        *operand = builder.find(*operand);
+    }
+    for value in &mut values {
+        if let ValueDef::Clobber { prev, .. } = value {
+            *prev = builder.find(*prev);
         }
     }
     let order = program_order(cfg, &rank, &values);
     Ssa {
         vars: builder.vars,
         values,
+        phi_operands,
+        captured_bindings,
         reads,
         overwrites,
         exits,
@@ -424,9 +480,6 @@ impl Builder<'_> {
         reads: &[(EventRef, ValueId)],
         definition_captures: &HashMap<NodeId, Vec<VarId>>,
     ) -> Vec<(NodeId, InitializerCall)> {
-        if self.cfg.scope != ScopeId::MODULE {
-            return Vec::new();
-        }
         let mut sites = BTreeMap::new();
         for event in self.cfg.blocks.iter().flat_map(|block| &block.events) {
             if let Event::Effect {
@@ -469,16 +522,7 @@ impl Builder<'_> {
             .into_iter()
             .filter_map(|(call, events)| {
                 let (callee, value) = events?.read?;
-                let ValueDef::Write(write) = *self.value_rep(value) else {
-                    return None;
-                };
-                let Event::Write {
-                    source: WriteSource::Definition(definition),
-                    ..
-                } = *self.event(write)
-                else {
-                    return None;
-                };
+                let (definition, truth_conversions) = self.initializer_definition(value)?;
                 let vars = definition_captures.get(&definition)?;
                 if vars
                     .iter()
@@ -500,11 +544,64 @@ impl Builder<'_> {
                     InitializerCall {
                         definition,
                         callee,
+                        truth_conversions,
                         captures,
                     },
                 ))
             })
             .collect()
+    }
+
+    /// A candidate may cross a conversion of a statically inert operand;
+    /// leave those obligations for transfer. Every path must originate at
+    /// the same write, and no other kind of clobber is transparent here.
+    fn initializer_definition(&self, value: ValueId) -> Option<(NodeId, BTreeSet<EventRef>)> {
+        match self.value_rep(value) {
+            ValueDef::Write(at) => {
+                return Some((self.definition_written_at(*at)?, BTreeSet::new()));
+            }
+            ValueDef::Phi { .. } | ValueDef::Clobber { .. } => {}
+            _ => return None,
+        }
+        let mut conversions = BTreeSet::new();
+        let mut write = None;
+        let mut visited = HashSet::new();
+        let mut work = vec![value];
+        while let Some(value) = work.pop() {
+            if !visited.insert(self.find(value)) {
+                continue;
+            }
+            match self.value_rep(value) {
+                ValueDef::Write(at) if write.is_none_or(|prior| prior == *at) => write = Some(*at),
+                ValueDef::Phi { operands, .. } => {
+                    work.extend(self.phi_operands[operands.range()].iter().copied())
+                }
+                ValueDef::Clobber { effect, prev, .. }
+                    if matches!(
+                        self.event(*effect),
+                        Event::Effect {
+                            kind: EffectKind::TruthConversion,
+                            ..
+                        }
+                    ) =>
+                {
+                    conversions.insert(*effect);
+                    work.push(*prev);
+                }
+                _ => return None,
+            }
+        }
+        Some((self.definition_written_at(write?)?, conversions))
+    }
+
+    fn definition_written_at(&self, at: EventRef) -> Option<NodeId> {
+        match self.event(at) {
+            Event::Write {
+                source: WriteSource::Definition(definition),
+                ..
+            } => Some(*definition),
+            _ => None,
+        }
     }
 
     fn value_rep(&self, value: ValueId) -> &ValueDef {
@@ -524,6 +621,7 @@ impl Builder<'_> {
     fn new_value(&mut self, def: ValueDef) -> ValueId {
         let id = ValueId(u32::try_from(self.values.len()).expect("fewer than 2**32 values"));
         self.values.push(def);
+        self.first_clobbers.push(None);
         self.replaced.push(None);
         id
     }
@@ -593,15 +691,30 @@ impl Builder<'_> {
     }
 
     fn clobber(&mut self, effect: EventRef, prev: ValueId, memory: bool) -> ValueId {
-        if let Some(&value) = self.clobbers.get(&(effect, prev)) {
-            return value;
+        let first = self.first_clobbers[prev.index()];
+        if let Some(index) = first {
+            let value = ValueId(index.get());
+            if matches!(self.values[value.index()],
+                ValueDef::Clobber { effect: prior, memory: was_memory, .. }
+                if effect == prior && memory == was_memory)
+            {
+                return value;
+            }
+            if let Some(&value) = self.other_clobbers.get(&(effect, prev, memory)) {
+                return value;
+            }
         }
         let value = self.new_value(ValueDef::Clobber {
             effect,
             prev,
             memory,
         });
-        self.clobbers.insert((effect, prev), value);
+        if first.is_some() {
+            self.other_clobbers.insert((effect, prev, memory), value);
+        } else {
+            self.first_clobbers[prev.index()] =
+                Some(NonZeroU32::new(value.0).expect("the predecessor already has an ID"));
+        }
         value
     }
 
@@ -623,15 +736,13 @@ impl Builder<'_> {
         };
         // One clobber per effect point after the definition: what a point
         // runs is the solve's decision, so each keeps its own.
-        let effects: Vec<u32> = self.effects[block.index()]
-            .iter()
-            .copied()
-            .filter(|&at| (at as usize) >= start && (at as usize) < position)
-            .collect();
-        for effect in effects {
+        let effects = &self.effects[block.index()];
+        let first = effects.partition_point(|&at| (at as usize) < start);
+        let end = first + effects[first..].partition_point(|&at| (at as usize) < position);
+        for index in first..end {
             let effect = EventRef {
                 block,
-                index: effect,
+                index: self.effects[block.index()][index],
             };
             value = self.clobber(effect, value, memory);
         }
@@ -680,22 +791,26 @@ impl Builder<'_> {
             self.entry_memo.insert((block, var), value);
             return value;
         }
-        let preds = self.preds[block.index()].clone();
-        let value = if preds.is_empty() {
+        let pred_count = self.preds[block.index()].len();
+        let value = if pred_count == 0 {
             self.unreachable_value()
         } else {
             // Record the phi before following predecessors so back edges
             // can refer to it, including in a single-predecessor cycle.
-            let phi = self.new_value(ValueDef::Phi {
-                block,
-                operands: Vec::new(),
-            });
+            let start = self.phi_operands.len();
+            let end = start.checked_add(pred_count).expect("phi operand count");
+            let operands = PhiOperands {
+                start: u32::try_from(start).expect("fewer than 2**32 phi operands"),
+                end: u32::try_from(end).expect("fewer than 2**32 phi operands"),
+            };
+            self.phi_operands.resize(end, ValueId(0));
+            let phi = self.new_value(ValueDef::Phi { block, operands });
             self.entry_memo.insert((block, var), phi);
-            let operands = preds
-                .into_iter()
-                .map(|(pred, exceptional)| self.read_on_edge(pred, exceptional, var))
-                .collect();
-            self.values[phi.index()] = ValueDef::Phi { block, operands };
+            for offset in 0..pred_count {
+                let (pred, exceptional) = self.preds[block.index()][offset];
+                let value = self.read_on_edge(pred, exceptional, var);
+                self.phi_operands[start + offset] = value;
+            }
             phi
         };
         self.entry_memo.insert((block, var), value);
@@ -717,7 +832,7 @@ impl Builder<'_> {
                 };
                 let mut same: Option<ValueId> = None;
                 let mut trivial = true;
-                for &operand in operands {
+                for &operand in &self.phi_operands[operands.range()] {
                     let operand = self.find(operand);
                     if operand == id || Some(operand) == same {
                         continue;
@@ -807,6 +922,103 @@ mod tests {
     }
 
     #[test]
+    fn wide_effect_fanout_reuses_each_successor_without_merging_sites() {
+        use crate::closed_world::cfg::{Block, BlockId, Terminator};
+
+        let (tree, mut graph, mut names) = module_graph("");
+        let entry = BlockId(0);
+        let var = cfg::Var {
+            name: names.intern("binding".into()),
+            storage: Storage::Global,
+            isolate: None,
+        };
+        graph.entry = entry;
+        graph.exit = None;
+        graph.blocks = vec![Block {
+            events: Vec::new(),
+            terminator: Terminator::Dispatch((1..=6).map(BlockId).collect()),
+            exception: None,
+        }];
+        graph.blocks.extend((1..=6).map(|_| Block {
+            events: vec![
+                Event::Effect {
+                    node: Tree::ROOT,
+                    kind: EffectKind::Operation,
+                },
+                Event::Read {
+                    var,
+                    node: Tree::ROOT,
+                },
+                Event::Read {
+                    var,
+                    node: Tree::ROOT,
+                },
+            ],
+            terminator: Terminator::Return,
+            exception: None,
+        }));
+
+        let form = build(&tree, &graph);
+        let mut prev = None;
+        assert_eq!(form.reads.len(), 12);
+        for pair in form.reads.chunks_exact(2) {
+            let (at, value) = pair[0];
+            assert_eq!(pair[1].1, value);
+            let ValueDef::Clobber {
+                effect,
+                prev: incoming,
+                memory: true,
+            } = *form.value(value)
+            else {
+                panic!("expected a memory clobber for {at:?}");
+            };
+            assert_eq!(effect.block, at.block);
+            assert_eq!(effect.index, 0);
+            assert_eq!(*prev.get_or_insert(incoming), incoming);
+        }
+        assert!(matches!(form.value(prev.unwrap()), ValueDef::Entry(_)));
+    }
+
+    #[test]
+    fn memory_and_fast_clobbers_keep_their_modes_at_an_unreachable_value() {
+        use crate::closed_world::cfg::{Block, Terminator};
+
+        let (tree, mut graph, mut names) = module_graph("");
+        let global = names.intern("global_binding".into());
+        let local = names.intern("local_binding".into());
+        graph.blocks.push(Block {
+            events: std::iter::once(Event::Effect {
+                node: Tree::ROOT,
+                kind: EffectKind::Operation,
+            })
+            .chain(
+                [(global, Storage::Global), (local, Storage::Fast)].map(|(name, storage)| {
+                    Event::Read {
+                        node: Tree::ROOT,
+                        var: cfg::Var {
+                            name,
+                            storage,
+                            isolate: None,
+                        },
+                    }
+                }),
+            )
+            .collect(),
+            terminator: Terminator::Return,
+            exception: None,
+        });
+        let form = build(&tree, &graph);
+        assert_eq!(form.reads.len(), 2);
+        for (&(_, value), expected_memory) in form.reads.iter().zip([true, false]) {
+            let ValueDef::Clobber { prev, memory, .. } = *form.value(value) else {
+                panic!("expected a clobber for {value:?}");
+            };
+            assert!(matches!(form.value(prev), ValueDef::Unreachable));
+            assert_eq!(memory, expected_memory);
+        }
+    }
+
+    #[test]
     fn initializer_call_captures_only_its_definition_globals_at_the_call() {
         let (tree, graph, mut names) = module_graph(concat!(
             "if flag: activate()\n",
@@ -865,14 +1077,16 @@ mod tests {
         let form = build(&tree, &graph);
         let captured = form
             .initializer_call(call_at(&tree, 6))
-            .expect("trivial callee phi");
+            .expect("callee requires a conversion proof");
+        assert_eq!(captured.truth_conversions.len(), 1);
         let &[(_, value)] = captured.captures.as_slice() else {
             panic!("expected one capture, got {:?}", captured.captures);
         };
         let ValueDef::Phi { operands, .. } = form.value(value) else {
             panic!("expected joined target writes, got {:?}", form.value(value));
         };
-        let mut lines = operands
+        let mut lines = form
+            .phi_operands(*operands)
             .iter()
             .map(|&operand| match form.value(operand) {
                 ValueDef::Write(at) => {

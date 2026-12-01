@@ -18,7 +18,7 @@ impl<'a> Evaluator<'a> {
 
     pub(super) fn solve_activity_from_entry(&mut self) {
         loop {
-            let cfg = &self.table.graphs[self.scope.index()].cfg;
+            let cfg = self.table.graphs[self.scope.index()].cfg();
             let blocks = cfg.blocks.len();
             let mut tainted = vec![false; blocks];
             let mut reached = vec![false; blocks];
@@ -72,8 +72,40 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Start with every truth conversion able to run Python. Prove sites
+    /// inert only from the current conservative, pre-conversion operand.
+    /// A restart gives the improved binding to later sites.
+    pub(super) fn refine_truth_activity(&mut self, results: &mut Results) -> bool {
+        let cfg = self.table.graphs[self.scope.index()].cfg();
+        let previous = self.inert_truth_conversions.len();
+        for (block, operations) in cfg.blocks.iter().enumerate() {
+            for (index, operation) in operations.events.iter().enumerate() {
+                let Event::Effect {
+                    node,
+                    kind: EffectKind::TruthConversion,
+                } = *operation
+                else {
+                    continue;
+                };
+                let at = EventRef {
+                    block: BlockId(block as u32),
+                    index: index as u32,
+                };
+                if !self.inert_truth_conversions.contains(&at)
+                    && !self.truth_conversion_runs_code(results, node)
+                {
+                    self.inert_truth_conversions.insert(at);
+                }
+            }
+        }
+        previous != self.inert_truth_conversions.len()
+    }
+
     /// Whether the effect point may run user code (`EXECUTES_ARBITRARY_PYTHON`).
     pub(super) fn effect_runs_code(&self, node: NodeId, kind: EffectKind, at: EventRef) -> bool {
+        if kind == EffectKind::TruthConversion {
+            return !self.inert_truth_conversions.contains(&at);
+        }
         if kind == EffectKind::Operation && scalar_constant_operation(self.tree, node) {
             return false;
         }
@@ -209,7 +241,7 @@ impl<'a> Evaluator<'a> {
         if self.builtins_rebindable {
             return false;
         }
-        let cfg = &self.table.graphs[self.scope.index()].cfg;
+        let cfg = self.table.graphs[self.scope.index()].cfg();
         for (block_index, block) in cfg.blocks.iter().enumerate() {
             for (index, candidate) in block.events.iter().enumerate() {
                 if matches!(candidate, Event::Define { node } if *node == definition) {
@@ -280,7 +312,7 @@ impl<'a> Evaluator<'a> {
         }
         let mut classes = self.plain_classes.clone();
         let defined: Vec<NodeId> = self.table.graphs[self.scope.index()]
-            .cfg
+            .cfg()
             .blocks
             .iter()
             .flat_map(|block| block.events.iter())
@@ -375,8 +407,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The current value of an SSA value (bottom until the solve reaches it).
-    pub(super) fn resolve(&mut self, results: &mut Results, value: ValueId) -> Resolution {
-        self.memo.get(&value).copied().unwrap_or(Resolution {
+    pub(super) fn resolve(&self, results: &Results, value: ValueId) -> Resolution {
+        self.memo[value.index()].unwrap_or(Resolution {
             identities: IdentityMask::EMPTY,
             result: results.unknown,
             clean: true,

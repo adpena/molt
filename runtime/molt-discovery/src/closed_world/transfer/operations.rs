@@ -202,24 +202,39 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// A truth test of a value that may run its `__bool__` or `__len__`
-    /// (`_eval_truth_test`): an exact scalar, a known builtin kind or an
-    /// inert identity runs none; anything else dispatches its own origins
-    /// at the `truth` phase.
+    /// Whether truth conversion itself can dispatch `__bool__` or `__len__`.
+    fn truth_dispatches(results: &Results, fact: Fact) -> bool {
+        use crate::facts::result::Kind;
+        let data = results.get(fact.result);
+        !effects::is_exact_scalar(results, fact.result)
+            && matches!(data.kind, Kind::Unknown | Kind::FileText | Kind::FileBytes)
+            && fact.identities != PythonIdentity::INERT_VALUE.mask()
+            && fact.identities != PythonIdentity::STATIC_FALSE.mask()
+    }
+
+    /// The conversion also releases its temporary. An owned binding
+    /// can keep the value alive while the conversion releases its reference.
+    pub(super) fn truth_conversion_runs_code(
+        &mut self,
+        results: &mut Results,
+        test: NodeId,
+    ) -> bool {
+        let fact = self.expression(results, test);
+        Self::truth_dispatches(results, fact)
+            || (!effects::is_exact_scalar(results, fact.result)
+                && effects::identity_can_release(fact.identities)
+                && results.get(fact.result).release_may_call
+                && !self.binding_held(results, test, BindingRead::PlainLoad))
+    }
+
+    /// Record the operand's demand when conversion dispatches.
     pub(super) fn truth_test_dispatch(
         &mut self,
         results: &mut Results,
         node: NodeId,
         fact: Fact,
     ) -> PythonEffectMask {
-        use crate::facts::result::Kind;
-        let data = results.get(fact.result);
-        let inert = fact.identities == PythonIdentity::INERT_VALUE.mask()
-            || fact.identities == PythonIdentity::STATIC_FALSE.mask();
-        if effects::is_exact_scalar(results, fact.result)
-            || !matches!(data.kind, Kind::Unknown | Kind::FileText | Kind::FileBytes)
-            || inert
-        {
+        if !Self::truth_dispatches(results, fact) {
             return NO_EFFECTS;
         }
         let truth = crate::effects_generated::PYTHON_EFFECT_INVOKES_COMPARISON_CALLBACK

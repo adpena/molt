@@ -7,6 +7,8 @@
 //! addressed by `NodeId`, with every name read resolved to an SSA value
 //! here. A separate row encoding would copy the tree.
 
+use std::sync::OnceLock;
+
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg, Names};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
@@ -17,8 +19,19 @@ use crate::tree::{Node, NodeId, SourceKey, Tree};
 /// One scope's graph and SSA form.
 #[derive(Clone, Debug)]
 pub struct ScopeTable {
-    pub cfg: Cfg,
-    pub ssa: Ssa,
+    cfg: Cfg,
+    ssa: OnceLock<Ssa>,
+}
+
+impl ScopeTable {
+    pub fn cfg(&self) -> &Cfg {
+        &self.cfg
+    }
+
+    /// The scope's syntax-only SSA, shared by every evaluation of it.
+    pub fn ssa(&self) -> &Ssa {
+        self.ssa.get_or_init(|| ssa::build_body(&self.cfg))
+    }
 }
 
 /// The syntax-only facts of one module.
@@ -91,8 +104,13 @@ pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
     let mut names = Names::default();
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
-            let cfg = cfg::build(tree, &scopes, ScopeId(index as u32), &mut names);
-            let ssa = ssa::build(tree, &cfg);
+            let scope = ScopeId(index as u32);
+            let cfg = cfg::build(tree, &scopes, scope, &mut names);
+            let ssa = if scope == ScopeId::MODULE {
+                OnceLock::from(ssa::build(tree, &cfg))
+            } else {
+                OnceLock::new()
+            };
             ScopeTable { cfg, ssa }
         })
         .collect();
@@ -115,5 +133,90 @@ pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
         names,
         owners,
         star_import_origins,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::closed_world::premise::CallbackWritable;
+    use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
+    use crate::closed_world::tests::tree_of;
+    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    #[test]
+    fn owner_ssa_is_shared_and_only_materializes_when_queried() {
+        let tree = tree_of(
+            "def queried():\n    import leaf\ndef dormant():\n    import other\n",
+            12,
+        );
+        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let [initializer, queried, dormant] = table.graphs.as_slice() else {
+            panic!("expected the initializer and two function scopes");
+        };
+        let clone = dormant.clone();
+        assert!(initializer.ssa.get().is_some());
+        assert!(queried.ssa.get().is_none());
+        assert!(dormant.ssa.get().is_none());
+        assert!(clone.ssa.get().is_none());
+        let policy = UnitPolicy {
+            callback: &CallbackWritable::All,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let context = ModuleContext {
+            module_name: Some("entry"),
+            is_package: false,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let initialization = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .unwrap();
+        assert!(initialization.imports.is_empty());
+        assert!(queried.ssa.get().is_none());
+        assert!(dormant.ssa.get().is_none());
+        let owner = table.scopes.scope(queried.cfg().scope).node;
+        let scan = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .unwrap();
+        assert_eq!(scan.imports, ["leaf"]);
+        assert!(queried.ssa.get().is_some());
+        assert!(dormant.ssa.get().is_none());
+
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            let initialize = || {
+                start.wait();
+                dormant.ssa()
+            };
+            let first = threads.spawn(initialize);
+            let second = threads.spawn(initialize);
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(std::ptr::eq(first, second));
+        });
+        assert!(clone.ssa.get().is_none());
+        assert_eq!(clone.ssa().values, dormant.ssa().values);
+        assert!(dormant.clone().ssa.get().is_some());
     }
 }

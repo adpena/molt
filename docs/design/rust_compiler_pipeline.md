@@ -351,6 +351,21 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   demand differences concern SQLGlot's DNF normalization. CPython distinguishes the
   positions of the two member reads when the expression classes swap across branches,
   while the Python analysis merges both positions.
+- C1–C3 now record truth conversion as a Python effect on both normal and exceptional
+  paths. Specializing an initializer call across that effect requires a proof that
+  conversion is inert. Both sides of the performance comparison implement this rule.
+  Scope CFGs assign stable names eagerly. The module builds SSA immediately and each
+  nested scope builds its SSA on first demand. SSA stores phi operands in a scope-owned
+  array and indexes writes and deletes by captured variable. An analysis of 70,137
+  capture lookups on the SQLGlot replay found that the previous implementation scanned
+  2,497,817,101 SSA values to retain 11,068 results.
+- Forcing every SSA on the same 184 SQLGlot sources took 316.98 ms before and
+  159.97 ms after these changes (median of eight alternating-order pairs, release-fast,
+  one thread). Peak process RSS fell from 158.70 to 107.78 MiB. Both produced 40,656
+  blocks and 3,086,027 values. In a separate three-pair experiment isolating lazy
+  construction, 359 actual initializer scans demanded 3,858 of 21,936 scope SSAs.
+  Initializer replay fell from 8.69 to 7.98 s. The median first access to a demanded
+  owner rose from 210 to 237 µs on 141 sources. These are Rust discovery workloads.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 

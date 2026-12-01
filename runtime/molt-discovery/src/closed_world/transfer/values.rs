@@ -51,21 +51,15 @@ impl<'a> Evaluator<'a> {
     /// and a loop's copies would carry it around forever.
     pub(super) fn solve_values(&mut self, results: &mut Results) {
         let table = self.table;
-        let order = &table.graphs[self.scope.index()].ssa.order;
+        let ssa = table.graphs[self.scope.index()].ssa();
         for _round in 0..64 {
             let mut changed = false;
             self.forget_expressions();
-            for &value in order {
-                let next = self.evaluate_value(results, value);
-                let previous = self.memo.get(&value).copied();
-                let same = previous.is_some_and(|previous| {
-                    previous.identities == next.identities
-                        && previous.result == next.result
-                        && previous.clean == next.clean
-                        && previous.star_clean == next.star_clean
-                });
-                if !same {
-                    self.memo.insert(value, next);
+            for &value in &ssa.order {
+                let next = self.evaluate_value(results, ssa, value);
+                let slot = &mut self.memo[value.index()];
+                if *slot != Some(next) {
+                    *slot = Some(next);
                     changed = true;
                 }
             }
@@ -216,7 +210,7 @@ impl<'a> Evaluator<'a> {
     ) -> bool {
         let graph = &self.table.graphs[self.scope.index()];
         let overwrites: Vec<ValueId> = graph
-            .ssa
+            .ssa()
             .overwrites
             .iter()
             .filter_map(|&(at, value)| match event(self.table, self.scope, at) {
@@ -247,7 +241,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn binding_releases(&mut self, results: &mut Results) {
         let graph = &self.table.graphs[self.scope.index()];
         let overwrites: Vec<(NodeId, ValueId)> = graph
-            .ssa
+            .ssa()
             .overwrites
             .iter()
             .filter_map(|&(at, value)| match event(self.table, self.scope, at) {
@@ -276,14 +270,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(super) fn evaluate_value(&mut self, results: &mut Results, value: ValueId) -> Resolution {
-        match self.table.graphs[self.scope.index()]
-            .ssa
-            .value(value)
-            .clone()
-        {
+    fn evaluate_value(
+        &mut self,
+        results: &mut Results,
+        ssa: &crate::closed_world::ssa::Ssa,
+        value: ValueId,
+    ) -> Resolution {
+        match *ssa.value(value) {
             ValueDef::Entry(var) => {
-                let var = self.table.graphs[self.scope.index()].ssa.var(var);
+                let var = ssa.var(var);
                 match (self.scope == ScopeId::MODULE, var.storage) {
                     (false, Storage::Global | Storage::Cell(_)) => {
                         self.entries.get(&var.name).copied().unwrap_or(Resolution {
@@ -369,11 +364,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
             ValueDef::Phi { operands, .. } => {
+                let operands = ssa.phi_operands(operands);
                 let mut identities = IdentityMask::EMPTY;
                 let mut clean = true;
                 let mut star_clean = true;
                 let mut joined = Vec::with_capacity(operands.len());
-                for operand in operands {
+                for &operand in operands {
                     let operand = self.resolve(results, operand);
                     if operand.identities.is_empty() {
                         continue;
@@ -434,7 +430,9 @@ impl<'a> Evaluator<'a> {
             unreachable!("a clobber names an effect event")
         };
         match kind {
-            EffectKind::Import => return self.active.get(&at).copied().unwrap_or(false),
+            EffectKind::Import | EffectKind::TruthConversion => {
+                return self.active.get(&at).copied().unwrap_or(false);
+            }
             EffectKind::Context | EffectKind::Suspend => return true,
             EffectKind::Operation => {}
         }
@@ -486,7 +484,7 @@ impl<'a> Evaluator<'a> {
                 ctx: Ctx::Store, ..
             } => {
                 match self.table.graphs[self.scope.index()]
-                    .cfg
+                    .cfg()
                     .target_sources
                     .get(&node)
                 {
@@ -817,7 +815,7 @@ impl<'a> Evaluator<'a> {
         // The binding the update replaces: the receiver after the call's
         // effect points.
         let replaced = self.table.graphs[self.scope.index()]
-            .ssa
+            .ssa()
             .displaced(at)
             .expect("a receiver update replaces a binding");
         let unchanged = self.resolve(results, replaced);
@@ -960,7 +958,7 @@ impl<'a> Evaluator<'a> {
             result: results.unknown,
         };
         let Some(&source) = self.table.graphs[self.scope.index()]
-            .cfg
+            .cfg()
             .target_sources
             .get(&container)
         else {
@@ -1253,7 +1251,7 @@ impl<'a> Evaluator<'a> {
             .entry(var)
             .or_insert_with(|| {
                 table.graphs[scope.index()]
-                    .ssa
+                    .ssa()
                     .reads
                     .iter()
                     .filter(|&&(capture, _)| {
@@ -1275,20 +1273,10 @@ impl<'a> Evaluator<'a> {
 
     /// Whether a path from the end of block `from` reaches block `to`.
     pub(super) fn block_reaches(&mut self, from: BlockId, to: BlockId) -> bool {
-        let cfg = &self.table.graphs[self.scope.index()].cfg;
-        self.reach.entry(from).or_insert_with(|| {
-            let mut seen = vec![false; cfg.blocks.len()];
-            let mut work = cfg.successors(from);
-            work.extend(cfg.blocks[from.index()].exception);
-            while let Some(block) = work.pop() {
-                if std::mem::replace(&mut seen[block.index()], true) {
-                    continue;
-                }
-                work.extend(cfg.successors(block));
-                work.extend(cfg.blocks[block.index()].exception);
-            }
-            seen
-        })[to.index()]
+        let cfg = self.table.graphs[self.scope.index()].cfg();
+        self.reach
+            .entry(from)
+            .or_insert_with(|| blocks_after(cfg, from))[to.index()]
     }
 
     /// `_BindingResolution.public`: a dirty slot may hold whatever was

@@ -418,7 +418,8 @@ struct Evaluator<'a> {
     table: &'a ModuleTable,
     policy: &'a UnitPolicy<'a>,
     scope: ScopeId,
-    memo: HashMap<ValueId, Resolution>,
+    // ValueId is dense, and solve_values visits every value in the scope.
+    memo: Vec<Option<Resolution>>,
     expressions: HashMap<NodeId, Fact>,
     /// Expressions whose evaluation is under way.
     evaluating: std::collections::HashSet<NodeId>,
@@ -451,6 +452,9 @@ struct Evaluator<'a> {
     dynamic_namespace: bool,
     /// Decorated definitions whose decoration runs no code.
     inert_decorations: std::collections::BTreeSet<NodeId>,
+    /// Conversion sites whose solved operand rules out Python dispatch
+    /// and a finalizer when the temporary reference is released.
+    inert_truth_conversions: HashSet<EventRef>,
     /// For a function body: each parameter's default, evaluated where the
     /// function is defined.
     parameter_defaults: HashMap<NodeId, Fact>,
@@ -511,7 +515,7 @@ pub fn module_name_facts(
     let (mut evaluator, mut results) = Evaluator::solved_module(tree, table, policy);
     let graph = &table.graphs[ScopeId::MODULE.index()];
     let mut facts = Vec::new();
-    for (at, value) in &graph.ssa.reads {
+    for (at, value) in &graph.ssa().reads {
         let Event::Read { var, .. } = event(table, ScopeId::MODULE, *at) else {
             continue;
         };
@@ -569,7 +573,7 @@ impl<'a> Evaluator<'a> {
     /// and exceptional edges, including any backedge to a call block.
     fn initializer_boundaries(&mut self, results: &mut Results) -> Option<InitializerBoundaries> {
         let graph = &self.table.graphs[self.scope.index()];
-        let cfg = &graph.cfg;
+        let cfg = graph.cfg();
         let successors = |block: BlockId| {
             cfg.successors(block)
                 .into_iter()
@@ -583,7 +587,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         let mut blocks = vec![InitializerBlock::default(); cfg.blocks.len()];
-        for &(at, displaced) in &graph.ssa.overwrites {
+        for &(at, displaced) in &graph.ssa().overwrites {
             let boundary = &mut blocks[at.block.index()].first_event;
             if reachable[at.block.index()]
                 && boundary.is_none()
@@ -601,18 +605,13 @@ impl<'a> Evaluator<'a> {
             }
             let block_id = BlockId(index as u32);
             blocks[index].continuation = match block.terminator {
-                Terminator::Branch { test, .. } => {
-                    let fact = self.expression(results, test);
-                    self.truth_test_dispatch(results, test, fact) != NO_EFFECTS
-                        || (!effects::is_exact_scalar(results, fact.result)
-                            && effects::identity_can_release(fact.identities)
-                            && results.get(fact.result).release_may_call
-                            && !self.binding_held(results, test, BindingRead::PlainLoad))
-                }
                 // Iteration can release its iterator on exhaustion.
                 // Dispatch has no expression fact for implicit control.
                 Terminator::Iterate { .. } | Terminator::Dispatch(_) => true,
-                Terminator::Goto(_) | Terminator::Return | Terminator::Raise => false,
+                Terminator::Branch { .. }
+                | Terminator::Goto(_)
+                | Terminator::Return
+                | Terminator::Raise => false,
                 Terminator::Open => unreachable!("a solved CFG has no open block"),
             };
             for (position, operation) in block.events.iter().enumerate() {
@@ -620,10 +619,17 @@ impl<'a> Evaluator<'a> {
                     block: block_id,
                     index: position as u32,
                 };
-                if let Event::Effect { node, .. } = *operation
+                if let Event::Effect { node, kind } = *operation
                     && self.active.get(&at).copied().unwrap_or(false)
                 {
-                    covered_effects.insert(node);
+                    if kind == EffectKind::TruthConversion {
+                        // Retain the current initializer admission rule.
+                        // This operation now also clobbers the SSA states.
+                        let first = &mut blocks[index].first_event;
+                        *first = Some(first.map_or(at.index, |old| old.min(at.index)));
+                    } else {
+                        covered_effects.insert(node);
+                    }
                 }
                 if let Event::Define { node } = *operation
                     && let Some(scope) = self.table.scopes.scope_of(node)
@@ -741,7 +747,7 @@ impl<'a> Evaluator<'a> {
         let module = &table.graphs[ScopeId::MODULE.index()];
         let builtins_rebindable = policy.foreign_writes_builtins
             || module
-                .cfg
+                .cfg()
                 .blocks
                 .iter()
                 .flat_map(|block| &block.events)
@@ -756,11 +762,11 @@ impl<'a> Evaluator<'a> {
             table,
             policy,
             scope,
-            memo: HashMap::new(),
+            memo: vec![None; graph.ssa().values.len()],
             expressions: HashMap::new(),
             evaluating: std::collections::HashSet::new(),
             reads: HashMap::new(),
-            tainted: vec![false; graph.cfg.blocks.len()],
+            tainted: vec![false; graph.cfg().blocks.len()],
             active: HashMap::new(),
             builtins_rebindable,
             captures: HashMap::new(),
@@ -769,9 +775,10 @@ impl<'a> Evaluator<'a> {
             entries,
             initializer_globals: false,
             entry_tainted,
-            tainted_local: vec![false; graph.cfg.blocks.len()],
+            tainted_local: vec![false; graph.cfg().blocks.len()],
             dynamic_namespace: false,
             inert_decorations: std::collections::BTreeSet::new(),
+            inert_truth_conversions: HashSet::new(),
             parameter_defaults: HashMap::new(),
             enclosing_facts: HashMap::new(),
             plain_classes: HashMap::new(),
@@ -788,7 +795,7 @@ impl<'a> Evaluator<'a> {
             iteration_rows: HashMap::new(),
             deferred_rows: HashMap::new(),
         };
-        for (at, value) in &graph.ssa.reads {
+        for (at, value) in &graph.ssa().reads {
             if let Event::Read { node, var } = event(table, scope, *at) {
                 if matches!(
                     tree.node(*node),
@@ -838,12 +845,13 @@ impl<'a> Evaluator<'a> {
             self.solve_activity();
             self.solve_values(results);
             let inert = self.inert_decorations(results);
-            if inert == self.inert_decorations {
+            let truth_changed = self.refine_truth_activity(results);
+            if inert == self.inert_decorations && !truth_changed {
                 break;
             }
             self.inert_decorations = inert;
             self.active.clear();
-            self.memo.clear();
+            self.memo.fill(None);
         }
         // Creating a class solves its body: do it once the definer's other
         // values have settled, not in every round. The last round evaluated
@@ -860,7 +868,7 @@ impl<'a> Evaluator<'a> {
     /// annotations).
     fn inert_decorations(&mut self, results: &mut Results) -> std::collections::BTreeSet<NodeId> {
         let mut inert = std::collections::BTreeSet::new();
-        let cfg = &self.table.graphs[self.scope.index()].cfg;
+        let cfg = self.table.graphs[self.scope.index()].cfg();
         let definitions: Vec<NodeId> = cfg
             .blocks
             .iter()
@@ -971,7 +979,7 @@ impl<'a> Evaluator<'a> {
             return true;
         };
         let graph = &self.table.graphs[scope.index()];
-        let free = graph.cfg.blocks.iter().flat_map(|block| &block.events).any(|event| {
+        let free = graph.cfg().blocks.iter().flat_map(|block| &block.events).any(|event| {
             matches!(event, Event::Read { var, .. } if matches!(var.storage, Storage::Cell(owner) if owner != scope))
         });
         free || self.tree.walk(definition).into_iter().any(|node| {
@@ -994,7 +1002,7 @@ impl<'a> Evaluator<'a> {
     fn define_event(&self, definition: NodeId) -> Option<EventRef> {
         let graph = &self.table.graphs[self.scope.index()];
         graph
-            .cfg
+            .cfg()
             .blocks
             .iter()
             .enumerate()
@@ -1014,21 +1022,20 @@ impl<'a> Evaluator<'a> {
     /// Whether the definition statement itself binds `var` (its `def` or
     /// `class` name).
     fn definition_binds(&self, definition: NodeId, var: Var) -> bool {
-        self.table.graphs[self.scope.index()]
-            .cfg
-            .blocks
-            .iter()
-            .flat_map(|block| &block.events)
-            .any(|event| {
-                matches!(event, Event::Write { var: target, source: WriteSource::Definition(node), .. }
-                    if *node == definition && *target == var)
-            })
+        let ssa = self.table.graphs[self.scope.index()].ssa();
+        ssa.captured_bindings(var).iter().any(|&value| {
+            let ValueDef::Write(at) = *ssa.value(value) else {
+                return false;
+            };
+            matches!(event(self.table, self.scope, at),
+                Event::Write { source: WriteSource::Definition(node), .. } if *node == definition)
+        })
     }
 
     /// The capture reads a nested definition makes in this scope.
     fn definition_captures(&self, definition: NodeId) -> Vec<(NameId, ValueId, Var)> {
         self.table.graphs[self.scope.index()]
-            .ssa
+            .ssa()
             .reads
             .iter()
             .filter_map(|&(at, value)| match event(self.table, self.scope, at) {
@@ -1045,58 +1052,48 @@ impl<'a> Evaluator<'a> {
     /// analysis visits later in source order (a later branch of the same
     /// `if`), since the deferred job joins every state recorded after it
     /// was queued.
-    fn later_bindings(&mut self, results: &mut Results, at: EventRef, var: Var) -> Vec<Resolution> {
-        let graph = &self.table.graphs[self.scope.index()];
-        let later = events_after(&graph.cfg, at);
-        let tree = self.tree;
-        let at_key = tree.source_key(event_node(event(self.table, self.scope, at)));
-        let values: Vec<ValueId> = graph
-            .ssa
-            .values
-            .iter()
-            .enumerate()
-            .filter_map(|(index, definition)| match definition {
-                ValueDef::Write(written) | ValueDef::Delete(written)
-                    if matches!(event(self.table, self.scope, *written),
-                            Event::Write { var: target, .. } | Event::Delete { var: target, .. }
-                                if *target == var)
-                        && (later.contains(written)
-                            || (
-                                tree.source_key(event_node(event(
-                                    self.table, self.scope, *written,
-                                )))
-                                .line,
-                                tree.source_key(event_node(event(
-                                    self.table, self.scope, *written,
-                                )))
-                                .col,
-                            ) > (at_key.line, at_key.col)) =>
-                {
-                    Some(ValueId(index as u32))
-                }
-                _ => None,
-            })
-            .collect();
-        // A loop head a path from `at` enters starts a later iteration from
-        // the binding the loop began with, joined with the body's: the
-        // definer records that state after the job is queued.
-        let heads: Vec<(BlockId, ValueId)> = graph
-            .ssa
+    fn later_bindings(
+        &self,
+        results: &Results,
+        following: &FollowingEvents,
+        var: Var,
+    ) -> Vec<Resolution> {
+        let ssa = self.table.graphs[self.scope.index()].ssa();
+        let writes = ssa.captured_bindings(var).iter().copied().filter(|&value| {
+            let (ValueDef::Write(at) | ValueDef::Delete(at)) = *ssa.value(value) else {
+                unreachable!("the capture index only contains bindings");
+            };
+            following.includes(at) || {
+                let key = self
+                    .tree
+                    .source_key(event_node(event(self.table, self.scope, at)));
+                (key.line, key.col) > following.source_start
+            }
+        });
+        // A reachable loop head can enter a later iteration with the
+        // definer's original binding joined with the body's.
+        let loop_values = ssa
             .loop_entries
             .iter()
-            .filter(|&&(_, captured, _)| *graph.ssa.var(captured) == var)
-            .map(|&(block, _, value)| (block, value))
-            .collect();
-        let mut values = values;
-        for (block, value) in heads {
-            if self.block_reaches(at.block, block) {
-                values.push(value);
-            }
-        }
-        values
-            .into_iter()
+            .filter_map(|&(block, captured, value)| {
+                (following.blocks[block.index()] && *ssa.var(captured) == var).then_some(value)
+            });
+        writes
+            .chain(loop_values)
             .map(|value| self.resolve(results, value))
             .collect()
+    }
+
+    fn following_events(&self, at: EventRef) -> FollowingEvents {
+        let cfg = self.table.graphs[self.scope.index()].cfg();
+        let key = self
+            .tree
+            .source_key(event_node(event(self.table, self.scope, at)));
+        FollowingEvents {
+            at,
+            source_start: (key.line, key.col),
+            blocks: blocks_after(cfg, at.block),
+        }
     }
 
     /// The evaluator of a function, lambda or generator expression body
@@ -1125,6 +1122,7 @@ impl<'a> Evaluator<'a> {
             Node::GeneratorExp { generators, .. } => Some(generators.first().copied()),
             _ => None,
         };
+        let mut following = None;
         let mut entries = HashMap::new();
         for (name, value, var) in captures {
             let at_definition = self.resolve(results, value);
@@ -1151,7 +1149,8 @@ impl<'a> Evaluator<'a> {
                     ..at_definition
                 });
             }
-            let later = self.later_bindings(results, defined, var);
+            let following = following.get_or_insert_with(|| self.following_events(defined));
+            let later = self.later_bindings(results, following, var);
             if binds_own_name && !later.is_empty() {
                 // The job is queued once the definition binds its name; that
                 // state's binding enters without value facts
@@ -1253,7 +1252,7 @@ impl<'a> Evaluator<'a> {
         for ((_, name), value) in captures {
             entries.insert(name, self.resolve(results, value));
         }
-        let cfg = &self.table.graphs[self.scope.index()].cfg;
+        let cfg = self.table.graphs[self.scope.index()].cfg();
         'search: for (block_index, block) in cfg.blocks.iter().enumerate() {
             for (index, candidate) in block.events.iter().enumerate() {
                 if matches!(candidate, Event::Define { node } if *node == definition) {
@@ -1268,11 +1267,13 @@ impl<'a> Evaluator<'a> {
         let entry_tainted = tainted_at.is_some_and(|at| self.tainted_before(at));
         let mut outer_futures = HashMap::new();
         if let Some(at) = tainted_at {
+            let mut following = None;
             for (name, _, var) in self.definition_captures(definition) {
                 if var.storage != Storage::Global {
                     continue;
                 }
-                let mut parts = self.later_bindings(results, at, var);
+                let following = following.get_or_insert_with(|| self.following_events(at));
+                let mut parts = self.later_bindings(results, following, var);
                 if let Some(&outer) = self.outer_futures.get(&name) {
                     parts.push(outer);
                 }
@@ -1624,38 +1625,38 @@ fn join_resolutions(results: &mut Results, parts: &[Resolution]) -> Resolution {
     }
 }
 
-/// The events that may run after `at` in its scope: the rest of its block
-/// and every block reachable from it.
-fn events_after(
-    cfg: &crate::closed_world::cfg::Cfg,
+/// The current block's remaining events and all blocks reachable through at
+/// least one edge, computed once for a definition. A back edge can make
+/// earlier events of the current block reachable in a later iteration.
+struct FollowingEvents {
     at: EventRef,
-) -> std::collections::HashSet<EventRef> {
-    let mut out = std::collections::HashSet::new();
-    let events = |block: BlockId| cfg.blocks[block.index()].events.len() as u32;
-    for index in at.index + 1..events(at.block) {
-        out.insert(EventRef {
-            block: at.block,
-            index,
-        });
+    source_start: (u32, u32),
+    blocks: Vec<bool>,
+}
+
+impl FollowingEvents {
+    fn includes(&self, event: EventRef) -> bool {
+        (event.block == self.at.block && event.index > self.at.index)
+            || self.blocks[event.block.index()]
     }
+}
+
+fn blocks_after(cfg: &crate::closed_world::cfg::Cfg, from: BlockId) -> Vec<bool> {
     let mut seen = vec![false; cfg.blocks.len()];
-    let mut work = cfg.successors(at.block);
-    work.extend(cfg.blocks[at.block.index()].exception);
+    let mut work = cfg.successors(from);
+    work.extend(cfg.blocks[from.index()].exception);
     while let Some(block) = work.pop() {
         if std::mem::replace(&mut seen[block.index()], true) {
             continue;
         }
-        for index in 0..events(block) {
-            out.insert(EventRef { block, index });
-        }
         work.extend(cfg.successors(block));
         work.extend(cfg.blocks[block.index()].exception);
     }
-    out
+    seen
 }
 
 fn event(table: &ModuleTable, scope: ScopeId, at: EventRef) -> &Event {
-    &table.graphs[scope.index()].cfg.blocks[at.block.index()].events[at.index as usize]
+    &table.graphs[scope.index()].cfg().blocks[at.block.index()].events[at.index as usize]
 }
 
 impl<'a> Evaluator<'a> {
@@ -1671,7 +1672,7 @@ impl<'a> Evaluator<'a> {
         }
         let events = || {
             self.table.graphs[ScopeId::MODULE.index()]
-                .cfg
+                .cfg()
                 .blocks
                 .iter()
                 .flat_map(|block| &block.events)
@@ -1686,7 +1687,7 @@ impl<'a> Evaluator<'a> {
     /// Whether the module writes `var` somewhere in its own scope.
     fn module_binds(&self, var: Var) -> bool {
         self.table.graphs[ScopeId::MODULE.index()]
-            .cfg
+            .cfg()
             .blocks
             .iter()
             .flat_map(|block| &block.events)
@@ -1704,11 +1705,13 @@ impl<'a> Evaluator<'a> {
     /// The program point of an expression: the event its evaluation ends at
     /// (its own effect point, or the first event after its operands).
     fn point_of(&self, node: NodeId) -> Option<EventRef> {
-        let cfg = &self.table.graphs[self.scope.index()].cfg;
+        let cfg = self.table.graphs[self.scope.index()].cfg();
         for (block_index, block) in cfg.blocks.iter().enumerate() {
             for (index, candidate) in block.events.iter().enumerate() {
                 let found = match candidate {
-                    Event::Effect { node: effect, .. } => *effect == node,
+                    Event::Effect { node: effect, kind } => {
+                        *effect == node && *kind != EffectKind::TruthConversion
+                    }
                     _ => false,
                 };
                 if found {
@@ -1791,7 +1794,7 @@ impl<'a> ModuleEvaluation<'a> {
         else {
             return HashSet::new();
         };
-        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        let ssa = self.table.graphs[ScopeId::MODULE.index()].ssa();
         sites
             .filter(|&site| {
                 ssa.initializer_call(site)
@@ -1809,10 +1812,12 @@ impl<'a> ModuleEvaluation<'a> {
         definition: NodeId,
         scan: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        if self.initializer_activation {
+        if self.initializer_activation
+            || self.initializer_function_definition(site) != Some(definition)
+        {
             return None;
         }
-        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        let ssa = self.table.graphs[ScopeId::MODULE.index()].ssa();
         let row = ssa.initializer_call(site)?;
         let scope = self.table.scopes.scope_of(definition)?;
         if row.definition != definition
@@ -1956,7 +1961,7 @@ impl<'a> ModuleEvaluation<'a> {
         if self.table.owner(call) != ScopeId::MODULE {
             return None;
         }
-        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        let ssa = self.table.graphs[ScopeId::MODULE.index()].ssa();
         let input = ssa.initializer_call(call)?;
         let Event::Read { node: func, .. } = event(self.table, ScopeId::MODULE, input.callee)
         else {
@@ -1969,17 +1974,12 @@ impl<'a> ModuleEvaluation<'a> {
             return None;
         }
         let callee = evaluator.expression(&mut self.results, *func);
-        let value = evaluator.source_function_read(&mut self.results, *func, callee)?;
-        let ValueDef::Write(at) = ssa.value(value) else {
-            return None;
-        };
-        match event(self.table, ScopeId::MODULE, *at) {
-            Event::Write {
-                source: WriteSource::Definition(definition),
-                ..
-            } if *definition == input.definition => Some(*definition),
-            _ => None,
-        }
+        evaluator.source_function_read(&mut self.results, *func, callee)?;
+        input
+            .truth_conversions
+            .iter()
+            .all(|effect| evaluator.active.get(effect) == Some(&false))
+            .then_some(input.definition)
     }
 
     /// Every expression identity a function body's activation evaluates
@@ -2012,7 +2012,8 @@ impl<'a> ModuleEvaluation<'a> {
     /// fallback. Return direct origins so a container holding a callable
     /// does not make that callable the value of the module binding.
     pub(super) fn initializer_exit_value(&self, value: ValueId) -> InitializerExitValue<'_> {
-        let resolution = self.evaluators[&ScopeId::MODULE].memo[&value];
+        let resolution = self.evaluators[&ScopeId::MODULE].memo[value.index()]
+            .expect("settled initializer value");
         let data = self.results.get(resolution.result);
         InitializerExitValue {
             identities: resolution.identities,
@@ -2315,7 +2316,7 @@ impl<'a> ModuleEvaluation<'a> {
         }
         let evaluator = &self.evaluators[&ScopeId::MODULE];
         let table = evaluator.table;
-        let cfg = &table.graphs[ScopeId::MODULE.index()].cfg;
+        let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
         let at = cfg.blocks.iter().enumerate().find_map(|(block, data)| {
             data.events
                 .iter()

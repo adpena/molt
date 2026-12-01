@@ -9,7 +9,7 @@
 //!   at event granularity) over the same graphs, which every SSA form must
 //!   agree with, run over every scope of Molt's standard-library sources.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::cfg::{self, BlockId, Cfg, Event, Names, Var};
@@ -475,7 +475,7 @@ fn ssa_atoms(ssa: &Ssa, value: ValueId, out: &mut BTreeSet<Atom>, seen: &mut BTr
             out.insert(Atom::Delete(*at));
         }
         ValueDef::Phi { operands, .. } => {
-            for &operand in operands {
+            for &operand in ssa.phi_operands(*operands) {
                 ssa_atoms(ssa, operand, out, seen);
             }
         }
@@ -581,6 +581,66 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
     reads
 }
 
+/// Reconstruct the captured binding index from graph events and SSA values.
+fn assert_captured_bindings(graph: &Cfg, form: &Ssa, label: &str, scope: usize) {
+    let events = || graph.blocks.iter().flat_map(|block| &block.events);
+    let definitions: HashSet<_> = events()
+        .filter_map(|event| match event {
+            Event::Define { node } => Some(*node),
+            _ => None,
+        })
+        .collect();
+    let captured: HashSet<_> = events()
+        .filter_map(|event| match event {
+            Event::Read { var, node } if definitions.contains(node) => Some(*var),
+            _ => None,
+        })
+        .collect();
+    let mut values = HashMap::new();
+    for (index, &def) in form.values.iter().enumerate() {
+        if let ValueDef::Write(at) | ValueDef::Delete(at) = def {
+            assert!(
+                values.insert(at, ValueId(index as u32)).is_none(),
+                "{label}: scope {scope}, duplicate binding value at {at:?}"
+            );
+        }
+    }
+    let mut expected = HashMap::<Var, Vec<ValueId>>::new();
+    for (block, body) in graph.blocks.iter().enumerate() {
+        for (index, event) in body.events.iter().enumerate() {
+            let var = match event {
+                Event::Read { var, .. } | Event::Write { var, .. } | Event::Delete { var, .. } => {
+                    *var
+                }
+                _ => continue,
+            };
+            let bindings = expected.entry(var).or_default();
+            if !captured.contains(&var) {
+                continue;
+            }
+            let at = EventRef {
+                block: BlockId(block as u32),
+                index: index as u32,
+            };
+            let def = match event {
+                Event::Write { .. } => ValueDef::Write(at),
+                Event::Delete { .. } => ValueDef::Delete(at),
+                _ => continue,
+            };
+            let value = values[&at];
+            assert_eq!(*form.value(value), def, "{label}: scope {scope}, {at:?}");
+            bindings.push(value);
+        }
+    }
+    for (var, bindings) in expected {
+        assert_eq!(
+            form.captured_bindings(var),
+            bindings.as_slice(),
+            "{label}: scope {scope}, captured bindings of {var:?}"
+        );
+    }
+}
+
 /// Every read's SSA atoms equal its reaching definitions.
 fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
     let tree = tree_of(source, minor);
@@ -591,6 +651,7 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
         let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
         let form = ssa::build(&tree, &graph);
         ssa::assert_program_order(&graph, &form);
+        assert_captured_bindings(&graph, &form, label, index);
         let oracle = reaching(&graph);
         for (at, value) in &form.reads {
             let mut atoms = BTreeSet::new();
@@ -771,7 +832,7 @@ fn an_inline_target_and_its_lambda_capture_share_the_same_cell() {
         .expect("comprehension scope");
     let events = || {
         table.graphs[function.index()]
-            .cfg
+            .cfg()
             .blocks
             .iter()
             .flat_map(|block| &block.events)
@@ -948,6 +1009,7 @@ fn ssa_agrees_with_reaching_definitions_on_constructs() {
         "x = [y for y in range(3) if y] or {k: v for k, v in []}\nwith open(x) as f, open(f) as g:\n    del f\nprint(x)\n",
         "async def f(a):\n    async with a as b:\n        await b\n    async for c in b:\n        yield c\n    return (lambda q=c: q)\n",
         "class C(B, metaclass=M):\n    x: int = 1\n    y: str\n    def m(self):\n        return x\n",
+        "x = 1\ndef f():\n    return x, missing\ndef g():\n    return x\ndel x\nx = 2\ny = 3\n",
     ];
     for (index, source) in sources.iter().enumerate() {
         assert!(assert_ssa_matches_dataflow(source, 12, &format!("construct {index}")) > 0);
@@ -1023,8 +1085,8 @@ fn table_cost() {
     for tree in &trees {
         let table = super::table::module_table(tree, target);
         for graph in &table.graphs {
-            blocks += graph.cfg.blocks.len();
-            values += graph.ssa.values.len();
+            blocks += graph.cfg().blocks.len();
+            values += graph.ssa().values.len();
         }
     }
     let tabled = started.elapsed();
@@ -1355,8 +1417,8 @@ fn reaching_source_kinds(
 ) -> String {
     use super::cfg::WriteSource;
     let graph = &table.graphs[ScopeId::MODULE.index()];
-    let Some(value) = graph.ssa.reads.iter().find_map(|(at, value)| {
-        match &graph.cfg.blocks[at.block.index()].events[at.index as usize] {
+    let Some(value) = graph.ssa().reads.iter().find_map(|(at, value)| {
+        match &graph.cfg().blocks[at.block.index()].events[at.index as usize] {
             Event::Read { node: read, .. } if *read == node => Some(*value),
             _ => None,
         }
@@ -1370,7 +1432,7 @@ fn reaching_source_kinds(
         if !seen.insert(value) {
             continue;
         }
-        match graph.ssa.value(value) {
+        match graph.ssa().value(value) {
             ValueDef::Entry(_) => {
                 kinds.insert("Entry".to_owned());
             }
@@ -1378,11 +1440,13 @@ fn reaching_source_kinds(
                 kinds.insert("Delete".to_owned());
             }
             ValueDef::Unreachable => {}
-            ValueDef::Phi { operands, .. } => stack.extend(operands.iter().copied()),
+            ValueDef::Phi { operands, .. } => {
+                stack.extend(graph.ssa().phi_operands(*operands).iter().copied());
+            }
             ValueDef::Clobber { prev, .. } => stack.push(*prev),
             ValueDef::Write(at) => {
                 let Event::Write { source, .. } =
-                    &graph.cfg.blocks[at.block.index()].events[at.index as usize]
+                    &graph.cfg().blocks[at.block.index()].events[at.index as usize]
                 else {
                     continue;
                 };
@@ -3503,4 +3567,89 @@ def use(left, right, sink, alternate, index):
             left.union(&right).copied().collect()
         ]
     );
+}
+
+#[test]
+fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
+    use super::premise::CallbackWritable;
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use crate::catalog_generated::{OTHER_IDENTITY, PythonIdentity};
+
+    for (source, may_rebind) in [
+        (
+            "saved = __import__\nif gate:\n    pass\nafter = saved\n",
+            true,
+        ),
+        (
+            "saved = __import__\ntry:\n    if gate:\n        pass\nexcept:\n    after = saved\n",
+            true,
+        ),
+        (
+            "saved = __import__\nresult = not gate\nafter = saved\n",
+            true,
+        ),
+        (
+            "saved = __import__\ngate = 42\nif gate:\n    pass\nafter = saved\n",
+            false,
+        ),
+        (
+            "saved = __import__\nif not False:\n    pass\nafter = saved\n",
+            false,
+        ),
+    ] {
+        let tree = tree_of(source, 12);
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let policy = UnitPolicy {
+            callback: &CallbackWritable::All,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let saved_read = tree
+            .walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| {
+                matches!(tree.node(node), Node::Name { id, ctx: crate::tree::Ctx::Load } if &**id == "saved")
+            })
+            .expect("a saved binding read");
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let identities = evaluation.identities(saved_read);
+        if may_rebind {
+            assert!(identities.intersects(OTHER_IDENTITY), "{source}");
+        } else {
+            assert_eq!(
+                identities,
+                PythonIdentity::BUILTINS_IMPORT.mask(),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn initializer_call_remains_exact_before_its_result_is_truth_tested() {
+    let reached = run_program_fixture(
+        &[
+            (
+                "entry",
+                "def load():\n    import leaf\nif load():\n    pass\n",
+            ),
+            ("leaf", ""),
+        ],
+        &[ModuleId(0)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        reached[&ModuleId(0)].initializer.scan().local_calls.len(),
+        1
+    );
+    assert!(reached.contains_key(&ModuleId(1)));
 }

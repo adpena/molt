@@ -69,6 +69,8 @@ pub enum EffectKind {
     /// A call, operator dispatch, attribute or subscript access, iteration
     /// step or other operation that may run Python code.
     Operation,
+    /// Conversion of a conditional operand, after its evaluation.
+    TruthConversion,
     /// An `import` or `from ... import`.
     Import,
     /// `await`, `yield` or `yield from`: other code runs while suspended.
@@ -357,13 +359,9 @@ impl Builder<'_> {
     /// End the current block (if still open) and continue in a fresh one.
     fn terminate(&mut self, terminator: Terminator) {
         if self.block().terminator == Terminator::Open {
-            // Truth conversion and iteration can raise after their operand's
-            // read has completed. In a protected region the read has its own
-            // block. The branch or iteration step needs its own handler edge.
-            if matches!(
-                terminator,
-                Terminator::Branch { .. } | Terminator::Iterate { .. }
-            ) {
+            // Iteration can raise after its iterable's read has completed.
+            // A conditional's conversion has its own effect and handler edge.
+            if matches!(terminator, Terminator::Iterate { .. }) {
                 self.block().exception = self.handler;
             }
             self.block().terminator = terminator;
@@ -1168,6 +1166,7 @@ impl Builder<'_> {
             }
             _ => {
                 self.expression(test);
+                self.effect(test, EffectKind::TruthConversion);
                 self.terminate(Terminator::Branch { test, then, orelse });
             }
         }
@@ -1503,6 +1502,14 @@ impl Builder<'_> {
                 }
                 self.effect(node, EffectKind::Suspend);
             }
+            Node::UnaryOp {
+                op: ruff_python_ast::UnaryOp::Not,
+                operand,
+            } => {
+                let operand = *operand;
+                self.expression(operand);
+                self.effect(operand, EffectKind::TruthConversion);
+            }
             Node::Call { .. }
             | Node::BinOp { .. }
             | Node::UnaryOp { .. }
@@ -1541,16 +1548,7 @@ impl Builder<'_> {
                     let var = self.var(&parameter);
                     self.event(Event::Read { var, node });
                 }
-                let pure_not = matches!(
-                    tree.node(node),
-                    Node::UnaryOp {
-                        op: ruff_python_ast::UnaryOp::Not,
-                        ..
-                    }
-                );
-                if !pure_not {
-                    self.effect(node, EffectKind::Operation);
-                }
+                self.effect(node, EffectKind::Operation);
                 if let Some(name) = self.receiver_name(node) {
                     let var = self.var(&name);
                     self.event(Event::Write {

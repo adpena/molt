@@ -103,13 +103,12 @@ impl<'a> Evaluator<'a> {
             default_init_subclass &= body_effects & effects::CALLEE_ELISION_FORBIDDEN_EFFECTS == 0;
         }
         // The namespace where the body falls off its end.
-        let graph = &self.table.graphs[class_scope.index()];
-        let exits: Vec<(Box<str>, ValueId)> = graph
-            .ssa
+        let ssa = self.table.graphs[class_scope.index()].ssa();
+        let exits: Vec<(Box<str>, ValueId)> = ssa
             .exits
             .iter()
-            .filter(|(var, _)| graph.ssa.var(*var).storage == Storage::ClassNamespace)
-            .map(|&(var, value)| (self.table.names.get(graph.ssa.var(var).name).clone(), value))
+            .filter(|(var, _)| ssa.var(*var).storage == Storage::ClassNamespace)
+            .map(|&(var, value)| (self.table.names.get(ssa.var(var).name).clone(), value))
             .collect();
         let mut namespace: Vec<(Box<str>, Resolution)> = Vec::new();
         for (name, value) in exits {

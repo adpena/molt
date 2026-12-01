@@ -94,11 +94,11 @@ pub(super) fn normal_exit(
     if !flow.normal_exit {
         return InitializerPublication::NoNormalExit;
     }
-    let graph = &module.table.graphs[ScopeId::MODULE.index()];
+    let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
     let mut names = Vec::with_capacity(module.table.names.len());
     names.resize_with(module.table.names.len(), || None);
-    for &(var, value) in &graph.ssa.exits {
-        let var = graph.ssa.var(var);
+    for &(var, value) in &ssa.exits {
+        let var = ssa.var(var);
         if var.storage != Storage::Global {
             continue;
         }

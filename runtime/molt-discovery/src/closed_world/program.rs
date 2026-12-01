@@ -166,7 +166,7 @@ pub fn discover_program(
         ));
         let mut owners = BTreeMap::new();
         let mut contextual_calls = BTreeMap::new();
-        let ssa = &module.table.graphs[ScopeId::MODULE.index()].ssa;
+        let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
         for call in &initializer.scan.local_calls {
             let Some(row) = ssa.initializer_call(call.site) else {
                 continue;
