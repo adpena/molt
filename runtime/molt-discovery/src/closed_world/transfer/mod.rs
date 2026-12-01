@@ -46,7 +46,7 @@ use crate::catalog_generated::{
 use crate::closed_world::cfg::{
     BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
 };
-use crate::closed_world::premise::CallbackWritable;
+use crate::closed_world::premise::{CallbackReadLog, CallbackReader, CallbackWritable};
 use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;
@@ -103,6 +103,66 @@ pub struct UnitPolicy<'p> {
     /// Whether code elsewhere may run a function with another globals
     /// mapping (`code_rebinding`).
     pub code_rebinding: CodeRebinding<'p>,
+}
+
+/// Non-callback premises of a local solve. Preserve all exact inputs; only
+/// the callback premise can change under a validated read certificate.
+#[derive(PartialEq, Eq)]
+pub(super) struct UnitPolicyInputs {
+    canonical_imports: bool,
+    noncanonical_imports: Vec<String>,
+    callback_member_writes: MemberMask,
+    entry_invalid_members: MemberMask,
+    foreign_writes_builtins: bool,
+    target_minor: u8,
+    target_sys_platform: Option<String>,
+    native_class_preparation: bool,
+    activation_arguments: Vec<(NodeId, Box<str>)>,
+    code_rebinding: CodeRebindingInputs,
+}
+
+#[derive(PartialEq, Eq)]
+enum CodeRebindingInputs {
+    Closed,
+    Possible(Option<Vec<SourceKey>>),
+}
+
+impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
+    fn from(policy: &UnitPolicy<'_>) -> Self {
+        let UnitPolicy {
+            callback: _,
+            canonical_imports,
+            noncanonical_imports,
+            callback_member_writes,
+            entry_invalid_members,
+            foreign_writes_builtins,
+            target_minor,
+            target_sys_platform,
+            native_class_preparation,
+            activation_arguments,
+            code_rebinding,
+        } = *policy;
+        let code_rebinding = match code_rebinding {
+            CodeRebinding::Closed => CodeRebindingInputs::Closed,
+            CodeRebinding::Possible {
+                opaque_activation_sources,
+            } => {
+                CodeRebindingInputs::Possible(opaque_activation_sources.map(<[SourceKey]>::to_vec))
+            }
+        };
+        Self {
+            canonical_imports,
+            noncanonical_imports: noncanonical_imports.to_vec(),
+            callback_member_writes,
+            entry_invalid_members,
+            foreign_writes_builtins,
+            target_minor,
+            target_sys_platform: target_sys_platform.map(str::to_owned),
+            native_class_preparation,
+            activation_arguments: activation_arguments.to_vec(),
+            code_rebinding,
+        }
+    }
 }
 
 /// The `code_rebinding` premise: when code may rebind a function's globals,
@@ -417,6 +477,7 @@ struct Evaluator<'a> {
     tree: &'a Tree,
     table: &'a ModuleTable,
     policy: &'a UnitPolicy<'a>,
+    callback: CallbackReader<'a>,
     scope: ScopeId,
     // ValueId is dense, and solve_values visits every value in the scope.
     memo: Vec<Option<Resolution>>,
@@ -703,36 +764,30 @@ impl<'a> Evaluator<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
     ) -> (Self, Results) {
+        Self::solved_module_observing(tree, table, policy, None)
+    }
+
+    fn solved_module_observing(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a CallbackReadLog>,
+    ) -> (Self, Results) {
         let mut results = Results::new();
         if !policy.activation_arguments.is_empty() {
             results.enable_contextual_string_witnesses();
         }
-        let evaluator = Self::solved_scope(
+        let mut evaluator = Self::new_scope(
             tree,
             table,
             policy,
+            CallbackReader::new(policy.callback, reads),
             ScopeId::MODULE,
             HashMap::new(),
             false,
-            &mut results,
         );
+        evaluator.solve(&mut results);
         (evaluator, results)
-    }
-
-    /// An evaluator over one scope's body (the module, or a class body that
-    /// starts from `entries`), with its activity and values solved.
-    fn solved_scope(
-        tree: &'a Tree,
-        table: &'a ModuleTable,
-        policy: &'a UnitPolicy<'a>,
-        scope: ScopeId,
-        entries: HashMap<NameId, Resolution>,
-        entry_tainted: bool,
-        results: &mut Results,
-    ) -> Self {
-        let mut evaluator = Self::new_scope(tree, table, policy, scope, entries, entry_tainted);
-        evaluator.solve(results);
-        evaluator
     }
 
     /// An unsolved evaluator over one scope's body.
@@ -740,6 +795,7 @@ impl<'a> Evaluator<'a> {
         tree: &'a Tree,
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
+        callback: CallbackReader<'a>,
         scope: ScopeId,
         entries: HashMap<NameId, Resolution>,
         entry_tainted: bool,
@@ -761,6 +817,7 @@ impl<'a> Evaluator<'a> {
             tree,
             table,
             policy,
+            callback,
             scope,
             memo: vec![None; graph.ssa().values.len()],
             expressions: HashMap::new(),
@@ -941,7 +998,7 @@ impl<'a> Evaluator<'a> {
         if self.initializer_globals || self.scope_is_stable() || var.storage != Storage::Global {
             return false;
         }
-        if self.policy.callback.admits(var.name) {
+        if self.callback.admits(var.name) {
             return true;
         }
         match self.policy.code_rebinding {
@@ -1188,6 +1245,7 @@ impl<'a> Evaluator<'a> {
                 self.tree,
                 self.table,
                 self.policy,
+                self.callback,
                 scope,
                 entries,
                 entry_tainted,
@@ -1197,7 +1255,15 @@ impl<'a> Evaluator<'a> {
             body.solve(results);
             return Some(body);
         }
-        let body = Evaluator::new_scope(self.tree, self.table, self.policy, scope, entries, true);
+        let body = Evaluator::new_scope(
+            self.tree,
+            self.table,
+            self.policy,
+            self.callback,
+            scope,
+            entries,
+            true,
+        );
         Some(self.function_body(results, definition, body))
     }
 
@@ -1289,6 +1355,7 @@ impl<'a> Evaluator<'a> {
             self.tree,
             self.table,
             self.policy,
+            self.callback,
             scope,
             entries,
             entry_tainted,
@@ -1665,9 +1732,7 @@ impl<'a> Evaluator<'a> {
     /// (`_configure_callback_namespace`), or, when a star import exists,
     /// any global it reads (`_ensure_module_read_slots`).
     fn has_slot(&self, var: Var) -> bool {
-        if matches!(self.policy.callback,
-            CallbackWritable::Bounded { names, .. } if names.contains(&var.name))
-        {
+        if self.callback.writes_slot(var.name) {
             return true;
         }
         let events = || {
@@ -1748,7 +1813,16 @@ pub(super) struct InitializerExitValue<'a> {
 impl<'a> ModuleEvaluation<'a> {
     /// Solve the module body of `table` under `policy`.
     pub fn new(tree: &'a Tree, table: &'a ModuleTable, policy: &'a UnitPolicy<'a>) -> Self {
-        let (evaluator, results) = Evaluator::solved_module(tree, table, policy);
+        Self::observing(tree, table, policy, None)
+    }
+
+    pub(super) fn observing(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a CallbackReadLog>,
+    ) -> Self {
+        let (evaluator, results) = Evaluator::solved_module_observing(tree, table, policy, reads);
         ModuleEvaluation {
             tree,
             table,
@@ -1845,6 +1919,7 @@ impl<'a> ModuleEvaluation<'a> {
             self.tree,
             self.table,
             module.policy,
+            module.callback,
             scope,
             entries,
             module.tainted_before(row.callee),
@@ -2333,10 +2408,9 @@ impl<'a> ModuleEvaluation<'a> {
         let loader_binding = |name: &str| {
             let Some(metadata) = table.names.find(&Box::from(name)) else {
                 // Neither the module nor a bounded premise names it.
-                return !tainted
-                    || matches!(evaluator.policy.callback, CallbackWritable::Bounded { .. });
+                return !tainted || !evaluator.callback.is_unrestricted();
             };
-            let callback_rebinds = tainted && evaluator.policy.callback.admits(metadata);
+            let callback_rebinds = tainted && evaluator.callback.admits(metadata);
             let module_rebinds = cfg
                 .blocks
                 .iter()

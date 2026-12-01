@@ -160,7 +160,7 @@ mod tests {
         assert!(dormant.ssa.get().is_none());
         assert!(clone.ssa.get().is_none());
         let policy = UnitPolicy {
-            callback: &CallbackWritable::All,
+            callback: &CallbackWritable::ALL,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),

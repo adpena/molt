@@ -388,17 +388,16 @@ impl<'a> Evaluator<'a> {
         call: NodeId,
         default: Option<ResultId>,
     ) -> Option<ResultId> {
-        if matches!(self.policy.callback, CallbackWritable::All) {
+        if self.callback.is_unrestricted() {
             return None;
         }
         let (at, var, value) = self.reads.get(&call).copied()?;
         let _ = at;
         let resolution = self.resolve(results, value);
-        let dirty =
-            (self.policy.callback.admits(var.name) && !resolution.clean) || !resolution.star_clean;
+        let dirty = (self.callback.admits(var.name) && !resolution.clean) || !resolution.star_clean;
         let present =
             resolution.identities != UNBOUND_IDENTITY && !resolution.identities.is_empty();
-        if self.policy.callback.admits(var.name) && (!present || dirty) {
+        if self.callback.admits(var.name) && (!present || dirty) {
             return None;
         }
         let mut identities = resolution.identities;
