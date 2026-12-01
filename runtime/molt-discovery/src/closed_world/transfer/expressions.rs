@@ -229,7 +229,7 @@ impl<'a> Evaluator<'a> {
                     // have installed any module-owned callable here: the
                     // module escapes through the value (`_resolve_name`).
                     if (fact.invalidated || self.lookup_may_call(var))
-                        && matches!(self.policy.callback, CallbackWritable::All)
+                        && self.callback.is_unrestricted()
                     {
                         let mut fields = results.fields_of(result);
                         let escape = results.intern_deferred(vec![module_escape(self.tree)]);

@@ -14,13 +14,19 @@
 //! outside a scan view's universe (the view does not say whether other code
 //! writes it).
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::closed_world::cfg::NameId;
 
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CallbackWritable {
+pub struct CallbackWritable {
+    writes: CallbackWrites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CallbackWrites {
     /// Any global: no closed graph, or the module reflects its namespace.
     All,
     Bounded {
@@ -32,6 +38,10 @@ pub enum CallbackWritable {
 }
 
 impl CallbackWritable {
+    pub const ALL: Self = Self {
+        writes: CallbackWrites::All,
+    };
+
     /// Build the set from a premise's parts.
     ///
     /// `foreign`: the names other code writes, `None` when a written name is
@@ -43,25 +53,145 @@ impl CallbackWritable {
         universe: Option<&[NameId]>,
         own: Option<&[NameId]>,
     ) -> Self {
-        match (foreign, own) {
-            (Some(foreign), Some(own)) => CallbackWritable::Bounded {
+        let writes = match (foreign, own) {
+            (Some(foreign), Some(own)) => CallbackWrites::Bounded {
                 names: foreign.iter().chain(own).copied().collect(),
                 universe: universe.map(|names| names.iter().copied().collect()),
             },
-            _ => CallbackWritable::All,
-        }
+            _ => CallbackWrites::All,
+        };
+        Self { writes }
     }
 
-    /// Whether a callback may rebind `name`.
-    pub fn admits(&self, name: NameId) -> bool {
-        match self {
-            CallbackWritable::All => true,
-            CallbackWritable::Bounded { names, universe } => {
+    #[cfg(test)]
+    pub(super) fn admits(&self, name: NameId) -> bool {
+        self.answer(CallbackQuestion::MayRebind(name))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_unrestricted(&self) -> bool {
+        self.answer(CallbackQuestion::Unrestricted)
+    }
+
+    /// A from-import may name a member absent from the provider's interner.
+    /// A whole bounded premise accounts for it; a scan view does not.
+    pub(super) fn admits_provider_member(&self, name: Option<NameId>) -> bool {
+        self.answer(name.map_or(
+            CallbackQuestion::UninternedProviderMember,
+            CallbackQuestion::MayRebind,
+        ))
+    }
+
+    fn answer(&self, question: CallbackQuestion) -> bool {
+        match (&self.writes, question) {
+            (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
+            | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted)
+            | (
+                CallbackWrites::Bounded { universe: None, .. },
+                CallbackQuestion::UninternedProviderMember,
+            ) => false,
+            (CallbackWrites::All, _)
+            | (
+                CallbackWrites::Bounded {
+                    universe: Some(_), ..
+                },
+                CallbackQuestion::UninternedProviderMember,
+            ) => true,
+            (CallbackWrites::Bounded { names, .. }, CallbackQuestion::ExplicitSlot(name)) => {
+                names.contains(&name)
+            }
+            (CallbackWrites::Bounded { names, universe }, CallbackQuestion::MayRebind(name)) => {
                 names.contains(&name)
                     || universe
                         .as_ref()
                         .is_some_and(|known| !known.contains(&name))
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CallbackQuestion {
+    MayRebind(NameId),
+    ExplicitSlot(NameId),
+    Unrestricted,
+    UninternedProviderMember,
+}
+
+/// Answers consumed by one local evaluation under a fixed tree/interner.
+#[derive(Debug, Default)]
+pub(super) struct CallbackReads(HashMap<CallbackQuestion, bool>);
+
+impl CallbackReads {
+    pub(super) fn holds_under(&self, premise: &CallbackWritable) -> bool {
+        self.0
+            .iter()
+            .all(|(&question, &answer)| premise.answer(question) == answer)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CallbackReadLog(RefCell<CallbackReads>);
+
+impl CallbackReadLog {
+    pub(super) fn finish(self) -> CallbackReads {
+        self.0.into_inner()
+    }
+}
+
+/// A scope-local view of the same premise, optionally recording semantic reads.
+#[derive(Clone, Copy)]
+pub(super) struct CallbackReader<'a> {
+    premise: &'a CallbackWritable,
+    reads: Option<&'a CallbackReadLog>,
+}
+
+impl<'a> CallbackReader<'a> {
+    pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a CallbackReadLog>) -> Self {
+        Self { premise, reads }
+    }
+
+    pub(super) fn admits(self, name: NameId) -> bool {
+        self.read(CallbackQuestion::MayRebind(name))
+    }
+
+    pub(super) fn writes_slot(self, name: NameId) -> bool {
+        self.read(CallbackQuestion::ExplicitSlot(name))
+    }
+
+    pub(super) fn is_unrestricted(self) -> bool {
+        self.read(CallbackQuestion::Unrestricted)
+    }
+
+    fn read(self, question: CallbackQuestion) -> bool {
+        let answer = self.premise.answer(question);
+        if let Some(reads) = self.reads {
+            reads.0.borrow_mut().0.insert(question, answer);
+        }
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn individual_membership_does_not_certify_other_callback_answers() {
+        let name = NameId::from_index(0);
+        let projected = CallbackWritable::from_premise(Some(&[]), Some(&[]), Some(&[]));
+        let explicit = CallbackWritable::from_premise(Some(&[name]), None, Some(&[]));
+        assert_eq!(projected.admits(name), explicit.admits(name));
+        assert_eq!(projected.admits(name), CallbackWritable::ALL.admits(name));
+
+        let log = CallbackReadLog::default();
+        let reader = CallbackReader::new(&projected, Some(&log));
+        assert!(!reader.writes_slot(name));
+        assert!(!log.finish().holds_under(&explicit));
+
+        let log = CallbackReadLog::default();
+        let reader = CallbackReader::new(&projected, Some(&log));
+        assert!(!reader.is_unrestricted());
+        assert!(!log.finish().holds_under(&CallbackWritable::ALL));
     }
 }
