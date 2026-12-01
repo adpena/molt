@@ -302,10 +302,10 @@ class TypeAnnotationMixin(GeneratorMixinBase):
             return self.dict_value_hints[value.name]
         return self.global_dict_value_hints.get(value.name)
 
-    def _apply_type_facts(self, func_name: str) -> None:
+    def _apply_type_facts(self, func_name: str | None) -> None:
         if self.type_facts is None:
             return
-        if func_name == "molt_main":
+        if func_name is None:
             hints = self.type_facts.hints_for_globals(
                 self.type_facts_module, self.type_hint_policy
             )

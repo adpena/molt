@@ -485,6 +485,17 @@ class PythonImportTopology:
             self._remember_probe(path, probe, parent)
         return self._probes[path]
 
+    def regular_package_root(self, directory: Path) -> Path | None:
+        """Return the outermost regular package containing this directory."""
+        package_root = None
+        while self.is_file(directory / "__init__.py"):
+            package_root = directory
+            parent = directory.parent
+            if parent == directory:
+                break
+            directory = parent
+        return package_root
+
     def is_dir(self, path: Path) -> bool:
         result = self.probe(path)
         return result is not None and stat.S_ISDIR(result.mode)

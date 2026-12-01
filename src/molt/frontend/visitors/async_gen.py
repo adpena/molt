@@ -130,7 +130,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                     python_first_arg=self._python_first_positional_arg(node.args),
                     params=["self"],
                     compiler_params={"self"},
-                    type_facts_name=func_name,
+                    type_facts_name=qualname,
                 )
                 self._inherit_free_var_import_resolution(free_vars, prev_state)
                 self.current_method_first_param = params[0] if params else None
@@ -289,7 +289,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                 python_first_arg=self._python_first_positional_arg(node.args),
                 params=["self"],
                 compiler_params={"self"},
-                type_facts_name=func_name,
+                type_facts_name=qualname,
             )
             self._inherit_free_var_import_resolution(free_vars, prev_state)
             self.current_method_first_param = params[0] if params else None

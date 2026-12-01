@@ -111,7 +111,7 @@ schema = "molt-perf-methodology-v1"
 # effect, and demand vocabularies (HF-938 C2). The product binding analysis
 # and the inputs it reads can affect measured build work.
 version = 186
-content_sha256 = "f4bd2ae59a07fdd3bc4fe7333ebd49732d84f5b63e0957914178092f8adc1ada"
+content_sha256 = "33187e81261f84e67d8862ea8bc459a5db5473b48ec6f60af2c4cbe272a14af5"
 
 [[methodology]]
 path = "tools/safe_run.py"

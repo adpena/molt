@@ -202,8 +202,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     try_handler_scopes: list[TryScope]
     try_scopes: list[TryScope]
     try_suppress_depth: int | None
-    type_facts: Any
-    type_facts_module: Any
+    type_facts: TypeFacts | None
+    type_facts_module: str
     type_hint_policy: Any
     type_parameter_bindings: dict[str, TypeParameterBinding]
     unbound_check_names: set[str]
@@ -282,7 +282,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, _name: str | None, value: MoltValue, hint: TypeHint
     ) -> None: ...
 
-    def _apply_type_facts(self, func_name: str) -> None: ...
+    def _apply_type_facts(self, func_name: str | None) -> None: ...
 
     def _async_binding_hint(self, name: str) -> TypeHint: ...
 

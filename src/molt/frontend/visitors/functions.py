@@ -205,7 +205,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                     python_first_arg=self._python_first_positional_arg(node.args),
                     params=["self"],
                     compiler_params={"self"},
-                    type_facts_name=func_name,
+                    type_facts_name=qualname,
                 )
                 self._inherit_free_var_import_resolution(free_vars, prev_state)
                 self.global_decls = self._collect_global_decls(node.body)
@@ -397,7 +397,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 python_first_arg=self._python_first_positional_arg(node.args),
                 params=func_params,
                 param_types=_param_type_hints if _param_type_hints else None,
-                type_facts_name=func_name,
+                type_facts_name=qualname,
                 has_exception_handlers=self._body_has_exception_handlers(node.body),
                 code_slots=code_slots,
                 source_node=node,
