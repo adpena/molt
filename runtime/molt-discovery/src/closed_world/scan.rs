@@ -1,0 +1,2098 @@
+//! The scan projection (`python_import_scan._collect_imports`): what one
+//! scan unit's execution imports and declares, read from the solved
+//! transfer.
+//!
+//! A unit is a module body at import or one activation of a function,
+//! lambda or generator expression body (a `source_owner` scan). It projects
+//! the import statements and absolute import calls the unit executes: their
+//! candidate modules (`imports`), star-import modules, the source binding
+//! each alias or call publishes, the site of each import statement alias
+//! and import call (`source_sites`), and the callable declarations its
+//! execution makes
+//! (`source_values.declarations`). A statement executes when its block is
+//! reachable from the unit's entry with every conditional edge pruned by
+//! static truth (`ModuleImportFlow.may_execute`); a class body executes when
+//! its definition does. A nested function body never executes in its
+//! definer's unit.
+
+use std::collections::HashSet;
+
+use crate::catalog_generated::{
+    IMPORT_CALLABLE_IDENTITIES, IdentityMask, ImportArgumentRole, ImportBehavior, ImportCallable,
+    PythonIdentity, SOURCE_CALLABLE_IDENTITIES, import_callable,
+};
+use crate::closed_world::cfg::{Cfg, Event, Terminator};
+use crate::closed_world::partitions::{CallEvidence, ParameterClass, activation_partition};
+use crate::closed_world::regions::{RegionPhase, execution_regions};
+use crate::closed_world::scope::{ScopeId, ScopeKind};
+use crate::closed_world::table::ModuleTable;
+use crate::closed_world::transfer::{
+    LoaderImportAnchor, ModuleEvaluation, SourceAttribute, SourceCall, SourceElement, is_loaded,
+};
+use crate::facts::result::DemandPhase;
+use crate::tree::{Node, NodeId, SourceKey, Tree};
+use crate::value::Scalar;
+
+/// The import context of the scanned module (`ModuleImportContext`).
+#[derive(Clone, Debug)]
+pub struct ModuleContext<'a> {
+    /// `None` for the entry script.
+    pub module_name: Option<&'a str>,
+    pub is_package: bool,
+}
+
+/// One alias's source binding (`_SourceImportBinding`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceBinding {
+    pub alias: SourceKey,
+    pub bases: Vec<String>,
+    pub member: Option<String>,
+}
+
+/// The code one scan projects (`_collect_imports`' `source_owner`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanUnit {
+    /// The module body at import (`source_owner=None`).
+    Module,
+    /// One activation of the function, lambda or generator expression
+    /// defined by this node.
+    Owner(NodeId),
+}
+
+/// What an import request is (`ImportOperationKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportRequestKind {
+    Statement,
+    /// `importlib.import_module` or `importlib.util.find_spec`.
+    ImportModule,
+    /// `__import__`.
+    DunderImport,
+}
+
+impl ImportRequestKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImportRequestKind::Statement => "statement",
+            ImportRequestKind::ImportModule => "import_module",
+            ImportRequestKind::DunderImport => "dunder_import",
+        }
+    }
+}
+
+/// One import operation (`StaticImportRequest`) with no package argument
+/// and no proven globals state: the requests this port resolves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRequest {
+    pub kind: ImportRequestKind,
+    pub name: String,
+    pub level: u32,
+    pub fromlist: Vec<String>,
+    /// Whether an `__import__` call passed its `globals` operand.
+    pub globals_were_supplied: bool,
+    /// The value an `import_module` call's `package` operand captures.
+    pub package_argument: Option<MetadataValue>,
+    /// A `__import__` level operand of a type that must raise.
+    pub level_is_invalid: bool,
+}
+
+/// An import metadata value captured from an operand
+/// (`StaticMetadataValue`): a known string, `None`, or unknown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MetadataValue {
+    Known(String),
+    None,
+    /// A value of another known kind, which an import rejects.
+    Invalid,
+    Unknown,
+}
+
+impl MetadataValue {
+    /// `(kind, value)` as the scan payload spells it.
+    pub fn parts(&self) -> (&'static str, Option<&str>) {
+        match self {
+            MetadataValue::Known(value) => ("known", Some(value)),
+            MetadataValue::None => ("none", None),
+            MetadataValue::Invalid => ("invalid", None),
+            MetadataValue::Unknown => ("unknown", None),
+        }
+    }
+}
+
+/// The graph candidates of one request (`StaticImportPlan`). This port
+/// plans proven requests (no error) and requests that need runtime custody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub modules: Vec<String>,
+    /// Why the request cannot import, in name order.
+    pub errors: Vec<ImportError>,
+    pub requires_runtime: bool,
+    pub requires_runtime_execution: bool,
+}
+
+/// Why a static import request cannot import (`ImportResolutionError`):
+/// the errors an absolute or package-anchored request plans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ImportError {
+    EmptyName,
+    InvalidPackage,
+    NoParent,
+    UnknownPackage,
+}
+
+impl ImportError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImportError::EmptyName => "empty_name",
+            ImportError::InvalidPackage => "invalid_package",
+            ImportError::NoParent => "no_parent",
+            ImportError::UnknownPackage => "unknown_package",
+        }
+    }
+}
+
+impl ImportPlan {
+    fn proven(modules: Vec<String>) -> Self {
+        ImportPlan {
+            modules,
+            errors: Vec::new(),
+            requires_runtime: false,
+            requires_runtime_execution: false,
+        }
+    }
+
+    /// The plan of a site whose request is unknown until run time.
+    fn runtime() -> Self {
+        ImportPlan {
+            modules: Vec::new(),
+            errors: Vec::new(),
+            requires_runtime: true,
+            requires_runtime_execution: true,
+        }
+    }
+}
+
+/// One executed import operation (`SourceImportSite`): a statement alias,
+/// or an import call (`request` `None` when its operands decide it only at
+/// run time).
+///
+/// Not yet recorded: a relative statement that climbs past the top-level
+/// package, a relative or
+/// package-anchored `import_module` call and a relative `__import__` call.
+/// Their plans carry an error, metadata or a globals state this port does
+/// not model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportSite {
+    pub source: SourceKey,
+    pub request: Option<ImportRequest>,
+    pub plan: ImportPlan,
+    /// The plan without the fromlist (`owner_plan`).
+    pub owner_plan: ImportPlan,
+    /// `(asname or name, name)` per alias of a `from` import.
+    pub bindings: Vec<(String, String)>,
+}
+
+impl ImportSite {
+    /// A site whose request resolves statically to `name` and `fromlist`.
+    fn proven(source: SourceKey, request: ImportRequest, base: &str) -> Self {
+        let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
+        ImportSite {
+            source,
+            plan: ImportPlan::proven(candidates(base, &members)),
+            owner_plan: ImportPlan::proven(candidates(base, &[])),
+            request: Some(request),
+            bindings: Vec::new(),
+        }
+    }
+
+    /// `record_site(node, None)`.
+    fn runtime(source: SourceKey) -> Self {
+        ImportSite {
+            source,
+            request: None,
+            plan: ImportPlan::runtime(),
+            owner_plan: ImportPlan::runtime(),
+            bindings: Vec::new(),
+        }
+    }
+}
+
+/// What a function's activation returns (`FunctionKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FunctionKind {
+    Sync,
+    Async,
+    Generator,
+    AsyncGenerator,
+}
+
+impl FunctionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FunctionKind::Sync => "sync",
+            FunctionKind::Async => "async",
+            FunctionKind::Generator => "gen",
+            FunctionKind::AsyncGenerator => "asyncgen",
+        }
+    }
+}
+
+/// The callable shape a definition's execution declares
+/// (`PythonSourceCallableDeclaration`, `_declare_function`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declaration {
+    pub owner: SourceKey,
+    pub kind: FunctionKind,
+    /// Positional-only then positional-or-keyword parameters.
+    pub positional: Vec<SourceKey>,
+    pub vararg: Option<SourceKey>,
+    /// Positional-or-keyword then keyword-only parameters, by name.
+    pub keywords: Vec<(String, SourceKey)>,
+    pub kwarg: Option<SourceKey>,
+    /// The parameters without a default, in key order.
+    pub required: Vec<SourceKey>,
+}
+
+/// What one activation returns and yields (`PythonFunctionResult`): the
+/// source origins of its values, each set in key order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionResult {
+    pub owner: SourceKey,
+    pub returned: Vec<SourceKey>,
+    pub returned_exposed: Vec<SourceKey>,
+    pub yielded: Vec<SourceKey>,
+    pub yielded_exposed: Vec<SourceKey>,
+    /// Every completion returns a call's own value: no fall-through, at
+    /// least one executed `return`, and each returns a call whose value's
+    /// only origin is that call.
+    pub returns_calls_only: bool,
+}
+
+/// What one scan unit's execution imports and declares.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitScan {
+    pub imports: Vec<String>,
+    pub star_modules: Vec<String>,
+    pub bindings: Vec<SourceBinding>,
+    pub sites: Vec<ImportSite>,
+    /// In source-key order, the unit's owner first among equals.
+    pub declarations: Vec<Declaration>,
+    /// A function or lambda owner's result (`source_values.functions`).
+    pub function: Option<FunctionResult>,
+    /// Member reads of source values in the unit's region, in key order
+    /// (`source_values.attributes`).
+    pub attributes: Vec<SourceAttribute>,
+    /// Each evaluated expression in the unit's region that may be a source
+    /// callable, with those identities, in key order
+    /// (`source_values.callables`).
+    pub callables: Vec<(SourceKey, IdentityMask)>,
+    /// The source elements read in the unit's region, in key order
+    /// (`source_values.elements`).
+    pub elements: Vec<SourceElement>,
+    /// A `def` or `lambda` owner's argument classes, unless the scan binds
+    /// activation arguments (`source_values.activation_partitions`).
+    pub partitions: Vec<(SourceKey, Vec<ParameterClass>)>,
+    /// The member writes the unit's execution makes on a source receiver,
+    /// in evaluation order (`source_values.attribute_writes`).
+    pub attribute_writes: Vec<AttributeWrite>,
+    /// The calls of source callables in the unit's region, in key order
+    /// (`source_values.calls`).
+    pub calls: Vec<SourceCall>,
+    /// Each `await` or `yield from` of a source value in the unit's region,
+    /// with that value's origins, in key order (`source_values.completions`).
+    pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
+    /// What each call of a source callable would import if it were an
+    /// import callable, in evaluation order (`source_values.call_imports`).
+    pub call_imports: Vec<CallImport>,
+    /// The demands the unit's execution makes of source values
+    /// (`source_demands`). A set: the consumer joins each incidence once and
+    /// drains to a fixed point, so the order carries no meaning.
+    pub demands: Vec<SourceDemand>,
+}
+
+/// One demand of a source value (`_SourceValueDemand`): why the value's
+/// deferred code may run, with the call's operand count, the scanned owner
+/// and the argument call that reaches it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceDemand {
+    pub source: SourceKey,
+    pub phase: DemandPhase,
+    pub argument_count: Option<u32>,
+    pub owner: Option<SourceKey>,
+    pub argument_call: Option<SourceKey>,
+}
+
+/// A conditional import plan of a source call and its returned-value
+/// provenance (`SourceImportCall`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallImport {
+    /// The import callables of the plan's signature group.
+    pub identities: IdentityMask,
+    pub site: ImportSite,
+    pub returned_modules: Vec<String>,
+    pub returned_sources: Vec<SourceKey>,
+    pub returned_exposed: Vec<SourceKey>,
+}
+
+/// A member store or delete on a source receiver, or a `setattr` or
+/// `delattr` call with a source receiver (`SourceAttributeWrite`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttributeWrite {
+    pub source: SourceKey,
+    /// The scanned owner (`None` for the module body).
+    pub owner: Option<SourceKey>,
+    /// The receiver's source origins, in key order.
+    pub receivers: Vec<SourceKey>,
+    /// The member names, when finite.
+    pub names: Option<Vec<Box<str>>>,
+}
+
+fn is_compiler_intrinsics_module(module: &str) -> bool {
+    module == "_intrinsics" || module.ends_with("._intrinsics")
+}
+
+/// `static_import_candidates`.
+fn candidates(base: &str, names: &[&str]) -> Vec<String> {
+    if base.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(base.to_owned())
+        .chain(
+            names
+                .iter()
+                .filter(|name| !name.is_empty() && **name != "*")
+                .map(|name| format!("{base}.{name}")),
+        )
+        .collect()
+}
+
+/// The absolute base of a relative import, or `None` when it climbs past
+/// the top-level package.
+fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) -> Option<String> {
+    let name = context.module_name?;
+    let mut package: Vec<&str> = name.split('.').collect();
+    if !context.is_package {
+        package.pop();
+    }
+    for _ in 1..level {
+        package.pop()?;
+    }
+    if package.is_empty() {
+        return None;
+    }
+    let mut base = package.join(".");
+    if let Some(module) = module.filter(|module| !module.is_empty()) {
+        base.push('.');
+        base.push_str(module);
+    }
+    Some(base)
+}
+
+/// The blocks of `cfg` reachable from its entry, with each conditional edge
+/// whose test has a static truth pruned to the taken side.
+fn reachable_blocks(cfg: &Cfg, evaluation: &mut ModuleEvaluation<'_>) -> Vec<bool> {
+    let mut seen = vec![false; cfg.blocks.len()];
+    let mut work = vec![cfg.entry];
+    while let Some(block) = work.pop() {
+        if std::mem::replace(&mut seen[block.index()], true) {
+            continue;
+        }
+        let data = &cfg.blocks[block.index()];
+        if let Some(handler) = data.exception {
+            work.push(handler);
+        }
+        match &data.terminator {
+            Terminator::Branch { test, then, orelse } => match evaluation.truth(*test) {
+                Some(true) => work.push(*then),
+                Some(false) => work.push(*orelse),
+                None => work.extend([*then, *orelse]),
+            },
+            _ => work.extend(cfg.successors(block)),
+        }
+    }
+    seen
+}
+
+/// The event nodes the execution of `root`'s body reaches: its own and
+/// those of every class body and generator expression body whose
+/// definition it reaches (the scan visits a generator expression's body
+/// where the expression is evaluated; list, set and dict comprehensions are
+/// already inline in their parent's graph).
+fn executed_nodes(
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+    root: ScopeId,
+) -> (HashSet<NodeId>, HashSet<ScopeId>) {
+    let mut executed = HashSet::new();
+    let mut scopes = HashSet::new();
+    let mut work = vec![root];
+    while let Some(scope) = work.pop() {
+        if !scopes.insert(scope) {
+            continue;
+        }
+        let cfg = &table.graphs[scope.0 as usize].cfg;
+        let reachable = reachable_blocks(cfg, evaluation);
+        for (block, live) in cfg.blocks.iter().zip(reachable) {
+            if !live {
+                continue;
+            }
+            for event in &block.events {
+                let node = match event {
+                    Event::Read { node, .. }
+                    | Event::Write { node, .. }
+                    | Event::Delete { node, .. }
+                    | Event::Effect { node, .. }
+                    | Event::Define { node } => *node,
+                };
+                executed.insert(node);
+                if let Event::Define { node } = event
+                    && let Some(child) = table.scopes.scope_of(*node)
+                    && matches!(
+                        table.scopes.scopes[child.0 as usize].kind,
+                        ScopeKind::Class | ScopeKind::Comprehension
+                    )
+                {
+                    work.push(child);
+                }
+            }
+        }
+    }
+    (executed, scopes)
+}
+
+/// What `unit`'s execution imports and declares. `None` when an owner
+/// unit names no function, lambda or generator expression scope.
+///
+/// `opaque` is the unit's premise of opaque activations
+/// (`opaque_activation_sources`, `None` when absent): it chooses how a
+/// call of proven source functions exposes its operands, so units that
+/// differ only there share one evaluation.
+pub fn scan_unit(
+    tree: &Tree,
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+    context: &ModuleContext<'_>,
+    unit: ScanUnit,
+    opaque: Option<&[SourceKey]>,
+) -> Option<UnitScan> {
+    let root = match unit {
+        ScanUnit::Module => ScopeId::MODULE,
+        ScanUnit::Owner(owner) => table.scopes.scope_of(owner)?,
+    };
+    let (executed, mut scopes) = executed_nodes(table, evaluation, root);
+    let mut declared = executed.clone();
+    if let ScanUnit::Owner(owner) = unit
+        && let Some(definer) = table.scopes.scope(root).parent
+    {
+        // The owner's decorators, defaults and annotations ran in its
+        // definer when its definition executed: the definitions they hold
+        // are declared within the owner's region (`in_region`). The
+        // definer's own definers run too (the unit's binding path).
+        let region: HashSet<NodeId> = tree.walk(owner).into_iter().collect();
+        let (definer_nodes, definer_scopes) = executed_nodes(table, evaluation, definer);
+        declared.extend(
+            definer_nodes
+                .into_iter()
+                .filter(|node| region.contains(node)),
+        );
+        scopes.extend(definer_scopes);
+        let mut ancestor = table.scopes.scope(definer).parent;
+        while let Some(scope) = ancestor {
+            scopes.insert(scope);
+            ancestor = table.scopes.scope(scope).parent;
+        }
+    }
+    evaluation.solve_scopes(&scopes);
+    let declarations = declarations(tree, table, &declared, unit);
+    let callables = source_reads(tree, evaluation, &declared);
+    let function = match unit {
+        ScanUnit::Owner(owner) => function_result(tree, table, evaluation, &executed, owner, root),
+        ScanUnit::Module => None,
+    };
+    let mut projector = Projector {
+        tree,
+        executed: &executed,
+        evaluation,
+        context,
+        out: UnitScan::default(),
+    };
+    match unit {
+        ScanUnit::Module => {
+            if let Node::Module { body } = tree.node(Tree::ROOT) {
+                projector.body(body);
+            }
+        }
+        ScanUnit::Owner(owner) => match tree.node(owner) {
+            Node::FunctionDef { body, .. } => projector.body(body),
+            // An expression body's calls belong to no statement of the unit.
+            Node::Lambda { body, .. } => projector.expression_call_imports(*body, root),
+            Node::GeneratorExp { .. } => projector.expression_call_imports(owner, root),
+            _ => return None,
+        },
+    }
+    let mut out = projector.out;
+    out.declarations = declarations;
+    out.function = function;
+    let region = match unit {
+        ScanUnit::Module => None,
+        ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
+    };
+    out.callables = callables;
+    let roots: Vec<NodeId> = match unit {
+        ScanUnit::Module => match tree.node(Tree::ROOT) {
+            Node::Module { body } => body.clone(),
+            _ => Vec::new(),
+        },
+        ScanUnit::Owner(owner) => match tree.node(owner) {
+            Node::FunctionDef { body, .. } => body.clone(),
+            Node::Lambda { body, .. } => vec![*body],
+            Node::GeneratorExp { .. } => {
+                crate::lexical::regions(tree, owner, table.scopes.annotation_execution).body
+            }
+            _ => Vec::new(),
+        },
+    };
+    let regions = execution_regions(
+        tree,
+        evaluation,
+        &roots,
+        unit == ScanUnit::Module,
+        table.scopes.annotation_execution,
+    );
+    let owner_key = match unit {
+        ScanUnit::Module => None,
+        ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
+    };
+    out.attribute_writes = attribute_writes(tree, evaluation, &executed, &regions, owner_key);
+    let source_calls: HashSet<SourceKey> = evaluation
+        .source_calls(None, &all_scopes(table))
+        .into_iter()
+        .map(|call| call.owner)
+        .collect();
+    out.call_imports = call_imports(tree, evaluation, &executed, &regions, &source_calls);
+    evaluation.prepare_iterations(&scopes);
+    out.demands = Demands {
+        tree,
+        table,
+        evaluation,
+        executed: &executed,
+        scopes: &scopes,
+        owner: owner_key,
+        opaque,
+        rows: Vec::new(),
+    }
+    .project(&regions, unit);
+    if let ScanUnit::Owner(owner) = unit
+        && !evaluation.binds_activation_arguments()
+        && matches!(
+            tree.node(owner),
+            Node::FunctionDef { .. } | Node::Lambda { .. }
+        )
+    {
+        // A call the unit's analysis evaluates has evidence: its callee's
+        // identities and whether a source callable may receive it.
+        let classes = activation_partition(tree, owner, |call| {
+            let Node::Call { func, .. } = tree.node(call) else {
+                return None;
+            };
+            executed.contains(&call).then(|| CallEvidence {
+                callees: evaluation.identities(*func),
+                reaches_source: evaluation
+                    .origins(*func)
+                    .is_some_and(|(origins, _)| !origins.is_empty()),
+            })
+        });
+        out.partitions = vec![(tree.source_key(owner), classes)];
+    }
+    out.attributes = evaluation.source_attributes(region, &scopes);
+    out.elements = evaluation.source_elements(region, &scopes);
+    out.calls = evaluation.source_calls(region, &scopes);
+    out.completions = evaluation.source_completions(region, &scopes);
+    // Executing a type parameter list or a `type` statement imports
+    // `typing`, after every other import (`needs_typing`).
+    if executed.iter().any(|&node| match tree.node(node) {
+        Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. } => {
+            !type_params.is_empty()
+        }
+        Node::TypeAlias { .. } => true,
+        _ => false,
+    }) {
+        out.imports.push("typing".to_owned());
+    }
+    Some(out)
+}
+
+/// Evaluate every expression of `evaluated`, so the transfer publishes its
+/// member selections and element rows, and return the possible source
+/// callables among the loaded ones (`source_callables`), in key order.
+fn source_reads(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    evaluated: &HashSet<NodeId>,
+) -> Vec<(SourceKey, IdentityMask)> {
+    let mut nodes: Vec<NodeId> = evaluated
+        .iter()
+        .copied()
+        .filter(|&node| tree.node(node).is_expr())
+        .collect();
+    nodes.sort_by_key(|&node| tree.source_key(node));
+    let mut callables = Vec::new();
+    for node in nodes {
+        if !is_loaded(tree, node) {
+            // A member or subscript store or delete publishes the member
+            // or mapping write when its target is evaluated.
+            if matches!(
+                tree.node(node),
+                Node::Attribute { .. } | Node::Subscript { .. }
+            ) {
+                evaluation.origins(node);
+            }
+            continue;
+        }
+        let followed = evaluation.identities(node) & SOURCE_CALLABLE_IDENTITIES;
+        if !followed.is_empty() {
+            callables.push((tree.source_key(node), followed));
+        }
+    }
+    callables
+}
+
+/// The demand projection of one unit (`_visit`'s `demand` calls and
+/// `_source_demands` rows) over its execution regions.
+struct Demands<'t, 'e, 'a> {
+    tree: &'t Tree,
+    table: &'t ModuleTable,
+    evaluation: &'e mut ModuleEvaluation<'a>,
+    executed: &'t HashSet<NodeId>,
+    scopes: &'t HashSet<ScopeId>,
+    owner: Option<SourceKey>,
+    /// The unit's opaque activation sources (`opaque_activation_sources`).
+    opaque: Option<&'t [SourceKey]>,
+    rows: Vec<SourceDemand>,
+}
+
+impl Demands<'_, '_, '_> {
+    fn project(mut self, regions: &[(NodeId, RegionPhase)], unit: ScanUnit) -> Vec<SourceDemand> {
+        // A generator expression's clauses advance with its body, never
+        // with the creation of the generator: their facts come first and
+        // name no consumer.
+        if let ScanUnit::Owner(owner) = unit
+            && let Node::GeneratorExp { generators, .. } = self.tree.node(owner)
+        {
+            for clause in generators.clone() {
+                self.iteration(clause, None);
+            }
+        }
+        for &(node, phase) in regions {
+            match phase {
+                RegionPhase::Evaluate => self.visit(node),
+                RegionPhase::Context(phase) => self.demand(node, phase, false, None),
+            }
+        }
+        // Each demand once, at its first occurrence.
+        let mut seen = HashSet::new();
+        self.rows.retain(|row| {
+            seen.insert((
+                row.source,
+                row.phase,
+                row.argument_count,
+                row.owner,
+                row.argument_call,
+            ))
+        });
+        self.rows
+    }
+
+    /// The rows of one loop's iteration fact, for `owner`.
+    fn iteration(&mut self, clause: NodeId, owner: Option<SourceKey>) {
+        for deferred in self.evaluation.node_iteration(clause, self.scopes) {
+            if deferred.phase != DemandPhase::Call {
+                self.rows.push(SourceDemand {
+                    source: deferred.source,
+                    phase: deferred.phase,
+                    argument_count: None,
+                    owner,
+                    argument_call: deferred.argument_call,
+                });
+            }
+        }
+    }
+
+    fn row(&mut self, source: SourceKey, phase: DemandPhase, argument_count: Option<u32>) {
+        self.rows.push(SourceDemand {
+            source,
+            phase,
+            argument_count,
+            owner: self.owner,
+            argument_call: None,
+        });
+    }
+
+    /// `demand`: the value's origins (its exposed origins for `contents`)
+    /// at `phase` (an escape exposes them), the module escapes it holds, and
+    /// the module namespace it exposes.
+    fn demand(
+        &mut self,
+        node: NodeId,
+        phase: DemandPhase,
+        contents: bool,
+        argument_count: Option<u32>,
+    ) {
+        let Some(view) = self.evaluation.demand_view(node) else {
+            return;
+        };
+        let mut origins = if contents { view.exposed } else { view.origins };
+        if phase == DemandPhase::Call {
+            origins.retain(|origin| {
+                !view.deferred.iter().any(|deferred| {
+                    deferred.phase == DemandPhase::Factory && deferred.source == *origin
+                })
+            });
+        }
+        origins.sort();
+        origins.dedup();
+        let shown = if phase == DemandPhase::Escape {
+            DemandPhase::Expose
+        } else {
+            phase
+        };
+        for origin in origins {
+            self.row(origin, shown, argument_count);
+        }
+        if !matches!(
+            phase,
+            DemandPhase::Read | DemandPhase::Factory | DemandPhase::Expose
+        ) {
+            let refs = if contents {
+                view.exposed_deferred
+            } else {
+                view.deferred
+            };
+            let escape = if phase == DemandPhase::Escape {
+                DemandPhase::Expose
+            } else {
+                DemandPhase::Escape
+            };
+            for deferred in refs {
+                if deferred.source.kind == "Module" && deferred.phase == DemandPhase::Escape {
+                    self.row(deferred.source, escape, None);
+                }
+            }
+        }
+        if view.exposes_module_globals && !matches!(phase, DemandPhase::Read | DemandPhase::Factory)
+        {
+            let module = self.tree.source_key(Tree::ROOT);
+            self.row(module, DemandPhase::Expose, None);
+        }
+    }
+
+    /// Whether a binding of `name` by `node` publishes it: the binding's
+    /// scope declares it `global` or `nonlocal` (`publishes_binding`).
+    fn publishes(&self, node: NodeId, name: &str) -> bool {
+        let declarations = &self.table.scopes.scope(self.table.owner(node)).declarations;
+        declarations.globals.contains(name) || declarations.nonlocals.contains(name)
+    }
+
+    /// `publishes_target`.
+    fn publishes_target(&self, node: NodeId, target: NodeId) -> bool {
+        match self.tree.node(target) {
+            Node::Name { id, .. } => self.publishes(node, id),
+            Node::Tuple { elts, .. } | Node::List { elts, .. } => {
+                elts.iter().any(|&child| self.publishes_target(node, child))
+            }
+            Node::Starred { value, .. } => self.publishes_target(node, *value),
+            Node::Attribute { .. } | Node::Subscript { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a statement or call may execute (`may_execute`): some node
+    /// of its own code is executed.
+    fn may_execute(&self, node: NodeId) -> bool {
+        let tree = self.tree;
+        self.executed.contains(&node)
+            || tree.walk(node).into_iter().any(|child| {
+                self.executed.contains(&child) && self.table.owner(child) == self.table.owner(node)
+            })
+    }
+
+    fn visit(&mut self, node: NodeId) {
+        let tree = self.tree;
+        let data = tree.node(node);
+        if (data.is_stmt() || matches!(data, Node::Call { .. })) && !self.may_execute(node) {
+            return;
+        }
+        // The statement's or expression's recorded executions; the call
+        // visit below owns the invocation demand.
+        for deferred in self
+            .evaluation
+            .node_deferred(node, self.scopes, self.opaque)
+        {
+            if deferred.phase != DemandPhase::Call {
+                self.rows.push(SourceDemand {
+                    source: deferred.source,
+                    phase: deferred.phase,
+                    argument_count: None,
+                    owner: self.owner,
+                    argument_call: deferred.argument_call,
+                });
+            }
+        }
+        // A loop's iteration fact (`demand_iteration`): a `for` statement,
+        // or each clause of an inline comprehension.
+        let loops: Vec<NodeId> = match data {
+            Node::For { .. } => vec![node],
+            Node::ListComp { generators, .. }
+            | Node::SetComp { generators, .. }
+            | Node::DictComp { generators, .. } => generators.clone(),
+            _ => Vec::new(),
+        };
+        for clause in loops {
+            self.iteration(clause, self.owner);
+        }
+        match data {
+            Node::Call {
+                func,
+                args,
+                keywords,
+            } => {
+                let unpacked = args
+                    .iter()
+                    .any(|&arg| matches!(tree.node(arg), Node::Starred { .. }))
+                    || keywords.iter().any(|&keyword| {
+                        matches!(tree.node(keyword), Node::Keyword { arg: None, .. })
+                    });
+                let count = (!unpacked).then(|| (args.len() + keywords.len()) as u32);
+                self.demand(*func, DemandPhase::Call, false, count);
+                self.demand(node, DemandPhase::Read, false, None);
+            }
+            Node::Attribute { ctx, .. } | Node::Name { ctx, .. } | Node::Subscript { ctx, .. }
+                if *ctx == crate::tree::Ctx::Load =>
+            {
+                self.demand(node, DemandPhase::Read, false, None);
+            }
+            Node::FunctionDef {
+                name,
+                decorator_list,
+                ..
+            }
+            | Node::ClassDef {
+                name,
+                decorator_list,
+                ..
+            } => {
+                for &decorator in decorator_list {
+                    self.demand(decorator, DemandPhase::Call, false, Some(1));
+                }
+                if self.publishes(node, name)
+                    || matches!(data, Node::ClassDef { .. }) && !decorator_list.is_empty()
+                {
+                    self.row(tree.source_key(node), DemandPhase::Expose, None);
+                }
+            }
+            Node::Assign { targets, value, .. } => {
+                if targets
+                    .iter()
+                    .any(|&target| self.publishes_target(node, target))
+                {
+                    self.demand(*value, DemandPhase::Escape, true, None);
+                }
+            }
+            Node::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            }
+            | Node::AugAssign { target, value, .. } => {
+                if self.publishes_target(node, *target) {
+                    self.demand(*value, DemandPhase::Escape, true, None);
+                }
+            }
+            Node::NamedExpr { target, value } => {
+                if matches!(tree.node(*target), Node::Name { id, .. } if self.publishes(node, id)) {
+                    self.demand(*value, DemandPhase::Escape, true, None);
+                }
+            }
+            Node::For { target, iter, .. } => {
+                if self.publishes_target(node, *target) {
+                    self.demand(*iter, DemandPhase::Escape, true, None);
+                }
+            }
+            Node::With { items, .. } => {
+                for &item in items {
+                    if let Node::WithItem {
+                        context_expr,
+                        optional_vars: Some(target),
+                    } = tree.node(item)
+                        && self.publishes_target(node, *target)
+                    {
+                        self.demand(*context_expr, DemandPhase::Escape, true, None);
+                    }
+                }
+            }
+            Node::Match { subject, cases } => {
+                let mut names = Vec::new();
+                for &case in cases {
+                    if let Node::MatchCase { pattern, .. } = tree.node(case) {
+                        crate::lexical::pattern_capture_names(tree, *pattern, &mut names);
+                    }
+                }
+                if names.iter().any(|name| self.publishes(node, name)) {
+                    self.demand(*subject, DemandPhase::Escape, true, None);
+                }
+            }
+            Node::ImportFrom { names, .. } => {
+                for &alias in names {
+                    if let Node::Alias { name, asname } = tree.node(alias) {
+                        let bound = asname.as_deref().unwrap_or(name);
+                        let phase = if self.publishes(node, bound) {
+                            DemandPhase::Expose
+                        } else {
+                            DemandPhase::Read
+                        };
+                        self.row(tree.source_key(alias), phase, None);
+                    }
+                }
+            }
+            Node::TypeAlias { name, .. } if self.publishes_target(node, *name) => {
+                self.row(tree.source_key(node), DemandPhase::Expose, None);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every scope of the module, for a fact the whole analysis holds.
+fn all_scopes(table: &ModuleTable) -> HashSet<ScopeId> {
+    (0..table.scopes.scopes.len())
+        .map(|index| ScopeId(index as u32))
+        .collect()
+}
+
+/// The import callable signatures of the catalog, each with the identities
+/// that share it, in catalog order (`import_callable_groups`).
+fn import_callable_groups() -> Vec<(ImportCallable, IdentityMask)> {
+    let mut groups: Vec<(ImportCallable, IdentityMask)> = Vec::new();
+    for &identity in IMPORT_CALLABLE_IDENTITIES {
+        let Some(callable) = import_callable(identity) else {
+            continue;
+        };
+        match groups.iter_mut().find(|(known, _)| *known == callable) {
+            Some((_, identities)) => *identities |= identity.mask(),
+            None => groups.push((callable, identity.mask())),
+        }
+    }
+    groups
+}
+
+/// The conditional import plans of the unit's source calls
+/// (`_conditional_import_call_plans`): a call of a source callable whose
+/// callees are not all source callables may be any import callable, so each
+/// signature group it can bind to plans the request it would make; an
+/// operand-dependent name leaves an opaque plan. Each plan appears once.
+fn call_imports(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    executed: &HashSet<NodeId>,
+    regions: &[(NodeId, RegionPhase)],
+    source_calls: &HashSet<SourceKey>,
+) -> Vec<CallImport> {
+    let groups = import_callable_groups();
+    let mut out: Vec<CallImport> = Vec::new();
+    for &(call, phase) in regions {
+        let Node::Call { func, .. } = tree.node(call) else {
+            continue;
+        };
+        let source = tree.source_key(call);
+        if phase != RegionPhase::Evaluate
+            || !executed.contains(&call)
+            || !source_calls.contains(&source)
+        {
+            continue;
+        }
+        let callees = evaluation.identities(*func);
+        let closed = !callees.is_empty() && (callees & !SOURCE_CALLABLE_IDENTITIES).is_empty();
+        for (callable, identities) in &groups {
+            if closed && !callees.intersects(*identities) {
+                continue;
+            }
+            for plan in call_import_transfers(tree, evaluation, call, callable, *identities) {
+                if !out.contains(&plan) {
+                    out.push(plan);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolve the name operand for both direct discovery and call projections.
+/// Preserve a known non-string so a caller can distinguish it from unknown.
+fn import_name_value(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    node: NodeId,
+) -> Option<Scalar> {
+    use crate::namespace_summary::{NameArg, Spelling, string_spelling_with_facts};
+
+    evaluation.value(node).or_else(|| {
+        let spelling = string_spelling_with_facts(tree, NameArg::Expr(node), |operand| {
+            match evaluation.value(operand) {
+                Some(Scalar::Str(text)) => Some(text),
+                _ => None,
+            }
+        });
+        match spelling {
+            Spelling::Exact(text) => Some(Scalar::Str(text)),
+            Spelling::Bound(_) | Spelling::Unknown => None,
+        }
+    })
+}
+
+/// `_absolute_import_name_witnesses`: extra graph roots while the call stays
+/// runtime bound. Two uncertain fields may be correlated, so do not combine
+/// their alternatives into invented names.
+fn absolute_import_name_witnesses(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    node: NodeId,
+) -> Vec<String> {
+    use crate::namespace_summary::{FormatPiece, format_piece};
+
+    let mut names: Vec<String> = if let Node::JoinedStr { values } = tree.node(node) {
+        let mut prefix = String::new();
+        let mut suffix = String::new();
+        let mut alternatives = None;
+        for &value in values {
+            let text = match format_piece(tree, value) {
+                FormatPiece::Literal(text) => text.into(),
+                FormatPiece::Field(operand) => {
+                    if let Some(Scalar::Str(text)) = import_name_value(tree, evaluation, operand) {
+                        text
+                    } else {
+                        let witnessed = evaluation.string_witnesses(operand);
+                        if alternatives.is_some() || witnessed.is_empty() {
+                            return Vec::new();
+                        }
+                        alternatives = Some(witnessed);
+                        continue;
+                    }
+                }
+                FormatPiece::Opaque => return Vec::new(),
+            };
+            if alternatives.is_some() {
+                suffix.push_str(&text);
+            } else {
+                prefix.push_str(&text);
+            }
+        }
+        alternatives
+            .into_iter()
+            .flatten()
+            .map(|spelling| format!("{prefix}{spelling}{suffix}"))
+            .collect()
+    } else {
+        evaluation
+            .string_witnesses(node)
+            .into_iter()
+            .map(String::from)
+            .collect()
+    };
+    names.retain(|name| !name.is_empty() && !name.starts_with('.'));
+    names
+}
+
+/// One call's plans under one import signature
+/// (`_source_import_call_transfers`), for the requests this port plans:
+/// an operand-dependent name (opaque), and an absolute name with no
+/// `globals` operand and a known or absent `package`.
+fn call_import_transfers(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    call: NodeId,
+    callable: &ImportCallable,
+    identities: IdentityMask,
+) -> Vec<CallImport> {
+    let Some(bound) = bind_import_call(tree, call, callable) else {
+        return Vec::new();
+    };
+    let name = bound.role(ImportArgumentRole::Name);
+    let name_value = name.and_then(|node| import_name_value(tree, evaluation, node));
+    if matches!(&name_value, Some(value) if !matches!(value, Scalar::Str(_))) {
+        // A known non-string name cannot import.
+        return Vec::new();
+    }
+    let (mut returned_sources, mut returned_exposed) = match bound
+        .role(ImportArgumentRole::Fallback)
+        .filter(|_| callable.behavior == ImportBehavior::Fallback)
+    {
+        Some(fallback) => evaluation.origins(fallback).unwrap_or_default(),
+        None => (Vec::new(), Vec::new()),
+    };
+    returned_sources.sort();
+    returned_exposed.sort();
+    let source = tree.source_key(call);
+    let Some(Scalar::Str(name)) = name_value else {
+        return vec![CallImport {
+            identities,
+            site: ImportSite::runtime(source),
+            returned_modules: Vec::new(),
+            returned_sources,
+            returned_exposed,
+        }];
+    };
+    let fromlist_node = bound.role(ImportArgumentRole::Fromlist);
+    let fromlist: Vec<String> = fromlist_node
+        .and_then(|node| evaluation.strings(node))
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item.to_string())
+        .collect();
+    let fromlist_truth = match fromlist_node {
+        Some(node) => evaluation.truth(node),
+        None => Some(false),
+    };
+    let (level, level_is_invalid) = match bound.role(ImportArgumentRole::Level) {
+        None => (Some(0), false),
+        Some(node) => match evaluation.value(node) {
+            Some(Scalar::Int(level)) => (level.as_i64(), false),
+            Some(Scalar::Bool(level)) => (Some(i64::from(level)), false),
+            Some(Scalar::Str(_) | Scalar::None) => (None, true),
+            _ => (None, false),
+        },
+    };
+    if level.is_none() && !level_is_invalid {
+        return Vec::new();
+    }
+    // Relative and invalid levels, captured globals and module-metadata
+    // packages need the module's import states (`_import_contexts`).
+    if level != Some(0) {
+        return Vec::new();
+    }
+    // A globals operand that may be a module namespace or an explicit
+    // mapping captures its metadata state; any other leaves none.
+    let globals = bound.role(ImportArgumentRole::Globals);
+    if let Some(globals) = globals
+        && (matches!(tree.node(globals), Node::Dict { .. })
+            || evaluation
+                .identities(globals)
+                .intersects(PythonIdentity::CURRENT_GLOBALS.mask()))
+    {
+        return Vec::new();
+    }
+    let dunder = callable.behavior == ImportBehavior::Dunder;
+    let package_argument = match bound.role(ImportArgumentRole::Package).filter(|_| !dunder) {
+        None => None,
+        Some(node) => {
+            if matches!(tree.node(node), Node::Name { id, .. } if matches!(&**id, "__package__" | "__name__"))
+            {
+                return Vec::new();
+            }
+            Some(evaluation.metadata_value(node))
+        }
+    };
+    let request = ImportRequest {
+        kind: if dunder {
+            ImportRequestKind::DunderImport
+        } else {
+            ImportRequestKind::ImportModule
+        },
+        name: name.to_string(),
+        level: 0,
+        fromlist: if dunder { fromlist.clone() } else { Vec::new() },
+        globals_were_supplied: globals.is_some(),
+        package_argument,
+        level_is_invalid: false,
+    };
+    let Some(plan) = plan_call_request(&request) else {
+        return Vec::new();
+    };
+    let owner_plan = plan_call_request(&ImportRequest {
+        fromlist: Vec::new(),
+        ..request.clone()
+    })
+    .expect("the request without its fromlist plans");
+    let site = ImportSite {
+        source,
+        plan,
+        owner_plan,
+        request: Some(request),
+        bindings: Vec::new(),
+    };
+    // `static_import_call_result_modules`.
+    let owner_modules = &site.owner_plan.modules;
+    let returned_modules = match callable.behavior {
+        ImportBehavior::Finder => Vec::new(),
+        ImportBehavior::Leaf | ImportBehavior::Fallback => owner_modules.clone(),
+        ImportBehavior::Dunder => absolute_dunder_returned_modules(owner_modules, fromlist_truth),
+    };
+    vec![CallImport {
+        identities,
+        site,
+        returned_modules,
+        returned_sources,
+        returned_exposed,
+    }]
+}
+
+/// An absolute `__import__` returns the root when the fromlist is false and
+/// the requested module when it is true. Unknown truth admits both.
+fn absolute_dunder_returned_modules(
+    owner_modules: &[String],
+    fromlist_truth: Option<bool>,
+) -> Vec<String> {
+    if fromlist_truth == Some(true) {
+        return owner_modules.to_vec();
+    }
+    let mut returned = Vec::new();
+    for module in owner_modules {
+        let root = module.split('.').next().unwrap_or(module).to_owned();
+        if !returned.contains(&root) {
+            returned.push(root);
+        }
+    }
+    if fromlist_truth.is_none() {
+        for module in owner_modules {
+            if !returned.contains(module) {
+                returned.push(module.clone());
+            }
+        }
+    }
+    returned
+}
+
+/// The plan of an absolute call request (`plan_static_import_request` in
+/// one context), or `None` for a package-anchored relative name, whose
+/// resolution needs the module's import states.
+fn plan_call_request(request: &ImportRequest) -> Option<ImportPlan> {
+    let failed = |error: ImportError, runtime: bool| ImportPlan {
+        modules: Vec::new(),
+        errors: vec![error],
+        requires_runtime: runtime,
+        requires_runtime_execution: false,
+    };
+    if request.name.is_empty() && request.level == 0 {
+        return Some(failed(ImportError::EmptyName, false));
+    }
+    let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
+    if request.kind == ImportRequestKind::ImportModule && request.name.starts_with('.') {
+        return match &request.package_argument {
+            None | Some(MetadataValue::None) => Some(failed(ImportError::NoParent, false)),
+            Some(MetadataValue::Invalid) => Some(failed(ImportError::InvalidPackage, false)),
+            Some(MetadataValue::Unknown) => Some(failed(ImportError::UnknownPackage, true)),
+            Some(MetadataValue::Known(_)) => None,
+        };
+    }
+    Some(ImportPlan::proven(candidates(&request.name, &members)))
+}
+
+/// The member writes on source receivers among the unit's regions
+/// (`record_attribute_write`): a member store or delete target, and a
+/// `setattr` (three operands) or `delattr` (two) call that may be the
+/// builtin or `type`'s, in evaluation order, each once. Only executed
+/// writes have a receiver value.
+fn attribute_writes(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    executed: &HashSet<NodeId>,
+    regions: &[(NodeId, RegionPhase)],
+    owner: Option<SourceKey>,
+) -> Vec<AttributeWrite> {
+    let mut writes: Vec<AttributeWrite> = Vec::new();
+    for &(node, phase) in regions {
+        if phase != RegionPhase::Evaluate || !executed.contains(&node) {
+            continue;
+        }
+        let (receiver, names) = match tree.node(node) {
+            Node::Attribute {
+                value, attr, ctx, ..
+            } if *ctx != crate::tree::Ctx::Load => (*value, Some(vec![attr.clone()])),
+            Node::Call {
+                func,
+                args,
+                keywords,
+            } if keywords.is_empty() && matches!(args.len(), 2 | 3) => {
+                let mutators = if args.len() == 3 {
+                    PythonIdentity::BUILTIN_SETATTR.mask() | PythonIdentity::TYPE_SETATTR.mask()
+                } else {
+                    PythonIdentity::BUILTIN_DELATTR.mask() | PythonIdentity::TYPE_DELATTR.mask()
+                };
+                if !evaluation.identities(*func).intersects(mutators)
+                    || args
+                        .iter()
+                        .any(|&arg| matches!(tree.node(arg), Node::Starred { .. }))
+                {
+                    continue;
+                }
+                let names = match evaluation.value(args[1]) {
+                    Some(Scalar::Str(name)) => Some(vec![name]),
+                    _ => None,
+                };
+                (args[0], names)
+            }
+            _ => continue,
+        };
+        let Some((mut receivers, _)) = evaluation.origins(receiver) else {
+            continue;
+        };
+        if receivers.is_empty() {
+            continue;
+        }
+        receivers.sort();
+        receivers.dedup();
+        let write = AttributeWrite {
+            source: tree.source_key(node),
+            owner,
+            receivers,
+            names,
+        };
+        if !writes.contains(&write) {
+            writes.push(write);
+        }
+    }
+    writes
+}
+
+/// What a function or lambda owner's activation returns and yields
+/// (`_analyze_function_job`'s `source_function_results` row, or a generator
+/// expression's yields).
+fn function_result(
+    tree: &Tree,
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+    executed: &HashSet<NodeId>,
+    owner: NodeId,
+    scope: ScopeId,
+) -> Option<FunctionResult> {
+    let cfg = &table.graphs[scope.index()].cfg;
+    let reachable = reachable_blocks(cfg, evaluation);
+    let mut returned = Vec::new();
+    let mut returned_exposed = Vec::new();
+    let mut returns_calls_only = true;
+    let mut reached = false;
+    let mut add = |value: Option<NodeId>,
+                   evaluation: &mut ModuleEvaluation<'_>,
+                   returned: &mut Vec<SourceKey>,
+                   returned_exposed: &mut Vec<SourceKey>| {
+        reached = true;
+        let Some(value) = value else {
+            returns_calls_only = false;
+            return;
+        };
+        let (origins, exposed) = evaluation.origins(value).unwrap_or_default();
+        returns_calls_only &=
+            matches!(tree.node(value), Node::Call { .. }) && origins == [tree.source_key(value)];
+        returned.extend(origins);
+        returned_exposed.extend(exposed);
+    };
+    let normal = match tree.node(owner) {
+        Node::FunctionDef { .. } => {
+            for &(statement, block) in &cfg.returns {
+                if reachable[block.index()]
+                    && let Node::Return { value } = tree.node(statement)
+                {
+                    add(*value, evaluation, &mut returned, &mut returned_exposed);
+                }
+            }
+            cfg.exit.is_some_and(|exit| reachable[exit.index()])
+        }
+        // A lambda returns its body's value.
+        Node::Lambda { body, .. } => {
+            add(
+                Some(*body),
+                evaluation,
+                &mut returned,
+                &mut returned_exposed,
+            );
+            false
+        }
+        Node::GeneratorExp { .. } => {
+            returns_calls_only = false;
+            false
+        }
+        _ => return None,
+    };
+    let mut yielded = Vec::new();
+    let mut yielded_exposed = Vec::new();
+    // A generator expression yields its element each time its innermost
+    // loop reaches the payload (`_eval_comprehension`), whose effect point
+    // is the expression itself in its own graph.
+    if let Node::GeneratorExp { elt, .. } = tree.node(owner)
+        && executed.contains(&owner)
+    {
+        let (origins, exposed) = evaluation.origins(*elt).unwrap_or_default();
+        yielded.extend(origins);
+        yielded_exposed.extend(exposed);
+    }
+    for node in tree.walk(owner) {
+        if !executed.contains(&node) || table.owner(node) != scope {
+            continue;
+        }
+        let origins = match tree.node(node) {
+            Node::Yield { value: Some(value) } => evaluation.origins(*value),
+            // `yield from` yields its iterable's elements, a projection of
+            // its own (`YieldFrom.elements`).
+            Node::YieldFrom { value } => {
+                let key = tree.source_key(node);
+                evaluation.element_origins(
+                    *value,
+                    SourceKey {
+                        kind: "YieldFrom.elements",
+                        ..key
+                    },
+                )
+            }
+            _ => continue,
+        };
+        let (origins, exposed) = origins.unwrap_or_default();
+        yielded.extend(origins);
+        yielded_exposed.extend(exposed);
+    }
+    let set = |mut keys: Vec<SourceKey>| {
+        keys.sort();
+        keys.dedup();
+        keys
+    };
+    Some(FunctionResult {
+        owner: tree.source_key(owner),
+        returned: set(returned),
+        returned_exposed: set(returned_exposed),
+        yielded: set(yielded),
+        yielded_exposed: set(yielded_exposed),
+        returns_calls_only: returns_calls_only && reached && !normal,
+    })
+}
+
+/// The callable declarations within `unit`'s region: the owner's own and
+/// each function, lambda and generator expression definition in
+/// `executed` (`_queue_function`, `_deferred_function_result`, a generator
+/// expression's evaluation), in source-key order.
+fn declarations(
+    tree: &Tree,
+    table: &ModuleTable,
+    executed: &HashSet<NodeId>,
+    unit: ScanUnit,
+) -> Vec<Declaration> {
+    let mut nodes: Vec<NodeId> = executed
+        .iter()
+        .copied()
+        .filter(|&node| {
+            matches!(
+                tree.node(node),
+                Node::FunctionDef { .. } | Node::Lambda { .. } | Node::GeneratorExp { .. }
+            ) && table.scopes.scope_of(node).is_some()
+        })
+        .collect();
+    if let ScanUnit::Owner(owner) = unit {
+        nodes.push(owner);
+    }
+    let mut declarations: Vec<Declaration> = nodes
+        .into_iter()
+        .filter_map(|node| declaration(tree, table, node))
+        .collect();
+    declarations.sort_by_key(|declaration| declaration.owner);
+    declarations.dedup_by_key(|declaration| declaration.owner);
+    declarations
+}
+
+/// `_declare_function` for a definition; a generator expression declares
+/// only its kind.
+pub(crate) fn declaration(
+    tree: &Tree,
+    table: &ModuleTable,
+    definition: NodeId,
+) -> Option<Declaration> {
+    let scope = table.scopes.scope_of(definition)?;
+    // Whether the definition's own code (not a nested scope's, nor its
+    // decorators and defaults) holds a node `matches` accepts.
+    let own = |matches: fn(&Node) -> bool| {
+        tree.walk(definition).into_iter().any(|node| {
+            node != definition && matches(tree.node(node)) && table.owner(node) == scope
+        })
+    };
+    let yields = || own(|node| matches!(node, Node::Yield { .. } | Node::YieldFrom { .. }));
+    let key = tree.source_key(definition);
+    let shape = |kind| Declaration {
+        owner: key,
+        kind,
+        positional: Vec::new(),
+        vararg: None,
+        keywords: Vec::new(),
+        kwarg: None,
+        required: Vec::new(),
+    };
+    let (is_async, args) = match tree.node(definition) {
+        Node::FunctionDef { is_async, args, .. } => (*is_async, *args),
+        Node::Lambda { args, .. } => (false, *args),
+        Node::GeneratorExp { generators, .. } => {
+            let asynchronous = generators.iter().any(|&generator| {
+                matches!(
+                    tree.node(generator),
+                    Node::Comprehension { is_async: true, .. }
+                )
+            }) || own(|node| matches!(node, Node::Await { .. }));
+            return Some(shape(if asynchronous {
+                FunctionKind::AsyncGenerator
+            } else {
+                FunctionKind::Generator
+            }));
+        }
+        _ => return None,
+    };
+    let kind = match (is_async, yields()) {
+        (false, false) => FunctionKind::Sync,
+        (false, true) => FunctionKind::Generator,
+        (true, false) => FunctionKind::Async,
+        (true, true) => FunctionKind::AsyncGenerator,
+    };
+    let Node::Arguments {
+        posonlyargs,
+        args: positional_or_keyword,
+        vararg,
+        kwonlyargs,
+        kw_defaults,
+        kwarg,
+        defaults,
+    } = tree.node(args)
+    else {
+        return Some(shape(kind));
+    };
+    let name = |arg: NodeId| match tree.node(arg) {
+        Node::Arg { arg, .. } => arg.to_string(),
+        _ => String::new(),
+    };
+    let positional: Vec<NodeId> = posonlyargs
+        .iter()
+        .chain(positional_or_keyword)
+        .copied()
+        .collect();
+    let mut required: Vec<SourceKey> = positional
+        [..positional.len().saturating_sub(defaults.len())]
+        .iter()
+        .chain(
+            kwonlyargs
+                .iter()
+                .zip(kw_defaults)
+                .filter(|(_, default)| default.is_none())
+                .map(|(arg, _)| arg),
+        )
+        .map(|&arg| tree.source_key(arg))
+        .collect();
+    required.sort();
+    Some(Declaration {
+        owner: key,
+        kind,
+        positional: positional.iter().map(|&arg| tree.source_key(arg)).collect(),
+        vararg: vararg.map(|arg| tree.source_key(arg)),
+        keywords: positional_or_keyword
+            .iter()
+            .chain(kwonlyargs)
+            .map(|&arg| (name(arg), tree.source_key(arg)))
+            .collect(),
+        kwarg: kwarg.map(|arg| tree.source_key(arg)),
+        required,
+    })
+}
+
+/// One walk of a unit's statements in source order.
+struct Projector<'t, 'e, 'a> {
+    tree: &'t Tree,
+    executed: &'t HashSet<NodeId>,
+    evaluation: &'e mut ModuleEvaluation<'a>,
+    context: &'t ModuleContext<'t>,
+    out: UnitScan,
+}
+
+impl Projector<'_, '_, '_> {
+    fn body(&mut self, body: &[NodeId]) {
+        let tree = self.tree;
+        for &statement in body {
+            self.call_imports(statement);
+            match tree.node(statement) {
+                Node::Import { names, .. } => self.import(names),
+                Node::ImportFrom {
+                    module,
+                    names,
+                    level,
+                    ..
+                } => self.import_from(statement, module.as_deref(), names, *level),
+                Node::ClassDef { body, .. } | Node::With { body, .. } => self.body(body),
+                Node::If { body, orelse, .. }
+                | Node::While { body, orelse, .. }
+                | Node::For { body, orelse, .. } => {
+                    self.body(body);
+                    self.body(orelse);
+                }
+                Node::Try {
+                    body,
+                    handlers,
+                    orelse,
+                    finalbody,
+                    ..
+                } => {
+                    self.body(body);
+                    for &handler in handlers {
+                        if let Node::ExceptHandler { body, .. } = tree.node(handler) {
+                            self.body(body);
+                        }
+                    }
+                    self.body(orelse);
+                    self.body(finalbody);
+                }
+                Node::Match { cases, .. } => {
+                    for &case in cases {
+                        if let Node::MatchCase { body, .. } = tree.node(case) {
+                            self.body(body);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn import(&mut self, names: &[NodeId]) {
+        let tree = self.tree;
+        for &alias in names {
+            let Node::Alias { name, asname } = tree.node(alias) else {
+                continue;
+            };
+            if !self.executed.contains(&alias) {
+                continue;
+            }
+            let Some(statement) = tree.parent(alias) else {
+                continue;
+            };
+            self.out.sites.push(ImportSite::proven(
+                tree.source_key(statement),
+                ImportRequest {
+                    kind: ImportRequestKind::Statement,
+                    name: name.to_string(),
+                    level: 0,
+                    fromlist: Vec::new(),
+                    globals_were_supplied: false,
+                    package_argument: None,
+                    level_is_invalid: false,
+                },
+                name,
+            ));
+            self.out.imports.push(name.to_string());
+            let bound = if asname.is_some() {
+                name.to_string()
+            } else {
+                name.split('.').next().unwrap_or(name).to_owned()
+            };
+            self.out.bindings.push(SourceBinding {
+                alias: tree.source_key(alias),
+                bases: vec![bound],
+                member: None,
+            });
+        }
+    }
+
+    fn import_from(
+        &mut self,
+        statement: NodeId,
+        module: Option<&str>,
+        names: &[NodeId],
+        level: u32,
+    ) {
+        let tree = self.tree;
+        if !self.executed.contains(&statement)
+            || level == 0 && module.is_some_and(is_compiler_intrinsics_module)
+        {
+            return;
+        }
+        let members: Vec<&str> = names
+            .iter()
+            .filter_map(|&alias| match tree.node(alias) {
+                Node::Alias { name, .. } => Some(&**name),
+                _ => None,
+            })
+            .collect();
+        let base = if level == 0 {
+            Some(module.unwrap_or("").to_owned())
+        } else {
+            relative_base(self.context, level, module)
+        };
+        let Some(base) = base else {
+            return;
+        };
+        // A relative import resolves statically only while the loader's
+        // `__package__` is proven at the statement; otherwise the runtime
+        // package anchor resolves it and the binding keeps its lexical base.
+        let source = tree.source_key(statement);
+        let request = ImportRequest {
+            kind: ImportRequestKind::Statement,
+            name: module.unwrap_or("").to_owned(),
+            level,
+            fromlist: members.iter().map(|member| (*member).to_owned()).collect(),
+            globals_were_supplied: false,
+            package_argument: None,
+            level_is_invalid: false,
+        };
+        let anchor = (level != 0).then(|| self.loader_anchor(statement));
+        let mut site = match anchor {
+            None | Some(LoaderImportAnchor::PackageAndSpec) => {
+                ImportSite::proven(source, request, &base)
+            }
+            Some(LoaderImportAnchor::PackageOnly) => {
+                let mut site = ImportSite::proven(source, request, &base);
+                site.plan.requires_runtime_execution = true;
+                site.owner_plan.requires_runtime_execution = true;
+                site
+            }
+            Some(LoaderImportAnchor::UnknownPackage) => {
+                let plan = ImportPlan {
+                    modules: Vec::new(),
+                    errors: vec![ImportError::UnknownPackage],
+                    requires_runtime: true,
+                    requires_runtime_execution: false,
+                };
+                ImportSite {
+                    source,
+                    request: Some(request),
+                    owner_plan: plan.clone(),
+                    plan,
+                    bindings: Vec::new(),
+                }
+            }
+        };
+        site.bindings = names
+            .iter()
+            .filter_map(|&alias| match tree.node(alias) {
+                Node::Alias { name, asname } => Some((
+                    asname.as_deref().unwrap_or(name).to_owned(),
+                    name.to_string(),
+                )),
+                _ => None,
+            })
+            .collect();
+        self.out.imports.extend(site.plan.modules.iter().cloned());
+        if !site.plan.requires_runtime && members.contains(&"*") && !base.is_empty() {
+            self.out.star_modules.push(base.clone());
+        }
+        self.out.sites.push(site);
+        for (&alias, member) in names.iter().zip(&members) {
+            self.out.bindings.push(SourceBinding {
+                alias: tree.source_key(alias),
+                bases: vec![base.clone()],
+                member: Some((*member).to_owned()),
+            });
+        }
+    }
+
+    /// The loader evidence at a statement. Class bodies use the module
+    /// state at the class definition.
+    fn loader_anchor(&self, statement: NodeId) -> LoaderImportAnchor {
+        let mut at = statement;
+        loop {
+            if let Some(anchor) = self.evaluation.relative_import_anchor(at) {
+                return anchor;
+            }
+            match self.tree.parent(at) {
+                Some(parent) => at = parent,
+                None => return LoaderImportAnchor::UnknownPackage,
+            }
+        }
+    }
+
+    /// The import calls a statement's own evaluation executes, in source
+    /// order (a nested statement's calls belong to that statement).
+    fn call_imports(&mut self, statement: NodeId) {
+        let tree = self.tree;
+        let mut calls: Vec<NodeId> = tree
+            .walk(statement)
+            .into_iter()
+            .filter(|&node| {
+                matches!(tree.node(node), Node::Call { .. })
+                    && self.executed.contains(&node)
+                    && enclosing_statement(tree, node) == Some(statement)
+            })
+            .collect();
+        calls.sort_by_key(|&node| {
+            let key = tree.source_key(node);
+            (
+                key.line,
+                key.col,
+                std::cmp::Reverse((key.end_line, key.end_col)),
+            )
+        });
+        for call in calls {
+            self.call_import(call);
+        }
+    }
+
+    /// The import calls an expression-bodied unit (a lambda or generator
+    /// expression) executes, in source order.
+    fn expression_call_imports(&mut self, body: NodeId, scope: ScopeId) {
+        let tree = self.tree;
+        let table = self.evaluation.table();
+        let mut calls: Vec<NodeId> = tree
+            .walk(body)
+            .into_iter()
+            .filter(|&node| {
+                matches!(tree.node(node), Node::Call { .. })
+                    && self.executed.contains(&node)
+                    && table.owner(node) == scope
+            })
+            .collect();
+        calls.sort_by_key(|&node| {
+            let key = tree.source_key(node);
+            (
+                key.line,
+                key.col,
+                std::cmp::Reverse((key.end_line, key.end_col)),
+            )
+        });
+        for call in calls {
+            self.call_import(call);
+        }
+    }
+
+    /// One import call's absolute candidates and the modules its value may
+    /// be (`_collect_import_call` for an absolute request).
+    fn call_import(&mut self, call: NodeId) {
+        let tree = self.tree;
+        let Node::Call { func, .. } = tree.node(call) else {
+            return;
+        };
+        let Some(callable) = static_import_callable(self.evaluation.identities(*func)) else {
+            return;
+        };
+        let source = tree.source_key(call);
+        // A failed binding, an operand expansion or a name with no proven
+        // string leaves the request to run time.
+        let Some(bound) =
+            bind_import_call(tree, call, &callable).filter(|bound| !bound.requires_runtime_binding)
+        else {
+            self.out.sites.push(ImportSite::runtime(source));
+            return;
+        };
+        let Some(Scalar::Str(name)) = bound
+            .role(ImportArgumentRole::Name)
+            .and_then(|node| import_name_value(tree, self.evaluation, node))
+        else {
+            if callable.behavior == ImportBehavior::Leaf
+                && self.evaluation.binds_activation_arguments()
+                && let Some(name) = bound.role(ImportArgumentRole::Name)
+            {
+                self.out.imports.extend(absolute_import_name_witnesses(
+                    tree,
+                    self.evaluation,
+                    name,
+                ));
+            }
+            self.out.sites.push(ImportSite::runtime(source));
+            return;
+        };
+        if name.is_empty() || name.starts_with('.') {
+            // A relative request resolves against the caller's package.
+            return;
+        }
+        if callable.behavior != ImportBehavior::Dunder {
+            if bound.role(ImportArgumentRole::Package).is_some() {
+                // A package argument names a metadata value.
+                return;
+            }
+            self.out.sites.push(ImportSite::proven(
+                source,
+                ImportRequest {
+                    kind: ImportRequestKind::ImportModule,
+                    name: name.to_string(),
+                    level: 0,
+                    fromlist: Vec::new(),
+                    globals_were_supplied: false,
+                    package_argument: None,
+                    level_is_invalid: false,
+                },
+                &name,
+            ));
+            self.out.imports.push(name.to_string());
+            if callable.behavior != ImportBehavior::Finder {
+                self.out.bindings.push(SourceBinding {
+                    alias: tree.source_key(call),
+                    bases: vec![name.to_string()],
+                    member: None,
+                });
+            }
+            return;
+        }
+        let level = match bound.role(ImportArgumentRole::Level) {
+            None => Some(0),
+            Some(node) => match self.evaluation.value(node) {
+                Some(Scalar::Int(level)) => level.as_i64(),
+                Some(Scalar::Bool(level)) => Some(i64::from(level)),
+                _ => None,
+            },
+        };
+        match level {
+            Some(0) => {}
+            None => {
+                // `__import__` with a level no fact proves.
+                self.out.sites.push(ImportSite::runtime(source));
+                return;
+            }
+            Some(_) => return,
+        }
+        let (fromlist, fromlist_truth) = match bound.role(ImportArgumentRole::Fromlist) {
+            None => (Some(Vec::new()), Some(false)),
+            Some(node) => {
+                let truth = self.evaluation.truth(node);
+                let strings = self.evaluation.strings(node).or_else(|| {
+                    // `__import__` skips the fromlist for a proven falsy value.
+                    (self.evaluation.value(node).is_some() && truth == Some(false)).then(Vec::new)
+                });
+                (strings, truth)
+            }
+        };
+        if let Some(fromlist) = fromlist {
+            let request = ImportRequest {
+                kind: ImportRequestKind::DunderImport,
+                name: name.to_string(),
+                level: 0,
+                fromlist: fromlist.iter().map(|item| item.to_string()).collect(),
+                globals_were_supplied: bound.role(ImportArgumentRole::Globals).is_some(),
+                package_argument: None,
+                level_is_invalid: false,
+            };
+            self.out
+                .sites
+                .push(ImportSite::proven(source, request, &name));
+            if fromlist.iter().any(|item| &**item == "*") {
+                // A star fromlist expands the module's exports at run time.
+                return;
+            }
+            let members: Vec<&str> = fromlist.iter().map(|item| &**item).collect();
+            self.out.imports.extend(candidates(&name, &members));
+        } else {
+            // A fromlist no fact proves leaves the children to run time.
+            self.out.sites.push(ImportSite::runtime(source));
+        }
+        // A dynamic fromlist still admits the import's possible return
+        // values. The binding is used independently of site admission.
+        self.out.bindings.push(SourceBinding {
+            alias: source,
+            bases: absolute_dunder_returned_modules(&[name.to_string()], fromlist_truth),
+            member: None,
+        });
+    }
+}
+
+fn enclosing_statement(tree: &Tree, node: NodeId) -> Option<NodeId> {
+    let mut current = tree.parent(node);
+    while let Some(ancestor) = current {
+        if tree.node(ancestor).is_stmt() {
+            return Some(ancestor);
+        }
+        current = tree.parent(ancestor);
+    }
+    None
+}
+
+/// The import callable a call's callee is, exactly or possibly
+/// (`_static_import_callable(allow_possible=True)`).
+fn static_import_callable(callee: IdentityMask) -> Option<ImportCallable> {
+    const IMPORTERS: [PythonIdentity; 3] = [
+        PythonIdentity::BUILTINS_IMPORT,
+        PythonIdentity::IMPORTLIB_IMPORT_MODULE,
+        PythonIdentity::IMPORTLIB_FIND_SPEC,
+    ];
+    let identity = IMPORTERS
+        .into_iter()
+        .find(|identity| callee == identity.mask())
+        .or_else(|| {
+            IMPORTERS
+                .into_iter()
+                .find(|identity| callee.intersects(identity.mask()))
+        })?;
+    import_callable(identity)
+}
+
+/// A call's operands bound to their import roles.
+pub(crate) struct BoundImportCall {
+    roles: Vec<(ImportArgumentRole, NodeId)>,
+    /// A starred or `**` operand leaves the binding to run time.
+    requires_runtime_binding: bool,
+}
+
+impl BoundImportCall {
+    pub(crate) fn role(&self, role: ImportArgumentRole) -> Option<NodeId> {
+        self.roles
+            .iter()
+            .find(|(bound, _)| *bound == role)
+            .map(|&(_, node)| node)
+    }
+}
+
+/// `bind_static_import_call_arguments`: `None` when Python's binding must
+/// fail (a missing, excess, duplicate or unexpected argument).
+pub(crate) fn bind_import_call(
+    tree: &Tree,
+    call: NodeId,
+    callable: &ImportCallable,
+) -> Option<BoundImportCall> {
+    let Node::Call { args, keywords, .. } = tree.node(call) else {
+        return None;
+    };
+    let names = callable.parameter_names;
+    let keyword = |node: NodeId| match tree.node(node) {
+        Node::Keyword { arg, value } => Some((arg.as_deref(), *value)),
+        _ => None,
+    };
+    if callable.positional_only
+        && keywords
+            .iter()
+            .any(|&node| keyword(node).is_some_and(|(arg, _)| arg.is_some()))
+    {
+        return None;
+    }
+    let positional_minimum = args
+        .iter()
+        .filter(|&&node| !matches!(tree.node(node), Node::Starred { .. }))
+        .count();
+    if positional_minimum > names.len() {
+        return None;
+    }
+    let mut bound: Vec<(&str, NodeId)> = Vec::new();
+    let mut requires_runtime_binding = false;
+    for &argument in args {
+        if matches!(tree.node(argument), Node::Starred { .. }) {
+            requires_runtime_binding = true;
+        } else if !requires_runtime_binding {
+            bound.push((names[bound.len()], argument));
+        }
+    }
+    for &node in keywords {
+        let (arg, value) = keyword(node)?;
+        let Some(arg) = arg else {
+            requires_runtime_binding = true;
+            continue;
+        };
+        let index = names.iter().position(|name| *name == arg)?;
+        if bound.iter().any(|(name, _)| *name == arg) || index < positional_minimum {
+            return None;
+        }
+        bound.push((names[index], value));
+    }
+    if !requires_runtime_binding
+        && names[..callable.minimum_arguments]
+            .iter()
+            .any(|name| !bound.iter().any(|(bound, _)| bound == name))
+    {
+        return None;
+    }
+    let roles = names
+        .iter()
+        .zip(callable.argument_roles)
+        .filter_map(|(name, role)| {
+            bound
+                .iter()
+                .find(|(bound, _)| bound == name)
+                .map(|&(_, node)| (*role, node))
+        })
+        .collect();
+    Some(BoundImportCall {
+        roles,
+        requires_runtime_binding,
+    })
+}

@@ -253,6 +253,25 @@ and is expensive to retrofit:
   agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
   sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
   canonicalize; 110 ms for tables (1.30 us per line).
+- C2, the unit transfer for module and class bodies (HF-938 core, 2026-11-30):
+  `src/closed_world/transfer/` evaluates a unit's SSA values and expressions to identities and
+  hash-consed static results under a premise. Effect points run code only where the transfer proves
+  it (canonical imports and known wrapper decorations do not); activity and values are solved
+  together to their least fixpoint, and loops by rounds. It covers name resolution with the builtins
+  fallback and dirty-slot widening, star imports, imports and member values, displays, arithmetic,
+  comparisons, subscripts, iteration and unpacking, target-property and intrinsic-acquisition calls,
+  the builtin call and method shapes (`facts/builtin_shapes.rs`, ported from
+  `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
+  captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
+  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
+  program's 163 module-body binding analyses recorded from the Python producer
+  (`tests/fixtures/molt_discovery/module_bindings.jsonl.gz`, 278 KB, written by
+  `tools/record_discovery_vectors.py`); 35,245 of 35,377 module- and class-body expression identities
+  agree, and the crate test fails below that count. The Rust transfer also projects function,
+  lambda, and generator-expression units. The five-import and SQLGlot replays agree on import
+  lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
+  projections still differ, including callable and element provenance, call imports, and demands.
+  Product discovery still uses the Python binding solve.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 

@@ -339,6 +339,9 @@ impl Results {
         } else {
             None
         };
+        if !exact {
+            fields.string_witnesses = self.join_string_witnesses(current);
+        }
         fields.kind = kind;
         fields.scalar_kinds = scalar_kinds;
         fields.evaluation_required = evaluation_required;

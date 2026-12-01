@@ -8,13 +8,16 @@
 //!
 //! Two extensions:
 //!
-//! - **Memory variables** (module globals and cells) can change at any
-//!   effect point, through a callback the solve knows about. A read after an
-//!   effect point sees a [`ValueDef::Clobber`] of the definition before it.
-//!   The solve gives a clobber the value `prev ⊔ writers(var)` when the point
-//!   runs code and a callback may write the variable, and `prev` otherwise.
-//!   Whether a point runs code is decided per point, so each effect point
-//!   after a definition gets its own clobber.
+//! - **Effect points.** A read after an effect point sees a
+//!   [`ValueDef::Clobber`] of the definition before it. A memory variable
+//!   (module globals and cells) can change there, through a callback the
+//!   solve knows about: the solve gives its clobber the value
+//!   `prev ⊔ writers(var)` when the point runs code and a callback may write
+//!   the variable, and `prev` otherwise. Any variable's bound object can be
+//!   written there through an alias: the solve expires the value's mutable
+//!   contents when the point may write object state or run code
+//!   (`invalidate_mutable_contents`). Both are decided per point, so each
+//!   effect point after a definition gets its own clobber.
 //! - **Exceptional edges** carry the values at the start of their source
 //!   block (`cfg.rs`), so a handler's phi reads each such predecessor at its
 //!   entry, not at its exit.
@@ -65,8 +68,13 @@ pub enum ValueDef {
         block: BlockId,
         operands: Vec<ValueId>,
     },
-    /// A memory variable after an effect point.
-    Clobber { effect: EventRef, prev: ValueId },
+    /// A variable after an effect point; `memory`: a callback may also
+    /// rebind it there ([`crate::closed_world::cfg::Var::is_memory`]).
+    Clobber {
+        effect: EventRef,
+        prev: ValueId,
+        memory: bool,
+    },
     /// No path reaches the read (an unreachable block).
     Unreachable,
 }
@@ -78,11 +86,35 @@ pub struct Ssa {
     pub values: Vec<ValueDef>,
     /// Every read event and the value it reads, in block and event order.
     pub reads: Vec<(EventRef, ValueId)>,
+    /// Every write and delete event and the value it replaces, in block and
+    /// event order.
+    pub overwrites: Vec<(EventRef, ValueId)>,
+    /// Each variable's value where the scope's code falls off its end;
+    /// empty when the end is unreachable.
+    pub exits: Vec<(VarId, ValueId)>,
+    /// Every value in program order: blocks in reverse postorder, a block's
+    /// phis before its events, each write, delete or clobber at its event.
+    /// Only a loop's back edge reads a value later in this order, so a
+    /// solve round in it sees each other operand already evaluated.
+    pub order: Vec<ValueId>,
+    /// Each variable a definition captures, at the entry of each loop head
+    /// (a block a back edge enters): the value a later iteration starts
+    /// from, joining the bindings made before the loop.
+    pub loop_entries: Vec<(BlockId, VarId, ValueId)>,
 }
 
 impl Ssa {
     pub fn var(&self, id: VarId) -> &Var {
         &self.vars[id.index()]
+    }
+
+    /// The value the write or delete at `at` replaces ([`Ssa::overwrites`]
+    /// is in event order).
+    pub fn displaced(&self, at: EventRef) -> Option<ValueId> {
+        self.overwrites
+            .binary_search_by_key(&at, |&(write, _)| write)
+            .ok()
+            .map(|index| self.overwrites[index].1)
     }
 
     pub fn value(&self, id: ValueId) -> &ValueDef {
@@ -130,24 +162,83 @@ pub fn build(cfg: &Cfg) -> Ssa {
     };
     builder.index_definitions();
     let mut reads = Vec::new();
+    let mut overwrites = Vec::new();
     for (index, block) in cfg.blocks.iter().enumerate() {
         let block_id = BlockId(index as u32);
         for (position, event) in block.events.iter().enumerate() {
-            if let Event::Read { var, .. } = event {
-                let var = builder.var_id(var);
-                let value = builder.read_before(block_id, position, var);
-                let at = EventRef {
-                    block: block_id,
-                    index: position as u32,
-                };
-                reads.push((at, value));
+            let (var, list) = match event {
+                Event::Read { var, .. } => (var, &mut reads),
+                Event::Write { var, .. } | Event::Delete { var, .. } => (var, &mut overwrites),
+                _ => continue,
+            };
+            let var = builder.var_id(var);
+            let value = builder.read_before(block_id, position, var);
+            let at = EventRef {
+                block: block_id,
+                index: position as u32,
+            };
+            list.push((at, value));
+        }
+    }
+    // The variables a definition captures: reads at a defined node.
+    let defined: std::collections::HashSet<_> = cfg
+        .blocks
+        .iter()
+        .flat_map(|block| &block.events)
+        .filter_map(|event| match event {
+            Event::Define { node } => Some(*node),
+            _ => None,
+        })
+        .collect();
+    let mut captured: Vec<VarId> = Vec::new();
+    for event in cfg.blocks.iter().flat_map(|block| &block.events) {
+        if let Event::Read { var, node } = event
+            && defined.contains(node)
+        {
+            let id = builder.var_id(var);
+            if !captured.contains(&id) {
+                captured.push(id);
             }
         }
     }
+    let mut loop_entries = Vec::new();
+    if !captured.is_empty() {
+        let rank = block_ranks(cfg);
+        for (index, preds) in builder.preds.clone().iter().enumerate() {
+            let block = BlockId(index as u32);
+            let head = preds
+                .iter()
+                .any(|&(pred, _)| rank[pred.index()] >= rank[index] && rank[index] != usize::MAX);
+            if head {
+                for &var in &captured {
+                    let value = builder.read_at_entry(block, var);
+                    loop_entries.push((block, var, value));
+                }
+            }
+        }
+    }
+    let mut exits = Vec::new();
+    if let Some(exit) = cfg.exit {
+        for var in 0..builder.vars.len() {
+            let var = VarId(var as u32);
+            exits.push((var, builder.read_at_exit(exit, var)));
+        }
+    }
     builder.remove_trivial_phis();
-    let reads = reads
+    let resolve = |list: Vec<(EventRef, ValueId)>| -> Vec<(EventRef, ValueId)> {
+        list.into_iter()
+            .map(|(at, value)| (at, builder.find(value)))
+            .collect()
+    };
+    let reads = resolve(reads);
+    let overwrites = resolve(overwrites);
+    let exits = exits
         .into_iter()
-        .map(|(at, value)| (at, builder.find(value)))
+        .map(|(var, value)| (var, builder.find(value)))
+        .collect();
+    let loop_entries = loop_entries
+        .into_iter()
+        .map(|(block, var, value)| (block, var, builder.find(value)))
         .collect();
     let mut values = builder.values.clone();
     for value in values.iter_mut() {
@@ -161,11 +252,75 @@ pub fn build(cfg: &Cfg) -> Ssa {
             _ => {}
         }
     }
+    let order = program_order(cfg, &values);
     Ssa {
         vars: builder.vars,
         values,
         reads,
+        overwrites,
+        exits,
+        order,
+        loop_entries,
     }
+}
+
+/// [`Ssa::order`]: sort by (block rank, event position), where a block's
+/// rank is its reverse-postorder index over normal and exceptional edges
+/// and a phi sits before the block's first event.
+fn program_order(cfg: &Cfg, values: &[ValueDef]) -> Vec<ValueId> {
+    let rank = block_ranks(cfg);
+    let position = |at: &EventRef| (rank[at.block.index()], 1 + at.index as usize);
+    let mut keyed: Vec<((usize, usize), ValueId)> = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let key = match value {
+                ValueDef::Entry(_) | ValueDef::Unreachable => (0, 0),
+                ValueDef::Phi { block, .. } => (rank[block.index()], 0),
+                ValueDef::Write(at) | ValueDef::Delete(at) => position(at),
+                ValueDef::Clobber { effect, .. } => position(effect),
+            };
+            (key, ValueId(index as u32))
+        })
+        .collect();
+    keyed.sort();
+    keyed.into_iter().map(|(_, value)| value).collect()
+}
+
+/// Each block's reverse-postorder index over normal and exceptional edges;
+/// `usize::MAX` for a block the entry does not reach.
+fn block_ranks(cfg: &Cfg) -> Vec<usize> {
+    let blocks = cfg.blocks.len();
+    let mut postorder = Vec::with_capacity(blocks);
+    let mut visited = vec![false; blocks];
+    // Iterative DFS: (block, successors still to visit).
+    let edges = |block: BlockId| {
+        let mut targets = cfg.successors(block);
+        if let Some(handler) = cfg.blocks[block.index()].exception {
+            targets.push(handler);
+        }
+        targets
+    };
+    visited[cfg.entry.index()] = true;
+    let mut stack = vec![(cfg.entry, edges(cfg.entry), 0usize)];
+    while let Some((block, targets, next)) = stack.last_mut() {
+        if let Some(&target) = targets.get(*next) {
+            *next += 1;
+            if !visited[target.index()] {
+                visited[target.index()] = true;
+                let successors = edges(target);
+                stack.push((target, successors, 0));
+            }
+        } else {
+            postorder.push(*block);
+            stack.pop();
+        }
+    }
+    let mut rank = vec![usize::MAX; blocks];
+    for (index, block) in postorder.iter().rev().enumerate() {
+        rank[block.index()] = index;
+    }
+    rank
 }
 
 impl Builder<'_> {
@@ -250,11 +405,15 @@ impl Builder<'_> {
         value
     }
 
-    fn clobber(&mut self, effect: EventRef, prev: ValueId) -> ValueId {
+    fn clobber(&mut self, effect: EventRef, prev: ValueId, memory: bool) -> ValueId {
         if let Some(&value) = self.clobbers.get(&(effect, prev)) {
             return value;
         }
-        let value = self.new_value(ValueDef::Clobber { effect, prev });
+        let value = self.new_value(ValueDef::Clobber {
+            effect,
+            prev,
+            memory,
+        });
         self.clobbers.insert((effect, prev), value);
         value
     }
@@ -275,21 +434,19 @@ impl Builder<'_> {
             Some((at, value)) => (at + 1, value),
             None => (0, self.read_at_entry(block, var)),
         };
-        if memory {
-            // One clobber per effect point after the definition: whether a
-            // point runs code is the solve's decision, so each keeps its own.
-            let effects: Vec<u32> = self.effects[block.index()]
-                .iter()
-                .copied()
-                .filter(|&at| (at as usize) >= start && (at as usize) < position)
-                .collect();
-            for effect in effects {
-                let effect = EventRef {
-                    block,
-                    index: effect,
-                };
-                value = self.clobber(effect, value);
-            }
+        // One clobber per effect point after the definition: what a point
+        // runs is the solve's decision, so each keeps its own.
+        let effects: Vec<u32> = self.effects[block.index()]
+            .iter()
+            .copied()
+            .filter(|&at| (at as usize) >= start && (at as usize) < position)
+            .collect();
+        for effect in effects {
+            let effect = EventRef {
+                block,
+                index: effect,
+            };
+            value = self.clobber(effect, value, memory);
         }
         value
     }
@@ -420,8 +577,7 @@ mod tests {
         let parsed = parse_module(source, target).expect("the source parses");
         let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
         canonical::canonicalize(&mut tree);
-        let (future, eager) = lexical::module_annotation_execution(&tree, target);
-        let scopes = ScopeTree::build(&tree, eager, future);
+        let scopes = ScopeTree::build(&tree, lexical::module_annotation_execution(&tree, target));
         let mut names = Names::default();
         let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
         let form = build(&graph);
@@ -437,7 +593,7 @@ mod tests {
             .expect("the read of __import__");
         let mut effects = Vec::new();
         let mut current = value;
-        while let ValueDef::Clobber { effect, prev } = form.value(current) {
+        while let ValueDef::Clobber { effect, prev, .. } = form.value(current) {
             effects.push(*effect);
             current = *prev;
         }

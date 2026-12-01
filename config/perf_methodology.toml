@@ -107,8 +107,11 @@ schema = "molt-perf-methodology-v1"
 # Earlier records keep their identity.
 # v185: the Rust namespace-summary producer replaces its Python counterpart
 # (HF-938 Q1), changing the work measured by compile-latency benchmarks.
-version = 185
-content_sha256 = "c0e6daa2f4619fce12264b9110b2ac1f0fceab971f9904e3b93e2b7157606243"
+# v186: Rust discovery and Python binding flow share generated identity,
+# effect, and demand vocabularies (HF-938 C2). The product binding analysis
+# and the inputs it reads can affect measured build work.
+version = 186
+content_sha256 = "f4bd2ae59a07fdd3bc4fe7333ebd49732d84f5b63e0957914178092f8adc1ada"
 
 [[methodology]]
 path = "tools/safe_run.py"

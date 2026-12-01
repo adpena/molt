@@ -20,6 +20,21 @@ pub enum RegionKind {
     Comprehension,
 }
 
+/// The module's evaluation policy for ordinary annotations. Type parameter
+/// expressions and type alias values have their own lexical rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationExecution {
+    Eager,
+    Deferred,
+    Stringized,
+}
+
+impl AnnotationExecution {
+    pub fn is_eager(self) -> bool {
+        self == Self::Eager
+    }
+}
+
 /// `DefinitionLexicalRegions`.
 #[derive(Clone, Debug)]
 pub struct Regions {
@@ -157,7 +172,7 @@ fn type_parameter_names(tree: &Tree, parameters: &[NodeId]) -> BTreeSet<Box<str>
         .collect()
 }
 
-fn defaults(tree: &Tree, arguments: NodeId) -> Vec<NodeId> {
+pub(crate) fn defaults(tree: &Tree, arguments: NodeId) -> Vec<NodeId> {
     let Node::Arguments {
         defaults,
         kw_defaults,
@@ -176,12 +191,7 @@ fn defaults(tree: &Tree, arguments: NodeId) -> Vec<NodeId> {
 /// `definition_lexical_regions`.
 ///
 /// Requires: `node` is a definition ([`is_definition`]).
-pub fn regions(
-    tree: &Tree,
-    node: NodeId,
-    eager_annotations: bool,
-    future_annotations: bool,
-) -> Regions {
+pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecution) -> Regions {
     let comprehension = match tree.node(node) {
         Node::ListComp { elt, generators }
         | Node::SetComp { elt, generators }
@@ -252,13 +262,14 @@ pub fn regions(
         } => {
             enclosing.extend(decorator_list.iter().copied());
             enclosing.extend(defaults(tree, *args));
-            if !future_annotations {
-                let destination = if eager_annotations && type_params.is_empty() {
-                    &mut enclosing
-                } else {
-                    &mut annotations
-                };
-                destination.extend(function_annotations(tree, node));
+            match annotation_execution {
+                AnnotationExecution::Eager if type_params.is_empty() => {
+                    enclosing.extend(function_annotations(tree, node));
+                }
+                AnnotationExecution::Eager | AnnotationExecution::Deferred => {
+                    annotations.extend(function_annotations(tree, node));
+                }
+                AnnotationExecution::Stringized => {}
             }
             Regions {
                 enclosing,
@@ -332,12 +343,14 @@ pub fn regions(
     }
 }
 
-/// `module_annotation_execution`: (future stringization, eager execution).
-pub fn module_annotation_execution(tree: &Tree, target: TargetMinor) -> (bool, bool) {
-    let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return (false, target.minor() < 14);
+/// `module_annotation_execution`: the future import takes precedence over
+/// the target minor's default behavior.
+pub fn module_annotation_execution(tree: &Tree, target: TargetMinor) -> AnnotationExecution {
+    let body = match tree.node(Tree::ROOT) {
+        Node::Module { body } => body.as_slice(),
+        _ => &[],
     };
-    let future = body.iter().any(|&statement| {
+    let stringized = body.iter().any(|&statement| {
         match tree.node(statement) {
         Node::ImportFrom {
             module: Some(module),
@@ -349,17 +362,22 @@ pub fn module_annotation_execution(tree: &Tree, target: TargetMinor) -> (bool, b
         _ => false,
     }
     });
-    (future, target.minor() < 14 && !future)
+    if stringized {
+        AnnotationExecution::Stringized
+    } else if target.minor() < 14 {
+        AnnotationExecution::Eager
+    } else {
+        AnnotationExecution::Deferred
+    }
 }
 
 /// `definition_evaluation_regions`: (immediate roots, deferred roots).
 pub fn evaluation_regions(
     tree: &Tree,
     node: NodeId,
-    eager_annotations: bool,
-    future_annotations: bool,
+    annotation_execution: AnnotationExecution,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
-    let regions = regions(tree, node, eager_annotations, future_annotations);
+    let regions = regions(tree, node, annotation_execution);
     let mut immediate = regions.enclosing.clone();
     match tree.node(node) {
         Node::ClassDef {
@@ -378,7 +396,9 @@ pub fn evaluation_regions(
             }
             immediate.extend(regions.body.iter().copied());
         }
-        Node::FunctionDef { .. } if !regions.type_parameters.is_empty() && eager_annotations => {
+        Node::FunctionDef { .. }
+            if !regions.type_parameters.is_empty() && annotation_execution.is_eager() =>
+        {
             immediate.extend(function_annotations(tree, node));
         }
         Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. } => {
@@ -443,14 +463,13 @@ pub fn pattern_capture_names(tree: &Tree, pattern: NodeId, out: &mut Vec<Box<str
 /// `_DeclarationCollector` over `PythonLexicalScopeVisitor`.
 struct DeclarationCollector<'t> {
     tree: &'t Tree,
-    eager_annotations: bool,
+    annotation_execution: AnnotationExecution,
     declarations: Declarations,
 }
 
 impl DeclarationCollector<'_> {
     fn header(&mut self, node: NodeId) {
-        // `_visit_definition_header` passes no future-annotations policy.
-        for expression in regions(self.tree, node, self.eager_annotations, false).enclosing {
+        for expression in regions(self.tree, node, self.annotation_execution).enclosing {
             self.visit(expression);
         }
     }
@@ -521,7 +540,7 @@ impl DeclarationCollector<'_> {
                 if let Some(value) = value {
                     self.visit(*value);
                 }
-                if self.eager_annotations {
+                if self.annotation_execution.is_eager() {
                     self.visit(*annotation);
                 }
             }
@@ -540,11 +559,11 @@ pub fn scope_declarations<'p>(
     tree: &Tree,
     body: &[NodeId],
     parameters: impl IntoIterator<Item = &'p Box<str>>,
-    eager_annotations: bool,
+    annotation_execution: AnnotationExecution,
 ) -> Declarations {
     let mut collector = DeclarationCollector {
         tree,
-        eager_annotations,
+        annotation_execution,
         declarations: Declarations::default(),
     };
     for &statement in body {
@@ -566,7 +585,7 @@ pub fn scope_declarations<'p>(
 fn named_expression_targets(
     tree: &Tree,
     node: NodeId,
-    eager_annotations: bool,
+    annotation_execution: AnnotationExecution,
     out: &mut BTreeSet<Box<str>>,
 ) {
     match tree.node(node) {
@@ -574,14 +593,14 @@ fn named_expression_targets(
             if let Node::Name { id, .. } = tree.node(*target) {
                 out.insert(id.clone());
             }
-            named_expression_targets(tree, *value, eager_annotations, out);
+            named_expression_targets(tree, *value, annotation_execution, out);
         }
         Node::FunctionDef { .. }
         | Node::Lambda { .. }
         | Node::ClassDef { .. }
         | Node::TypeAlias { .. } => {
-            for expression in regions(tree, node, eager_annotations, false).enclosing {
-                named_expression_targets(tree, expression, eager_annotations, out);
+            for expression in regions(tree, node, annotation_execution).enclosing {
+                named_expression_targets(tree, expression, annotation_execution, out);
             }
         }
         Node::AnnAssign {
@@ -590,17 +609,17 @@ fn named_expression_targets(
             value,
             ..
         } => {
-            named_expression_targets(tree, *target, eager_annotations, out);
+            named_expression_targets(tree, *target, annotation_execution, out);
             if let Some(value) = value {
-                named_expression_targets(tree, *value, eager_annotations, out);
+                named_expression_targets(tree, *value, annotation_execution, out);
             }
-            if eager_annotations {
-                named_expression_targets(tree, *annotation, eager_annotations, out);
+            if annotation_execution.is_eager() {
+                named_expression_targets(tree, *annotation, annotation_execution, out);
             }
         }
-        _ => tree
-            .node(node)
-            .for_each_child(|child| named_expression_targets(tree, child, eager_annotations, out)),
+        _ => tree.node(node).for_each_child(|child| {
+            named_expression_targets(tree, child, annotation_execution, out)
+        }),
     }
 }
 
@@ -608,15 +627,13 @@ fn named_expression_targets(
 pub fn definition_declarations(
     tree: &Tree,
     node: NodeId,
-    eager_annotations: bool,
-    future_annotations: bool,
+    annotation_execution: AnnotationExecution,
 ) -> Declarations {
-    let regions = regions(tree, node, eager_annotations, future_annotations);
-    let eager = eager_annotations && !future_annotations;
+    let regions = regions(tree, node, annotation_execution);
     if regions.kind == RegionKind::Comprehension {
         let mut nonlocals = BTreeSet::new();
         for &expression in &regions.body {
-            named_expression_targets(tree, expression, eager, &mut nonlocals);
+            named_expression_targets(tree, expression, annotation_execution, &mut nonlocals);
         }
         return Declarations {
             bound: regions.parameters.into_iter().collect(),
@@ -624,5 +641,10 @@ pub fn definition_declarations(
             nonlocals,
         };
     }
-    scope_declarations(tree, &regions.body, &regions.parameters, eager)
+    scope_declarations(
+        tree,
+        &regions.body,
+        &regions.parameters,
+        annotation_execution,
+    )
 }

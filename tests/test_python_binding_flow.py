@@ -5915,7 +5915,9 @@ def test_retained_descriptor_fresh_function_construction_keeps_effects(construct
     ],
 )
 def test_retained_descriptor_unproven_constructor_or_function_stays_broad(source):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     index = analyze_source_bindings(source)
     assert not any(
@@ -5929,7 +5931,9 @@ def test_retained_descriptor_older_function_metadata_is_not_fresh_acquisition():
     source = (
         "def method():\n    pass\nmethod.__doc__=opaque\nwrapped=classmethod(method)\n"
     )
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     index = analyze_source_bindings(source)
     assert not any(
@@ -5942,7 +5946,9 @@ def test_retained_descriptor_older_function_metadata_is_not_fresh_acquisition():
     "body,retained", [("return global_payload", True), ("return __class__", False)]
 )
 def test_retained_descriptor_function_lookup_obeys_function_scope(body, retained):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = (
         "global_payload=()\nclass Box:\n    @classmethod\n    def method(cls):\n        "
@@ -5965,7 +5971,9 @@ def test_retained_descriptor_function_lookup_obeys_function_scope(body, retained
 
 
 def test_retained_descriptor_outer_cell_remains_unproven():
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = "def outer():\n    payload=()\n    @classmethod\n    def method(cls):\n        return payload\n    return method\n"
     index = analyze_source_bindings(
@@ -5992,7 +6000,9 @@ def test_native_class_preparation_is_independent_of_prior_import_or_callback(
     prefix, entry
 ):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = prefix + "class Box:\n    @classmethod\n    def method(cls): return 1\n"
     for model in PythonClassPreparation:
@@ -6021,7 +6031,9 @@ def test_native_class_preparation_is_independent_of_prior_import_or_callback(
 )
 def test_native_class_preparation_preserves_custom_prepare_callback(header):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     index = analyze_source_bindings(
         header + "\n    @classmethod\n    def method(cls): pass\n",
@@ -6139,7 +6151,9 @@ def test_retained_descriptor_defaults_use_evaluated_immutable_value_fact(
     default, retained
 ):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = (
         "alias=None\nclass Box:\n    @classmethod\n    def method(cls,value="
@@ -6165,7 +6179,9 @@ def test_retained_descriptor_defaults_use_evaluated_immutable_value_fact(
 
 def test_retained_descriptor_immutable_default_does_not_erase_evaluation_callbacks():
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
     from molt.compiler_analysis.python_effects_generated import (
         EXECUTES_ARBITRARY_PYTHON,
     )
@@ -6931,7 +6947,9 @@ def test_native_attribute_reader_identity_tracks_alias_and_rebinding(callee):
 
 @pytest.mark.parametrize("call", ["getattr", "hasattr", "delattr", "foreign"])
 def test_unknown_attribute_selector_or_callee_keeps_module_exposure(call):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = f"import provider\nmember = selector\n{call}(provider, member)\n"
     tree = ast.parse(source)

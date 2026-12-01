@@ -4631,8 +4631,14 @@ globs = [
   "src/molt/backend_protocol_generated.py",
   "src/molt/cli/syntax_facts.py",
   "runtime/molt-discovery/**",
+  # The closed-world core's recorded oracles and their recorder (HF-938):
+  # a fixture-only change still runs the crate's differentials.
+  "tests/fixtures/molt_discovery/**",
+  "tools/record_discovery_vectors.py",
 ]
-gates = []
+gates = [
+  "cargo test --locked -p molt-discovery --lib",
+]
 pytest = [
   "tests/test_gen_backend_protocol.py",
   "tests/cli/test_syntax_facts.py",
@@ -6500,6 +6506,7 @@ globs = [
   "src/molt/compiler_analysis/python_effects_generated.py",
   "runtime/molt-ir/src/python_effects_generated.rs",
   "runtime/molt-ir/src/lib.rs",
+  "runtime/molt-discovery/src/effects_generated.rs",
   "tests/test_gen_python_effects.py",
 ]
 gates = [

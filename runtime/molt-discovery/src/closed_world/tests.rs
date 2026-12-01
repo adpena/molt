@@ -28,8 +28,34 @@ fn tree_of(source: &str, minor: u8) -> Tree {
 
 fn scopes_of(tree: &Tree, minor: u8) -> ScopeTree {
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
-    let (future, eager) = lexical::module_annotation_execution(tree, target);
-    ScopeTree::build(tree, eager, future)
+    ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
+}
+
+#[test]
+fn ordinary_annotations_follow_the_module_execution_policy() {
+    use lexical::AnnotationExecution::{Deferred, Eager, Stringized};
+
+    for (minor, prefix, expected) in [
+        (13, "", Eager),
+        (14, "", Deferred),
+        (15, "from __future__ import annotations\n", Stringized),
+    ] {
+        let tree = tree_of(&format!("{prefix}def f(x: annotation()): pass\n"), minor);
+        let function = tree
+            .walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
+            .expect("the function definition");
+        let [annotation] = lexical::function_annotations(&tree, function)
+            .try_into()
+            .expect("one annotation");
+        let scopes = scopes_of(&tree, minor);
+        assert_eq!(scopes.annotation_execution, expected);
+        let (immediate, deferred) =
+            lexical::evaluation_regions(&tree, function, scopes.annotation_execution);
+        assert_eq!(immediate.contains(&annotation), expected == Eager);
+        assert_eq!(deferred.contains(&annotation), expected == Deferred);
+    }
 }
 
 /// A definition that may reach a read, for comparison.
@@ -61,8 +87,12 @@ fn ssa_atoms(ssa: &Ssa, value: ValueId, out: &mut BTreeSet<Atom>, seen: &mut BTr
                 ssa_atoms(ssa, operand, out, seen);
             }
         }
-        ValueDef::Clobber { prev, .. } => {
-            out.insert(Atom::Clobbered);
+        ValueDef::Clobber { prev, memory, .. } => {
+            // A callback may rebind only a memory variable; a local's clobber
+            // keeps its definitions.
+            if *memory {
+                out.insert(Atom::Clobbered);
+            }
             ssa_atoms(ssa, *prev, out, seen);
         }
         ValueDef::Unreachable => {}
@@ -315,6 +345,55 @@ print(x, w)
 }
 
 #[test]
+fn an_inline_target_and_its_lambda_capture_share_the_same_cell() {
+    use crate::tree::Ctx;
+
+    let tree = tree_of(
+        "def f(items):\n    return [lambda: item for item in items]\n",
+        12,
+    );
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        panic!("expected a module");
+    };
+    let function = body[0];
+    let comprehension = tree
+        .walk(function)
+        .into_iter()
+        .find(|&node| matches!(tree.node(node), Node::ListComp { .. }))
+        .expect("list comprehension");
+    let Node::ListComp { elt: closure, .. } = tree.node(comprehension) else {
+        unreachable!("the node is a list comprehension");
+    };
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let function = table.scopes.scope_of(function).expect("function scope");
+    let comprehension = table
+        .scopes
+        .scope_of(comprehension)
+        .expect("comprehension scope");
+    let events = || {
+        table.graphs[function.index()]
+            .cfg
+            .blocks
+            .iter()
+            .flat_map(|block| &block.events)
+    };
+    let target = events()
+        .find_map(|event| match event {
+            Event::Write { var, node, .. }
+                if matches!(tree.node(*node), Node::Name { id, ctx: Ctx::Store } if &**id == "item") =>
+            {
+                Some(*var)
+            }
+            _ => None,
+        })
+        .expect("inline iteration target");
+    assert_eq!(target.storage, Storage::Cell(comprehension));
+    assert!(events().any(|event| {
+        matches!(event, Event::Read { var, node } if node == closure && *var == target)
+    }));
+}
+
+#[test]
 fn storage_follows_global_nonlocal_and_capture() {
     let source = "\
 counter = 0
@@ -326,6 +405,7 @@ def outer():
         counter += 1
         seen = seen + [counter]
     plain = 1
+    copied = [plain for item in range(2)]
     return inner, plain
 ";
     let tree = tree_of(source, 12);
@@ -546,4 +626,2266 @@ fn table_cost() {
         trees.len(),
         tabled.as_secs_f64() * 1e6 / lines as f64
     );
+}
+
+/// The recorded-premise adapter (R3) against Python's own rule: for every
+/// module analysis `tools/record_discovery_vectors.py` recorded under a
+/// closed premise, [`super::premise::CallbackWritable`] admits exactly the
+/// names Python lets a callback rebind. The tracked corpus is the
+/// five-import program; `MOLT_DISCOVERY_VECTORS=<dir>` adds a recorded
+/// corpus outside tracked source (SQLGlot).
+#[test]
+fn the_adapter_admits_the_names_python_lets_a_callback_rebind() {
+    use super::cfg::NameId;
+    use super::premise::CallbackWritable;
+    let mut files = vec![
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/molt_discovery/callback_writable.jsonl"),
+    ];
+    if let Ok(extra) = std::env::var("MOLT_DISCOVERY_VECTORS") {
+        files.push(PathBuf::from(extra).join("callback_writable.jsonl"));
+    }
+    let mut checked = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("the recorded vectors");
+        for line in text.lines() {
+            let record: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+            let mut names = Names::default();
+            let list = |key: &str, names: &mut Names| -> Option<Vec<NameId>> {
+                record[key].as_array().map(|items| {
+                    items
+                        .iter()
+                        .map(|item| names.intern(item.as_str().expect("a name").into()))
+                        .collect()
+                })
+            };
+            let foreign = list("foreign_writes", &mut names);
+            let universe = list("foreign_universe", &mut names);
+            let own = list("own_names", &mut names);
+            let writable = list("writable", &mut names);
+            let outside = names.intern("__molt_probe_outside__".into());
+            let adapter = CallbackWritable::from_premise(
+                foreign.as_deref(),
+                universe.as_deref(),
+                own.as_deref(),
+            );
+            // Python: `names is None or name in names or not known(name)`.
+            let python = |name: NameId| -> bool {
+                writable
+                    .as_ref()
+                    .is_none_or(|writable| writable.contains(&name))
+                    || universe
+                        .as_ref()
+                        .is_some_and(|universe| !universe.contains(&name))
+            };
+            let mut probes: Vec<NameId> = [&foreign, &universe, &own, &writable]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .copied()
+                .collect();
+            probes.push(outside);
+            for name in probes {
+                assert_eq!(
+                    adapter.admits(name),
+                    python(name),
+                    "{}: {:?}",
+                    record["source_digest"],
+                    names.get(name)
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the corpus holds recorded analyses");
+}
+
+/// The layer oracle for the unit transfer: module-body global name reads
+/// against the Python producer's recorded binding facts
+/// (`MOLT_BINDING_VECTORS=<dir with bindings.jsonl and sources/>`). Reports
+/// agreement per fact field; the ratchet keeps it from falling.
+#[test]
+#[ignore = "reads a recorded corpus outside tracked source"]
+fn module_name_facts_against_recorded_bindings() {
+    use super::premise::CallbackWritable;
+    use super::transfer::{UnitPolicy, module_name_facts};
+    let Ok(dir) = std::env::var("MOLT_BINDING_VECTORS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let text = std::fs::read_to_string(dir.join("bindings.jsonl")).expect("bindings.jsonl");
+    let (mut total, mut identities, mut invalidated, mut bound, mut all) = (0, 0, 0, 0, 0);
+    let mut shown = 0;
+    let mut causes: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut by_kind: std::collections::BTreeMap<&str, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    let mut kind_samples: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let record: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        let policy = &record["policy"];
+        if policy["deferred_binding_path"] != serde_json::json!({"$set": []})
+            || policy["activation_argument_values"]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        {
+            continue;
+        }
+        let sha = record["source_sha256"].as_str().expect("a digest");
+        let Ok(source) = std::fs::read_to_string(dir.join("sources").join(format!("{sha}.py")))
+        else {
+            continue;
+        };
+        let minor = policy["target_python"][1].as_u64().expect("a minor") as u8;
+        let tree = tree_of(&source, minor);
+        let target = TargetMinor::from_minor(minor).expect("a supported minor");
+        let mut table = super::table::module_table(&tree, target);
+        let names = &mut table.names;
+        let list = |value: &serde_json::Value, names: &mut Names| -> Option<Vec<cfg::NameId>> {
+            value.as_array().map(|items| {
+                items
+                    .iter()
+                    .map(|item| names.intern(item.as_str().expect("a name").into()))
+                    .collect()
+            })
+        };
+        let foreign = list(&policy["foreign_namespace_writes"], names);
+        let universe = list(&policy["foreign_namespace_universe"]["$set"], names)
+            .or_else(|| list(&policy["foreign_namespace_universe"], names));
+        let own = list(&policy["own_namespace_writes"]["names"]["$set"], names)
+            .or_else(|| list(&policy["own_namespace_writes"]["names"], names));
+        let callback =
+            CallbackWritable::from_premise(foreign.as_deref(), universe.as_deref(), own.as_deref());
+        let noncanonical: Vec<String> = policy["noncanonical_imports"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unit = UnitPolicy {
+            callback: &callback,
+            canonical_imports: policy["standard_imports_are_canonical"]
+                .as_bool()
+                .unwrap_or(true),
+            noncanonical_imports: &noncanonical,
+            callback_member_writes: mask_of(&policy["callback_member_writes"]),
+            entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+            foreign_writes_builtins: policy["foreign_namespace_writes"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
+            target_minor: minor,
+            target_sys_platform: policy["target_sys_platform"].as_str(),
+            native_class_preparation: policy["class_preparation"]
+                == "PythonClassPreparation.MOLT_NATIVE",
+            activation_arguments: &[],
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let facts = module_name_facts(&tree, &table, &unit);
+        let all_rows: HashMap<(u32, u32, u32, u32, &str), &serde_json::Value> =
+            record["expressions"]
+                .as_array()
+                .expect("expressions")
+                .iter()
+                .map(|row| {
+                    let key = &row[0];
+                    let at = |index: usize| key[index].as_u64().expect("a position") as u32;
+                    (
+                        (at(0), at(1), at(2), at(3), key[4].as_str().expect("a kind")),
+                        row,
+                    )
+                })
+                .collect();
+        for (node, identities) in
+            super::transfer::module_expression_identities(&tree, &table, &unit)
+        {
+            let key = tree.source_key(node);
+            let Some(row) = all_rows.get(&(key.line, key.col, key.end_line, key.end_col, key.kind))
+            else {
+                continue;
+            };
+            let agree = mask_of::<4>(&row[1]) == identities;
+            let entry = by_kind.entry(key.kind).or_insert((0usize, 0usize));
+            entry.0 += usize::from(agree);
+            entry.1 += 1;
+            if !agree && key.kind == "Call" {
+                let text = source
+                    .lines()
+                    .nth(key.line as usize - 1)
+                    .and_then(|line| line.get(key.col as usize..))
+                    .unwrap_or("?");
+                let callee = text.split('(').next().unwrap_or("?").trim();
+                eprintln!(
+                    "callmiss {callee} | rust {:?} | python {}",
+                    identities, row[1]
+                );
+            }
+            if !agree && key.kind == "Name" {
+                let text = source
+                    .lines()
+                    .nth(key.line as usize - 1)
+                    .and_then(|line| line.get(key.col as usize..key.end_col as usize))
+                    .unwrap_or("?");
+                eprintln!(
+                    "namemiss {text} | rust {:?} | python {}",
+                    identities, row[1]
+                );
+            }
+            if !agree && kind_samples.entry(key.kind).or_insert(0usize) < &mut 2 {
+                *kind_samples.get_mut(key.kind).expect("present") += 1;
+                let text = source
+                    .lines()
+                    .nth(key.line as usize - 1)
+                    .unwrap_or("?")
+                    .trim();
+                eprintln!(
+                    "expr [{}] {sha:.12} {}:{} `{text}` rust {:?} / python {}",
+                    key.kind, key.line, key.col, identities, row[1]
+                );
+            }
+        }
+        let recorded: HashMap<(u32, u32, u32, u32), &serde_json::Value> = record["expressions"]
+            .as_array()
+            .expect("expressions")
+            .iter()
+            .filter(|row| row[0][4] == "Name")
+            .map(|row| {
+                let key = &row[0];
+                let at = |index: usize| key[index].as_u64().expect("a position") as u32;
+                ((at(0), at(1), at(2), at(3)), row)
+            })
+            .collect();
+        for fact in facts {
+            let key = tree.source_key(fact.node);
+            let Some(row) = recorded.get(&(key.line, key.col, key.end_line, key.end_col)) else {
+                continue;
+            };
+            total += 1;
+            let expected_identities = crate::closed_world::tests::mask_of(&row[1]);
+            let identities_ok = expected_identities == fact.identities;
+            let invalidated_ok = row[3].as_bool() == Some(fact.invalidated);
+            let bound_ok = row[4].as_bool() == Some(fact.bound);
+            identities += usize::from(identities_ok);
+            invalidated += usize::from(invalidated_ok);
+            bound += usize::from(bound_ok);
+            all += usize::from(identities_ok && invalidated_ok && bound_ok);
+            if !(identities_ok && invalidated_ok && bound_ok) {
+                let field = match (identities_ok, invalidated_ok, bound_ok) {
+                    (false, true, true) => "identities",
+                    (true, false, true) => "invalidated",
+                    (true, true, false) => "bound",
+                    _ => "several",
+                };
+                let cause = reaching_source_kinds(&table, &tree, fact.node);
+                let label = format!("{field}: {cause}");
+                let count = causes.entry(label.clone()).or_insert(0usize);
+                *count += 1;
+                if *count <= 2 {
+                    let text = source
+                        .lines()
+                        .nth(key.line as usize - 1)
+                        .unwrap_or("?")
+                        .trim();
+                    eprintln!(
+                        "sample [{label}] {sha:.12} {}:{} `{text}` rust {:?} {} {} / python {} callback_all={}",
+                        key.line,
+                        key.col,
+                        fact.identities,
+                        fact.invalidated,
+                        fact.bound,
+                        serde_json::json!([row[1], row[3], row[4]]),
+                        matches!(callback, CallbackWritable::All)
+                    );
+                }
+            }
+            if !(identities_ok && invalidated_ok && bound_ok) && shown < 0 {
+                shown += 1;
+                let text = source
+                    .lines()
+                    .nth(key.line as usize - 1)
+                    .and_then(|line| line.get(key.col as usize..key.end_col as usize))
+                    .unwrap_or("?");
+                eprintln!(
+                    "mismatch {sha:.12} {}:{} {text} rust ids={:?} inval={} bound={} / python {}",
+                    key.line,
+                    key.col,
+                    fact.identities,
+                    fact.invalidated,
+                    fact.bound,
+                    serde_json::json!([row[1], row[3], row[4]])
+                );
+            }
+        }
+    }
+    eprintln!(
+        "module name facts: {all}/{total} agree (identities {identities}, invalidated {invalidated}, bound {bound})"
+    );
+    let (agree, total): (usize, usize) = by_kind
+        .values()
+        .fold((0, 0), |(a, t), (x, y)| (a + x, t + y));
+    eprintln!("module expression identities: {agree}/{total} agree");
+    for (kind, (agree, total)) in &by_kind {
+        if agree != total {
+            eprintln!("  {kind:14} {agree}/{total}");
+        }
+    }
+    let mut ranked: Vec<_> = causes.into_iter().collect();
+    ranked.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    for (cause, count) in ranked {
+        eprintln!("  {count:5}  {cause}");
+    }
+}
+
+/// The kinds of the writes that reach a module-scope read, e.g.
+/// `Value(Call)+Entry`, for classifying disagreements.
+fn reaching_source_kinds(
+    table: &super::table::ModuleTable,
+    tree: &Tree,
+    node: crate::tree::NodeId,
+) -> String {
+    use super::cfg::WriteSource;
+    let graph = &table.graphs[ScopeId::MODULE.index()];
+    let Some(value) = graph.ssa.reads.iter().find_map(|(at, value)| {
+        match &graph.cfg.blocks[at.block.index()].events[at.index as usize] {
+            Event::Read { node: read, .. } if *read == node => Some(*value),
+            _ => None,
+        }
+    }) else {
+        return "no-read".into();
+    };
+    let mut kinds = BTreeSet::new();
+    let mut stack = vec![value];
+    let mut seen = BTreeSet::new();
+    while let Some(value) = stack.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        match graph.ssa.value(value) {
+            ValueDef::Entry(_) => {
+                kinds.insert("Entry".to_owned());
+            }
+            ValueDef::Delete(_) => {
+                kinds.insert("Delete".to_owned());
+            }
+            ValueDef::Unreachable => {}
+            ValueDef::Phi { operands, .. } => stack.extend(operands.iter().copied()),
+            ValueDef::Clobber { prev, .. } => stack.push(*prev),
+            ValueDef::Write(at) => {
+                let Event::Write { source, .. } =
+                    &graph.cfg.blocks[at.block.index()].events[at.index as usize]
+                else {
+                    continue;
+                };
+                let kind = match source {
+                    WriteSource::Value(expr) => format!("Value({})", tree.node(*expr).kind()),
+                    WriteSource::Element(_) => "Element".into(),
+                    WriteSource::Iteration(_) => "Iteration".into(),
+                    WriteSource::ContextEnter(_) => "ContextEnter".into(),
+                    WriteSource::Parameter(_) => "Parameter".into(),
+                    WriteSource::Definition(def) => {
+                        format!("Definition({})", tree.node(*def).kind())
+                    }
+                    WriteSource::Import(_) => "Import".into(),
+                    WriteSource::ImportFrom(_) => "ImportFrom".into(),
+                    WriteSource::Exception(_) => "Exception".into(),
+                    WriteSource::Augmented(_) => "Augmented".into(),
+                    WriteSource::Pattern(_) => "Pattern".into(),
+                    WriteSource::TypeAlias(_) => "TypeAlias".into(),
+                    WriteSource::NamespaceItem(_) => "NamespaceItem".into(),
+                    WriteSource::Receiver(_) => "Receiver".into(),
+                };
+                kinds.insert(kind);
+            }
+        }
+    }
+    kinds.into_iter().collect::<Vec<_>>().join("+")
+}
+
+/// A Python identity mask (an arbitrary-precision JSON integer) as bits.
+pub(super) fn mask_of<const N: usize>(value: &serde_json::Value) -> crate::mask::Bits<N> {
+    let text = match value {
+        serde_json::Value::String(text) if !text.starts_with("0x") => {
+            // A decimal integer too wide for a JSON number.
+            let mut words = [0u64; N];
+            for digit in text.bytes() {
+                let mut carry = u128::from(digit - b'0');
+                for word in &mut words {
+                    let wide = u128::from(*word) * 10 + carry;
+                    *word = wide as u64;
+                    carry = wide >> 64;
+                }
+            }
+            return crate::mask::Bits(words);
+        }
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Object(map) => map["$int"].as_str().expect("a hex int").to_owned(),
+        other => format!("{:#x}", other.as_u64().expect("an exact integer")),
+    };
+    let hex = text.trim_start_matches("0x");
+    let mut words = [0u64; N];
+    for (index, chunk) in hex.as_bytes().rchunks(16).enumerate() {
+        words[index] = u64::from_str_radix(std::str::from_utf8(chunk).expect("ascii"), 16)
+            .expect("hex digits");
+    }
+    crate::mask::Bits(words)
+}
+
+/// The callback premise and non-canonical imports of a compacted fixture
+/// policy (`record_discovery_vectors._policy_inputs`).
+fn compact_premise(
+    policy: &serde_json::Value,
+    table: &mut super::table::ModuleTable,
+) -> (super::premise::CallbackWritable, Vec<String>) {
+    let names = &mut table.names;
+    let list = |value: &serde_json::Value, names: &mut Names| -> Option<Vec<cfg::NameId>> {
+        value.as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| names.intern(item.as_str().expect("a name").into()))
+                .collect()
+        })
+    };
+    let foreign = list(&policy["foreign_namespace_writes"], names);
+    let universe = list(&policy["foreign_namespace_universe"], names);
+    let own = list(&policy["own_names"], names);
+    let callback = super::premise::CallbackWritable::from_premise(
+        foreign.as_deref(),
+        universe.as_deref(),
+        own.as_deref(),
+    );
+    let noncanonical = policy["noncanonical_imports"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    (callback, noncanonical)
+}
+
+/// The unit policy of a compacted fixture policy.
+fn compact_unit<'p>(
+    policy: &'p serde_json::Value,
+    callback: &'p super::premise::CallbackWritable,
+    noncanonical: &'p [String],
+) -> super::transfer::UnitPolicy<'p> {
+    super::transfer::UnitPolicy {
+        callback,
+        canonical_imports: policy["standard_imports_are_canonical"]
+            .as_bool()
+            .unwrap_or(true),
+        noncanonical_imports: noncanonical,
+        callback_member_writes: mask_of(&policy["callback_member_writes"]),
+        entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+        foreign_writes_builtins: policy["foreign_namespace_writes"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
+        target_minor: policy["target_minor"].as_u64().expect("a minor") as u8,
+        target_sys_platform: policy["target_sys_platform"].as_str(),
+        native_class_preparation: policy["class_preparation"]
+            == "PythonClassPreparation.MOLT_NATIVE",
+        activation_arguments: &[],
+        code_rebinding: super::transfer::CodeRebinding::Closed,
+    }
+}
+
+/// The tracked layer oracle of function units: every expression identity
+/// the activation of each of the five-import program's 734 single-body
+/// analyses evaluates (not its decorators or defaults, which its definer
+/// evaluates), as the Python producer computed them
+/// (`tests/fixtures/molt_discovery/function_bindings.jsonl.gz`, written by
+/// `tools/record_discovery_vectors.py --compact --function-fixture`). The
+/// transfer must agree on at least `AGREEING` of them and disagree on at
+/// most `DISAGREEING`; each port slice raises the one and lowers the other.
+#[test]
+fn function_bindings_fixture_agrees_with_python() {
+    use super::transfer::ModuleEvaluation;
+    use std::io::Read;
+    const AGREEING: usize = 11_369;
+    const DISAGREEING: usize = 36;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/molt_discovery/function_bindings.jsonl.gz");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the fixture"))
+        .read_to_string(&mut text)
+        .expect("a gzip stream");
+    let mut lines = text.lines();
+    let header: serde_json::Value =
+        serde_json::from_str(lines.next().expect("a header")).expect("json");
+    assert_eq!(
+        header["schema"],
+        "molt.discovery-vectors.function-bindings.v1"
+    );
+    let mut sources: HashMap<String, String> = HashMap::new();
+    // One module solve serves every activation of a source under one
+    // premise: group the analyses by (source, policy).
+    let mut groups: std::collections::BTreeMap<(String, String), Vec<serde_json::Value>> =
+        Default::default();
+    for line in lines {
+        let record: serde_json::Value = serde_json::from_str(line).expect("json");
+        if let Some(sha) = record["source"].as_str() {
+            sources.insert(
+                sha.to_owned(),
+                record["text"].as_str().expect("text").to_owned(),
+            );
+            continue;
+        }
+        let key = (
+            record["function"].as_str().expect("a function").to_owned(),
+            record["policy"].to_string(),
+        );
+        groups.entry(key).or_default().push(record);
+    }
+    let (mut agree, mut total, mut units) = (0usize, 0usize, 0usize);
+    for ((sha, _), records) in &groups {
+        let source = &sources[sha];
+        let policy = &records[0]["policy"];
+        let minor = policy["target_minor"].as_u64().expect("a minor") as u8;
+        let tree = tree_of(source, minor);
+        let target = TargetMinor::from_minor(minor).expect("a supported minor");
+        let mut table = super::table::module_table(&tree, target);
+        let (callback, noncanonical) = compact_premise(policy, &mut table);
+        let unit = compact_unit(policy, &callback, &noncanonical);
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
+        for record in records {
+            let owner = &record["owner"];
+            let definition = tree
+                .walk(Tree::ROOT)
+                .into_iter()
+                .find(|&node| {
+                    let key = tree.source_key(node);
+                    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
+                        == *owner
+                })
+                .expect("the activation's function");
+            let recorded: HashMap<String, crate::catalog_generated::IdentityMask> =
+                record["expressions"]
+                    .as_array()
+                    .expect("expressions")
+                    .iter()
+                    .map(|row| {
+                        let key = serde_json::json!([row[0], row[1], row[2], row[3], row[4]]);
+                        (key.to_string(), mask_of::<4>(&row[5]))
+                    })
+                    .collect();
+            units += 1;
+            for (node, identities) in evaluation.function_identities(definition) {
+                let key = tree.source_key(node);
+                let spelled =
+                    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
+                        .to_string();
+                if let Some(expected) = recorded.get(&spelled) {
+                    total += 1;
+                    agree += usize::from(*expected == identities);
+                }
+            }
+        }
+    }
+    eprintln!("function bindings fixture: {agree}/{total} expression identities agree");
+    assert_eq!(units, 734);
+    assert!(
+        agree >= AGREEING,
+        "function units agree on {agree} of {total} recorded identities, fewer than {AGREEING}"
+    );
+    assert!(
+        total - agree <= DISAGREEING,
+        "function units disagree on {} of {total} recorded identities, more than {DISAGREEING}",
+        total - agree
+    );
+}
+
+/// The tracked layer oracle of the unit transfer: every module-body and
+/// class-body expression identity of the five-import program's 163
+/// module-body binding analyses, as the Python producer computed them
+/// (`tests/fixtures/molt_discovery/module_bindings.jsonl.gz`, written by
+/// `tools/record_discovery_vectors.py --compact`). The transfer must agree on
+/// at least `AGREEING` of them; each port slice raises it, and the known
+/// differences are listed in `rsolve.core.design.md`'s C2 notes.
+#[test]
+fn module_bindings_fixture_agrees_with_python() {
+    use super::transfer::module_expression_identities;
+    use std::io::Read;
+    const AGREEING: usize = 37_607;
+    const DISAGREEING: usize = 49;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/molt_discovery/module_bindings.jsonl.gz");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the fixture"))
+        .read_to_string(&mut text)
+        .expect("a gzip stream");
+    let mut lines = text.lines();
+    let header: serde_json::Value =
+        serde_json::from_str(lines.next().expect("a header")).expect("json");
+    assert_eq!(
+        header["schema"],
+        "molt.discovery-vectors.module-bindings.v1"
+    );
+    let mut sources: HashMap<String, String> = HashMap::new();
+    let (mut agree, mut total) = (0usize, 0usize);
+    for line in lines {
+        let record: serde_json::Value = serde_json::from_str(line).expect("json");
+        if let Some(sha) = record["source"].as_str() {
+            sources.insert(
+                sha.to_owned(),
+                record["text"].as_str().expect("text").to_owned(),
+            );
+            continue;
+        }
+        let source = &sources[record["analysis"].as_str().expect("an analysis")];
+        let policy = &record["policy"];
+        let minor = policy["target_minor"].as_u64().expect("a minor") as u8;
+        let tree = tree_of(source, minor);
+        let target = TargetMinor::from_minor(minor).expect("a supported minor");
+        let mut table = super::table::module_table(&tree, target);
+        let (callback, noncanonical) = compact_premise(policy, &mut table);
+        let unit = compact_unit(policy, &callback, &noncanonical);
+        let recorded: HashMap<
+            (u32, u32, u32, u32, String),
+            crate::catalog_generated::IdentityMask,
+        > = record["expressions"]
+            .as_array()
+            .expect("expressions")
+            .iter()
+            .map(|row| {
+                let at = |index: usize| row[index].as_u64().expect("a position") as u32;
+                (
+                    (
+                        at(0),
+                        at(1),
+                        at(2),
+                        at(3),
+                        row[4].as_str().expect("a kind").to_owned(),
+                    ),
+                    mask_of::<4>(&row[5]),
+                )
+            })
+            .collect();
+        for (node, identities) in module_expression_identities(&tree, &table, &unit) {
+            let key = tree.source_key(node);
+            let Some(expected) = recorded.get(&(
+                key.line,
+                key.col,
+                key.end_line,
+                key.end_col,
+                key.kind.to_owned(),
+            )) else {
+                continue;
+            };
+            total += 1;
+            agree += usize::from(*expected == identities);
+        }
+    }
+    eprintln!("module bindings fixture: {agree}/{total} expression identities agree");
+    assert!(
+        agree >= AGREEING,
+        "the transfer agrees on {agree} of {total} recorded identities, fewer than {AGREEING}"
+    );
+    assert!(
+        total - agree <= DISAGREEING,
+        "the transfer disagrees on {} of {total} recorded identities, more than {DISAGREEING}",
+        total - agree
+    );
+}
+
+/// The scan projection of the unit each recorded scan names (its
+/// `source_owner`, else the module body). Every record shares one module
+/// evaluation: the same source, `target`, `platform`, premise inputs and
+/// module context ([`evaluation_key`]); each unit is a query of that one
+/// solve. A record is a raw `scans.jsonl` line or a fixture line. `None`
+/// for an owner the projection does not evaluate.
+fn recorded_unit_scans(
+    records: &[&serde_json::Value],
+    source: &str,
+) -> Vec<Option<super::scan::UnitScan>> {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    let record = records[0];
+    let output = &record["output"];
+    let premise = &record["premise"];
+    let minor: u8 = record["target"]
+        .as_str()
+        .and_then(|target| target.strip_prefix("py3"))
+        .and_then(|minor| minor.parse().ok())
+        .expect("a target");
+    let tree = tree_of(source, minor);
+    let target = TargetMinor::from_minor(minor).expect("a supported minor");
+    let mut table = super::table::module_table(&tree, target);
+    let names = &mut table.names;
+    let list = |value: &serde_json::Value, names: &mut Names| -> Option<Vec<cfg::NameId>> {
+        value.as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| names.intern(item.as_str().expect("a name").into()))
+                .collect()
+        })
+    };
+    let foreign = list(&premise["foreign_writes"], names);
+    let universe = list(&premise["foreign_universe"], names);
+    // The scan's own writes come from the module's namespace summary
+    // (`admitted_own_namespace_writes`).
+    let own = crate::namespace_summary::namespace_summary(&tree, None, target)
+        .own_names
+        .map(|own| {
+            own.iter()
+                .map(|name| names.intern(name.clone()))
+                .collect::<Vec<_>>()
+        });
+    let callback =
+        CallbackWritable::from_premise(foreign.as_deref(), universe.as_deref(), own.as_deref());
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let noncanonical = strings(&premise["noncanonical_imports"]);
+    let nodes: HashMap<String, crate::tree::NodeId> = tree
+        .walk(Tree::ROOT)
+        .into_iter()
+        .map(|node| (key_json(tree.source_key(node)).to_string(), node))
+        .collect();
+    // `_source_argument_values`: each slot indexes the owner's parameters
+    // in `function_parameter_nodes` order.
+    let arguments: Vec<(crate::tree::NodeId, Box<str>)> = output["source_arguments"]
+        .as_array()
+        .filter(|slots| !slots.is_empty())
+        .map(|slots| {
+            let owner = output["source_owner"].to_string();
+            let parameters = match tree.node(nodes[&owner]) {
+                Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => {
+                    match tree.node(*args) {
+                        Node::Arguments {
+                            posonlyargs,
+                            args,
+                            vararg,
+                            kwonlyargs,
+                            kwarg,
+                            ..
+                        } => posonlyargs
+                            .iter()
+                            .chain(args)
+                            .chain(kwonlyargs)
+                            .chain(vararg)
+                            .chain(kwarg)
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            };
+            slots
+                .iter()
+                .map(|slot| {
+                    let index = slot[0].as_u64().expect("a slot") as usize;
+                    (
+                        parameters[index],
+                        slot[1].as_str().expect("a string").into(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Under `code_rebinding` the opaque activations decide lookups, so the
+    // evaluation key carries them (`evaluation_key`).
+    let code_rebinding_opaque: Option<Vec<crate::tree::SourceKey>> =
+        premise["opaque_activation_sources"]
+            .as_array()
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|source| nodes.get(&source.to_string()))
+                    .map(|&node| tree.source_key(node))
+                    .collect()
+            });
+    let unit = UnitPolicy {
+        callback: &callback,
+        canonical_imports: true,
+        noncanonical_imports: &noncanonical,
+        callback_member_writes: mask_of(&premise["member_writes"]),
+        entry_invalid_members: mask_of(&premise["entry_member_writes"]),
+        foreign_writes_builtins: premise["foreign_writes"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
+        target_minor: minor,
+        target_sys_platform: record["platform"].as_str(),
+        // Every source scan prepares classes natively
+        // (`_source_binding_policy`, `PythonClassPreparation.MOLT_NATIVE`).
+        native_class_preparation: true,
+        activation_arguments: &arguments,
+        code_rebinding: if premise["code_rebinding"].as_bool() == Some(true) {
+            super::transfer::CodeRebinding::Possible {
+                opaque_activation_sources: code_rebinding_opaque.as_deref(),
+            }
+        } else {
+            super::transfer::CodeRebinding::Closed
+        },
+    };
+    let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
+    let context = ModuleContext {
+        module_name: output["module_name"].as_str(),
+        is_package: output["is_package"].as_bool().unwrap_or(false),
+    };
+    records
+        .iter()
+        .map(|record| {
+            let unit = match record["output"]["source_owner"].as_array() {
+                None => ScanUnit::Module,
+                Some(owner) => ScanUnit::Owner(
+                    *nodes.get(&serde_json::Value::Array(owner.clone()).to_string())?,
+                ),
+            };
+            // `opaque_activation_sources`: the module's own definitions
+            // among them.
+            let opaque: Option<Vec<crate::tree::SourceKey>> =
+                record["premise"]["opaque_activation_sources"]
+                    .as_array()
+                    .map(|sources| {
+                        sources
+                            .iter()
+                            .filter_map(|source| nodes.get(&source.to_string()))
+                            .map(|&node| tree.source_key(node))
+                            .collect()
+                    });
+            scan_unit(
+                &tree,
+                &table,
+                &mut evaluation,
+                &context,
+                unit,
+                opaque.as_deref(),
+            )
+        })
+        .collect()
+}
+
+/// What decides a recorded scan's module evaluation: its source, target,
+/// platform, premise inputs and module context.
+fn evaluation_key(record: &serde_json::Value, source: &str) -> String {
+    let output = &record["output"];
+    // Activation arguments bind in the owner's evaluator, so a scan that
+    // carries them solves alone.
+    let arguments = match output["source_arguments"].as_array() {
+        Some(slots) if !slots.is_empty() => {
+            format!("{}{}", output["source_owner"], output["source_arguments"])
+        }
+        _ => String::new(),
+    };
+    // The opaque activations choose between rows the evaluation records
+    // for both premises (`GuardedRows`): they split evaluations only when
+    // code may rebind a function's globals (`CodeRebinding`).
+    let mut premise = record["premise"].clone();
+    if let Some(premise) = premise.as_object_mut()
+        && premise.get("code_rebinding") != Some(&serde_json::Value::Bool(true))
+    {
+        premise.remove("opaque_activation_sources");
+    }
+    format!(
+        "{}|{}|{}|{}|{}|{}|{arguments}",
+        source.len(),
+        record["target"],
+        record["platform"],
+        premise,
+        output["module_name"],
+        output["is_package"]
+    ) + source
+}
+
+/// [`unit_agreement`] for each recorded scan, in order, solving each
+/// distinct [`evaluation_key`] once.
+fn unit_agreements(scans: &[(serde_json::Value, &str)]) -> Vec<[bool; FIELDS]> {
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, (record, source)) in scans.iter().enumerate() {
+        groups
+            .entry(evaluation_key(record, source))
+            .or_default()
+            .push(index);
+    }
+    let mut agreements = vec![[false; FIELDS]; scans.len()];
+    for indices in groups.values() {
+        let records: Vec<&serde_json::Value> =
+            indices.iter().map(|&index| &scans[index].0).collect();
+        let found = recorded_unit_scans(&records, scans[indices[0]].1);
+        for (&index, found) in indices.iter().zip(found) {
+            agreements[index] = unit_agreement(&scans[index].0, found);
+        }
+    }
+    agreements
+}
+
+/// A `PythonSourceKey` as the scan payload spells it.
+fn key_json(key: crate::tree::SourceKey) -> serde_json::Value {
+    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
+}
+
+/// A payload set of source keys in one order (the payload's set order is
+/// not the projection's).
+fn sorted_keys(value: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut keys = value.as_array().cloned().unwrap_or_default();
+    keys.sort_by_key(|key| key.to_string());
+    keys
+}
+
+/// One import site as the scan payload spells it (`SourceImportSite`).
+fn site_json(site: &super::scan::ImportSite) -> serde_json::Value {
+    let plan = |plan: &super::scan::ImportPlan| {
+        serde_json::json!({
+            "modules": plan.modules,
+            "errors": plan.errors.iter().map(|error| error.as_str()).collect::<Vec<_>>(),
+            "runtime": plan.requires_runtime,
+            "execution": plan.requires_runtime_execution,
+        })
+    };
+    let request = site.request.as_ref().map(|request| {
+        serde_json::json!({
+            "kind": request.kind.as_str(),
+            "name": request.name,
+            "level": request.level,
+            "fromlist": request.fromlist,
+            "package_argument": request.package_argument.as_ref().map(|value| {
+                let (kind, value) = value.parts();
+                serde_json::json!({"kind": kind, "value": value})
+            }),
+            "globals_state": null,
+            "globals_were_supplied": request.globals_were_supplied,
+            "level_is_invalid": request.level_is_invalid,
+        })
+    });
+    serde_json::json!({
+        "source": key_json(site.source),
+        "request": request,
+        "plan": plan(&site.plan),
+        "owner_plan": plan(&site.owner_plan),
+        "bindings": site.bindings.iter().map(|(bound, name)| serde_json::json!([bound, name])).collect::<Vec<_>>(),
+    })
+}
+
+/// One declaration row as the scan payload spells it, its required set in
+/// [`sorted_keys`] order.
+fn declaration_json(declaration: &super::scan::Declaration) -> serde_json::Value {
+    let required = serde_json::Value::Array(
+        declaration
+            .required
+            .iter()
+            .map(|&key| key_json(key))
+            .collect(),
+    );
+    serde_json::json!([
+        key_json(declaration.owner),
+        declaration.kind.as_str(),
+        declaration
+            .positional
+            .iter()
+            .map(|&key| key_json(key))
+            .collect::<Vec<_>>(),
+        declaration.vararg.map(key_json),
+        declaration
+            .keywords
+            .iter()
+            .map(|(name, key)| serde_json::json!([name, key_json(*key)]))
+            .collect::<Vec<_>>(),
+        declaration.kwarg.map(key_json),
+        sorted_keys(&required),
+    ])
+}
+
+/// The scan payload fields the projection ports, in [`unit_agreement`]'s
+/// order.
+const FIELDS: usize = 15;
+const UNIT_FIELDS: [&str; FIELDS] = [
+    "imports",
+    "star_modules",
+    "source_bindings",
+    "source_sites",
+    "source_values.declarations",
+    "source_values.functions",
+    "source_values.attributes",
+    "source_values.callables",
+    "source_values.elements",
+    "source_values.activation_partitions",
+    "source_values.attribute_writes",
+    "source_values.calls",
+    "source_values.completions",
+    "source_values.call_imports",
+    "source_demands",
+];
+
+/// One function result row as the scan payload spells it, its sets in
+/// [`sorted_keys`] order.
+fn function_json(function: &super::scan::FunctionResult) -> serde_json::Value {
+    let keys = |keys: &[crate::tree::SourceKey]| {
+        sorted_keys(&serde_json::Value::Array(
+            keys.iter().map(|&key| key_json(key)).collect(),
+        ))
+    };
+    serde_json::json!([
+        key_json(function.owner),
+        keys(&function.returned),
+        keys(&function.returned_exposed),
+        keys(&function.yielded),
+        keys(&function.yielded_exposed),
+        function.returns_calls_only,
+    ])
+}
+
+/// Whether the projection `found` for one recorded scan agrees with it, per
+/// [`UNIT_FIELDS`] field; differences go to stderr. A unit the projection
+/// does not evaluate disagrees on every field.
+fn unit_agreement(
+    record: &serde_json::Value,
+    found: Option<super::scan::UnitScan>,
+) -> [bool; FIELDS] {
+    let output = &record["output"];
+    let Some(found) = found else {
+        eprintln!("unit {}: not evaluated", output["source_owner"]);
+        return [false; FIELDS];
+    };
+    let module = output["module_name"].as_str().unwrap_or("<script>");
+    let owner = &output["source_owner"];
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let expected_imports = strings(&output["imports"]);
+    let imports = found.imports == expected_imports;
+    if !imports {
+        eprintln!(
+            "imports {module} {owner}:\n  found    {:?}\n  expected {expected_imports:?}",
+            found.imports
+        );
+    }
+    let stars = found.star_modules == strings(&output["star_modules"]);
+    if !stars {
+        eprintln!(
+            "stars {module}: {:?} vs {}",
+            found.star_modules, output["star_modules"]
+        );
+    }
+    let expected_bindings: Vec<String> = output["source_bindings"]
+        .as_array()
+        .expect("bindings")
+        .iter()
+        .map(|binding| binding.to_string())
+        .collect();
+    let found_bindings: Vec<String> = found
+        .bindings
+        .iter()
+        .map(|binding| {
+            let key = &binding.alias;
+            serde_json::json!([
+                [key.line, key.col, key.end_line, key.end_col, key.kind],
+                binding.bases,
+                binding.member,
+                false
+            ])
+            .to_string()
+        })
+        .collect();
+    let bindings = found_bindings == expected_bindings;
+    if !bindings {
+        eprintln!(
+            "bindings {module} {owner}:\n  found    {found_bindings:?}\n  expected {expected_bindings:?}"
+        );
+    }
+    let found_sites: Vec<serde_json::Value> = found.sites.iter().map(site_json).collect();
+    let expected_sites = output["source_sites"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let sites = found_sites == expected_sites;
+    if !sites {
+        eprintln!(
+            "sites {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_sites),
+            serde_json::Value::Array(expected_sites)
+        );
+    }
+    let found_declarations: Vec<serde_json::Value> =
+        found.declarations.iter().map(declaration_json).collect();
+    let expected_declarations: Vec<serde_json::Value> = output["source_values"]["declarations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            row[6] = serde_json::Value::Array(sorted_keys(&row[6]));
+            row
+        })
+        .collect();
+    let declarations = found_declarations == expected_declarations;
+    if !declarations {
+        eprintln!(
+            "declarations {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_declarations),
+            serde_json::Value::Array(expected_declarations)
+        );
+    }
+    let found_functions: Vec<serde_json::Value> =
+        found.function.iter().map(function_json).collect();
+    let expected_functions: Vec<serde_json::Value> = output["source_values"]["functions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            for index in 1..5 {
+                row[index] = serde_json::Value::Array(sorted_keys(&row[index]));
+            }
+            row
+        })
+        .collect();
+    let functions = found_functions == expected_functions;
+    if !functions {
+        eprintln!(
+            "functions {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_functions),
+            serde_json::Value::Array(expected_functions)
+        );
+    }
+    let found_attributes: Vec<serde_json::Value> = found
+        .attributes
+        .iter()
+        .map(|attribute| {
+            serde_json::json!([
+                key_json(attribute.source),
+                attribute.name,
+                sorted_keys(&serde_json::Value::Array(
+                    attribute
+                        .receivers
+                        .iter()
+                        .map(|&key| key_json(key))
+                        .collect()
+                )),
+            ])
+        })
+        .collect();
+    let expected_attributes: Vec<serde_json::Value> = output["source_values"]["attributes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            row[2] = serde_json::Value::Array(sorted_keys(&row[2]));
+            row
+        })
+        .collect();
+    let attributes = found_attributes == expected_attributes;
+    if !attributes {
+        eprintln!(
+            "attributes {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_attributes),
+            serde_json::Value::Array(expected_attributes)
+        );
+    }
+    let found_callables: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> = found
+        .callables
+        .iter()
+        .map(|&(key, mask)| (key_json(key), mask))
+        .collect();
+    let expected_callables: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+        output["source_values"]["callables"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row[0].clone(), mask_of(&row[1])))
+            .collect();
+    let callables = found_callables == expected_callables;
+    if !callables {
+        eprintln!(
+            "callables {module} {owner}:\n  found    {found_callables:?}\n  expected {expected_callables:?}"
+        );
+    }
+    let found_elements: Vec<serde_json::Value> = found
+        .elements
+        .iter()
+        .map(|element| {
+            serde_json::json!([
+                key_json(element.source),
+                element.protocol.name(),
+                sorted_keys(&serde_json::Value::Array(
+                    element.origins.iter().map(|&key| key_json(key)).collect()
+                )),
+                element.key.as_deref(),
+            ])
+        })
+        .collect();
+    let expected_elements: Vec<serde_json::Value> = output["source_values"]["elements"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            row[2] = serde_json::Value::Array(sorted_keys(&row[2]));
+            row
+        })
+        .collect();
+    let elements = found_elements == expected_elements;
+    if !elements {
+        eprintln!(
+            "elements {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_elements),
+            serde_json::Value::Array(expected_elements)
+        );
+    }
+    let found_partitions: Vec<serde_json::Value> = found
+        .partitions
+        .iter()
+        .map(|(owner, classes)| {
+            serde_json::json!([
+                key_json(*owner),
+                classes
+                    .iter()
+                    .map(|class| class.as_ref().map(|literals| {
+                        literals
+                            .iter()
+                            .map(|literal| &**literal)
+                            .collect::<Vec<&str>>()
+                    }))
+                    .collect::<Vec<_>>(),
+            ])
+        })
+        .collect();
+    // A class's literals are a set: compare them in one order.
+    let expected_partitions: Vec<serde_json::Value> =
+        output["source_values"]["activation_partitions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut row| {
+                if let Some(classes) = row[1].as_array_mut() {
+                    for class in classes {
+                        if let Some(literals) = class.as_array_mut() {
+                            literals.sort_by_key(|literal| literal.to_string());
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+    let partitions = found_partitions == expected_partitions;
+    if !partitions {
+        eprintln!(
+            "partitions {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_partitions),
+            serde_json::Value::Array(expected_partitions)
+        );
+    }
+    let found_writes: Vec<serde_json::Value> = found
+        .attribute_writes
+        .iter()
+        .map(|write| {
+            serde_json::json!([
+                key_json(write.source),
+                write.owner.map(key_json),
+                sorted_keys(&serde_json::Value::Array(
+                    write.receivers.iter().map(|&key| key_json(key)).collect()
+                )),
+                write.names,
+            ])
+        })
+        .collect();
+    let expected_writes: Vec<serde_json::Value> = output["source_values"]["attribute_writes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            row[2] = serde_json::Value::Array(sorted_keys(&row[2]));
+            row
+        })
+        .collect();
+    let attribute_writes = found_writes == expected_writes;
+    if !attribute_writes {
+        eprintln!(
+            "attribute_writes {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_writes),
+            serde_json::Value::Array(expected_writes)
+        );
+    }
+    let keys = |keys: &[crate::tree::SourceKey]| {
+        sorted_keys(&serde_json::Value::Array(
+            keys.iter().map(|&key| key_json(key)).collect(),
+        ))
+    };
+    let found_calls: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> = found
+        .calls
+        .iter()
+        .map(|call| {
+            let arguments: Vec<serde_json::Value> = call
+                .arguments
+                .iter()
+                .map(|(selector, origins, exposed)| {
+                    let selector = match selector {
+                        Some(super::transfer::Selector::Position(index)) => {
+                            serde_json::json!(index)
+                        }
+                        Some(super::transfer::Selector::Keyword(name)) => serde_json::json!(name),
+                        None => serde_json::Value::Null,
+                    };
+                    serde_json::json!([selector, keys(origins), keys(exposed)])
+                })
+                .collect();
+            (
+                serde_json::json!([
+                    key_json(call.owner),
+                    keys(&call.callees),
+                    arguments,
+                    call.argument_strings,
+                    call.bound_update_keys,
+                    call.unbound_update_keys,
+                    call.dispatch.as_str(),
+                    call.frame.map(key_json),
+                ]),
+                call.intrinsic_result,
+            )
+        })
+        .collect();
+    let expected_calls: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+        output["source_values"]["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                let sorted =
+                    |value: &serde_json::Value| serde_json::Value::Array(sorted_keys(value));
+                let arguments: Vec<serde_json::Value> = row[3]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|argument| {
+                        serde_json::json!([argument[0], sorted(&argument[1]), sorted(&argument[2])])
+                    })
+                    .collect();
+                (
+                    serde_json::json!([
+                        row[0],
+                        sorted(&row[1]),
+                        arguments,
+                        row[4],
+                        row[5],
+                        row[6],
+                        row[7],
+                        row[8]
+                    ]),
+                    mask_of(&row[2]),
+                )
+            })
+            .collect();
+    let calls = found_calls == expected_calls;
+    if !calls {
+        let show = |rows: &[(serde_json::Value, crate::catalog_generated::IdentityMask)]| {
+            serde_json::Value::Array(rows.iter().map(|(row, _)| row.clone()).collect())
+        };
+        eprintln!(
+            "calls {module} {owner}:\n  found    {}\n  expected {}",
+            show(&found_calls),
+            show(&expected_calls)
+        );
+    }
+    let found_completions: Vec<serde_json::Value> = found
+        .completions
+        .iter()
+        .map(|(site, origins)| serde_json::json!([key_json(*site), keys(origins)]))
+        .collect();
+    let expected_completions: Vec<serde_json::Value> = output["source_values"]["completions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| serde_json::json!([row[0], sorted_keys(&row[1])]))
+        .collect();
+    let completions = found_completions == expected_completions;
+    if !completions {
+        eprintln!(
+            "completions {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_completions),
+            serde_json::Value::Array(expected_completions)
+        );
+    }
+    let found_call_imports: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+        found
+            .call_imports
+            .iter()
+            .map(|plan| {
+                (
+                    serde_json::json!([
+                        site_json(&plan.site),
+                        plan.returned_modules,
+                        keys(&plan.returned_sources),
+                        keys(&plan.returned_exposed),
+                    ]),
+                    plan.identities,
+                )
+            })
+            .collect();
+    let expected_call_imports: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+        output["source_values"]["call_imports"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                (
+                    serde_json::json!(
+                        [row[1], row[2], sorted_keys(&row[3]), sorted_keys(&row[4]),]
+                    ),
+                    mask_of(&row[0]),
+                )
+            })
+            .collect();
+    let call_imports = found_call_imports == expected_call_imports;
+    let found_demands: Vec<serde_json::Value> = found
+        .demands
+        .iter()
+        .map(|demand| {
+            serde_json::json!([
+                key_json(demand.source),
+                demand.phase.name(),
+                demand.argument_count,
+                demand.owner.map(key_json),
+                demand.argument_call.map(key_json),
+            ])
+        })
+        .collect();
+    let expected_demands: Vec<serde_json::Value> = output["source_demands"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // Demands are a set: their consumer (`PythonSourceDemands`) joins each
+    // incidence once and drains to a fixed point, so recording order carries
+    // no meaning. Compare canonical (sorted) forms.
+    let canonical = |rows: &[serde_json::Value]| {
+        let mut rows: Vec<String> = rows.iter().map(serde_json::Value::to_string).collect();
+        rows.sort_unstable();
+        rows
+    };
+    let demands = canonical(&found_demands) == canonical(&expected_demands);
+    if !demands {
+        eprintln!(
+            "demands {module} {owner}:\n  found    {}\n  expected {}",
+            serde_json::Value::Array(found_demands),
+            serde_json::Value::Array(expected_demands)
+        );
+    }
+    if !call_imports {
+        let show = |rows: &[(serde_json::Value, crate::catalog_generated::IdentityMask)]| {
+            serde_json::Value::Array(rows.iter().map(|(row, _)| row.clone()).collect())
+        };
+        eprintln!(
+            "call_imports {module} {owner}:\n  found    {}\n  expected {}",
+            show(&found_call_imports),
+            show(&expected_call_imports)
+        );
+    }
+    [
+        imports,
+        stars,
+        bindings,
+        sites,
+        declarations,
+        functions,
+        attributes,
+        callables,
+        elements,
+        partitions,
+        attribute_writes,
+        calls,
+        completions,
+        call_imports,
+        demands,
+    ]
+}
+
+/// [`unit_agreement`] over the fields the module-body fixture records:
+/// (imports, star modules, source bindings).
+fn scan_agreement(record: &serde_json::Value, source: &str) -> [bool; 3] {
+    let found = recorded_unit_scans(&[record], source).pop().flatten();
+    let [imports, stars, bindings, ..] = unit_agreement(record, found);
+    [imports, stars, bindings]
+}
+
+/// The tracked layer oracle of the scan projection: the five-import
+/// program's 40 module-body `module_init` scans as the Python producer
+/// computed them (`tests/fixtures/molt_discovery/module_scans.jsonl.gz`,
+/// written by `tools/record_discovery_vectors.py --compact --scan-fixture`).
+/// Every scan agrees on its imports, star modules and source bindings.
+#[test]
+fn module_scans_fixture_agrees_with_python() {
+    use std::io::Read;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/molt_discovery/module_scans.jsonl.gz");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the fixture"))
+        .read_to_string(&mut text)
+        .expect("a gzip stream");
+    let mut lines = text.lines();
+    let header: serde_json::Value =
+        serde_json::from_str(lines.next().expect("a header")).expect("json");
+    assert_eq!(header["schema"], "molt.discovery-vectors.module-scans.v1");
+    let mut sources: HashMap<String, String> = HashMap::new();
+    let (mut scans, mut disagreeing) = (0usize, 0usize);
+    for line in lines {
+        let record: serde_json::Value = serde_json::from_str(line).expect("json");
+        if let Some(sha) = record["source"].as_str() {
+            sources.insert(
+                sha.to_owned(),
+                record["text"].as_str().expect("text").to_owned(),
+            );
+            continue;
+        }
+        let source = &sources[record["scan"].as_str().expect("a scan")];
+        scans += 1;
+        if scan_agreement(&record, source) != [true; 3] {
+            disagreeing += 1;
+        }
+    }
+    assert_eq!(scans, 40);
+    assert_eq!(
+        disagreeing, 0,
+        "module-body scans that disagree with Python"
+    );
+}
+
+/// The tracked layer oracle of owner scans: the five-import program's 737
+/// `source_owner` scans as the Python producer computed them
+/// (`tests/fixtures/molt_discovery/owner_scans.jsonl.gz`, written by
+/// `tools/record_discovery_vectors.py --compact --owner-scan-fixture`). Each
+/// field the projection ports ([`UNIT_FIELDS`]) agrees on at least its
+/// floor; a field's floor rises with its port and never falls.
+#[test]
+fn owner_scans_fixture_agrees_with_python() {
+    use std::io::Read;
+    const FLOORS: [usize; FIELDS] = [
+        737, 737, 737, 737, 737, 737, 737, 733, 733, 737, 737, 737, 737, 737, 737,
+    ];
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/molt_discovery/owner_scans.jsonl.gz");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the fixture"))
+        .read_to_string(&mut text)
+        .expect("a gzip stream");
+    let mut lines = text.lines();
+    let header: serde_json::Value =
+        serde_json::from_str(lines.next().expect("a header")).expect("json");
+    assert_eq!(header["schema"], "molt.discovery-vectors.owner-scans.v1");
+    let mut sources: HashMap<String, String> = HashMap::new();
+    let mut records = Vec::new();
+    for line in lines {
+        let record = recorded_scan_line(line);
+        if let Some(sha) = record["source"].as_str() {
+            sources.insert(
+                sha.to_owned(),
+                record["text"].as_str().expect("text").to_owned(),
+            );
+        } else {
+            records.push(record);
+        }
+    }
+    let scans: Vec<(serde_json::Value, &str)> = records
+        .into_iter()
+        .map(|record| {
+            let source = sources[record["scan"].as_str().expect("a scan")].as_str();
+            (record, source)
+        })
+        .collect();
+    let mut agreeing = [0usize; FIELDS];
+    for agreement in unit_agreements(&scans) {
+        for (count, agrees) in agreeing.iter_mut().zip(agreement) {
+            *count += usize::from(agrees);
+        }
+    }
+    let scans = scans.len();
+    assert_eq!(scans, 737);
+    for ((field, count), floor) in UNIT_FIELDS.iter().zip(agreeing).zip(FLOORS) {
+        assert!(
+            count >= floor,
+            "owner scans agree on {field} in {count} of {scans}, below the floor {floor}"
+        );
+    }
+}
+
+/// One `scans.jsonl` or fixture line. Identity and member masks may be
+/// wider than a JSON number: every integer of 16 or more digits outside a
+/// string is read as decimal text ([`mask_of`] parses it).
+fn recorded_scan_line(line: &str) -> serde_json::Value {
+    let mut quoted = String::with_capacity(line.len());
+    let (mut in_string, mut escaped) = (false, false);
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            quoted.push(byte as char);
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+        }
+        let starts_number = byte.is_ascii_digit()
+            && !matches!(
+                quoted.as_bytes().last(),
+                Some(b'.' | b'e' | b'E' | b'-' | b'+')
+            );
+        if starts_number {
+            let end = bytes[index..]
+                .iter()
+                .position(|byte| !byte.is_ascii_digit())
+                .map_or(bytes.len(), |offset| index + offset);
+            let fractional = matches!(bytes.get(end), Some(b'.' | b'e' | b'E'));
+            if end - index >= 16 && !fractional {
+                quoted.push('"');
+                quoted.push_str(&line[index..end]);
+                quoted.push('"');
+            } else {
+                quoted.push_str(&line[index..end]);
+            }
+            index = end;
+            continue;
+        }
+        // Copy one whole UTF-8 character.
+        let width = line[index..].chars().next().map_or(1, char::len_utf8);
+        quoted.push_str(&line[index..index + width]);
+        index += width;
+    }
+    serde_json::from_str(&quoted).expect("a JSON line")
+}
+
+/// Development harness for the scan projection over a scratch recording
+/// (`MOLT_SCAN_VECTORS`: `scans.jsonl` plus `sources/`, written by
+/// `tools/record_discovery_vectors.py`): per-field agreement ([`UNIT_FIELDS`])
+/// over every `module_init` module-body scan, then every `source_owner` scan.
+#[test]
+#[ignore = "development harness over a scratch recording"]
+fn scans_against_recorded_scans() {
+    let Ok(dir) = std::env::var("MOLT_SCAN_VECTORS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let text = std::fs::read_to_string(dir.join("scans.jsonl")).expect("scans.jsonl");
+    let mut sources: HashMap<String, String> = HashMap::new();
+    let mut records = [Vec::new(), Vec::new()];
+    for line in text.lines() {
+        let record = recorded_scan_line(line);
+        let output = &record["output"];
+        if output["import_scan_mode"] != "module_init" {
+            continue;
+        }
+        let sha = output["source_sha256"]
+            .as_str()
+            .expect("a digest")
+            .to_owned();
+        sources.entry(sha.clone()).or_insert_with(|| {
+            std::fs::read_to_string(dir.join("sources").join(format!("{sha}.py")))
+                .expect("a recorded source")
+        });
+        let owner = !output["source_owner"].is_null();
+        records[usize::from(owner)].push((record, sha));
+    }
+    for (label, records) in ["module", "owner"].into_iter().zip(records) {
+        let scans: Vec<(serde_json::Value, &str)> = records
+            .into_iter()
+            .map(|(record, sha)| (record, sources[&sha].as_str()))
+            .collect();
+        let mut agreeing = [0usize; FIELDS];
+        for agreement in unit_agreements(&scans) {
+            for (count, agrees) in agreeing.iter_mut().zip(agreement) {
+                *count += usize::from(agrees);
+            }
+        }
+        let fields: Vec<String> = UNIT_FIELDS
+            .iter()
+            .zip(agreeing)
+            .map(|(field, count)| format!("{field} {count}"))
+            .collect();
+        eprintln!("{label} scans: {}, {}", scans.len(), fields.join(", "));
+    }
+}
+
+/// The scan projection executes a branch only when static truth admits it:
+/// `typing.TYPE_CHECKING` is `False` at run time, through a from-import or
+/// a module attribute, so its body's imports never run (CPython semantics;
+/// `ModuleImportFlow.may_execute`). A relative import resolves only while
+/// the loader's `__package__` is proven. An absolute import call imports
+/// its name and fromlist children (CPython's `__import__`).
+#[test]
+fn statement_imports_follow_static_truth_and_the_loader_package() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    let cases: [(&str, CallbackWritable, &[&str]); 10] = [
+        (
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
+            CallbackWritable::All,
+            &["typing", "typing.TYPE_CHECKING", "b"],
+        ),
+        (
+            "import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
+            CallbackWritable::All,
+            &["typing", "c"],
+        ),
+        (
+            "import typing\nclass K:\n    if typing.TYPE_CHECKING:\n        import a\n    import d\n",
+            CallbackWritable::All,
+            &["typing", "d"],
+        ),
+        // `__import__` imports its name and each fromlist child; a starred
+        // operand leaves the binding to run time.
+        (
+            "m = __import__(\"a.b\", None, None, (\"C\",), 0)\nn = __import__(*names)\n",
+            CallbackWritable::All,
+            &["a.b", "a.b.C"],
+        ),
+        (
+            "import importlib\nimportlib.import_module(\"x.y\")\n",
+            CallbackWritable::All,
+            &["importlib", "x.y"],
+        ),
+        (
+            "import importlib\nimportlib.import_module(f\"x.{'y'!s}\")\n",
+            CallbackWritable::All,
+            &["importlib", "x.y"],
+        ),
+        (
+            "import importlib\nimportlib.import_module(f\"x.{'y'!r}\")\n",
+            CallbackWritable::All,
+            &["importlib"],
+        ),
+        // A call in a function body does not run at module init.
+        (
+            "def f():\n    __import__(\"z\")\n",
+            CallbackWritable::All,
+            &[],
+        ),
+        // Before any callback the loader's `__package__` holds.
+        ("from . import x\n", CallbackWritable::All, &["p", "p.x"]),
+        // After an import that may run code, an open premise loses it.
+        (
+            "import other\nfrom . import x\n",
+            CallbackWritable::All,
+            &["other"],
+        ),
+    ];
+    for (source, callback, expected) in cases {
+        let tree = tree_of(source, 12);
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let unit = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
+        let context = ModuleContext {
+            module_name: Some("p.m"),
+            is_package: false,
+        };
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .expect("a module unit");
+        assert_eq!(found.imports, expected, "{source}");
+    }
+}
+
+#[test]
+fn relative_imports_preserve_the_spec_check_and_unknown_package() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ImportError, ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+
+    let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let spec = table
+        .names
+        .find(&Box::from("__spec__"))
+        .expect("the source reads the module spec");
+    let context = ModuleContext {
+        module_name: Some("p.m"),
+        is_package: false,
+    };
+    let cases = [
+        (
+            CallbackWritable::Bounded {
+                names: Default::default(),
+                universe: None,
+            },
+            &["p", "p.x"][..],
+            &[][..],
+            false,
+        ),
+        (
+            CallbackWritable::Bounded {
+                names: [spec].into_iter().collect(),
+                universe: None,
+            },
+            &["p", "p.x"][..],
+            &[][..],
+            true,
+        ),
+        (
+            CallbackWritable::All,
+            &[][..],
+            &[ImportError::UnknownPackage][..],
+            false,
+        ),
+    ];
+    for (callback, imports, errors, requires_execution) in cases {
+        let policy = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .expect("a module unit");
+        let [site] = found.sites.as_slice() else {
+            panic!("expected one import site");
+        };
+        assert_eq!(found.imports, imports);
+        for plan in [&site.plan, &site.owner_plan] {
+            assert_eq!(plan.errors, errors);
+            assert_eq!(plan.requires_runtime, !errors.is_empty());
+            assert_eq!(plan.requires_runtime_execution, requires_execution);
+        }
+    }
+}
+
+#[test]
+fn a_dynamic_fromlist_retains_possible_import_return_modules() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+
+    let tree = tree_of("result = __import__('a.b', fromlist=external)\n", 12);
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let policy = UnitPolicy {
+        callback: &CallbackWritable::All,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        native_class_preparation: false,
+        activation_arguments: &[],
+        code_rebinding: super::transfer::CodeRebinding::Closed,
+    };
+    let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+    let context = ModuleContext {
+        module_name: Some("entry"),
+        is_package: false,
+    };
+    let found = scan_unit(
+        &tree,
+        &table,
+        &mut evaluation,
+        &context,
+        ScanUnit::Module,
+        None,
+    )
+    .expect("a module unit");
+    let [site] = found.sites.as_slice() else {
+        panic!("expected one import site");
+    };
+    assert!(site.plan.requires_runtime);
+    let [binding] = found.bindings.as_slice() else {
+        panic!("expected one possible return binding");
+    };
+    assert_eq!(binding.alias, site.source);
+    assert_eq!(binding.bases, ["a", "a.b"]);
+}
+
+#[test]
+fn formatted_imports_read_proven_activation_arguments() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+
+    let tree = tree_of("def load(leaf):\n    return __import__(f'x.{leaf}')\n", 12);
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        panic!("expected a module");
+    };
+    let owner = body[0];
+    let Node::FunctionDef { args, .. } = tree.node(owner) else {
+        panic!("expected a function");
+    };
+    let Node::Arguments { args, .. } = tree.node(*args) else {
+        panic!("expected function arguments");
+    };
+    let arguments = [(args[0], "y".into())];
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let context = ModuleContext {
+        module_name: Some("entry"),
+        is_package: false,
+    };
+    for (activation_arguments, expected) in [(&arguments[..], &["x.y"][..]), (&[][..], &[][..])] {
+        let policy = UnitPolicy {
+            callback: &CallbackWritable::All,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments,
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .expect("a function unit");
+        assert_eq!(found.imports, expected);
+    }
+}
+
+#[test]
+fn contextual_import_witnesses_keep_runtime_binding() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+
+    let callback = CallbackWritable::All;
+    let context = ModuleContext {
+        module_name: Some("entry"),
+        is_package: false,
+    };
+    for (body, expected) in [
+        (
+            "    if gate:\n        leaf = replacement\n    loaded = importlib.import_module(f'x.{leaf}')\n    [leaf for item in replacement]\n    return loaded\n",
+            &["x.y"][..],
+        ),
+        (
+            "    leaf = replacement\n    return importlib.import_module(f'x.{leaf}')\n",
+            &[][..],
+        ),
+        (
+            "    if gate:\n        leaf = other = replacement\n    return importlib.import_module(f'x.{leaf}.{other}')\n",
+            &[][..],
+        ),
+    ] {
+        let source = format!("import importlib\ndef load(leaf, other, gate, replacement):\n{body}");
+        let tree = tree_of(&source, 12);
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            panic!("expected a module");
+        };
+        let owner = body[1];
+        let Node::FunctionDef { args, .. } = tree.node(owner) else {
+            panic!("expected a function");
+        };
+        let Node::Arguments { args, .. } = tree.node(*args) else {
+            panic!("expected function arguments");
+        };
+        let arguments = [(args[0], "y".into()), (args[1], "z".into())];
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let policy = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &arguments,
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .expect("a function unit");
+        assert_eq!(found.imports, expected, "{source}");
+        assert_eq!(found.sites.len(), 1, "{source}");
+        assert!(found.sites[0].plan.requires_runtime, "{source}");
+        assert!(found.sites[0].request.is_none(), "{source}");
+        assert!(found.bindings.is_empty(), "{source}");
+    }
+}
+
+/// A positional parameter the body observes only by string-literal tests
+/// collapses to those literals (`ParameterLiteralPlan`): a positive test,
+/// a terminal chain, a builtin exception's f-string message. A rebinding,
+/// another load or a nested scope that names it keeps exact activations,
+/// and a call into source code makes the message an observation.
+#[test]
+fn activation_partitions_follow_literal_tests() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    let cases: [(&str, &[Option<&[&str]>]); 6] = [
+        (
+            "def f(p, q):\n    if p == 'a':\n        return q\n    return 0\n",
+            &[Some(&["a"]), None],
+        ),
+        (
+            "def f(p):\n    if p in ('x', 'y'):\n        pass\n    elif p == 'z':\n        pass\n    else:\n        raise ValueError(f'bad {p}')\n    return p\n",
+            &[Some(&["x", "y", "z"])],
+        ),
+        ("def f(p):\n    p = 1\n    return p\n", &[None]),
+        ("def f(p):\n    return lambda: p\n", &[None]),
+        (
+            "def g(m):\n    return m\ndef f(p):\n    raise g(f'{p}')\n",
+            &[None],
+        ),
+        ("f = lambda p: p == 'k'\n", &[Some(&["k"])]),
+    ];
+    for (source, expected) in cases {
+        let tree = tree_of(source, 12);
+        let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let callback = CallbackWritable::All;
+        let unit = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        // The `def f`, else the module's lambda.
+        let nodes = tree.walk(Tree::ROOT);
+        let owner = nodes
+            .iter()
+            .copied()
+            .find(
+                |&node| matches!(tree.node(node), Node::FunctionDef { name, .. } if &**name == "f"),
+            )
+            .or_else(|| {
+                nodes
+                    .iter()
+                    .copied()
+                    .find(|&node| matches!(tree.node(node), Node::Lambda { .. }))
+            })
+            .expect("an owner");
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
+        let context = ModuleContext {
+            module_name: Some("m"),
+            is_package: false,
+        };
+        let found = scan_unit(
+            &tree,
+            &table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .expect("an owner unit");
+        let classes: Vec<Option<Vec<&str>>> = found.partitions[0]
+            .1
+            .iter()
+            .map(|class| {
+                class
+                    .as_ref()
+                    .map(|set| set.iter().map(|text| &**text).collect())
+            })
+            .collect();
+        let expected: Vec<Option<Vec<&str>>> = expected
+            .iter()
+            .map(|class| class.map(<[&str]>::to_vec))
+            .collect();
+        assert_eq!(classes, expected, "{source}");
+    }
+}
+
+/// Development harness for function units: every function-body expression
+/// identity of each recorded single-body activation analysis
+/// (`MOLT_BINDING_VECTORS`: `bindings.jsonl` plus `sources/`), per kind.
+#[test]
+#[ignore = "development harness over a scratch recording"]
+fn function_facts_against_recorded_bindings() {
+    use super::premise::CallbackWritable;
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    let Ok(dir) = std::env::var("MOLT_BINDING_VECTORS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let text = std::fs::read_to_string(dir.join("bindings.jsonl")).expect("bindings.jsonl");
+    let (mut units, mut total, mut agree) = (0usize, 0usize, 0usize);
+    let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut shown = 0;
+    for line in text.lines() {
+        let record: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        let policy = &record["policy"];
+        let Some(path) = policy["deferred_binding_path"]["$set"].as_array() else {
+            continue;
+        };
+        if path.len() != 1
+            || policy["activation_argument_values"]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        {
+            continue;
+        }
+        let owner = &path[0];
+        let sha = record["source_sha256"].as_str().expect("a digest");
+        let Ok(source) = std::fs::read_to_string(dir.join("sources").join(format!("{sha}.py")))
+        else {
+            continue;
+        };
+        let minor = policy["target_python"][1].as_u64().expect("a minor") as u8;
+        let tree = tree_of(&source, minor);
+        let Some(definition) = tree.walk(Tree::ROOT).into_iter().find(|&node| {
+            let key = tree.source_key(node);
+            serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind]) == *owner
+        }) else {
+            continue;
+        };
+        let target = TargetMinor::from_minor(minor).expect("a supported minor");
+        let mut table = super::table::module_table(&tree, target);
+        let names = &mut table.names;
+        let list = |value: &serde_json::Value, names: &mut Names| -> Option<Vec<cfg::NameId>> {
+            value.as_array().map(|items| {
+                items
+                    .iter()
+                    .map(|item| names.intern(item.as_str().expect("a name").into()))
+                    .collect()
+            })
+        };
+        let foreign = list(&policy["foreign_namespace_writes"], names);
+        let universe = list(&policy["foreign_namespace_universe"]["$set"], names)
+            .or_else(|| list(&policy["foreign_namespace_universe"], names));
+        let own = list(&policy["own_namespace_writes"]["names"]["$set"], names)
+            .or_else(|| list(&policy["own_namespace_writes"]["names"], names));
+        let callback =
+            CallbackWritable::from_premise(foreign.as_deref(), universe.as_deref(), own.as_deref());
+        let noncanonical: Vec<String> = policy["noncanonical_imports"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unit = UnitPolicy {
+            callback: &callback,
+            canonical_imports: policy["standard_imports_are_canonical"]
+                .as_bool()
+                .unwrap_or(true),
+            noncanonical_imports: &noncanonical,
+            callback_member_writes: mask_of(&policy["callback_member_writes"]),
+            entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+            foreign_writes_builtins: policy["foreign_namespace_writes"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
+            target_minor: minor,
+            target_sys_platform: policy["target_sys_platform"].as_str(),
+            native_class_preparation: policy["class_preparation"]
+                == "PythonClassPreparation.MOLT_NATIVE",
+            activation_arguments: &[],
+            code_rebinding: super::transfer::CodeRebinding::Closed,
+        };
+        let recorded: HashMap<String, crate::catalog_generated::IdentityMask> =
+            record["expressions"]
+                .as_array()
+                .expect("expressions")
+                .iter()
+                .map(|row| (row[0].to_string(), mask_of::<4>(&row[1])))
+                .collect();
+        units += 1;
+        let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
+        for (node, identities) in evaluation.function_identities(definition) {
+            let key = tree.source_key(node);
+            let spelled =
+                serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
+                    .to_string();
+            let Some(expected) = recorded.get(&spelled) else {
+                continue;
+            };
+            total += 1;
+            let entry = by_kind.entry(key.kind.to_owned()).or_default();
+            entry.1 += 1;
+            if *expected == identities {
+                agree += 1;
+                entry.0 += 1;
+            } else if shown < 25 {
+                shown += 1;
+                eprintln!(
+                    "{sha:.6} {spelled}: found {:?} expected {:?}",
+                    identities.0, expected.0
+                );
+            }
+        }
+    }
+    eprintln!("function units: {units}, identities agree {agree}/{total}");
+    for (kind, (good, all)) in by_kind {
+        if good != all {
+            eprintln!("  {kind}: {good}/{all}");
+        }
+    }
 }

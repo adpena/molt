@@ -60,12 +60,14 @@ from molt.cli.cache_fingerprints import (
 )
 from molt.cli import module_source as _module_source
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceProjection,
     PythonSourceKey,
     PythonSourceLocations,
     decode_python_source_key,
     python_source_contains,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (

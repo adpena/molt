@@ -40,7 +40,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "runtime" / "python_effects.toml"
 OUT_PYTHON = ROOT / "src" / "molt" / "compiler_analysis" / "python_effects_generated.py"
 OUT_RUST = ROOT / "runtime" / "molt-ir" / "src" / "python_effects_generated.rs"
-OUTPUTS = (OUT_PYTHON, OUT_RUST)
+# The closed-world core (molt-discovery) reads the same lattice without
+# depending on the IR crate.
+OUT_DISCOVERY = ROOT / "runtime" / "molt-discovery" / "src" / "effects_generated.rs"
+OUTPUTS = (OUT_PYTHON, OUT_RUST, OUT_DISCOVERY)
 
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*$")
 _MASK_WIDTHS = {8, 16, 32, 64}
@@ -426,6 +429,7 @@ def render_all(schema: Schema) -> dict[Path, str]:
     return {
         OUT_PYTHON: ruff_format_source(render_python(schema), path=OUT_PYTHON),
         OUT_RUST: rustfmt_source(render_rust(schema), label="Python-effect Rust"),
+        OUT_DISCOVERY: rustfmt_source(render_rust(schema), label="Python-effect Rust"),
     }
 
 

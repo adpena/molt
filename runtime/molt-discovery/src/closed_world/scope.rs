@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::lexical::{self, Declarations, RegionKind, Regions};
+use crate::lexical::{self, AnnotationExecution, Declarations, RegionKind, Regions};
 use crate::tree::{Ctx, Node, NodeId, Tree};
 
 /// A dense index of one scope in a [`ScopeTree`]; the module is 0.
@@ -84,8 +84,7 @@ pub struct Scope {
 pub struct ScopeTree {
     pub scopes: Vec<Scope>,
     by_node: HashMap<NodeId, ScopeId>,
-    pub eager_annotations: bool,
-    pub future_annotations: bool,
+    pub annotation_execution: AnnotationExecution,
 }
 
 impl ScopeTree {
@@ -96,7 +95,7 @@ impl ScopeTree {
     /// comprehensions); type aliases and annotation scopes open none, since
     /// their bodies run lazily and no discovery fact reads them at definition
     /// time.
-    pub fn build(tree: &Tree, eager_annotations: bool, future_annotations: bool) -> Self {
+    pub fn build(tree: &Tree, annotation_execution: AnnotationExecution) -> Self {
         let module_body = match tree.node(Tree::ROOT) {
             Node::Module { body } => body.clone(),
             _ => Vec::new(),
@@ -105,7 +104,7 @@ impl ScopeTree {
             tree,
             &module_body,
             std::iter::empty::<&Box<str>>(),
-            eager_annotations && !future_annotations,
+            annotation_execution,
         );
         // A module's `global` statements name module globals already.
         declarations.globals.clear();
@@ -119,8 +118,7 @@ impl ScopeTree {
                 cells: BTreeSet::new(),
             }],
             by_node: HashMap::from([(Tree::ROOT, ScopeId::MODULE)]),
-            eager_annotations,
-            future_annotations,
+            annotation_execution,
         };
         for statement in module_body {
             built.collect(tree, statement, ScopeId::MODULE);
@@ -156,13 +154,8 @@ impl ScopeTree {
         let Some(kind) = kind else {
             return;
         };
-        let regions = lexical::regions(tree, node, self.eager_annotations, self.future_annotations);
-        let declarations = lexical::definition_declarations(
-            tree,
-            node,
-            self.eager_annotations,
-            self.future_annotations,
-        );
+        let regions = lexical::regions(tree, node, self.annotation_execution);
+        let declarations = lexical::definition_declarations(tree, node, self.annotation_execution);
         // The enclosing expressions run in the parent scope.
         for &expression in &regions.enclosing {
             self.collect(tree, expression, parent);
@@ -283,7 +276,7 @@ impl ScopeTree {
     }
 
     /// The names a scope's own code reads or writes (not its nested scopes').
-    fn names_used(&self, tree: &Tree, scope: ScopeId) -> BTreeSet<Box<str>> {
+    pub fn names_used(&self, tree: &Tree, scope: ScopeId) -> BTreeSet<Box<str>> {
         let mut names = BTreeSet::new();
         let current = self.scope(scope);
         if let Some(regions) = &current.regions {

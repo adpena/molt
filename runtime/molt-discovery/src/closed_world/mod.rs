@@ -6,9 +6,15 @@
 //! ([`cfg`]) and its SSA form ([`ssa`]).
 
 pub mod cfg;
+pub mod deferred;
+pub mod partitions;
+pub mod premise;
+pub mod regions;
+pub mod scan;
 pub mod scope;
 pub mod ssa;
 pub mod table;
+pub mod transfer;
 
 #[cfg(test)]
 mod tests;

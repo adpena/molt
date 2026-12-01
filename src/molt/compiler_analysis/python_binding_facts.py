@@ -33,10 +33,12 @@ from molt.compiler_analysis.python_value_identity import (
 )
 from molt.compiler_analysis.python_effects_generated import EffectMask
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceKey,
     PythonSourceProjection,
     python_node_source_key,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 from molt.compiler_analysis.python_string_facts import PythonStringBound
 from molt.compiler_analysis.static_truth import (

@@ -21,7 +21,7 @@ use crate::TargetMinor;
 use crate::catalog_generated::{
     BuiltinContainer, IMPORT_SPEC_ATTRIBUTES, builtin_method_writes_receiver,
 };
-use crate::lexical::{self, RegionKind};
+use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
 
 /// `PythonNamespaceWriteConstruct`. The derived order is irrelevant:
@@ -73,6 +73,15 @@ pub struct StringBound {
     pub prefix: Box<str>,
     pub suffix: Box<str>,
     pub minimum: u64,
+}
+
+impl StringBound {
+    /// `PythonStringBound.admits`: whether `name` may be the string.
+    pub fn admits(&self, name: &str) -> bool {
+        name.chars().count() as u64 >= self.minimum
+            && name.starts_with(&*self.prefix)
+            && name.ends_with(&*self.suffix)
+    }
 }
 
 /// `ModuleBorrowRequirement`: a call that must borrow its positional
@@ -263,7 +272,7 @@ fn is_function(tree: &Tree, node: NodeId) -> bool {
 
 /// The spelling `python_string_spelling` proves for a string argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Spelling {
+pub(crate) enum Spelling {
     Exact(Box<str>),
     Bound(StringBound),
     Unknown,
@@ -271,14 +280,44 @@ enum Spelling {
 
 /// A name argument: a literal spelling, an expression, or absent.
 #[derive(Clone, Copy)]
-enum NameArg<'a> {
+pub(crate) enum NameArg<'a> {
     Literal(&'a str),
     Expr(NodeId),
     Absent,
 }
 
+pub(crate) enum FormatPiece<'a> {
+    Literal(&'a str),
+    Field(NodeId),
+    Opaque,
+}
+
+pub(crate) fn format_piece(tree: &Tree, part: NodeId) -> FormatPiece<'_> {
+    use ruff_python_ast::ConversionFlag;
+
+    match tree.node(part) {
+        Node::Constant {
+            value: Constant::Str(text),
+        } => FormatPiece::Literal(text),
+        Node::FormattedValue {
+            value,
+            conversion,
+            format_spec: None,
+        } if *conversion == ConversionFlag::None as i32
+            || *conversion == ConversionFlag::Str as i32 =>
+        {
+            FormatPiece::Field(*value)
+        }
+        _ => FormatPiece::Opaque,
+    }
+}
+
 /// `_string_parts`: the literal and computed parts, or `None`.
-fn string_parts(tree: &Tree, node: NodeId) -> Option<Vec<Option<Box<str>>>> {
+fn string_parts(
+    tree: &Tree,
+    node: NodeId,
+    exact_value: &mut impl FnMut(NodeId) -> Option<Box<str>>,
+) -> Option<Vec<Option<Box<str>>>> {
     let mut parts = Vec::new();
     let mut pending = vec![node];
     while let Some(expression) = pending.pop() {
@@ -296,23 +335,43 @@ fn string_parts(tree: &Tree, node: NodeId) -> Option<Vec<Option<Box<str>>>> {
             }
             Node::JoinedStr { values } => {
                 for &part in values {
-                    match tree.node(part) {
-                        Node::Constant {
-                            value: Constant::Str(value),
-                        } => parts.push(Some(value.clone())),
-                        Node::FormattedValue { .. } if expression == node => parts.push(None),
+                    match format_piece(tree, part) {
+                        FormatPiece::Literal(text) => parts.push(Some(text.into())),
+                        FormatPiece::Field(value) => {
+                            let text = exact_value(value);
+                            if text.is_none() && expression != node {
+                                return None;
+                            }
+                            parts.push(text);
+                        }
+                        FormatPiece::Opaque
+                            if expression == node
+                                && matches!(tree.node(part), Node::FormattedValue { .. }) =>
+                        {
+                            parts.push(None);
+                        }
                         _ => return None,
                     }
                 }
             }
-            _ => return None,
+            _ => parts.push(Some(exact_value(expression)?)),
         }
     }
     Some(parts)
 }
 
 /// `python_string_spelling`.
-fn string_spelling(tree: &Tree, name: NameArg<'_>) -> Spelling {
+pub(crate) fn string_spelling(tree: &Tree, name: NameArg<'_>) -> Spelling {
+    string_spelling_with_facts(tree, name, |_| None)
+}
+
+/// Refine the spelled pieces with exact string values at their evaluation
+/// sites. Spelling proves a value on successful evaluation, not its effects.
+pub(crate) fn string_spelling_with_facts(
+    tree: &Tree,
+    name: NameArg<'_>,
+    mut exact_value: impl FnMut(NodeId) -> Option<Box<str>>,
+) -> Spelling {
     let node = match name {
         NameArg::Literal(text) => return Spelling::Exact(text.into()),
         NameArg::Absent => return Spelling::Unknown,
@@ -324,7 +383,7 @@ fn string_spelling(tree: &Tree, name: NameArg<'_>) -> Spelling {
             _ => Spelling::Unknown,
         };
     }
-    let Some(parts) = string_parts(tree, node) else {
+    let Some(parts) = string_parts(tree, node, &mut exact_value) else {
         return Spelling::Unknown;
     };
     if parts.iter().all(Option::is_some) {
@@ -422,12 +481,12 @@ pub fn own_namespace_literal_delete(tree: &Tree, statement: NodeId) -> Option<&s
 }
 
 /// `module_binds_name`.
-fn module_binds_name(tree: &Tree, name: &str, eager_annotations: bool) -> bool {
+fn module_binds_name(tree: &Tree, name: &str, annotation_execution: AnnotationExecution) -> bool {
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return false;
     };
     let empty: [Box<str>; 0] = [];
-    if lexical::scope_declarations(tree, body, &empty, eager_annotations)
+    if lexical::scope_declarations(tree, body, &empty, annotation_execution)
         .bound
         .contains(name)
     {
@@ -445,11 +504,7 @@ fn module_binds_name(tree: &Tree, name: &str, eager_annotations: bool) -> bool {
 }
 
 /// `_star_local_names`: lexical names module IMPORT_STAR cannot initialize.
-fn star_local_names(
-    tree: &Tree,
-    eager_annotations: bool,
-    future_annotations: bool,
-) -> HashSet<NodeId> {
+fn star_local_names(tree: &Tree, annotation_execution: AnnotationExecution) -> HashSet<NodeId> {
     enum Item {
         Node(NodeId),
         Scope(Vec<NodeId>, Vec<(Box<str>, bool)>, bool),
@@ -490,20 +545,15 @@ fn star_local_names(
             }
             Item::Node(node) => {
                 if lexical::is_definition(tree, node) {
-                    let regions =
-                        lexical::regions(tree, node, eager_annotations, future_annotations);
+                    let regions = lexical::regions(tree, node, annotation_execution);
                     // `dict.update` semantics: a later declaration wins.
                     let mut body_bindings: HashMap<Box<str>, bool> = HashMap::new();
                     for name in &regions.type_parameters {
                         body_bindings.insert(name.clone(), false);
                     }
                     if regions.kind != RegionKind::Class {
-                        let declarations = lexical::definition_declarations(
-                            tree,
-                            node,
-                            eager_annotations,
-                            future_annotations,
-                        );
+                        let declarations =
+                            lexical::definition_declarations(tree, node, annotation_execution);
                         for name in &declarations.bound {
                             body_bindings.insert(name.clone(), false);
                         }
@@ -1182,8 +1232,7 @@ struct Collector<'t> {
     tree: &'t Tree,
     package: Option<&'t str>,
     target: TargetMinor,
-    future: bool,
-    eager_annotations: bool,
+    annotation_execution: AnnotationExecution,
     references: HashMap<Box<str>, Box<str>>,
     has_star_import: bool,
     star_local_names: HashSet<NodeId>,
@@ -1201,13 +1250,12 @@ struct Collector<'t> {
 
 impl<'t> Collector<'t> {
     fn new(tree: &'t Tree, package: Option<&'t str>, target: TargetMinor) -> Self {
-        let (future, eager_annotations) = lexical::module_annotation_execution(tree, target);
+        let annotation_execution = lexical::module_annotation_execution(tree, target);
         Self {
             tree,
             package,
             target,
-            future,
-            eager_annotations,
+            annotation_execution,
             references: HashMap::new(),
             has_star_import: false,
             star_local_names: HashSet::new(),
@@ -1348,8 +1396,8 @@ impl<'t> Collector<'t> {
             let definition = lexical::is_definition(tree, node);
             if definition && site.executing {
                 let (immediate, deferred) =
-                    lexical::evaluation_regions(tree, node, self.eager_annotations, self.future);
-                let regions = lexical::regions(tree, node, self.eager_annotations, self.future);
+                    lexical::evaluation_regions(tree, node, self.annotation_execution);
+                let regions = lexical::regions(tree, node, self.annotation_execution);
                 let body: HashSet<NodeId> = regions.body.iter().copied().collect();
                 for child in immediate {
                     let scope = if regions.kind == RegionKind::Class && body.contains(&child) {
@@ -1384,7 +1432,7 @@ impl<'t> Collector<'t> {
             });
         }
         if self.has_star_import {
-            self.star_local_names = star_local_names(tree, self.eager_annotations, self.future);
+            self.star_local_names = star_local_names(tree, self.annotation_execution);
         }
         for &site in &sites {
             match tree.node(site.node) {
@@ -1913,7 +1961,7 @@ impl<'t> Collector<'t> {
                 tree,
                 &body,
                 &empty,
-                self.eager_annotations,
+                self.annotation_execution,
             ));
         }
         self.module_declarations.as_ref().expect("computed above")
@@ -1933,7 +1981,7 @@ impl<'t> Collector<'t> {
                         tree,
                         body,
                         &parameters,
-                        self.eager_annotations,
+                        self.annotation_execution,
                     );
                     if declarations.globals.contains(name) {
                         break;
@@ -2552,7 +2600,11 @@ impl<'t> Collector<'t> {
             return false;
         }
         if self.globals_rebound.is_none() {
-            self.globals_rebound = Some(module_binds_name(tree, "globals", self.eager_annotations));
+            self.globals_rebound = Some(module_binds_name(
+                tree,
+                "globals",
+                self.annotation_execution,
+            ));
         }
         !self.globals_rebound.expect("computed above")
     }

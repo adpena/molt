@@ -338,6 +338,14 @@ def test_existing_identity_and_member_bits_remain_stable() -> None:
             ('guards = ["MODULE_SPEC_CLASS"]', 'guards = ["MISSING"]'),
             "unknown write guard",
         ),
+        (
+            ('other = ["BUILTIN_DICT"]', 'other = ["MISSING"]'),
+            "unknown source_callables.other identity",
+        ),
+        (
+            ('other = ["BUILTIN_DICT"]', 'other = ["BUILTIN_DICT", "BUILTIN_DICT"]'),
+            "source_callables.other must list distinct identities",
+        ),
     ],
 )
 def test_catalog_rejects_invalid_declarations(tmp_path: Path, change, expected) -> None:
@@ -451,6 +459,12 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
             "static_method",
             "molt_staticmethod_new",
         ),
+        (
+            "BUILTIN_PROPERTY",
+            "RETAINED_CALLABLE_WRAPPER",
+            "property",
+            "molt_property_new",
+        ),
     )
     assert catalog.BUILTIN_RETURN_CAPTURES == {
         int(catalog.PythonIdentity.BUILTIN_CLASSMETHOD): (
@@ -461,6 +475,10 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
             catalog.PythonIdentity.RETAINED_CALLABLE_WRAPPER,
             "static_method",
         ),
+        int(catalog.PythonIdentity.BUILTIN_PROPERTY): (
+            catalog.PythonIdentity.RETAINED_CALLABLE_WRAPPER,
+            "property",
+        ),
     }
 
 
@@ -470,12 +488,12 @@ def test_retained_descriptor_catalog_uses_exact_manifest_producers() -> None:
         (
             'producer = "molt_classmethod_new"',
             'producer = "molt_tk_do_one_event"',
-            "unary manifest producer",
+            "manifest producer of the wrapper's arity",
         ),
         (
             'producer = "molt_classmethod_new"',
             'producer = "missing_producer"',
-            "unary manifest producer",
+            "manifest producer of the wrapper's arity",
         ),
         (
             'protocol = "class_method"',

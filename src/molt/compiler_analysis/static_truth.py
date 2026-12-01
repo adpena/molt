@@ -21,9 +21,11 @@ from molt.compiler_analysis.literal_identity import (
 )
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    ContextExecutionPhase,
     IdentityMask,
     OTHER_IDENTITY,
     PythonIdentity,
+    SourceDemandPhase,
 )
 
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
@@ -41,47 +43,6 @@ _NON_SYMBOL_IDENTITIES: Final = int(
     | PythonIdentity.INERT_VALUE
     | PythonIdentity.STATIC_FALSE
 )
-
-
-ContextExecutionPhase = Literal[
-    "context_enter",
-    "context_exit",
-    "context_unpack",
-    "async_context_enter",
-    "async_context_exit",
-    "async_context_unpack",
-]
-SourceDemandPhase = Literal[
-    "read",
-    "call",
-    "factory",
-    "class",
-    "resume",
-    "escape",
-    "expose",
-    # The reached callee can use or retain an argument's visible metadata.
-    "opaque_argument",
-    "release",
-    "release_contents",
-    "protocol",
-    "truth",
-    "class_subscription",
-    "init_subclass",
-    "descriptor",
-    "mutate",
-    # A method call through an attribute of the value: the attribute
-    # selection binds the receiver to each selected function's first
-    # parameter; the value escapes only where that binding is incomplete.
-    "method",
-    "iterate",
-    "async_iterate",
-    "get_iter",
-    "get_async_iter",
-    "next",
-    "async_next",
-    "await",
-    ContextExecutionPhase,
-]
 
 
 def context_execution_protocol(

@@ -9623,6 +9623,7 @@
       "local.backend-ir-framing.0": "shared",
       "local.backend-llvm.0": "shared",
       "local.backend-native.0": "shared",
+      "local.backend-protocol-schema-authority.0": "shared",
       "local.backend-protocol-schema-authority.pytest": "shared",
       "local.browser-loader-deployment.pytest": "none",
       "local.browser-loader-deployment.pytest-select-0": "none",
@@ -9784,6 +9785,7 @@
       "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
+      "local.backend-protocol-schema-authority.0": "cargo test --locked -p molt-discovery --lib",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_syntax_facts.py",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
       "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
@@ -10331,10 +10333,13 @@
       },
       {
         "command_ids": [
+          "local.backend-protocol-schema-authority.0",
           "local.backend-protocol-schema-authority.pytest"
         ],
         "description": "The CLI-to-backend protocol (protocol 9) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
-        "gates": [],
+        "gates": [
+          "cargo test --locked -p molt-discovery --lib"
+        ],
         "globs": [
           "runtime/backend_protocol.toml",
           "tools/gen_backend_protocol.py",
@@ -10343,7 +10348,9 @@
           "runtime/molt-backend/src/backend_process/syntax_facts.rs",
           "src/molt/backend_protocol_generated.py",
           "src/molt/cli/syntax_facts.py",
-          "runtime/molt-discovery/**"
+          "runtime/molt-discovery/**",
+          "tests/fixtures/molt_discovery/**",
+          "tools/record_discovery_vectors.py"
         ],
         "name": "backend-protocol-schema-authority",
         "pytest": [
@@ -12659,6 +12666,7 @@
           "src/molt/compiler_analysis/python_effects_generated.py",
           "runtime/molt-ir/src/python_effects_generated.rs",
           "runtime/molt-ir/src/lib.rs",
+          "runtime/molt-discovery/src/effects_generated.rs",
           "tests/test_gen_python_effects.py"
         ],
         "name": "python-effect-capability-authority",
@@ -13272,6 +13280,14 @@
         "python",
         "rustc",
         "cargo",
+        "git",
+        "kache"
+      ],
+      "local.backend-protocol-schema-authority.0": [
+        "python",
+        "rustfmt",
+        "cargo",
+        "rustc",
         "git",
         "kache"
       ],

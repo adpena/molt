@@ -73,6 +73,11 @@ impl<T: Hash + Eq> Interner<T> {
         &self.values[id.index()]
     }
 
+    /// The id of `value` when it is interned.
+    pub fn find(&self, value: &T) -> Option<Id<T>> {
+        self.ids.get(value).map(|&id| Id(id, PhantomData))
+    }
+
     /// A shared handle to the value, for walks that intern while reading.
     pub fn shared(&self, id: Id<T>) -> Rc<T> {
         Rc::clone(&self.values[id.index()])

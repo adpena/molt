@@ -6,9 +6,62 @@
 
 from __future__ import annotations
 
-from enum import Enum, IntEnum, IntFlag
+from enum import Enum, IntEnum, IntFlag, StrEnum
 from types import MappingProxyType
-from typing import Final, Mapping, NamedTuple, TypeAlias
+from typing import Final, Literal, Mapping, NamedTuple, TypeAlias
+
+
+ContextExecutionPhase = Literal[
+    "context_enter",
+    "context_exit",
+    "context_unpack",
+    "async_context_enter",
+    "async_context_exit",
+    "async_context_unpack",
+]
+SourceDemandPhase = Literal[
+    "read",
+    "call",
+    "factory",
+    "class",
+    "resume",
+    "escape",
+    "expose",
+    "opaque_argument",
+    "release",
+    "release_contents",
+    "protocol",
+    "truth",
+    "class_subscription",
+    "init_subclass",
+    "descriptor",
+    "mutate",
+    "method",
+    "iterate",
+    "async_iterate",
+    "get_iter",
+    "get_async_iter",
+    "next",
+    "async_next",
+    "await",
+    ContextExecutionPhase,
+]
+
+
+class PythonElementProtocol(StrEnum):
+    """How a source element is read."""
+
+    CLASS_METHOD = "class_method"
+    STATIC_METHOD = "static_method"
+    PROPERTY = "property"
+    SUBSCRIPT = "subscript"
+    REFLECTED_BUILTINS = "reflected_builtins"
+    REFLECTED_GLOBALS = "reflected_globals"
+    MAPPING_WRITE = "mapping_write"
+    ENSURE_BUILTINS = "ensure_builtins"
+    SUPER = "super"
+    ITERATE = "iterate"
+    ASYNC_ITERATE = "async_iterate"
 
 
 class PythonIdentity(IntFlag):
@@ -485,6 +538,164 @@ PUBLIC_RUNTIME_IMPORT_IDENTITIES: Final[IdentityMask] = (
     0
 )
 
+SOURCE_ITERATION_CALLABLES: Final[frozenset[PythonIdentity]] = frozenset(
+    {
+        PythonIdentity.BUILTIN_ENUMERATE,
+        PythonIdentity.BUILTIN_FILTER,
+        PythonIdentity.BUILTIN_ITER,
+        PythonIdentity.BUILTIN_MAP,
+        PythonIdentity.BUILTIN_NEXT,
+        PythonIdentity.BUILTIN_REVERSED,
+        PythonIdentity.BUILTIN_ZIP,
+        PythonIdentity.ITERTOOLS_BATCHED,
+        PythonIdentity.ITERTOOLS_CYCLE,
+        PythonIdentity.ITERTOOLS_ISLICE,
+        PythonIdentity.ITERTOOLS_PAIRWISE,
+        PythonIdentity.ITERTOOLS_CHAIN,
+        PythonIdentity.ITERTOOLS_REPEAT,
+        PythonIdentity.ITERTOOLS_CHAIN_FROM_ITERABLE,
+    }
+)
+
+NATIVE_SELECTOR_CONSTRUCTORS: Final[frozenset[PythonIdentity]] = frozenset(
+    {
+        PythonIdentity.OPERATOR_ITEMGETTER,
+        PythonIdentity.OPERATOR_ATTRGETTER,
+        PythonIdentity.OPERATOR_METHODCALLER,
+    }
+)
+
+CODE_EXECUTION_CALL_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTIN_EVAL) |
+    int(PythonIdentity.BUILTIN_EXEC) |
+    0
+)
+
+INERT_ALIAS_OWNER_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.DATACLASSES_INITVAR) |
+    int(PythonIdentity.BUILTIN_TUPLE) |
+    int(PythonIdentity.BUILTIN_LIST) |
+    int(PythonIdentity.BUILTIN_SET) |
+    int(PythonIdentity.BUILTIN_FROZENSET) |
+    int(PythonIdentity.BUILTIN_DICT) |
+    int(PythonIdentity.BUILTIN_TYPE) |
+    0
+)
+
+DYNAMIC_IMPORT_CALL_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTINS_IMPORT) |
+    int(PythonIdentity.IMPORTLIB_IMPORT_MODULE) |
+    0
+)
+
+DYNAMIC_IMPORT_MODULE_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTINS_MODULE) |
+    int(PythonIdentity.IMPORTLIB_MODULE) |
+    0
+)
+
+FRAME_NAMESPACE_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.CURRENT_MODULE) |
+    int(PythonIdentity.CURRENT_GLOBALS) |
+    int(PythonIdentity.CURRENT_LOCALS) |
+    int(PythonIdentity.CURRENT_FRAME) |
+    int(PythonIdentity.BUILTIN_GLOBALS) |
+    int(PythonIdentity.BUILTIN_LOCALS) |
+    int(PythonIdentity.BUILTIN_VARS) |
+    0
+)
+
+IMPORT_MACHINERY_CALL_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTINS_IMPORT) |
+    int(PythonIdentity.IMPORTLIB_IMPORT_MODULE) |
+    int(PythonIdentity.IMPORTLIB_FIND_SPEC) |
+    0
+)
+
+LOCALS_READER_CALL_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTIN_LOCALS) |
+    int(PythonIdentity.BUILTIN_VARS) |
+    0
+)
+
+MODULE_OR_UNKNOWN_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.CURRENT_MODULE) |
+    int(PythonIdentity.OTHER) |
+    0
+)
+
+NAMESPACE_READER_CALL_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTIN_GLOBALS) |
+    int(PythonIdentity.BUILTIN_LOCALS) |
+    int(PythonIdentity.BUILTIN_VARS) |
+    0
+)
+
+RELEASE_ROOTED_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.CURRENT_GLOBALS) |
+    int(PythonIdentity.STATIC_FALSE) |
+    int(PythonIdentity.UNBOUND) |
+    0
+)
+
+USER_CALLABLE_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.USER_FUNCTION) |
+    int(PythonIdentity.USER_CLASS) |
+    0
+)
+
+SOURCE_CALLABLE_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.IMPORTLIB_IMPORT_MODULE) |
+    int(PythonIdentity.BUILTINS_IMPORT) |
+    int(PythonIdentity.IMPORTLIB_FIND_SPEC) |
+    int(PythonIdentity.INTRINSICS_REQUIRE) |
+    int(PythonIdentity.BUILTIN_DICT) |
+    int(PythonIdentity.INTRINSIC_SYS_PLATFORM) |
+    int(PythonIdentity.INTRINSIC_OS_NAME) |
+    int(PythonIdentity.INTRINSIC_MODULE_IMPORT) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_IMPORT_MODULE) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_IMPORT_OPTIONAL) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_IMPORT_OR_FALLBACK) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_IMPORT_REQUIRED) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_IMPORT_TRANSACTION) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_FIND_SPEC) |
+    int(PythonIdentity.INTRINSICS_LOAD) |
+    int(PythonIdentity.INTRINSIC_SYS_VERSION_INFO) |
+    int(PythonIdentity.INTRINSICS_RUNTIME_ACTIVE) |
+    int(PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS) |
+    int(PythonIdentity.INTRINSIC_DATACLASSES_INIT) |
+    int(PythonIdentity.BUILTIN_ENUMERATE) |
+    int(PythonIdentity.BUILTIN_FILTER) |
+    int(PythonIdentity.BUILTIN_ITER) |
+    int(PythonIdentity.BUILTIN_MAP) |
+    int(PythonIdentity.BUILTIN_NEXT) |
+    int(PythonIdentity.BUILTIN_REVERSED) |
+    int(PythonIdentity.BUILTIN_ZIP) |
+    int(PythonIdentity.INTRINSIC_NAMESPACE_ENTRY_GET) |
+    int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH) |
+    int(PythonIdentity.INTRINSIC_GETFRAME) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_BATCHED_TYPE) |
+    int(PythonIdentity.ITERTOOLS_BATCHED) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_CYCLE_TYPE) |
+    int(PythonIdentity.ITERTOOLS_CYCLE) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_ISLICE_TYPE) |
+    int(PythonIdentity.ITERTOOLS_ISLICE) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_PAIRWISE_TYPE) |
+    int(PythonIdentity.ITERTOOLS_PAIRWISE) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_CHAIN_TYPE) |
+    int(PythonIdentity.ITERTOOLS_CHAIN) |
+    int(PythonIdentity.INTRINSIC_ITERTOOLS_REPEAT_TYPE) |
+    int(PythonIdentity.ITERTOOLS_REPEAT) |
+    int(PythonIdentity.ITERTOOLS_CHAIN_FROM_ITERABLE) |
+    int(PythonIdentity.INTRINSIC_OPERATOR_ITEMGETTER_TYPE) |
+    int(PythonIdentity.OPERATOR_ITEMGETTER) |
+    int(PythonIdentity.INTRINSIC_OPERATOR_ATTRGETTER_TYPE) |
+    int(PythonIdentity.OPERATOR_ATTRGETTER) |
+    int(PythonIdentity.INTRINSIC_OPERATOR_METHODCALLER_TYPE) |
+    int(PythonIdentity.OPERATOR_METHODCALLER) |
+    0
+)
+
 INTRINSIC_CALLABLE_IDENTITIES: Final[Mapping[str, PythonIdentity]] = MappingProxyType(
     {
         'molt_getframe': PythonIdentity.INTRINSIC_GETFRAME,
@@ -531,6 +742,7 @@ BUILTIN_RETURN_CAPTURES: Final[Mapping[IdentityMask, tuple[PythonIdentity, str]]
     {
         int(PythonIdentity.BUILTIN_CLASSMETHOD): (PythonIdentity.RETAINED_CALLABLE_WRAPPER, 'class_method'),
         int(PythonIdentity.BUILTIN_STATICMETHOD): (PythonIdentity.RETAINED_CALLABLE_WRAPPER, 'static_method'),
+        int(PythonIdentity.BUILTIN_PROPERTY): (PythonIdentity.RETAINED_CALLABLE_WRAPPER, 'property'),
     }
 )
 

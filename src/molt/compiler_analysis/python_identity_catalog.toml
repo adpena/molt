@@ -7,10 +7,135 @@ schema_version = 3
 # owns attribute lookup) and ``__path__`` (``_handle_fromlist``).
 import_spec_attributes = ["__spec__", "__class__", "__path__"]
 
+# The callables whose call values a source scan follows by call site
+# (`SOURCE_CALLABLE_IDENTITIES`): every intrinsic callable, every public import
+# callable and every native iterator, plus the builtins a scan follows as
+# iterations, the operator selector constructors and the others listed here.
+[source_callables]
+iteration = [
+    "BUILTIN_ENUMERATE",
+    "BUILTIN_FILTER",
+    "BUILTIN_ITER",
+    "BUILTIN_MAP",
+    "BUILTIN_NEXT",
+    "BUILTIN_REVERSED",
+    "BUILTIN_ZIP",
+]
+selector_constructors = ["OPERATOR_ITEMGETTER", "OPERATOR_ATTRGETTER", "OPERATOR_METHODCALLER"]
+other = ["BUILTIN_DICT"]
+
 # Native descriptors of exact builtin containers and whether each directly
 # writes its receiver. Callbacks a method invokes are a separate fact.
 # List/dict rows cover their native callable descriptors, including slot
 # methods; the other kinds keep the currently modeled descriptor subset.
+
+# Why a source value's deferred code may run (`SourceDemandPhase`), in
+# order; the context-manager protocol phases (`ContextExecutionPhase`) last.
+# `opaque_argument`: the reached callee can use or retain an argument's
+# visible metadata. `method`: a method call through an attribute of the
+# value; the attribute selection binds the receiver to each selected
+# function's first parameter, and the value escapes only where that
+# binding is incomplete.
+[demand_phase]
+phases = [
+    "read",
+    "call",
+    "factory",
+    "class",
+    "resume",
+    "escape",
+    "expose",
+    "opaque_argument",
+    "release",
+    "release_contents",
+    "protocol",
+    "truth",
+    "class_subscription",
+    "init_subclass",
+    "descriptor",
+    "mutate",
+    "method",
+    "iterate",
+    "async_iterate",
+    "get_iter",
+    "get_async_iter",
+    "next",
+    "async_next",
+    "await",
+]
+context = [
+    "context_enter",
+    "context_exit",
+    "context_unpack",
+    "async_context_enter",
+    "async_context_exit",
+    "async_context_unpack",
+]
+
+# How a source element is read (`PythonElementProtocol`), in order.
+# `property`: `property(fget)`; an instance attribute load calls `fget` with
+# the instance, a class attribute load returns the property itself.
+# `super`: zero-argument `super()` as an attribute receiver; the origins are
+# the enclosing function's first argument, and an attribute of it selects
+# from the strict ancestors of the argument's class and binds the argument.
+[element_protocol]
+protocols = [
+    "class_method",
+    "static_method",
+    "property",
+    "subscript",
+    "reflected_builtins",
+    "reflected_globals",
+    "mapping_write",
+    "ensure_builtins",
+    "super",
+    "iterate",
+    "async_iterate",
+]
+
+# Named identity masks that analysis rules test (`<NAME>_IDENTITIES`).
+[identity_groups]
+# Builtins that execute source code.
+code_execution_call = ["BUILTIN_EVAL", "BUILTIN_EXEC"]
+# Subscriptions whose `__class_getitem__` is fixed CPython code that calls
+# nothing on its operands: `dataclasses.InitVar[T]` builds an `InitVar`, and
+# a builtin container class builds a `types.GenericAlias`.
+inert_alias_owner = [
+    "DATACLASSES_INITVAR",
+    "BUILTIN_TUPLE",
+    "BUILTIN_LIST",
+    "BUILTIN_SET",
+    "BUILTIN_FROZENSET",
+    "BUILTIN_DICT",
+    "BUILTIN_TYPE",
+]
+# Callables that import a module named at run time.
+dynamic_import_call = ["BUILTINS_IMPORT", "IMPORTLIB_IMPORT_MODULE"]
+# Modules that own a dynamic import callable.
+dynamic_import_module = ["BUILTINS_MODULE", "IMPORTLIB_MODULE"]
+# Values that read or expose a frame or module namespace.
+frame_namespace = [
+    "CURRENT_MODULE",
+    "CURRENT_GLOBALS",
+    "CURRENT_LOCALS",
+    "CURRENT_FRAME",
+    "BUILTIN_GLOBALS",
+    "BUILTIN_LOCALS",
+    "BUILTIN_VARS",
+]
+# Callables that run the import machinery.
+import_machinery_call = ["BUILTINS_IMPORT", "IMPORTLIB_IMPORT_MODULE", "IMPORTLIB_FIND_SPEC"]
+# Builtins that return the calling frame's locals.
+locals_reader_call = ["BUILTIN_LOCALS", "BUILTIN_VARS"]
+# The current module or an unknown value.
+module_or_unknown = ["CURRENT_MODULE", "OTHER"]
+# Builtins that return a namespace mapping.
+namespace_reader_call = ["BUILTIN_GLOBALS", "BUILTIN_LOCALS", "BUILTIN_VARS"]
+# Values whose release cannot run user code: the executing function's
+# globals and the immortal absence and false sentinels.
+release_rooted = ["CURRENT_GLOBALS", "STATIC_FALSE", "UNBOUND"]
+# Callables defined by user code.
+user_callable = ["USER_FUNCTION", "USER_CLASS"]
 
 [identity_bits]
 IMPORTLIB_MODULE = 0
@@ -723,6 +848,10 @@ identity = "BUILTIN_BUILD_CLASS"
 guard = "BUILTINS_BUILD_CLASS"
 shape = false
 
+# A builtin's return_capture: calling it as a decorator retains the decorated
+# function (the producer's first parameter; the others take their defaults,
+# as property's fset and fdel do) in a `result` wrapper read through
+# `protocol`.
 # [[builtin]] rows: name, identity, guard, shape; optional return_capture and
 # role. role = "caller_frame" marks a builtin that reads the calling frame's
 # local bindings. The exception_class role is derived from
@@ -1093,6 +1222,7 @@ name = "property"
 identity = "BUILTIN_PROPERTY"
 guard = "BUILTINS_PROPERTY"
 shape = false
+return_capture = { producer = "molt_property_new", result = "RETAINED_CALLABLE_WRAPPER", protocol = "property" }
 
 [[builtin]]
 name = "isinstance"

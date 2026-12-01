@@ -16591,6 +16591,10 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "runtime/molt-discovery",
         "runtime/molt-obj-model",
         "vendor/rust/ruff_unicode_names2",
+        # molt-discovery's recorded-corpus tests read gzip fixtures through
+        # flate2's maintained zlib-rs backend; the lock closure is
+        # conservative over dev-dependencies as it is over features.
+        "vendor/rust/zlib-rs",
     }
     codegen_abi = {
         "runtime/molt-codegen-abi",

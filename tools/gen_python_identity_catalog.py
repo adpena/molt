@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import json
 import re
 import sys
 import tomllib
 from enum import StrEnum
-from typing import Final, NamedTuple, cast
+from typing import Final, NamedTuple, NewType, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -39,6 +40,9 @@ OUT_INIT_SPEC = (
     / "runtime/molt-runtime/src/builtins/types/dataclasses/initializer_spec_generated.rs"
 )
 OUTPUTS = (OUT_PYTHON, OUT_INIT_SPEC)
+
+# Validated source vocabulary used to generate both language types.
+DemandPhaseName = NewType("DemandPhaseName", str)
 
 
 class SchemaError(ValueError):
@@ -142,6 +146,68 @@ class Schema:
     import_spec_attributes: tuple[str, ...]
     # (container kind, ((method, writes receiver), ...)), in catalog order.
     builtin_methods: tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]
+    # The catalog's `source_callables` table: builtins whose call values a
+    # source scan follows as iterations, the operator selector
+    # constructors, and the other followed callables.
+    source_iteration_callables: tuple[str, ...]
+    native_selector_constructors: tuple[str, ...]
+    source_callables: tuple[str, ...]
+    # The catalog's `demand_phase` table: why a source value's deferred code
+    # may run (`SourceDemandPhase`), its context-manager phases last
+    # (`ContextExecutionPhase`), in catalog order.
+    demand_phases: tuple[DemandPhaseName, ...]
+    context_phases: tuple[DemandPhaseName, ...]
+    # The catalog's `identity_groups` table: named identity masks
+    # (`<NAME>_IDENTITIES`), in catalog order.
+    identity_groups: tuple[tuple[str, tuple[str, ...]], ...]
+    # The catalog's `element_protocol` table (`PythonElementProtocol`), in
+    # catalog order.
+    element_protocols: tuple[str, ...]
+
+    def identity_group_mask(self, identities: tuple[str, ...]) -> int:
+        bits = dict(self.identity_bits)
+        mask = 0
+        for identity in identities:
+            mask |= 1 << bits[identity]
+        return mask
+
+    def native_iterator_payloads(self) -> tuple[tuple[str, IteratorPayload], ...]:
+        """Each native iterator's result identity and its payload."""
+        return tuple(
+            (row.result_identity, payload)
+            for row in self.intrinsic_callables
+            if (payload := row.iterator_payload) is not None
+            and row.result_identity is not None
+        ) + tuple(
+            (identity, payload) for _, _, identity, payload in self.iterator_members
+        )
+
+    def source_iteration_identities(self) -> tuple[str, ...]:
+        """`SOURCE_ITERATION_CALLABLES`: the listed builtins and every
+        native iterator."""
+        return tuple(
+            dict.fromkeys(
+                (
+                    *self.source_iteration_callables,
+                    *(identity for identity, _ in self.native_iterator_payloads()),
+                )
+            )
+        )
+
+    def source_callable_identities(self) -> tuple[str, ...]:
+        """`SOURCE_CALLABLE_IDENTITIES`: the callables whose call values a
+        source scan follows by call site: every intrinsic callable, every
+        public import callable, every source iteration callable, the
+        selector constructors and the listed others, in bit order."""
+        bits = dict(self.identity_bits)
+        names = {
+            *(row.identity for row in self.intrinsic_callables),
+            *(row.identity for row in self.import_callables if row.target is not None),
+            *self.source_iteration_identities(),
+            *self.native_selector_constructors,
+            *self.source_callables,
+        }
+        return tuple(sorted(names, key=bits.__getitem__))
 
 
 # The exact builtin container kinds whose native descriptors the catalog
@@ -282,6 +348,10 @@ def load_schema(
         "iterator_member",
         "import_spec_attributes",
         "builtin_method",
+        "source_callables",
+        "demand_phase",
+        "identity_groups",
+        "element_protocol",
     }:
         raise SchemaError("unknown or missing identity-catalog top-level keys")
     if type(data["schema_version"]) is not int or data["schema_version"] != 3:
@@ -309,6 +379,7 @@ def load_schema(
     identities = _bits(data["identity_bits"], "identity")
     members = _bits(data["member_bits"], "member")
     identity_names, member_names = set(dict(identities)), set(dict(members))
+    element_protocols = _element_protocols(data["element_protocol"])
     if not {"OTHER", "UNBOUND"} <= identity_names:
         raise SchemaError("identity sentinels OTHER and UNBOUND are required")
     builtins: list[BuiltinRow] = []
@@ -345,18 +416,10 @@ def load_schema(
                 raise SchemaError(
                     "builtin return_capture requires producer, result and protocol"
                 )
-            from molt.compiler_analysis.python_source_keys import (
-                PythonElementProtocol,
-            )
-
-            try:
-                protocol = PythonElementProtocol(capture["protocol"])
-            except (TypeError, ValueError) as error:
-                raise SchemaError("unknown builtin retained protocol") from error
-            if protocol not in {
-                PythonElementProtocol.CLASS_METHOD,
-                PythonElementProtocol.STATIC_METHOD,
-            }:
+            protocol = capture["protocol"]
+            if protocol not in element_protocols:
+                raise SchemaError("unknown builtin retained protocol")
+            if protocol not in {"class_method", "static_method", "property"}:
                 raise SchemaError("builtin capture requires callable wrapper protocol")
             builtin_return_captures.append(
                 (
@@ -364,7 +427,7 @@ def load_schema(
                     _reference(
                         capture["result"], identity_names, "builtin capture result"
                     ),
-                    protocol.value,
+                    protocol,
                     _name(capture["producer"], "builtin capture producer"),
                 )
             )
@@ -527,9 +590,16 @@ def load_schema(
             intrinsic_manifest.read_text(encoding="utf-8")
         )
     }
-    for _identity, _result, _protocol, producer_name in builtin_return_captures:
-        if producer_name not in producers or producers[producer_name].arity != 1:
-            raise SchemaError("builtin capture requires its unary manifest producer")
+    for _identity, _result, protocol, producer_name in builtin_return_captures:
+        # The decorated function is the producer's first argument; property's
+        # producer also takes the fset and fdel the decorator form leaves None.
+        if (
+            producer_name not in producers
+            or producers[producer_name].arity != _CAPTURE_PRODUCER_ARITY[protocol]
+        ):
+            raise SchemaError(
+                "builtin capture requires its manifest producer of the wrapper's arity"
+            )
     compiler_from_names: set[str] = set()
     intrinsic_callables: list[IntrinsicCallable] = []
     intrinsic_names: set[str] = set()
@@ -811,7 +881,104 @@ def load_schema(
         tuple(iterator_members),
         _import_spec_attributes(data["import_spec_attributes"]),
         _builtin_methods(data["builtin_method"]),
+        *_source_callables(data["source_callables"], identity_names),
+        *_demand_phases(data["demand_phase"]),
+        _identity_groups(data["identity_groups"], identity_names),
+        element_protocols,
     )
+
+
+# The manifest arity of each wrapper protocol's producer.
+_CAPTURE_PRODUCER_ARITY: Final = {"class_method": 1, "static_method": 1, "property": 3}
+
+
+def _element_protocols(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, dict) or set(raw) != {"protocols"}:
+        raise SchemaError("element_protocol must name exactly ['protocols']")
+    names = raw["protocols"]
+    if (
+        not isinstance(names, list)
+        or not names
+        or len(set(names)) != len(names)
+        or not all(
+            isinstance(name, str) and re.fullmatch(r"[a-z][a-z_]*", name)
+            for name in names
+        )
+    ):
+        raise SchemaError("element_protocol.protocols must list snake_case names")
+    return tuple(names)
+
+
+def _identity_groups(
+    raw: object, identity_names: set[str]
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if not isinstance(raw, dict) or not raw:
+        raise SchemaError("identity_groups must be a nonempty table")
+    groups = []
+    for name, identities in raw.items():
+        if not re.fullmatch(r"[a-z][a-z_]*", name):
+            raise SchemaError(f"identity_groups.{name} must be a snake_case name")
+        if (
+            not isinstance(identities, list)
+            or not identities
+            or len(set(identities)) != len(identities)
+        ):
+            raise SchemaError(f"identity_groups.{name} must list distinct identities")
+        groups.append(
+            (
+                name,
+                tuple(
+                    _reference(identity, identity_names, f"identity_groups.{name}")
+                    for identity in identities
+                ),
+            )
+        )
+    return tuple(groups)
+
+
+def _demand_phases(
+    raw: object,
+) -> tuple[tuple[DemandPhaseName, ...], tuple[DemandPhaseName, ...]]:
+    keys = ("phases", "context")
+    if not isinstance(raw, dict) or set(raw) != set(keys):
+        raise SchemaError(f"demand_phase must name exactly {list(keys)}")
+    lists: list[tuple[DemandPhaseName, ...]] = []
+    for key in keys:
+        names = raw[key]
+        if (
+            not isinstance(names, list)
+            or not names
+            or not all(
+                isinstance(name, str) and re.fullmatch(r"[a-z][a-z_]*", name)
+                for name in names
+            )
+        ):
+            raise SchemaError(f"demand_phase.{key} must list snake_case phase names")
+        lists.append(tuple(DemandPhaseName(name) for name in names))
+    phases, context = lists
+    if len(set(phases) | set(context)) != len(phases) + len(context):
+        raise SchemaError("demand_phase names must be unique")
+    return (*phases, *context), context
+
+
+def _source_callables(
+    raw: object, identity_names: set[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    keys = ("iteration", "selector_constructors", "other")
+    if not isinstance(raw, dict) or set(raw) != set(keys):
+        raise SchemaError(f"source_callables must name exactly {list(keys)}")
+    lists = []
+    for key in keys:
+        names = raw[key]
+        if not isinstance(names, list) or not names or len(set(names)) != len(names):
+            raise SchemaError(f"source_callables.{key} must list distinct identities")
+        lists.append(
+            tuple(
+                _reference(name, identity_names, f"source_callables.{key} identity")
+                for name in names
+            )
+        )
+    return lists[0], lists[1], lists[2]
 
 
 def _import_spec_attributes(raw: object) -> tuple[str, ...]:
@@ -836,9 +1003,26 @@ def render_python(schema: Schema) -> str:
         "# runtime/molt-runtime/src/intrinsics/manifest.pyi. DO NOT EDIT.\n",
         '"""Closed compiler-only identities, acquisitions and mutation guards."""\n\n',
         "from __future__ import annotations\n\n",
-        "from enum import Enum, IntEnum, IntFlag\nfrom types import MappingProxyType\n",
-        "from typing import Final, Mapping, NamedTuple, TypeAlias\n\n\n",
+        "from enum import Enum, IntEnum, IntFlag, StrEnum\nfrom types import MappingProxyType\n",
+        "from typing import Final, Literal, Mapping, NamedTuple, TypeAlias\n\n\n",
     ]
+    context = set(schema.context_phases)
+    lines.append("ContextExecutionPhase = Literal[\n")
+    lines.extend(f'    "{phase}",\n' for phase in schema.context_phases)
+    lines.append("]\nSourceDemandPhase = Literal[\n")
+    lines.extend(
+        f'    "{phase}",\n' for phase in schema.demand_phases if phase not in context
+    )
+    lines.append("    ContextExecutionPhase,\n]\n\n\n")
+    lines.append(
+        "class PythonElementProtocol(StrEnum):\n"
+        '    """How a source element is read."""\n\n'
+    )
+    lines.extend(
+        f'    {protocol.upper()} = "{protocol}"\n'
+        for protocol in schema.element_protocols
+    )
+    lines.append("\n\n")
     for name, rows in (
         ("PythonIdentity", schema.identity_bits),
         ("PythonMember", schema.member_bits),
@@ -937,6 +1121,25 @@ def render_python(schema: Schema) -> str:
         f"    int(PythonIdentity.{row.identity}) |\n"
         for row in schema.import_callables
         if row.target is not None
+    )
+    lines.append("    0\n)\n\n")
+    for name, identities in (
+        ("SOURCE_ITERATION_CALLABLES", schema.source_iteration_identities()),
+        ("NATIVE_SELECTOR_CONSTRUCTORS", schema.native_selector_constructors),
+    ):
+        lines.append(f"{name}: Final[frozenset[PythonIdentity]] = frozenset(\n    {{\n")
+        lines.extend(f"        PythonIdentity.{identity},\n" for identity in identities)
+        lines.append("    }\n)\n\n")
+    for group, identities in schema.identity_groups:
+        lines.append(f"{group.upper()}_IDENTITIES: Final[IdentityMask] = (\n")
+        lines.extend(
+            f"    int(PythonIdentity.{identity}) |\n" for identity in identities
+        )
+        lines.append("    0\n)\n\n")
+    lines.append("SOURCE_CALLABLE_IDENTITIES: Final[IdentityMask] = (\n")
+    lines.extend(
+        f"    int(PythonIdentity.{identity}) |\n"
+        for identity in schema.source_callable_identities()
     )
     lines.append("    0\n)\n\n")
 
@@ -1287,6 +1490,63 @@ def render_discovery_rust(schema: Schema) -> str:
         f"/// A set of `PythonIdentity` bits.\npub type IdentityMask = Bits<{identity_words}>;\n",
         f"/// A set of `PythonMember` bits.\npub type MemberMask = Bits<{member_words}>;\n\n",
     ]
+
+    def phase_variant(phase: DemandPhaseName) -> str:
+        return "".join(part.capitalize() for part in phase.split("_"))
+
+    lines.append(
+        "/// `SourceDemandPhase`: why a source value's deferred code may run.\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]\n"
+        "pub enum DemandPhase {\n"
+    )
+    lines.extend(f"    {phase_variant(phase)},\n" for phase in schema.demand_phases)
+    lines.append(
+        "}\n\nimpl DemandPhase {\n"
+        "    /// Every phase, in catalog order.\n"
+        "    pub const ALL: &[DemandPhase] = &[\n"
+    )
+    lines.extend(
+        f"        DemandPhase::{phase_variant(phase)},\n"
+        for phase in schema.demand_phases
+    )
+    lines.append(
+        "    ];\n\n    /// The Python literal.\n"
+        "    pub fn name(self) -> &'static str {\n        match self {\n"
+    )
+    lines.extend(
+        f'            Self::{phase_variant(phase)} => "{phase}",\n'
+        for phase in schema.demand_phases
+    )
+    lines.append("        }\n    }\n}\n\n")
+    lines.append(
+        "/// `PythonElementProtocol`: how a source element is read.\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]\n"
+        "pub enum ElementProtocol {\n"
+    )
+    lines.extend(
+        f"    {phase_variant(protocol)},\n" for protocol in schema.element_protocols
+    )
+    lines.append(
+        "}\n\nimpl ElementProtocol {\n"
+        "    /// The Python literal.\n"
+        "    pub fn name(self) -> &'static str {\n        match self {\n"
+    )
+    lines.extend(
+        f'            Self::{phase_variant(protocol)} => "{protocol}",\n'
+        for protocol in schema.element_protocols
+    )
+    lines.append("        }\n    }\n}\n\n")
+    lines.append(
+        "/// What calling an exact builtin as a decorator retains the function in\n"
+        "/// (`BUILTIN_RETURN_CAPTURES`): the wrapper's identity and how it is read.\n"
+        "pub fn builtin_return_capture(identity: PythonIdentity) -> Option<(PythonIdentity, ElementProtocol)> {\n"
+        "    Some(match identity {\n"
+    )
+    lines.extend(
+        f"        PythonIdentity::{identity} => (PythonIdentity::{result}, ElementProtocol::{phase_variant(protocol)}),\n"
+        for identity, result, protocol, _producer in schema.builtin_return_captures
+    )
+    lines.append("        _ => return None,\n    })\n}\n\n")
     for name, mask, rows in (
         ("PythonIdentity", "IdentityMask", schema.identity_bits),
         ("PythonMember", "MemberMask", schema.member_bits),
@@ -1359,6 +1619,281 @@ def render_discovery_rust(schema: Schema) -> str:
                 f"        BuiltinContainer::{variant} => matches!(method, {pattern}),\n"
             )
     lines.append("    }\n}\n")
+    lines.append(
+        "\n/// Whether `kind` has a catalogued native descriptor `method`\n"
+        "/// (`builtin_method_descriptor_known`).\n"
+        "pub fn builtin_method_descriptor_known(kind: BuiltinContainer, method: &str) -> bool {\n"
+        "    match kind {\n"
+    )
+    for kind, methods in schema.builtin_methods:
+        names = " | ".join(f'"{name}"' for name, _ in methods)
+        lines.append(
+            f"        BuiltinContainer::{_BUILTIN_METHOD_KINDS[kind]} => "
+            f"matches!(method, {names}),\n"
+        )
+    lines.append("    }\n}\n")
+    lines.append(
+        "\n/// The builtin a module-level name reads when no binding shadows it,\n"
+        "/// with the `builtins` member that guards it (`BUILTIN_IDENTITIES`).\n"
+        "pub fn builtin_identity(name: &str) -> Option<(PythonIdentity, PythonMember)> {\n"
+        "    Some(match name {\n"
+    )
+    lines.extend(
+        f'        "{row.name}" => (PythonIdentity::{row.identity}, PythonMember::{row.guard}),\n'
+        for row in schema.builtins
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// The identity an import of a standard module yields when the import\n"
+        "/// system is canonical (`CANONICAL_IMPORT_IDENTITIES`).\n"
+        "pub fn canonical_import_identity(module: &str) -> Option<PythonIdentity> {\n"
+        "    Some(match module {\n"
+    )
+    lines.extend(
+        f'        "{name}" => PythonIdentity::{identity},\n'
+        for name, identity in schema.modules
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    builtin_owner = dict(schema.modules)["builtins"]
+    acquisitions = [
+        *schema.acquisitions,
+        *(
+            (builtin_owner, row.name, row.identity, row.guard)
+            for row in schema.builtins
+        ),
+    ]
+    by_member: dict[str, list[tuple[str, str, str]]] = {}
+    for owner, name, identity, guard in acquisitions:
+        by_member.setdefault(name, []).append((owner, identity, guard))
+    lines.append(
+        "\n/// The canonical values a member read can select, as (owner, value,\n"
+        "/// guard) rows (`CANONICAL_MEMBER_IDENTITIES`): a row applies when the\n"
+        "/// receiver may be its owner.\n"
+        "pub fn canonical_member_identities(\n"
+        "    member: &str,\n"
+        ") -> &'static [(PythonIdentity, PythonIdentity, PythonMember)] {\n"
+        "    match member {\n"
+    )
+    for name in sorted(by_member):
+        rows = ", ".join(
+            f"(PythonIdentity::{owner}, PythonIdentity::{identity}, PythonMember::{guard})"
+            for owner, identity, guard in by_member[name]
+        )
+        lines.append(f'        "{name}" => &[{rows}],\n')
+    lines.append("        _ => &[],\n    }\n}\n")
+    # The guards a write of each named member may invalidate, per owner
+    # (`CANONICAL_MEMBER_WRITES`): every acquisition's guard and every
+    # declared write's guards.
+    write_guards: dict[str, dict[str, list[str]]] = {}
+    for owner, name, _identity, guard in acquisitions:
+        write_guards.setdefault(name, {}).setdefault(owner, []).append(guard)
+    for owner, name, guards in schema.writes:
+        if name != "*":
+            write_guards.setdefault(name, {}).setdefault(owner, []).extend(guards)
+    lines.append(
+        "\n/// The members a write of each named member may change, per owner\n"
+        "/// (`CANONICAL_MEMBER_WRITES`).\n"
+        "pub fn canonical_member_writes(member: &str) -> &'static [(PythonIdentity, &'static [PythonMember])] {\n"
+        "    match member {\n"
+    )
+    for name in sorted(write_guards):
+        rows = ", ".join(
+            f"(PythonIdentity::{owner}, &["
+            + ", ".join(f"PythonMember::{guard}" for guard in dict.fromkeys(guards))
+            + "])"
+            for owner, guards in write_guards[name].items()
+        )
+        lines.append(f'        "{name}" => &[{rows}],\n')
+    lines.append("        _ => &[],\n    }\n}\n")
+    lines.append(
+        "\n/// The callable `require_intrinsic(NAME)` returns\n"
+        "/// (`INTRINSIC_CALLABLE_IDENTITIES`).\n"
+        "pub fn intrinsic_callable_identity(name: &str) -> Option<PythonIdentity> {\n"
+        "    Some(match name {\n"
+    )
+    lines.extend(
+        f'        "{row.name}" => PythonIdentity::{row.identity},\n'
+        for row in schema.intrinsic_callables
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    for name, rows in (
+        ("ALL_INTRINSIC_CALLABLE_IDENTITIES", schema.intrinsic_callables),
+        (
+            "INTRINSIC_ACQUISITION_IDENTITIES",
+            tuple(row for row in schema.intrinsic_callables if row.acquisition),
+        ),
+        (
+            "OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES",
+            tuple(
+                row
+                for row in schema.intrinsic_callables
+                if row.acquisition == "optional"
+            ),
+        ),
+        *(
+            (
+                f"BUILTIN_{role.name}_IDENTITIES",
+                tuple(row for row in schema.builtins if row.role is role),
+            )
+            for role in BuiltinRole
+        ),
+    ):
+        mask = 0
+        for row in rows:
+            mask |= 1 << dict(schema.identity_bits)[row.identity]
+        lines.append(
+            f"\npub const {name}: IdentityMask = Bits([{_rust_words(mask, identity_words)}]);\n"
+        )
+    lines.append(
+        "\n/// The operator selector constructors (`NATIVE_SELECTOR_CONSTRUCTORS`).\n"
+        "pub const NATIVE_SELECTOR_CONSTRUCTORS: IdentityMask = "
+        f"Bits([{_rust_words(schema.identity_group_mask(schema.native_selector_constructors), identity_words)}]);\n"
+    )
+    for group, identities in schema.identity_groups:
+        lines.append(
+            f"\n/// The `{group}` identity group (`{group.upper()}_IDENTITIES`).\n"
+            f"pub const {group.upper()}_IDENTITIES: IdentityMask = "
+            f"Bits([{_rust_words(schema.identity_group_mask(identities), identity_words)}]);\n"
+        )
+    source_callable_mask = 0
+    for identity in schema.source_callable_identities():
+        source_callable_mask |= 1 << dict(schema.identity_bits)[identity]
+    lines.append(
+        "\n/// The callables whose call values a source scan follows by call site\n"
+        "/// (`SOURCE_CALLABLE_IDENTITIES`).\n"
+        "pub const SOURCE_CALLABLE_IDENTITIES: IdentityMask = "
+        f"Bits([{_rust_words(source_callable_mask, identity_words)}]);\n"
+    )
+    shape_rows = sorted(
+        (row for row in schema.builtins if row.shape), key=lambda row: row.name
+    )
+    lines.append(
+        "\n/// An exact builtin whose call has a catalogued result shape\n"
+        "/// (`BUILTIN_SHAPE_IDENTITIES`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
+        "pub enum BuiltinShape {\n"
+    )
+    lines.extend(f"    {row.name.capitalize()},\n" for row in shape_rows)
+    lines.append("}\n\n")
+    lines.append(
+        "/// The shape builtin an exact identity is, if any.\n"
+        "pub fn builtin_shape(identity: PythonIdentity) -> Option<BuiltinShape> {\n"
+        "    Some(match identity {\n"
+    )
+    lines.extend(
+        f"        PythonIdentity::{row.identity} => BuiltinShape::{row.name.capitalize()},\n"
+        for row in shape_rows
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// A target fact a compiler intrinsic reports (`PythonTargetProperty`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
+        "pub enum TargetProperty {\n    SysPlatform,\n    OsName,\n    SysVersionInfo,\n}\n\n"
+        "/// The target fact an exact intrinsic callable returns\n"
+        "/// (`INTRINSIC_TARGET_PROPERTIES`).\n"
+        "pub fn intrinsic_target_property(identity: PythonIdentity) -> Option<TargetProperty> {\n"
+        "    Some(match identity {\n"
+    )
+    variants = {
+        "SYS_PLATFORM": "SysPlatform",
+        "OS_NAME": "OsName",
+        "SYS_VERSION_INFO": "SysVersionInfo",
+    }
+    lines.extend(
+        f"        PythonIdentity::{row.identity} => TargetProperty::{variants[row.target_property]},\n"
+        for row in schema.intrinsic_callables
+        if row.target_property is not None
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// The member an exact intrinsic callable reads from one argument, as\n"
+        "/// `(argument, member)` (`INTRINSIC_ATTRIBUTE_READS`).\n"
+        "pub fn intrinsic_attribute_read(identity: PythonIdentity) -> Option<(usize, &'static str)> {\n"
+        "    Some(match identity {\n"
+    )
+    lines.extend(
+        f"        PythonIdentity::{row.identity} => "
+        f"({row.attribute_read[0]}, {json.dumps(row.attribute_read[1])}),\n"
+        for row in schema.intrinsic_callables
+        if row.attribute_read is not None
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// The owner, name and missing-value arguments of an exact intrinsic\n"
+        "/// callable that reads one namespace entry (`INTRINSIC_NAMESPACE_ENTRY_READS`).\n"
+        "pub fn intrinsic_namespace_entry_read(\n"
+        "    identity: PythonIdentity,\n"
+        ") -> Option<(usize, usize, usize)> {\n"
+        "    Some(match identity {\n"
+    )
+    lines.extend(
+        f"        PythonIdentity::{row.identity} => {tuple(row.namespace_entry_read)},\n"
+        for row in schema.intrinsic_callables
+        if row.namespace_entry_read is not None
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// What an import callable does with its request (`PythonImportBehavior`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum ImportBehavior {\n"
+    )
+    lines.extend(
+        f"    {name.capitalize()},\n" for name, _value in schema.import_behaviors
+    )
+    lines.append(
+        "}\n\n/// The request part an import callable parameter carries\n"
+        "/// (`PythonImportArgumentRole`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum ImportArgumentRole {\n"
+    )
+    lines.extend(
+        f"    {name.capitalize()},\n" for name, _value in schema.import_argument_roles
+    )
+    lines.append(
+        "}\n\n/// One import callable's signature (`PythonImportCallable`).\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct ImportCallable {\n"
+        "    pub behavior: ImportBehavior,\n"
+        "    pub parameter_names: &'static [&'static str],\n"
+        "    pub argument_roles: &'static [ImportArgumentRole],\n"
+        "    pub minimum_arguments: usize,\n"
+        "    pub positional_only: bool,\n}\n\n"
+        "/// The import callable an exact identity is (`IMPORT_CALLABLES`).\n"
+        "pub fn import_callable(identity: PythonIdentity) -> Option<ImportCallable> {\n"
+        "    Some(match identity {\n"
+    )
+    for row in schema.import_callables:
+        names = ", ".join(f'"{name}"' for name in row.parameter_names)
+        roles = ", ".join(
+            f"ImportArgumentRole::{role.capitalize()}" for role in row.argument_roles
+        )
+        lines.append(
+            f"        PythonIdentity::{row.identity} => ImportCallable {{\n"
+            f"            behavior: ImportBehavior::{row.behavior.capitalize()},\n"
+            f"            parameter_names: &[{names}],\n"
+            f"            argument_roles: &[{roles}],\n"
+            f"            minimum_arguments: {row.minimum_arguments},\n"
+            f"            positional_only: {'true' if row.target is None else 'false'},\n"
+            "        },\n"
+        )
+    lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// Every import callable identity, in catalog order (`IMPORT_CALLABLES`).\n"
+        "pub const IMPORT_CALLABLE_IDENTITIES: &[PythonIdentity] = &[\n"
+    )
+    lines.extend(
+        f"    PythonIdentity::{row.identity},\n" for row in schema.import_callables
+    )
+    lines.append("];\n")
+    lines.append(
+        "\n/// The callable a `from _intrinsics import NAME` binds\n"
+        "/// (`COMPILER_INTRINSIC_CALLABLES`).\n"
+        "pub fn compiler_intrinsic_callable(name: &str) -> Option<PythonIdentity> {\n"
+        "    Some(match name {\n"
+    )
+    lines.extend(
+        f'        "{member}" => PythonIdentity::{row.identity},\n'
+        for row in schema.intrinsic_callables
+        for member in row.compiler_from
+    )
+    lines.append("        _ => return None,\n    })\n}\n")
     return "".join(lines)
 
 
