@@ -4,7 +4,7 @@
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use std::io;
-#[cfg(molt_backend_daemon)]
+#[cfg(all(test, molt_backend_daemon))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
