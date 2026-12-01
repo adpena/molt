@@ -24,35 +24,21 @@ use crate::value::PyInt;
 
 /// Line starts of a source, with CPython's newline rules (`\n`, `\r\n`, `\r`).
 pub struct LineIndex {
-    starts: Vec<u32>,
+    starts: ruff_source_file::LineIndex,
 }
 
 impl LineIndex {
     pub fn new(source: &str) -> Self {
-        let bytes = source.as_bytes();
-        let mut starts = vec![0u32];
-        let mut index = 0;
-        while index < bytes.len() {
-            match bytes[index] {
-                b'\n' => starts.push(index as u32 + 1),
-                b'\r' => {
-                    if bytes.get(index + 1) == Some(&b'\n') {
-                        index += 1;
-                    }
-                    starts.push(index as u32 + 1);
-                }
-                _ => {}
-            }
-            index += 1;
-        }
+        let starts = ruff_source_file::LineIndex::from_source_text(source);
         Self { starts }
     }
 
     /// The 1-based line and UTF-8 byte column of an offset.
     pub fn location(&self, offset: TextSize) -> (u32, u32) {
-        let offset = offset.to_u32();
-        let line = self.starts.partition_point(|start| *start <= offset);
-        (line as u32, offset - self.starts[line - 1])
+        // CPython AST columns count UTF-8 bytes, including within a multibyte line.
+        let starts = self.starts.line_starts();
+        let line = starts.partition_point(|start| *start <= offset);
+        (line as u32, (offset - starts[line - 1]).to_u32())
     }
 
     pub fn position(&self, range: TextRange) -> Position {
