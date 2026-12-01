@@ -365,6 +365,9 @@ class SyntaxFactsTable:
         ``package`` and ``support_roots`` select the namespace summary."""
         minor = target_python.feature_version[1]
         key = self._key(text)
+        # The producer resolves relative imports only inside a nonempty package.
+        # Top-level scans can reuse the record prefetched for declarations.
+        package = package or None
         record = (key, package, support_roots)
         pending = self._pending.setdefault(minor, {})
         if not self._answered((minor, *record)) and record not in pending:
@@ -389,7 +392,7 @@ class SyntaxFactsTable:
         slot = (
             target_python.feature_version[1],
             self._key(text),
-            package,
+            package or None,
             support_roots,
         )
         if not self._answered(slot):
