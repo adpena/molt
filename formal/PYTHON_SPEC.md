@@ -343,6 +343,30 @@ running a second lookup. This is an open product conformance check, not
 an observed compiled failure. Key iteration, arbitrary equality and
 hashing, partially built destinations, and finalizer custody are separate.
 
+### Positional iterable expansion
+
+`call.expand_positionals` traces `target(*source)` and
+`target(99, *source)` for one generic iterable. Iterator acquisition
+comes first. When size callbacks are used, they run on the original
+source rather than its returned iterator. A successful length suppresses
+the hint. The checker observes fallback, rejected hint values, failure
+identity, the exact iteration count and whether the target ran.
+
+In the pinned 3.12 and 3.13 sources, single-star tuple conversion uses
+the length hint. In 3.14 and 3.15 it consumes the iterator without
+calling either size method. The explicit leading argument exercises list
+extension, which still runs the size protocol in all four versions.
+See [PEP 448](https://peps.python.org/pep-0448/),
+[3.13 tuple conversion](https://github.com/python/cpython/blob/v3.13.18/Objects/abstract.c#L1909-L1937),
+[3.14 tuple conversion](https://github.com/python/cpython/blob/v3.14.10/Objects/abstract.c#L1867-L1900),
+and [3.15 list extension](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L1228-L1244).
+
+Molt [materializes the single-star tuple](../src/molt/frontend/visitors/call_runtime_helpers.py)
+before generic star handling. Its [tuple length-hint policy](../runtime/molt-runtime/src/object/iterable.rs)
+owns the minor-version decision; the generic star path alone is not
+evidence of a mismatch. Multiple stars, exact builtin fast paths,
+ownership, finalizer timing and compiled conformance remain separate.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to

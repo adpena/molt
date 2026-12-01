@@ -104,3 +104,10 @@ next = "Check the full compiled mapping path, including repeated keys from one i
 id = "call.expansion-iterator-effects"
 description = "Preserve iterator and length-hint dispatch, order, and failure custody during expansion."
 next = "Connect the positional iterable protocol and the complete mapping key iterable to the model."
+
+[[fixtures.observations]]
+id = "call.single-star-size-callback-order"
+description = "Observe receiver and order of generic iterator and size callbacks across target minors."
+model = "formal/lean/MoltPython/Spec/PositionalExpansion.lean"
+checker = "formal/tests/check_python_positional_spec.py"
+next = "Confirm the single-star tuple conversion rule in native and Wasm, independently from iterator destruction."
