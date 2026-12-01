@@ -19,9 +19,10 @@ impl<'a> Evaluator<'a> {
         value: ValueId,
     ) -> bool {
         let var = match *event(self.table, self.scope, at) {
-            Event::Write { source, .. }
-                if matches!(source, WriteSource::Parameter(_) | WriteSource::Receiver(_)) =>
-            {
+            Event::Write {
+                source: WriteSource::Parameter(_) | WriteSource::Receiver(_),
+                ..
+            } => {
                 return false;
             }
             Event::Write { var, .. } | Event::Delete { var, .. } => var,
