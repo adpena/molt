@@ -482,9 +482,22 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
             .output()
             .expect("spawn production molt-backend binary")
     };
-    let backend = Path::new(env!("CARGO_BIN_EXE_molt-backend"));
+    // Concurrent feature cells can republish Cargo's public executable path.
+    // Every invocation here compares cache keys for one backend generation.
+    let cargo_backend = Path::new(env!("CARGO_BIN_EXE_molt-backend"));
+    let backend = tmp
+        .path()
+        .join(cargo_backend.file_name().expect("backend executable name"));
+    std::fs::copy(cargo_backend, &backend).expect("pin this test's backend generation");
     let run_backend = |destination: &Path, cache_key: &str, opt_level: &str, disabled: bool| {
-        run_product(backend, destination, cache_key, opt_level, disabled, "test")
+        run_product(
+            &backend,
+            destination,
+            cache_key,
+            opt_level,
+            disabled,
+            "test",
+        )
     };
     let output = run_backend(&output_path, initial_key.as_str(), "speed", false);
 
@@ -643,7 +656,7 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
     {
         let relocated = tmp.path().join("republished");
-        std::fs::copy(backend, &relocated).unwrap();
+        std::fs::copy(&backend, &relocated).unwrap();
         let refreshed_path = tmp.path().join("refreshed.a");
         let refreshed_key = "8".repeat(64);
         let refreshed = run_product(

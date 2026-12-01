@@ -26,9 +26,11 @@ from molt.compiler_analysis.python_binding_flow import (
     PythonBindingFlowPolicy,
     python_canonical_member_writes,
 )
-from molt.compiler_analysis.python_identity_catalog_generated import PythonMember
-from molt.compiler_analysis.python_import_redirects import (
+from molt.compiler_analysis.python_identity_catalog_generated import (
     IMPORT_SPEC_ATTRIBUTES,
+    PythonMember,
+)
+from molt.compiler_analysis.python_import_redirects import (
     NO_IMPORT_REDIRECTS,
     UNKNOWN_IMPORT_REDIRECTS,
     ImportRedirectIndex,

@@ -9,7 +9,7 @@ import re
 import sys
 import tomllib
 from enum import StrEnum
-from typing import NamedTuple, cast
+from typing import Final, NamedTuple, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -139,6 +139,41 @@ class Schema:
     builtin_return_captures: tuple[tuple[str, str, str, str], ...]
     native_initializers: tuple[tuple[str, tuple[str, ...]], ...]
     iterator_members: tuple[tuple[str, str, str, IteratorPayload], ...]
+    import_spec_attributes: tuple[str, ...]
+    # (container kind, ((method, writes receiver), ...)), in catalog order.
+    builtin_methods: tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]
+
+
+# The exact builtin container kinds whose native descriptors the catalog
+# describes, and their Rust variants.
+_BUILTIN_METHOD_KINDS: Final = {
+    "list": "List",
+    "dict": "Dict",
+    "tuple": "Tuple",
+    "str": "Str",
+    "bytes": "Bytes",
+    "bytearray": "Bytearray",
+}
+
+
+def _builtin_methods(
+    raw: object,
+) -> tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]:
+    if not isinstance(raw, dict) or set(raw) != set(_BUILTIN_METHOD_KINDS):
+        raise SchemaError("builtin_method must describe exactly the container kinds")
+    rows = []
+    for kind in _BUILTIN_METHOD_KINDS:
+        methods = raw[kind]
+        if not isinstance(methods, dict) or not methods:
+            raise SchemaError(f"builtin_method.{kind} must be a nonempty table")
+        if any(
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None
+            or type(writes) is not bool
+            for name, writes in methods.items()
+        ):
+            raise SchemaError(f"builtin_method.{kind} maps identifiers to booleans")
+        rows.append((kind, tuple(methods.items())))
+    return tuple(rows)
 
 
 def _bits(raw: object, label: str) -> tuple[tuple[str, int], ...]:
@@ -245,6 +280,8 @@ def load_schema(
         "import_callable",
         "native_initializer",
         "iterator_member",
+        "import_spec_attributes",
+        "builtin_method",
     }:
         raise SchemaError("unknown or missing identity-catalog top-level keys")
     if type(data["schema_version"]) is not int or data["schema_version"] != 3:
@@ -772,7 +809,23 @@ def load_schema(
         tuple(builtin_return_captures),
         tuple(native_initializers),
         tuple(iterator_members),
+        _import_spec_attributes(data["import_spec_attributes"]),
+        _builtin_methods(data["builtin_method"]),
     )
+
+
+def _import_spec_attributes(raw: object) -> tuple[str, ...]:
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or any(
+            not isinstance(name, str) or re.fullmatch(r"__[a-z_]+__", name) is None
+            for name in raw
+        )
+        or len(set(raw)) != len(raw)
+    ):
+        raise SchemaError("import_spec_attributes must list distinct dunder names")
+    return tuple(raw)
 
 
 def render_python(schema: Schema) -> str:
@@ -1199,6 +1252,19 @@ def render_python(schema: Schema) -> str:
     for identity in dict(schema.modules).values():
         any_module |= identity_masks[identity]
     lines.append(f"ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = {any_module}\n")
+    lines.append(
+        "# The module attributes the import protocol reads on a done module.\n"
+        f"IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset({schema.import_spec_attributes!r})\n"
+    )
+    lines.append(
+        "# Native builtin container descriptors: whether each writes its receiver.\n"
+        "BUILTIN_METHODS_BY_KIND: Final[dict[str, dict[str, bool]]] = {\n"
+    )
+    for kind, methods in schema.builtin_methods:
+        lines.append(f"    {kind!r}: {{\n")
+        lines.extend(f"        {name!r}: {writes!r},\n" for name, writes in methods)
+        lines.append("    },\n")
+    lines.append("}\n")
     return "".join(lines)
 
 
@@ -1260,6 +1326,39 @@ def render_discovery_rust(schema: Schema) -> str:
             f"pub const ALL_INVALID_MEMBERS: MemberMask = Bits([{_rust_words(all_members, member_words)}]);\n",
         ]
     )
+    spec = schema.import_spec_attributes
+    lines.append(
+        "\n/// The module attributes the import protocol reads on a done module.\n"
+        f"pub const IMPORT_SPEC_ATTRIBUTES: [&str; {len(spec)}] = ["
+        + ", ".join(f'"{name}"' for name in spec)
+        + "];\n\n"
+    )
+    lines.append(
+        "/// An exact builtin container kind with catalogued native descriptors.\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
+        "pub enum BuiltinContainer {\n"
+    )
+    lines.extend(
+        f"    {_BUILTIN_METHOD_KINDS[kind]},\n" for kind, _ in schema.builtin_methods
+    )
+    lines.append("}\n\n")
+    lines.append(
+        "/// Whether a native descriptor of `kind` directly writes its receiver\n"
+        "/// (`builtin_method_writes_receiver`); unknown descriptors cannot.\n"
+        "pub fn builtin_method_writes_receiver(kind: BuiltinContainer, method: &str) -> bool {\n"
+        "    match kind {\n"
+    )
+    for kind, methods in schema.builtin_methods:
+        writers = [name for name, writes in methods if writes]
+        pattern = " | ".join(f'"{name}"' for name in writers) if writers else None
+        variant = _BUILTIN_METHOD_KINDS[kind]
+        if pattern is None:
+            lines.append(f"        BuiltinContainer::{variant} => false,\n")
+        else:
+            lines.append(
+                f"        BuiltinContainer::{variant} => matches!(method, {pattern}),\n"
+            )
+    lines.append("    }\n}\n")
     return "".join(lines)
 
 

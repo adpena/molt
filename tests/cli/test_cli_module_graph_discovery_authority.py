@@ -15,6 +15,7 @@ from molt.cli.module_graph_discovery import _DiscoveredModuleGraph
 from molt.cli.models import ModuleReason
 
 import pytest
+from tests.namespace_summary_test_support import rust_own_namespace_writes
 from tests.process_guard_common import run_guarded_test_process
 
 import molt.cli as cli
@@ -30,7 +31,6 @@ _MODULE_GRAPH_DISCOVERY_NAMES = (
     "_discover_module_graph_from_paths",
     "_extend_module_graph_with_closure",
     "_extend_module_graph_with_include_modules",
-    "_load_module_imports",
     "_load_module_import_scan",
     "_LoadedModuleImportScan",
     "_record_module_reason",
@@ -44,7 +44,6 @@ _MODULE_GRAPH_DISCOVERY_DEFINITIONS = (
     "def _discover_module_graph_from_paths(",
     "def _extend_module_graph_with_closure(",
     "def _extend_module_graph_with_include_modules(",
-    "def _load_module_imports(",
     "def _load_module_import_scan(",
     "class _LoadedModuleImportScan",
     "def _record_module_reason(",
@@ -2108,7 +2107,7 @@ def test_matching_precomputed_scan_cannot_override_explicit_source(
     explicit = (
         {"source": source}
         if explicit_input == "source"
-        else {"tree": ast.parse(source)}
+        else {"source": source, "tree": ast.parse(source)}
     )
     loaded = module_graph_discovery._load_module_import_scan(
         path,
@@ -3954,11 +3953,17 @@ def test_archive_normal_result_controls_only_exact_calls(
         )
         == premise
     )
-    tree = ast.parse(entry.read_text(encoding="utf-8"))
+    entry_source = entry.read_text(encoding="utf-8")
+    tree = ast.parse(entry_source)
     index = analyze_python_bindings(
         tree,
         source_digest=python_ast_digest(tree),
-        policy=python_namespace_binding_policy(PythonBindingPolicy(), premise),
+        policy=python_namespace_binding_policy(
+            PythonBindingPolicy(
+                own_namespace_writes=rust_own_namespace_writes(entry_source)
+            ),
+            premise,
+        ),
     )
     call = next(
         node
@@ -4146,6 +4151,7 @@ def test_qualified_argument_exposure_follows_publication(
         frontend = SimpleTIRGenerator(
             module_name="lib",
             namespace_premise=first.scan_authority.by_module["lib"].namespace_premise,
+            namespace_own_writes=rust_own_namespace_writes(provider),
         )
         frontend.visit(ast.parse(provider))
         factory = {op.kind for op in frontend.funcs_map["py.lib.make"]["ops"]}

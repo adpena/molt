@@ -76,6 +76,7 @@ pub fn lower_module(module: &ast::ModModule, source: &str) -> Tree {
             nodes: Vec::new(),
             positions: Vec::new(),
             parents: Vec::new(),
+            import_bindings: std::collections::HashMap::new(),
         },
     };
     let root = lower.reserve(None);

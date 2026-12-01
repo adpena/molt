@@ -105,6 +105,11 @@ def _expand_static_package_all_star_children(
                     target_python=target_python,
                     retain=False,
                 )
+                # The export proof's binding analysis reads the package's own
+                # namespace writes from its raw summary (HF-938 Q1).
+                resolution_cache.syntax_facts.seed_namespace_summary(
+                    parsed.admission, source, target_python, package=module
+                )
                 exports = _source_import_scan._static_module_all_exports(
                     parsed.tree,
                     target_python=target_python,

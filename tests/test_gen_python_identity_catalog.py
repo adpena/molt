@@ -12,7 +12,6 @@ import pytest
 from molt.compiler_analysis import python_identity_catalog_generated as catalog
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
-    analyze_python_source_bindings,
     python_canonical_member_writes,
 )
 from molt.compiler_analysis.python_string_facts import (
@@ -23,6 +22,7 @@ from molt.compiler_analysis.python_value_identity import (
     canonical_import_binding_write_mask,
     possible_runtime_import_call_identities,
 )
+from tests.namespace_summary_test_support import analyze_source_bindings
 from tools import gen_python_identity_catalog as gen
 
 
@@ -421,7 +421,7 @@ def test_real_acquisition_and_named_replacement_share_the_guard(
         f"import {module} as owner\nbefore = owner.{member}\n"
         f"owner.{member} = replacement\nafter = owner.{member}\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0

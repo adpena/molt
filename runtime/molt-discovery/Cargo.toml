@@ -24,6 +24,10 @@ num-traits = "0.2"
 # Each target minor's Unicode database (generated from pinned CPython source).
 molt-obj-model = { package = "molt-lang-obj-model", path = "../molt-obj-model" }
 
+[dev-dependencies]
+# The recorded-vector differentials read JSON lines (tests/fixtures/molt_discovery).
+serde_json = { version = "1.0" }
+
 [build-dependencies]
 sha2 = "0.11"
 

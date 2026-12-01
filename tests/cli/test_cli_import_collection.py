@@ -64,6 +64,8 @@ from typing import Any, Callable, Collection, Iterator, Literal, Mapping, Sequen
 import msgpack
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.backend_environment import CodegenSelection
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.cli import entrypoint
@@ -12449,43 +12451,53 @@ def test_discover_with_core_modules_includes_asyncio_ssl_dependency(
 
 
 def test_collect_imports_resolves_module_constant_via_helper_call() -> None:
-    tree = ast.parse(
+    source = (
         "import importlib\n"
         "MODULE_NAME = '_socket'\n"
         "def _probe(module_name):\n"
         "    return importlib.import_module(module_name)\n"
         "_probe(MODULE_NAME)\n"
     )
+    tree = ast.parse(source)
     imports = _source_import_scan._collect_imports(
-        tree, namespace_premise=WHOLE_PROGRAM
+        tree,
+        namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
     assert "_socket" in imports
 
 
 def test_collect_imports_module_init_scan_resolves_top_level_helper_call() -> None:
-    tree = ast.parse(
+    source = (
         "import importlib\n"
         "MODULE_NAME = '_socket'\n"
         "def _probe(module_name):\n"
         "    return importlib.import_module(module_name)\n"
         "_probe(MODULE_NAME)\n"
     )
+    tree = ast.parse(source)
     imports = _source_import_scan._collect_imports(
-        tree, import_scan_mode="module_init", namespace_premise=WHOLE_PROGRAM
+        tree,
+        import_scan_mode="module_init",
+        namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
     assert "_socket" in imports
 
 
 def test_collect_imports_resolves_helper_call_nested_in_expression() -> None:
-    tree = ast.parse(
+    source = (
         "import importlib\n"
         "MODULE_NAME = '_socket'\n"
         "def _probe(module_name):\n"
         "    return importlib.import_module(module_name)\n"
         "print(_probe(MODULE_NAME))\n"
     )
+    tree = ast.parse(source)
     imports = _source_import_scan._collect_imports(
-        tree, namespace_premise=WHOLE_PROGRAM
+        tree,
+        namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
     assert "_socket" in imports
 
@@ -12499,7 +12511,7 @@ def test_collect_imports_resolves_name_argument_for_import_module() -> None:
 
 
 def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
-    tree = ast.parse(
+    source = (
         "from importlib import import_module as canonical_import_module\n"
         "def load(name: str, package: object = None):\n"
         "    return canonical_import_module(name, package)\n"
@@ -12508,6 +12520,7 @@ def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
         "_bootstrap = load('importlib._bootstrap')\n"
         "_bootstrap_external = load('importlib._bootstrap_external')\n"
     )
+    tree = ast.parse(source)
 
     imports = _source_import_scan._collect_imports(
         tree,
@@ -12515,6 +12528,7 @@ def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
         is_package=True,
         import_scan_mode="module_init",
         namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
 
     assert "importlib.machinery" in imports
@@ -12524,12 +12538,13 @@ def test_collect_imports_resolves_canonical_importlib_wrapper() -> None:
 
 
 def test_collect_imports_resolves_canonical_relative_importlib_wrapper() -> None:
-    tree = ast.parse(
+    source = (
         "from importlib import import_module as canonical_import_module\n"
         "def load(name, package=None):\n"
         "    return canonical_import_module(name, package)\n"
         "value = load('.machinery', package='importlib')\n"
     )
+    tree = ast.parse(source)
 
     imports = _source_import_scan._collect_imports(
         tree,
@@ -12537,6 +12552,7 @@ def test_collect_imports_resolves_canonical_relative_importlib_wrapper() -> None
         is_package=True,
         import_scan_mode="module_init",
         namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
 
     assert "importlib.machinery" in imports
@@ -12876,7 +12892,7 @@ def test_malformed_cached_values_are_rejected_by_both_frontend_validators(
 
 
 def test_collect_imports_resolves_helper_join_dynamic_module_name() -> None:
-    tree = ast.parse(
+    source = (
         "import importlib\n"
         "def _module_name(parts):\n"
         "    return ''.join(parts)\n"
@@ -12885,8 +12901,11 @@ def test_collect_imports_resolves_helper_join_dynamic_module_name() -> None:
         "_load(('ma', 'th'))\n"
         "_load(('sy', 's'))\n"
     )
+    tree = ast.parse(source)
     imports = _source_import_scan._collect_imports(
-        tree, namespace_premise=WHOLE_PROGRAM
+        tree,
+        namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=seeded_admission(source, tree),
     )
     assert "math" in imports
     assert "sys" in imports
@@ -14859,7 +14878,10 @@ def test_rootless_stdlib_scan_reuses_only_admitted_disk_requests(
     elif generation == "inline":
         overrides["source"] = "import changed\n"
     elif generation == "ast":
-        overrides["tree"] = ast.parse("import changed\n")
+        # A supplied tree travels with its text: the namespace summary is a
+        # syntax fact of the text (HF-938 Q1).
+        overrides["source"] = "import changed\n"
+        overrides["tree"] = ast.parse(overrides["source"])
     extracted = []
     collect = _source_import_scan._collect_import_scan_requests
 
@@ -16569,6 +16591,10 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "runtime/molt-discovery",
         "runtime/molt-obj-model",
         "vendor/rust/ruff_unicode_names2",
+        # molt-discovery's recorded-corpus tests read gzip fixtures through
+        # flate2's maintained zlib-rs backend; the lock closure is
+        # conservative over dev-dependencies as it is over features.
+        "vendor/rust/zlib-rs",
     }
     codegen_abi = {
         "runtime/molt-codegen-abi",
@@ -20603,9 +20629,8 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
 ) -> None:
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse(
-        (ROOT / "src/molt/stdlib" / relative_path).read_text(encoding="utf-8")
-    )
+    tree_source = (ROOT / "src/molt/stdlib" / relative_path).read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
     owner = tree
     for name in qualname:
         owner = next(
@@ -20618,6 +20643,12 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
         module_name=module_name,
         is_package=relative_path.endswith("__init__.py"),
         import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(
+            tree_source,
+            tree,
+            module_name=module_name,
+            is_package=relative_path.endswith("__init__.py"),
+        ),
     )
     body = _source_import_scan._collect_imports_for_graph(
         tree,
@@ -20625,6 +20656,12 @@ def test_source_owned_stdlib_body_scan_retains_exact_deferred_imports(
         is_package=relative_path.endswith("__init__.py"),
         import_scan_mode="module_init",
         source_owner=python_node_source_key(owner),
+        ast_digest_admission=seeded_admission(
+            tree_source,
+            tree,
+            module_name=module_name,
+            is_package=relative_path.endswith("__init__.py"),
+        ),
     )
     assert required.isdisjoint(
         set(initial.imports) | set(initial.dynamic_relative_import_candidates)
@@ -20653,12 +20690,19 @@ def test_stdlib_module_init_scan_excludes_lazy_regex_and_struct_edges() -> None:
         path = stdlib_root.joinpath(*module_name.split(".")).with_suffix(".py")
         if not path.exists():
             path = stdlib_root.joinpath(*module_name.split("."), "__init__.py")
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree_source = path.read_text(encoding="utf-8")
+        tree = ast.parse(tree_source)
         projection = _source_import_scan._collect_imports_for_graph(
             tree,
             module_name=module_name,
             is_package=path.name == "__init__.py",
             import_scan_mode="module_init",
+            ast_digest_admission=seeded_admission(
+                tree_source,
+                tree,
+                module_name=module_name,
+                is_package=path.name == "__init__.py",
+            ),
         )
         imports = set(projection.imports) | set(
             projection.dynamic_relative_import_candidates
@@ -35474,9 +35518,20 @@ def test_failed_wasm_link_evidence_survives_private_deployment_cleanup(
 def _real_frontend_fake_backend(
     project: Path, cache_root: Path, workers: int, records: list[dict[str, object]]
 ) -> Iterator[None]:
-    """Real CLI/frontend/cache inputs; replace only native artifact production."""
+    """Real CLI/frontend/cache inputs; replace only native artifact production.
+
+    The backend binary has two roles. Discovery runs it as the syntax facts
+    producer, and that role stays real: the producer is selected the way a
+    native dev build selects it, before the fakes below replace the backend
+    binary that produces artifacts, and it keeps its records under this
+    build's cache."""
+    from molt.default_paths import syntax_facts_store_root
     from tests.determinism.test_ir_determinism import _executable_ir_record
 
+    real_producer = cli_syntax_facts._default_producer()
+    producer = cli_syntax_facts.SyntaxFactsProducer(
+        real_producer.binary, syntax_facts_store_root(cache_root)
+    )
     backend_bin = project / "fixture-backend"
     if not backend_bin.exists():
         backend_bin.write_bytes(b"one unchanged backend image")
@@ -35525,6 +35580,11 @@ def _real_frontend_fake_backend(
         )
         stub_compiler_admission(patch)
         _install_fake_backend_compile(patch)
+        patch.setattr(
+            cli_frontend_pipeline,
+            "build_syntax_facts_table",
+            lambda **_kwargs: cli_syntax_facts.SyntaxFactsTable(lambda: producer),
+        )
         prepare = cli_backend_cache_setup._prepare_backend_cache_setup
 
         def capture(**kwargs):

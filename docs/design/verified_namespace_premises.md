@@ -123,17 +123,21 @@ receiver behavior.
 
 ## Design
 
-1. **One summary authority.** `compiler_analysis/python_namespace_writes.py` collects candidate sites
-   in one AST traversal and adds lexical lookup projection only for sources with star imports.
-   It summarizes the own names its deferred code rebinds
+1. **One summary authority.** The Rust compiler process computes the raw summary
+   (`runtime/molt-discovery/src/namespace_summary.rs`, HF-938 Q1): one traversal of the canonical
+   tree collects candidate sites and adds lexical lookup projection only for sources with star
+   imports. It summarizes the own names its deferred code rebinds
    (`None` on dynamic own reflection) and its named writes to other modules' namespaces, as
    `(receiver spelling, name, construct, line, execution owner, source site)`.
    It is conservative by spelling; definition/source identities remain typed.
-   The existing read-only AST admission owns these syntax facts by target language
-   version and relative-import package. Binding-core policies, graph premises,
-   activated bodies and arguments do not change syntax. Graph and binding queries
-   therefore share that source generation's summaries; intrinsic classification
-   consumes the full scan's summary directly. Unadmitted mutable trees recompute.
+   The summary arrives with the source's syntax facts (`molt.cli.syntax_facts`), one record per
+   target minor, text, relative-import package and native support selection.
+   `compiler_analysis/python_namespace_writes.py` keeps the domain types, their persisted codec
+   and the binding-dependent refinement. Binding-core policies, graph premises, activated bodies
+   and arguments do not change syntax. A scan seeds its AST admission with the record, so graph
+   and binding queries share that source generation's summary; intrinsic classification
+   consumes the full scan's summary directly. Frontend lowering receives the own names on the
+   source catalog (`PythonOwnNamespaceWrites`).
 
    Unresolved module escapes through positional call operands retain the source call and
    operand position. Graph refinement drops the row only when every use of the value,
@@ -1314,7 +1318,9 @@ CPython 3.12.16 as oracle and denominator.
 ## Tests
 
 - `tests/test_python_namespace_writes.py`: every recognized construct, reads that are not writes, and
-  object writes that are not namespace writes.
+  object writes that are not namespace writes, driven through the Rust producer.
+- `runtime/molt-discovery/src/namespace_summary_vectors.rs`: the Rust summary against summaries
+  recorded from the deleted Python producer.
 - `tests/test_python_binding_flow.py`: facts survive calls, imports and loops under a premise; an own
   `global` writer, own reflection, a foreign name and graph-written members each keep the conservative
   answer; the member mapping shares the direct-store authority.

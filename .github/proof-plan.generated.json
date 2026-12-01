@@ -5712,7 +5712,6 @@
         "tests/cli/test_cli_backend_output_pipeline_authority.py",
         "tests/cli/test_cli_backend_pipeline_authority.py",
         "tests/cli/test_cli_backend_prewarm.py",
-        "tests/cli/test_cli_binary_image_closure.py",
         "tests/cli/test_cli_build_diagnostics_authority.py",
         "tests/cli/test_cli_build_inputs_authority.py",
         "tests/cli/test_cli_build_output_layout_authority.py",
@@ -5882,7 +5881,6 @@
         "tests/cli/test_cli_backend_output_pipeline_authority.py",
         "tests/cli/test_cli_backend_pipeline_authority.py",
         "tests/cli/test_cli_backend_prewarm.py",
-        "tests/cli/test_cli_binary_image_closure.py",
         "tests/cli/test_cli_build_diagnostics_authority.py",
         "tests/cli/test_cli_build_inputs_authority.py",
         "tests/cli/test_cli_build_output_layout_authority.py",
@@ -6044,7 +6042,8 @@
       "family": "python_unit_collection",
       "id": "python.unit.cli.import-collection",
       "pytest": [
-        "tests/cli/test_cli_import_collection.py"
+        "tests/cli/test_cli_import_collection.py",
+        "tests/cli/test_cli_binary_image_closure.py"
       ],
       "pytest_observed_inputs": true,
       "pytest_worker_memory_gb": 6.25,
@@ -10332,7 +10331,7 @@
         "command_ids": [
           "local.backend-protocol-schema-authority.pytest"
         ],
-        "description": "The CLI-to-backend protocol (protocol 8) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
+        "description": "The CLI-to-backend protocol (protocol 9) is generated for Rust and Python from one schema; its syntax_facts carrier serves discovery from molt-discovery (HF-938).",
         "gates": [],
         "globs": [
           "runtime/backend_protocol.toml",

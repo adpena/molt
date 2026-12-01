@@ -1191,3 +1191,56 @@ pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const ALL_INVALID_MEMBERS: MemberMask =
     Bits([0xffffffffffffffff, 0xffffffffffffffff, 0x00000001ffffffff]);
+
+/// The module attributes the import protocol reads on a done module.
+pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];
+
+/// An exact builtin container kind with catalogued native descriptors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinContainer {
+    List,
+    Dict,
+    Tuple,
+    Str,
+    Bytes,
+    Bytearray,
+}
+
+/// Whether a native descriptor of `kind` directly writes its receiver
+/// (`builtin_method_writes_receiver`); unknown descriptors cannot.
+pub fn builtin_method_writes_receiver(kind: BuiltinContainer, method: &str) -> bool {
+    match kind {
+        BuiltinContainer::List => matches!(
+            method,
+            "__delitem__"
+                | "__iadd__"
+                | "__imul__"
+                | "__init__"
+                | "__setitem__"
+                | "append"
+                | "clear"
+                | "extend"
+                | "insert"
+                | "pop"
+                | "remove"
+                | "reverse"
+                | "sort"
+        ),
+        BuiltinContainer::Dict => matches!(
+            method,
+            "__delitem__"
+                | "__init__"
+                | "__ior__"
+                | "__setitem__"
+                | "clear"
+                | "pop"
+                | "popitem"
+                | "setdefault"
+                | "update"
+        ),
+        BuiltinContainer::Tuple => false,
+        BuiltinContainer::Str => false,
+        BuiltinContainer::Bytes => false,
+        BuiltinContainer::Bytearray => false,
+    }
+}

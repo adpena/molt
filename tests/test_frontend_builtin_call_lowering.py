@@ -12,6 +12,8 @@ from textwrap import indent
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from tests.process_guard_common import run_guarded_test_process
 
 from molt.builtin_callables import BUILTIN_FUNC_SPECS
@@ -21,7 +23,6 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError
-from molt.compiler_analysis.python_binding_flow import analyze_python_source_bindings
 from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend.class_model import (
@@ -44,6 +45,7 @@ from molt.frontend._types import (
     _builtin_func_abi_arity,
 )
 from tests.class_model_support import class_model, plain_method
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 # The module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
@@ -637,7 +639,7 @@ def test_invalidated_lexical_binding_preserves_storage_owner(
         and node.id == "captured"
     ]
     target_read = max(reads, key=lambda n: (n.lineno, n.col_offset))
-    fact = analyze_python_source_bindings(source).expression_fact(target_read)
+    fact = analyze_source_bindings(source).expression_fact(target_read)
     assert fact is not None and fact.binding_invalidated
     assert fact.name_lookup == ("class_lexical" if scope == "class" else "lexical")
     observed_loads = []
@@ -1802,8 +1804,10 @@ def test_local_inner_import_intrinsic_wrapper_lowers_known_intrinsic(
     # A function's wrapper local survives callbacks on 3.13+ only while no
     # frame-locals writer exists (HF-901).
     gen = SimpleTIRGenerator(
-        target_python=target, namespace_premise=WHOLE_PROGRAM if local else None
+        target_python=target,
+        namespace_premise=WHOLE_PROGRAM if local else None,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ir = gen.to_json()
     ops = next(
@@ -1855,7 +1859,10 @@ def test_exact_linked_runtime_probe_is_folded_into_initialization() -> None:
         "else:\n"
         "    result = 'host fallback'\n"
     )
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ops = next(
         fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == "molt_main"
@@ -1872,7 +1879,18 @@ def test_exact_linked_runtime_probe_is_folded_into_initialization() -> None:
 
 
 def test_known_call_condition_keeps_an_argument_store() -> None:
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "if bool(observed := True):\n"
+            "    result = 'live arm'\n"
+            "else:\n"
+            "    result = 'dead arm'\n"
+            "print(observed)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "if bool(observed := True):\n"
@@ -1907,7 +1925,10 @@ def test_known_call_condition_keeps_an_argument_store() -> None:
 )
 def test_runtime_probe_keeps_unproved_calls(setup: str, call: str) -> None:
     source = f"{setup}\nresult = {call}\n"
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ops = next(
         fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == "molt_main"
@@ -2516,7 +2537,7 @@ def test_stateful_scope_and_alias_hints_use_frame_plan_not_symbol_spelling() -> 
             for node in ast.walk(tree)
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
         )
-        gen.python_binding_index = analyze_python_source_bindings(source)
+        gen.python_binding_index = analyze_source_bindings(source)
         assert gen._expression_has_invalidated_binding(read) is False
         gen._propagate_func_type_hint(alias, read)
         assert alias.type_hint == hint
@@ -3079,6 +3100,7 @@ def test_imported_class_ctor_avoids_cross_module_name_collision(local: bool) -> 
     source = "from pathlib import Path\nPath('x')\n"
     if local:
         source = "def probe():\n" + indent(source, "    ")
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ir = gen.to_json()
     main_ops = next(
@@ -3407,6 +3429,12 @@ def test_local_counter_constructor_and_index_use_live_python_protocol(
         "from collections import Counter" if from_import else "import collections"
     )
     target = "Counter" if from_import else "collections.Counter"
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            f"def probe():\n    {import_stmt}\n"
+            f"    c = {target}(['a', 'b', 'a'])\n    return c['a']\n"
+        )
+    )
     gen.visit(
         ast.parse(
             f"def probe():\n    {import_stmt}\n"
@@ -3443,6 +3471,9 @@ def test_imported_callable_requires_source_definition_for_code_symbol(
         if from_import
         else f"import {module} as published\nreturn published.{member}(0)\n"
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        "def probe():\n" + indent(source, "    ")
+    )
     gen.visit(ast.parse("def probe():\n" + indent(source, "    ")))
     ops = gen.funcs_map["py.__main__.probe"]["ops"]
     # A module being compiled says nothing about how this attribute was
@@ -3472,6 +3503,14 @@ def test_imported_callable_hint_respects_link_partition(
                 ast.parse(f"def {member}(value):\n    return value\n")
             )
         },
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def probe():\n"
+            f"    from asyncio import {member} as published\n"
+            "    alias = published\n"
+            "    return alias(0)\n"
+        )
     )
     gen.visit(
         ast.parse(
@@ -3578,6 +3617,13 @@ def test_stdlib_direct_call_requires_lowered_target_module() -> None:
             }
         },
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def userdict_copy(self):\n"
+            "    import copy as _copy\n"
+            "    return _copy.copy(self)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def userdict_copy(self):\n"
@@ -3618,6 +3664,13 @@ def test_stdlib_lowered_target_guards_the_actual_imported_callable() -> None:
                 }
             }
         },
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def userdict_copy(self):\n"
+            "    import copy as _copy\n"
+            "    return _copy.copy(self)\n"
+        )
     )
     gen.visit(
         ast.parse(
@@ -5357,9 +5410,6 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
 def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
     name: str, binding: str
 ) -> None:
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
 
     parameters = f"data, {name}" if binding == "parameter" else "data"
     source = f"def f({parameters}):\n    return {name}(v for v in data)\n"
@@ -5368,7 +5418,7 @@ def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
     node = next(
         node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
     )
-    fact = analyze_python_source_bindings(source).call_fact(node)
+    fact = analyze_source_bindings(source).call_fact(node)
     assert fact is not None
     assert fact.exact_builtin_name() is None
     assert not fact.callee_elision_safe

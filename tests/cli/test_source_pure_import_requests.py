@@ -19,6 +19,10 @@ from typing import Callable, cast
 
 import pytest
 
+from tests.namespace_summary_test_support import collect_imports_for_graph_from_source
+
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.compiler_analysis.python_binding_facts import PythonSourceCall
 from molt.cli import module_graph_cache as records
 from molt.cli import module_graph_discovery as discovery
@@ -30,6 +34,8 @@ from molt.target_python import TargetPythonVersion, _DEFAULT_TARGET_PYTHON_VERSI
 from tests.source_record_test_support import replace_source_record, source_records
 
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from tests.namespace_summary_test_support import analyze_source_bindings
+from tests.namespace_summary_test_support import with_own_namespace_writes
 
 # The scanned module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
@@ -90,8 +96,14 @@ def test_exact_text_operations_preserve_import_names(
         f"import importlib\n{setup}\n"
         f"importlib.import_module(f'dialects.{{{target}}}')\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="entry", is_package=False
+    )
     imports = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source), "entry", import_scan_mode="module_init"
+        parsed_admission.tree,
+        "entry",
+        import_scan_mode="module_init",
+        ast_digest_admission=parsed_admission,
     ).imports
     observed = []
     with monkeypatch.context() as runtime:
@@ -581,7 +593,9 @@ def test_scan_publication_never_pairs_new_bytes_with_old_requests(
 def test_supplied_tree_cannot_be_overridden_or_persisted(tmp_path):
     source = write(tmp_path / "entry.py", "import disk\n")
     assert load(source).scan.imports == ("disk",)
-    supplied = load(source, tree=ast.parse("import supplied\n"))
+    supplied = load(
+        source, source="import supplied\n", tree=ast.parse("import supplied\n")
+    )
     assert not supplied.cache_hit
     assert supplied.scan.imports == ("supplied",)
     assert load(source).scan.imports == ("disk",)
@@ -658,7 +672,10 @@ def test_static_loader_requests_preserve_target_and_conservative_branches(
         _source_import_scan, "_collect_static_source_execution_requests", collect
     )
     result = load(
-        source, target_python=target, tree=ast.parse(source.read_text(encoding="utf-8"))
+        source,
+        target_python=target,
+        source=source.read_text(encoding="utf-8"),
+        tree=ast.parse(source.read_text(encoding="utf-8")),
     )
     assert result.scan.source_executions == expected
     assert seen == [target]
@@ -989,7 +1006,6 @@ def test_unchanged_body_receipts_do_not_revisit_existing_values(
 def test_worklist_waits_for_factory_declaration_before_demanding_its_body() -> None:
     from molt.compiler_analysis.python_binding_flow import (
         PythonBindingPolicy,
-        analyze_python_source_bindings,
     )
     from molt.compiler_analysis.python_imports import (
         _ImportScanRequests,
@@ -1025,7 +1041,7 @@ def test_worklist_waits_for_factory_declaration_before_demanding_its_body() -> N
     assert not engine.value_candidates[value]
     assert not queued
 
-    headers = analyze_python_source_bindings(
+    headers = analyze_source_bindings(
         source, policy=PythonBindingPolicy(analyze_deferred_bodies=False)
     )
     assert not headers.source_function_results
@@ -1187,13 +1203,17 @@ def test_late_descriptor_namespace_publication_wakes_only_descriptor_hooks(publi
     )
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse(
+    tree_source = (
         "class Descriptor:\n    def __get__(self, instance, owner): pass\n"
         "class Host:\n    def unrelated(self): pass\n"
         "field = Descriptor()\n"
     )
+    tree = ast.parse(tree_source)
     projection = _source_import_scan._collect_imports_for_graph(
-        tree, "module", import_scan_mode="module_init"
+        tree,
+        "module",
+        import_scan_mode="module_init",
+        ast_digest_admission=seeded_admission(tree_source, tree, module_name="module"),
     )
     host = python_node_source_key(tree.body[1])
     descriptor_hook = python_node_source_key(tree.body[0].body[0])
@@ -1296,23 +1316,24 @@ def closed_source_imports(paths, *, protocol_modules=None, scanned=None):
     from molt.compiler_analysis.python_namespace_graph import (
         graph_python_namespace_writes,
     )
-    from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
     from molt.compiler_analysis.python_parameter_classes import representative_arguments
     from molt.compiler_analysis.python_source_demands import PythonSourceDemands
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
+    from tests.namespace_summary_test_support import (
+        rust_namespace_summary,
+        seeded_admission,
+    )
 
-    trees = {
-        name: ast.parse(path.read_text(encoding="utf-8"))
-        for name, path in paths.items()
-    }
+    texts = {name: path.read_text(encoding="utf-8") for name, path in paths.items()}
+    trees = {name: ast.parse(text) for name, text in texts.items()}
     admissions = {
-        name: _PythonAstDigestAdmission.for_tree(tree) for name, tree in trees.items()
+        name: seeded_admission(texts[name], tree, module_name=name)
+        for name, tree in trees.items()
     }
     writes = graph_python_namespace_writes(
         (
             write
-            for tree in trees.values()
-            for write in python_namespace_summary(tree).foreign_writes
+            for text in texts.values()
+            for write in rust_namespace_summary(text).foreign_writes
         ),
         paths.get,
     )
@@ -2058,9 +2079,15 @@ def test_unrelated_member_class_is_exposure_not_an_inherited_base(
         )
         from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-        tree = ast.parse(provider.read_text(encoding="utf-8"))
+        tree_source = provider.read_text(encoding="utf-8")
+        tree = ast.parse(tree_source)
         projection = _source_import_scan._collect_imports_for_graph(
-            tree, "carrier", import_scan_mode="module_init"
+            tree,
+            "carrier",
+            import_scan_mode="module_init",
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="carrier"
+            ),
         )
         bodies = []
         engine = PythonSourceDemands(
@@ -2222,7 +2249,8 @@ def test_operation_local_source_memo_binds_namespace_premise(tmp_path, member):
         tmp_path / "entry.py",
         f"{binding}\ncallback()\nif {condition}:\n    __import__('leaf')\n",
     )
-    tree = ast.parse(source.read_text(encoding="utf-8"))
+    tree_source = source.read_text(encoding="utf-8")
+    tree = ast.parse(tree_source)
     resolver = _ModuleResolutionCache()
     stable = PythonNamespacePremise((), 0, 0, ())
     rewritten = PythonNamespacePremise(
@@ -2244,6 +2272,9 @@ def test_operation_local_source_memo_binds_namespace_premise(tmp_path, member):
             collector=collect,
             module_name="entry",
             namespace_premise=premise,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="entry"
+            ),
         )
 
     for premise, expected in ((None, True), (stable, False), (rewritten, True)):
@@ -2260,11 +2291,18 @@ def test_runtime_import_protocol_follows_the_namespace_premise() -> None:
 
     # No import statement: only the guarded call can need the protocol, and the
     # premise decides whether the callback can rebind its guard.
-    tree = ast.parse("flag = 0\ncallback()\nif flag:\n    __import__('leaf')\n")
+    tree_source = "flag = 0\ncallback()\nif flag:\n    __import__('leaf')\n"
+    tree = ast.parse(tree_source)
 
     def uses(premise):
         return _source_import_scan._collect_imports_for_graph(
-            tree, "entry", False, namespace_premise=premise
+            tree,
+            "entry",
+            False,
+            namespace_premise=premise,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="entry", is_package=False
+            ),
         ).uses_runtime_import_protocol
 
     assert uses(None)
@@ -2297,9 +2335,7 @@ def test_acquired_import_intrinsics_demand_protocol_by_callable_identity(
         (f"if False:\n    load({arguments})\n", False),
         (f"load = lambda *args: None\nload({arguments})\n", False),
     ):
-        result = _source_import_scan._collect_imports_for_graph(
-            ast.parse(prefix + suffix), "entry", False
-        )
+        result = collect_imports_for_graph_from_source(prefix + suffix, "entry", False)
         assert result.uses_runtime_import_protocol is expected
 
 
@@ -2329,8 +2365,14 @@ def test_acquired_import_intrinsics_demand_protocol_by_callable_identity(
     ],
 )
 def test_intrinsic_acquisition_family_preserves_possible_import_demand(source):
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="entry", is_package=False
+    )
     assert _source_import_scan._collect_imports_for_graph(
-        ast.parse(source), "entry", False
+        parsed_admission.tree,
+        "entry",
+        False,
+        ast_digest_admission=parsed_admission,
     ).uses_runtime_import_protocol
 
 
@@ -2356,10 +2398,9 @@ def test_intrinsic_acquisition_family_preserves_possible_import_demand(source):
 def test_protocol_and_import_demands_share_execution_regions(
     monkeypatch, source, mode, expected
 ):
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
     tree = ast.parse(source)
-    admission = _PythonAstDigestAdmission(tree)
+    admission = seeded_admission(source, tree, module_name="pkg.entry")
     original = _source_import_scan._collect_imports_for_graph(
         tree,
         "pkg.entry",
@@ -2398,7 +2439,7 @@ def test_persisted_source_requests_bind_complete_namespace_premise(
     )
     from molt.compiler_analysis.python_imports import _ImportScanRequests
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-    from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
+    from tests.namespace_summary_test_support import rust_namespace_summary
 
     path = write(tmp_path / "entry.py", "pass\n")
     snapshot = PythonSourceSnapshot.capture(path)
@@ -2417,7 +2458,7 @@ def test_persisted_source_requests_bind_complete_namespace_premise(
         request = _ImportScanRequests(
             (f"generation_{index}",),
             (),
-            namespace_summary=python_namespace_summary(ast.parse(snapshot.content)),
+            namespace_summary=rust_namespace_summary(snapshot.text),
         )
         records._write_persisted_import_scan(
             path,
@@ -3113,15 +3154,24 @@ def test_typed_element_value_matches_actual_cpython_protocol_selection(
         if operation == "async_iterate"
         else None
     )
+    parsed_admission = seeded_admission(
+        provider_source, ast.parse(provider_source), module_name="carrier"
+    )
     projections = {
         "carrier": _source_import_scan._collect_imports_for_graph(
-            ast.parse(provider_source),
+            parsed_admission.tree,
             "carrier",
             import_scan_mode="module_init",
             purpose=SourceImportPurpose.INVENTORY,
+            ast_digest_admission=parsed_admission,
         ),
         "entry": _source_import_scan._collect_imports_for_graph(
-            entry_tree, "entry", import_scan_mode="module_init"
+            entry_tree,
+            "entry",
+            import_scan_mode="module_init",
+            ast_digest_admission=seeded_admission(
+                source, entry_tree, module_name="entry"
+            ),
         ),
     }
     protocol = (
@@ -3133,7 +3183,13 @@ def test_typed_element_value_matches_actual_cpython_protocol_selection(
     if owner is not None:
         assert all(item.protocol != protocol for item in active.source_values.elements)
         active = _source_import_scan._collect_imports_for_graph(
-            entry_tree, "entry", source_owner=owner, import_scan_mode="module_init"
+            entry_tree,
+            "entry",
+            source_owner=owner,
+            import_scan_mode="module_init",
+            ast_digest_admission=seeded_admission(
+                source, entry_tree, module_name="entry"
+            ),
         )
     element = next(
         item for item in active.source_values.elements if item.protocol == protocol
@@ -3441,6 +3497,11 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
     parsed = cache.parse_module_ast(
         package, source, filename=str(package), target_python=target
     )
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    default_syntax_facts_table().seed_namespace_summary(
+        parsed.admission, source, target, package="pkg"
+    )
     original = _source_import_scan.python_scope_declarations
     declarations = []
 
@@ -3486,9 +3547,10 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
 
 
 def test_namespace_syntax_is_shared_by_binding_and_graph_projections(
-    tmp_path, monkeypatch
-):
-    from molt.compiler_analysis import python_binding_flow, python_namespace_writes
+    tmp_path: Path,
+) -> None:
+    from molt.cli.syntax_facts import default_syntax_facts_table
+    from molt.compiler_analysis import python_binding_flow
     from molt.compiler_analysis.python_namespace_graph import (
         PythonNamespacePremise,
         python_namespace_binding_policy,
@@ -3508,16 +3570,11 @@ def test_namespace_syntax_is_shared_by_binding_and_graph_projections(
     parsed = _ModuleResolutionCache().parse_module_ast(
         path, source, filename=str(path), target_python=target
     )
-    original = python_namespace_writes._NamespaceWriteCollector.collect
-    collected = []
-
-    def collect(collector):
-        collected.append(collector.package)
-        return original(collector)
-
-    monkeypatch.setattr(
-        python_namespace_writes._NamespaceWriteCollector, "collect", collect
-    )
+    # One seeded summary per package serves every owner, argument and premise.
+    table = default_syntax_facts_table()
+    for package in ("pkg", "other"):
+        table.seed_namespace_summary(parsed.admission, source, target, package=package)
+    seeded = dict(parsed.admission.namespace_summaries)
     owner = python_node_source_key(parsed.tree.body[-1])
     for premise in (
         PythonNamespacePremise((), 0, 0, ()),
@@ -3548,20 +3605,25 @@ def test_namespace_syntax_is_shared_by_binding_and_graph_projections(
                 assert projection.namespace_summary is None
         # The facts-only API uses the same core/source generation as the index
         # API exercised by graph discovery; it must retain the syntax owner.
+        # A closed premise carries the module's own writes on the policy, as
+        # the scan's does.
         python_binding_flow.analyze_python_binding_facts(
             parsed.tree,
             source_digest=parsed.admission.digest,
             ast_digest_admission=parsed.admission,
-            policy=python_namespace_binding_policy(
-                python_binding_flow.PythonBindingFlowPolicy(
-                    target_python=target.feature_version
+            policy=with_own_namespace_writes(
+                source,
+                python_namespace_binding_policy(
+                    python_binding_flow.PythonBindingFlowPolicy(
+                        target_python=target.feature_version
+                    ),
+                    premise,
                 ),
-                premise,
             ),
         )
     # Resolving foreign relative imports needs a package; own callback names do
     # not. Neither syntax fact depends on owners, arguments or graph premises.
-    assert collected == ["pkg"]
+    assert parsed.admission.namespace_summaries == seeded
     relocated = _source_import_scan._collect_imports_for_graph(
         parsed.tree,
         "other.entry",
@@ -3573,16 +3635,21 @@ def test_namespace_syntax_is_shared_by_binding_and_graph_projections(
     assert {write.module for write in relocated.namespace_summary.foreign_writes} == {
         "other.target"
     }
-    assert collected == ["pkg", "other"]
+    assert parsed.admission.namespace_summaries == seeded
 
 
 def test_module_export_fact_qualifies_target_and_namespace_premise():
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
     source = "__all__ = ['visible']\nmarker: __all__\n"
     tree = ast.parse(source)
-    admission = _PythonAstDigestAdmission(tree)
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    admission = seeded_admission(source, tree)
+    for minor in (12, 13, 14, 15):
+        default_syntax_facts_table().seed_namespace_summary(
+            admission, source, TargetPythonVersion(3, minor, 0), package=""
+        )
     closed = PythonNamespacePremise((), 0, 0, ())
 
     def exports(minor, premise):
@@ -3839,19 +3906,21 @@ def test_call_argument_transfer_observes_actuals_without_replaying_return_wakes(
         python_node_source_key,
     )
 
-    tree = ast.parse(
+    tree_source = (
         "def payload(): pass\n"
         "def result(): pass\n"
         "def make(): return payload\n"
         "def receive(callback): return result\n"
         "receive(callback=make())\n"
     )
+    tree = ast.parse(tree_source)
     premise = PythonNamespacePremise((), 0, 0, ())
     projection = _source_import_scan._collect_imports_for_graph(
         tree,
         "entry",
         namespace_premise=premise,
         purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(tree_source, tree, module_name="entry"),
     )
     inventory = _ImportScanRequests((), ())._replace(**projection._asdict())
     initial = inventory._replace(
@@ -3880,6 +3949,9 @@ def test_call_argument_transfer_observes_actuals_without_replaying_return_wakes(
             "entry",
             source_owner=python_node_source_key(definition),
             namespace_premise=premise,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="entry"
+            ),
         )
         assert body.source_values.functions == (
             outcomes[python_node_source_key(definition)],
@@ -4008,8 +4080,8 @@ def test_late_canonical_provider_activation_retains_application_consumer():
         require_runtime_import_protocol=protocols.add,
     )
     for module in ("entry", "provider"):
-        projection = _source_import_scan._collect_imports_for_graph(
-            ast.parse(sources[module]),
+        projection = collect_imports_for_graph_from_source(
+            sources[module],
             module,
             namespace_premise=PythonNamespacePremise((), 0, 0, ()),
         )
@@ -4024,8 +4096,8 @@ def test_late_canonical_provider_activation_retains_application_consumer():
     (job,) = queued
     module, owner, arguments = job
     assert module == "provider"
-    body = _source_import_scan._collect_imports_for_graph(
-        ast.parse(sources[module]),
+    body = collect_imports_for_graph_from_source(
+        sources[module],
         module,
         import_scan_mode="module_init",
         source_owner=owner,
@@ -4328,8 +4400,8 @@ def module_cache_fact_record(tmp_path):
         _ImportScanRequests,
         _SourceValueSummary,
     )
-    from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
     from molt.compiler_analysis.python_source_keys import python_node_source_key
+    from tests.namespace_summary_test_support import rust_namespace_summary
 
     source = write(
         tmp_path / "cache_owner.py",
@@ -4368,7 +4440,7 @@ def module_cache_fact_record(tmp_path):
             (),
             (),
             source_values=values,
-            namespace_summary=python_namespace_summary(tree),
+            namespace_summary=rust_namespace_summary(snapshot.text),
         )
         records._write_persisted_import_scan(
             source, **options, scan=request, snapshot=snapshot
@@ -4668,7 +4740,6 @@ def test_changed_literal_class_remaps_collapsed_activations(tmp_path):
     from molt.compiler_analysis.python_parameter_classes import UNMATCHED_ARGUMENT
     from molt.compiler_analysis.python_source_demands import PythonSourceDemands
     from molt.compiler_analysis.python_source_keys import (
-        _PythonAstDigestAdmission,
         python_node_source_key,
     )
 
@@ -4683,7 +4754,7 @@ def test_changed_literal_class_remaps_collapsed_activations(tmp_path):
         source_owner=hook,
         import_scan_mode="module_init",
         namespace_premise=writes.premise(path, frozenset()),
-        ast_digest_admission=_PythonAstDigestAdmission.for_tree(tree),
+        ast_digest_admission=seeded_admission(text, tree, module_name="hooked"),
     )
     scan = _ImportScanRequests((), ())._replace(**projection._asdict())
     (parameters,) = scan.source_values.activation_partitions
@@ -4762,9 +4833,6 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
 ) -> None:
     from dataclasses import replace
     from molt.compiler_analysis.python_binding_facts import PythonStringAlternatives
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
     source = (
@@ -4780,7 +4848,14 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
     domain = PythonStringAlternatives(
         frozenset({"asyncio.base_events", "asyncio.tasks"})
     )
+    admission = seeded_admission(
+        source,
+        tree,
+        module_name="sample",
+        target_python=TargetPythonVersion(3, 15, 0),
+    )
     policy = _source_import_scan._source_binding_policy(
+        admission=admission,
         target_python=TargetPythonVersion(3, 15, 0),
         module_name="sample",
         namespace_premise=replace(
@@ -4794,7 +4869,7 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
     )
     if opaque:
         policy = replace(policy, activation_argument_values=())
-    bindings = analyze_python_source_bindings(source, policy=policy)
+    bindings = analyze_source_bindings(source, policy=policy)
     # This prerequisite does not infer caller coverage. Supply the admitted
     # binding result at the scanner boundary to exercise its real key consumer.
     monkeypatch.setattr(
@@ -4813,6 +4888,7 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
             code_rebinding=not closed,
         ),
         target_python=TargetPythonVersion(3, 15, 0),
+        ast_digest_admission=admission,
     )
     if closed:
         assert len(scan.source_values.cache_writes) == 1
@@ -4840,7 +4916,6 @@ def test_closed_local_literal_callers_remove_only_the_impossible_import(
     from types import ModuleType
     from molt.compiler_analysis import python_binding_flow as flow
     from molt.compiler_analysis.python_source_keys import (
-        _PythonAstDigestAdmission,
         python_node_source_key,
     )
 
@@ -4866,7 +4941,7 @@ def test_closed_local_literal_callers_remove_only_the_impossible_import(
     # This fixture is the complete closed program, with no external callback or
     # reflection. Both legs use the same admitted source and namespace custody.
     premise = replace(WHOLE_PROGRAM, opaque_activation_sources=())
-    admission = _PythonAstDigestAdmission.for_tree(tree)
+    admission = seeded_admission(source, tree, module_name="entry")
 
     def scan() -> tuple[str, ...]:
         return _source_import_scan._collect_imports_for_graph(

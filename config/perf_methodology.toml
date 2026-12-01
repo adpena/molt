@@ -105,8 +105,10 @@ schema = "molt-perf-methodology-v1"
 # dx_build_timer runs it as the user's command (HF-250 S3), so no-change
 # rebuild axes move.
 # Earlier records keep their identity.
-version = 184
-content_sha256 = "7fea9c66b8e525a7d82577d9bf84c92d94f407def5b3a321063f1b96fad9f5ef"
+# v185: the Rust namespace-summary producer replaces its Python counterpart
+# (HF-938 Q1), changing the work measured by compile-latency benchmarks.
+version = 185
+content_sha256 = "1964b1115a23e77ab5cafd46919e91fdfe84d3fd39845224f73272afc2ceb30c"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -799,3 +801,31 @@ reason = "non-build CLI guest defaults; benchmark builds bind their oracle minor
 [[mechanics]]
 path = "src/molt/type_facts.py"
 reason = "type-hint vocabulary; effective request intent is selected by the governed public resolver"
+
+[[mechanics]]
+path = "src/molt/backend_protocol.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/backend_protocol_generated.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/backend_compile.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/build_inputs.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/cache_fingerprints.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/rust_cpu_policy.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[methodology]]
+path = "src/molt/cli/syntax_facts.py"
+role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"

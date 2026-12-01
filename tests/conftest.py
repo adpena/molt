@@ -200,6 +200,64 @@ def _isolated_build_control(
     _build_state_root_cached.cache_clear()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _host_syntax_facts_producer() -> Iterator[None]:
+    """The process's default syntax facts producer is a host tool, not a subject.
+
+    ``syntax_facts._default_producer`` admits the real backend compiler once per
+    process, lazily, in whichever test first runs discovery. Admitted inside
+    that test, it took the test's re-rooted build control and product store
+    (``_isolated_build_control``, ``_isolated_product_stores``) and its
+    environment. Every xdist worker then held a lock of its own over the one
+    shared Cargo output, and a worker's no-op ``cargo build`` re-linked the
+    binary while another worker read it: twelve concurrent builds in the
+    slot-03 landing (2026-11-30) failed with "Cargo output changed during
+    identity read". Admission here runs with the session's environment and
+    the host's placement, as a child build does: the host's build lock admits
+    one builder per Cargo output, the host's product store serves the stored
+    generation to every later worker and run, and no test's settings decide
+    the producer every later test uses.
+    """
+    from molt import build_state_layout
+    from molt.cli import product_store, syntax_facts
+    from molt.cli.runtime_paths import _build_state_root_cached
+
+    admit = syntax_facts._default_producer
+    session_environment = dict(os.environ)
+    host_placement = (
+        (product_store, "product_store_dir", product_store.product_store_dir),
+        (
+            build_state_layout,
+            "control_state_dir",
+            build_state_layout.control_state_dir,
+        ),
+    )
+    admitted: list[syntax_facts.SyntaxFactsProducer] = []
+
+    def host_admitted() -> syntax_facts.SyntaxFactsProducer:
+        if admitted:
+            return admitted[0]
+        with pytest.MonkeyPatch.context() as patch:
+            for module, name, value in host_placement:
+                patch.setattr(module, name, value)
+            for key in os.environ.keys() - session_environment.keys():
+                patch.delenv(key)
+            for key, value in session_environment.items():
+                patch.setenv(key, value)
+            # The cache holds roots the test's placement resolved; it must
+            # hold none of the host's after admission either.
+            _build_state_root_cached.cache_clear()
+            try:
+                admitted.append(admit())
+            finally:
+                _build_state_root_cached.cache_clear()
+        return admitted[0]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(syntax_facts, "_default_producer", host_admitted)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _restore_intrinsic_registry() -> Iterator[None]:
     """Every test ends with the intrinsic registry it started with.

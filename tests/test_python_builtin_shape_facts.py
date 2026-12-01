@@ -18,7 +18,6 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 )
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
-    analyze_python_source_bindings,
 )
 
 from molt.compiler_analysis.python_builtin_shapes import (
@@ -46,6 +45,7 @@ from molt.compiler_analysis.static_truth import (
     join_static_expression_results,
     static_comparison_result,
 )
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 
 # A whole program with no PEP 667 frame-locals writer (HF-901): its callbacks
@@ -64,7 +64,7 @@ def _call(source: str) -> ast.Call:
 
 
 def _analyzed_call(source: str, node: ast.Call):
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.call_fact(node)
     assert fact is not None
     return index, fact
@@ -185,7 +185,7 @@ def test_deferred_activation_keeps_builtin_identity_only_as_possible(
 def test_deferred_activation_keeps_lexical_result_transport_precise() -> None:
     source = "def value():\n    literal = ()\n    alias = literal\n    return alias\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     returned = next(node for node in ast.walk(tree) if isinstance(node, ast.Return))
     assert isinstance(returned.value, ast.Name)
     fact = index.expression_fact(returned.value)
@@ -207,7 +207,7 @@ def test_deferred_activation_invalidates_global_read_after_explicit_write() -> N
         "    return value\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     returned = next(node for node in ast.walk(tree) if isinstance(node, ast.Return))
     assert isinstance(returned.value, ast.Name)
     fact = index.expression_fact(returned.value)
@@ -236,7 +236,7 @@ def test_scope_facts_publish_activation_namespace_stability() -> None:
         "    class LocalClass:\n"
         "        pass\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=(3, 14))
     )
 
@@ -554,7 +554,7 @@ def test_stable_module_branch_and_loop_fixpoints_retain_common_result_shape(
 ) -> None:
     source = f"{body}\nresult = x\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assignment = tree.body[-1]
     assert isinstance(assignment, ast.Assign)
     assert isinstance(assignment.value, ast.Name)
@@ -573,7 +573,7 @@ def test_deferred_loop_does_not_claim_constructor_shape_from_foreign_globals() -
         "    return x\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call))
     returned = next(node for node in ast.walk(tree) if isinstance(node, ast.Return))
     assert isinstance(returned.value, ast.Name)
@@ -592,7 +592,7 @@ def test_callbackful_condition_can_invalidate_builtin_shape_before_join() -> Non
         "    return x\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     returned = next(node for node in ast.walk(tree) if isinstance(node, ast.Return))
     assert isinstance(returned.value, ast.Name)
 
@@ -613,7 +613,7 @@ def test_comprehension_normal_result_keeps_exact_outer_kind(
 ) -> None:
     source = f"result = {expression}\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assignment = tree.body[0]
     assert isinstance(assignment, ast.Assign)
 
@@ -628,7 +628,7 @@ def test_comprehension_normal_result_keeps_exact_outer_kind(
 def test_deferred_future_widening_clears_stale_result_shape() -> None:
     source = "x = ()\ndef read():\n    return x\nx = []\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     returned = next(node for node in ast.walk(tree) if isinstance(node, ast.Return))
     assert isinstance(returned.value, ast.Name)
     assert has_unknown_shape(index.expression_result(returned.value))
@@ -657,7 +657,7 @@ def test_mutable_publication_strips_alias_sensitive_facts() -> None:
 def test_clean_name_load_transports_owned_mutable_contents() -> None:
     source = "value = [1]\nresult = value\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assignment = tree.body[-1]
     assert isinstance(assignment, ast.Assign)
     assert isinstance(assignment.value, ast.Name)
@@ -683,7 +683,7 @@ def test_callback_expires_owned_mutable_contents_after_clean_store() -> None:
         and node.targets[0].id == "result"
     )
     assert isinstance(assignment.value, ast.Name)
-    result = analyze_python_source_bindings(
+    result = analyze_source_bindings(
         source, policy=NO_FRAME_LOCALS_WRITER
     ).expression_result(assignment.value)
 
@@ -708,7 +708,7 @@ def test_published_reference_container_release_can_run_callbacks(value: str) -> 
     assert isinstance(function, ast.FunctionDef)
     replacement = function.body[-1]
     assert isinstance(replacement, ast.Assign)
-    fact = analyze_python_source_bindings(source).statement_fact(replacement)
+    fact = analyze_source_bindings(source).statement_fact(replacement)
     assert fact is not None
     assert fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK) == (
         RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK
@@ -724,7 +724,7 @@ def test_published_reference_free_tuple_release_stays_callback_free() -> None:
     assert isinstance(function, ast.FunctionDef)
     replacement = function.body[-1]
     assert isinstance(replacement, ast.Assign)
-    fact = analyze_python_source_bindings(
+    fact = analyze_source_bindings(
         source, policy=NO_FRAME_LOCALS_WRITER
     ).statement_fact(replacement)
     assert fact is not None
@@ -736,7 +736,7 @@ def test_exact_bytearray_release_stays_callback_free_after_publication() -> None
     tree = ast.parse(source)
     replacement = tree.body[-1]
     assert isinstance(replacement, ast.Assign)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.statement_fact(replacement)
     assert fact is not None
     assert not fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK)
@@ -779,7 +779,7 @@ def test_publication_safe_tuple_alias_chain_retains_release_proof() -> None:
         "last = None\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
 
     for replacement in tree.body[-3:]:
         assert isinstance(replacement, ast.Assign)
@@ -821,7 +821,7 @@ def test_nested_published_mutable_leaf_release_has_cpython_finalizer_witness(
 
     tree = ast.parse(source)
     replacement = tree.body[0].body[-1]
-    fact = analyze_python_source_bindings(source).statement_fact(replacement)
+    fact = analyze_source_bindings(source).statement_fact(replacement)
     assert fact is not None
     assert fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK) == (
         RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK
@@ -848,7 +848,7 @@ def test_frozenset_member_release_has_cpython_finalizer_witness() -> None:
     assert events == ["released"]
 
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).statement_fact(tree.body[0].body[-1])
+    fact = analyze_source_bindings(source).statement_fact(tree.body[0].body[-1])
     assert fact is not None
     assert fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK) == (
         RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK
@@ -866,7 +866,7 @@ def test_value_selectors_transport_publication_release_proof() -> None:
     tree = ast.parse(source)
     replacement = tree.body[-1]
     assert isinstance(replacement, ast.Assign)
-    fact = analyze_python_source_bindings(source).statement_fact(replacement)
+    fact = analyze_source_bindings(source).statement_fact(replacement)
     assert fact is not None
     assert not fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK)
 
@@ -954,7 +954,7 @@ def test_loop_terminal_release_uses_only_reachable_body_boundaries(
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    fact = analyze_python_source_bindings(source).statement_fact(loop)
+    fact = analyze_source_bindings(source).statement_fact(loop)
     assert fact is not None and fact.iteration is not None
     assert bool(fact.iteration.release_effects & RUNS_FINALIZER) is release_may_call
 
@@ -964,7 +964,7 @@ def test_loop_target_transports_element_release_fact_across_backedge() -> None:
     tree = ast.parse(source)
     loop = tree.body[0]
     assert isinstance(loop, ast.For)
-    fact = analyze_python_source_bindings(source).statement_fact(loop)
+    fact = analyze_source_bindings(source).statement_fact(loop)
     assert fact is not None and fact.iteration is not None
     assert fact.iteration.element_result.kind == "str"
     assert not fact.iteration.element_result.release_may_call
@@ -988,7 +988,7 @@ def test_comprehension_terminal_release_uses_only_reachable_body_boundaries(
     tree = ast.parse(source)
     assignment = tree.body[0]
     assert isinstance(assignment, ast.Assign)
-    fact = analyze_python_source_bindings(source).expression_fact(assignment.value)
+    fact = analyze_source_bindings(source).expression_fact(assignment.value)
     assert fact is not None
     assert bool(fact.effects & RUNS_FINALIZER) is release_may_call
 
@@ -996,7 +996,7 @@ def test_comprehension_terminal_release_uses_only_reachable_body_boundaries(
 def test_globals_member_store_transports_rhs_result() -> None:
     source = "globals()['saved'] = ()\nresult = saved\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assignment = tree.body[-1]
     assert isinstance(assignment, ast.Assign)
     assert isinstance(assignment.value, ast.Name)
@@ -1018,7 +1018,7 @@ def test_globals_member_store_transports_rhs_result() -> None:
 )
 def test_module_namespace_projects_exact_kind_without_contents(source: str) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     result = index.expression_result(tree.body[-1].value)
     assert result.kind == "dict"
     assert result.evaluation_required
@@ -1040,7 +1040,7 @@ def test_namespace_identity_without_bootstrap_custody_is_not_exact_dict(
     source: str,
 ) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = tree.body[-1]
     node = (
         statement.body[-1].value
@@ -1353,7 +1353,7 @@ def test_safe_list_mutation_preserves_kind_and_homogeneous_element_result() -> N
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     iteration = index.iteration_fact(loop)
     assert iteration is not None
 
@@ -1386,7 +1386,7 @@ def test_storing_mutators_transport_release_risk_through_receiver_alias(
     assert isinstance(function, ast.FunctionDef)
     final_drop = function.body[-1]
     assert isinstance(final_drop, ast.Assign)
-    fact = analyze_python_source_bindings(source).statement_fact(final_drop)
+    fact = analyze_source_bindings(source).statement_fact(final_drop)
     assert fact is not None
 
     assert fact.effects & RUNS_FINALIZER
@@ -1397,7 +1397,7 @@ def test_heterogeneous_release_safe_append_stays_release_safe() -> None:
     tree = ast.parse(source)
     final_drop = tree.body[-1]
     assert isinstance(final_drop, ast.Assign)
-    fact = analyze_python_source_bindings(source).statement_fact(final_drop)
+    fact = analyze_source_bindings(source).statement_fact(final_drop)
     assert fact is not None
 
     assert not fact.effects & (RUNS_FINALIZER | RUNS_WEAKREF_CALLBACK)
@@ -1420,7 +1420,7 @@ def test_safe_list_mutation_chain_preserves_each_method_receiver_fact() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     ]
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
 
     assert [call.func.attr for call in calls] == [
         "append",
@@ -1448,7 +1448,7 @@ def test_arbitrary_callback_expires_element_result_but_keeps_live_local_kind() -
     )
     tree = ast.parse(source)
     loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For))
-    index = analyze_python_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
+    index = analyze_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
     iteration = index.iteration_fact(loop)
     assert iteration is not None
 
@@ -1466,7 +1466,7 @@ def test_argument_rebinding_does_not_restore_bound_method_receiver_fact() -> Non
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "str"
@@ -1487,7 +1487,7 @@ def test_rebound_method_cleanup_invalidates_replacement_when_old_receiver_can_fi
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "unknown"
@@ -1500,7 +1500,7 @@ def test_fresh_receiver_rebinding_expires_mutable_descendant_contents() -> None:
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "list"
@@ -1527,7 +1527,7 @@ def test_receiver_write_owner_token_requires_final_fresh_nonalias(
     tree = ast.parse(source)
     loop = tree.body[-1]
     assert isinstance(loop, ast.For)
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "unknown"
@@ -1554,7 +1554,7 @@ def test_conditional_receiver_rebinding_cannot_claim_fresh_owner_custody(
     )
     tree = ast.parse(source)
     loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For))
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "unknown"
@@ -1571,7 +1571,7 @@ def test_same_shape_fresh_and_preexisting_receivers_do_not_share_owner_token() -
     )
     tree = ast.parse(source)
     loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For))
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind == "unknown"
@@ -1606,7 +1606,7 @@ def test_callback_visible_global_and_nonlocal_rebinding_never_keeps_stale_elemen
 ) -> None:
     tree = ast.parse(source)
     loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For))
-    iteration = analyze_python_source_bindings(source).iteration_fact(loop)
+    iteration = analyze_source_bindings(source).iteration_fact(loop)
     assert iteration is not None
 
     assert iteration.element_result.kind != "int"
@@ -1949,7 +1949,7 @@ def test_broad_file_result_retains_kind_without_inventing_iteration_element(
     source = f"for item in {expression}:\n    pass\n"
     tree = ast.parse(source)
     loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For))
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     iteration = index.iteration_fact(loop)
     assert iteration is not None
 
@@ -1980,7 +1980,7 @@ def test_broad_file_iteration_does_not_invent_exact_split_result(
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "split"
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     iteration = index.iteration_fact(clause)
     receiver = index.expression_fact(split.func.value)
     result = index.expression_result(split)
@@ -2025,7 +2025,7 @@ def test_file_protocol_callbacks_invalidate_other_bindings(source: str) -> None:
         and isinstance(node.ctx, ast.Load)
         and node.id == "sentinel"
     )
-    fact = analyze_python_source_bindings(source).expression_fact(sentinel_load)
+    fact = analyze_source_bindings(source).expression_fact(sentinel_load)
 
     assert fact is not None
     assert fact.binding_invalidated
@@ -2096,7 +2096,7 @@ def test_comprehension_transports_iteration_target_and_result_element() -> None:
     assert isinstance(assignment, ast.Assign)
     assert isinstance(assignment.value, ast.ListComp)
     assert isinstance(loop, ast.For)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     clause = assignment.value.generators[0]
     clause_iteration = index.iteration_fact(clause)
     result_iteration = index.iteration_fact(loop)
@@ -2145,7 +2145,7 @@ def test_immutable_iteration_cannot_restore_mutable_leaf_release_safety(
     assert events.count("released") == 2
 
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     pop = next(
         node
         for node in ast.walk(tree)
@@ -2179,7 +2179,7 @@ def test_immutable_iteration_expires_descendants_after_direct_writes(
 
     tree = ast.parse(source)
     selected = tree.body[1].value.elt if comprehension else tree.body[1].body[0].value
-    result = analyze_python_source_bindings(source).expression_result(selected)
+    result = analyze_source_bindings(source).expression_result(selected)
     assert not result.value_known
     assert result.kind not in {"int", "str"}
 
@@ -2207,7 +2207,7 @@ def test_later_argument_expires_retained_mapping_key_callback_proof() -> None:
 
     tree = ast.parse(source)
     call = tree.body[0].value
-    fact = analyze_python_source_bindings(
+    fact = analyze_source_bindings(
         source,
         # The oracle callback mutates only its argument. Allocate that argument
         # after callee capture so descriptor acquisition cannot mask this defect.
@@ -2238,7 +2238,7 @@ def test_eager_comprehension_yield_identity_survives_storage_and_iteration(
     exec(compile(source, "<eager-yield-oracle>", "exec"), namespace)
     assert namespace["loaded"].__name__ == "math"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     result = index.expression_result(tree.body[0].value)
     assert result.kind == kind and result.element_result is not None
     assert result.element_result.identities & int(PythonIdentity.BUILTINS_IMPORT)
@@ -2263,7 +2263,7 @@ def test_hook_returned_strict_subclasses_do_not_publish_exact_builtin_shape(
         f"size = len({name}(Value()))\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     value_assignment = tree.body[2]
     size_assignment = tree.body[3]
     assert isinstance(value_assignment, ast.Assign)

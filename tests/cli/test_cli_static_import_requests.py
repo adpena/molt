@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.cli import (
     module_graph_discovery,
     module_resolution,
@@ -26,12 +28,16 @@ def _imports(
     module: str = "pkg.consumer",
     namespace_premise: PythonNamespacePremise | None = None,
 ) -> set[str]:
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name=module, is_package=False
+    )
     return set(
         _source_import_scan._collect_imports(
-            ast.parse(source),
+            parsed_admission.tree,
             module_name=module,
             is_package=False,
             namespace_premise=namespace_premise,
+            ast_digest_admission=parsed_admission,
         )
     )
 
@@ -124,8 +130,14 @@ def test_helper_wrapper_keeps_complete_import_request_payload(setup, namespace) 
         + f"    return runtime_import(name, {namespace}, locals(), children, level)\n"
         "load('sibling', ('leaf',), 1)\n"
     )
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.consumer"
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source), "pkg.consumer", namespace_premise=WHOLE_PROGRAM
+        parsed_admission.tree,
+        "pkg.consumer",
+        namespace_premise=WHOLE_PROGRAM,
+        ast_digest_admission=parsed_admission,
     )
     # Deferred functions can run with replaced activation globals. Preserve the
     # complete payload as discovery edges without asserting an exact namespace.
@@ -192,10 +204,14 @@ def test_deferred_relative_statement_keeps_lexical_dependency_discovery() -> Non
     from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 
     source = "def load():\n    from .sibling import leaf\n"
+    parsed_admission = seeded_admission(
+        source, ast.parse(source), module_name="pkg.consumer"
+    )
     projection = _source_import_scan._collect_imports_for_graph(
-        ast.parse(source),
+        parsed_admission.tree,
         "pkg.consumer",
         purpose=_source_import_scan.SourceImportPurpose.INVENTORY,
+        ast_digest_admission=parsed_admission,
     )
     assert {"pkg.sibling", "pkg.sibling.leaf"} <= set(
         projection.dynamic_relative_import_candidates

@@ -231,8 +231,8 @@ operands exact ints), a handler that sets `frame.f_locals["limit"] = 0` stops th
 release, as it does on CPython 3.15.2. A fused body must do the same.
 
 The writer is a use that may write, not a read (2026-11-18). The scanner classifies each
-`f_locals` use as it classifies a namespace mapping's (`_item_write`, `_MappingFlow` in
-`python_namespace_writes.py`): an item store or delete, a writing method, a return, a store or a
+`f_locals` use as it classifies a namespace mapping's (`item_write`, `MappingFlow` in
+`runtime/molt-discovery/src/namespace_summary.rs`): an item store or delete, a writing method, a return, a store or a
 call argument a callee may write through records a writer; an item read, a read method,
 membership, iteration, a whole-read builtin or a local alias only read does not. Measured on
 LLVM release at the 3.15 target, the generator idiom in a program whose only `f_locals` use is

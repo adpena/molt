@@ -16,8 +16,9 @@ never need Python; the compiler still does, and Python sets its cost floor.
 | Same, at one fixpoint per scan unit (best Python design) | about 70 s (5,891 units x 12.4 ms) | about 1 CPU s at Pyrefly's rate |
 | No-change rebuild | 0.20-0.29 s, mostly interpreter startup and imports | uv, Ruff and ty answer in about 10 ms |
 
-The owner's target is 100x: cold SQLGlot discovery at or below 0.3 s and an edit's discovery at or
-below 30 ms. No Python design reaches it; the discovery lane measured the floor above.
+The owner's target is 1000x for discovery (integrator, 2026-11-29): cold SQLGlot discovery at or
+below 0.69 s and an edit's discovery at or below 30 ms, with peak memory near Pyrefly's. No Python
+design reaches it; the discovery lane measured the floor above.
 
 ## Decision
 
@@ -220,15 +221,30 @@ and is expensive to retrofit:
 - The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) become part of
   the one request per build when the binding solve moves into the Rust process; batching waves
   earlier was measured and refused (it described 308 sources instead of 42 and raised warm CPU).
-- Next (HF-938): scan records keyed by unit in the Rust content-addressed store, each carrying its
-  M1 premise read set, so the Python solver reuses them warm; then the binding solve itself over
-  the per-module tables. The namespace summary moves where the solver needs it.
-- R3 (HF-938): guarded module-local binding tables in the crate, reproducing every recorded scan
-  vector.
-- R4, the switch (HF-938): the global solve moves to the crate, discovery runs entirely in the Rust
-  process, and the Python scan path (`python_import_scan`, `python_binding_flow`'s discovery use,
-  `module_graph_discovery`) is deleted in that change.
-- Spec vectors: 769 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+- Q1, the raw namespace summary (HF-938 R3, 2026-11-29): `molt-discovery` computes each source's
+  namespace-write summary (`src/namespace_summary.rs`) over the canonical tree
+  (`src/canonical.rs`: CPython private-name mangling and the function-body annotated-assignment
+  rewrite), with the lexical regions and declarations it reads (`src/lexical.rs`) and native support
+  slices (`src/support_slice.rs`). The record is keyed by producer, minor, text, package and support
+  selection, and travels in protocol 9 (`ModuleSyntaxFacts.namespace`). Scans seed their AST
+  admission from it, frontend lowering reads the module's own writes from the source catalog
+  (`PythonOwnNamespaceWrites`), and the intrinsic record and release stdlib archive no longer store
+  summaries. The Python producer (`_NamespaceWriteCollector`, `_MappingFlow`, `_star_local_names`,
+  `python_namespace_summary` and their helpers, about 2,090 lines) is deleted. The list and dict
+  native-method write table and the import-spec attributes moved into the identity catalog, which
+  projects them to Python and Rust. Before deletion the Rust summary matched the Python one on
+  3,212 of 3,212 comparable sources (host stdlib at minors 12 and 14, Ruff's corpus, SQLGlot, and
+  1,064 native support slices); 431 of those cases (Ruff's corpus and construct-covering stdlib
+  sources, 1.98 MB of JSON lines) are the recorded vectors of `namespace_summary_vectors.rs`. Measurements: see
+  the HF-938 row.
+- Next (HF-938, integrator re-plan of 2026-11-29): the binding solve is one strongly connected
+  query. Its Rust parts land first as crate-only changes, each checked against recorded vectors with
+  no product consumer: P1 the unit core fixpoint, P2 slot layouts, P3 write refinement, P4 the scan
+  projection, P5 premise aggregation, P6 the demand solver, P7 the post-fixpoint stratum. Then one
+  switch moves the driver, its continuation loops, the one request and one artifact per build, the
+  consumers and every deletion. The solve computes the least fixpoint of a monotone formulation;
+  the replay probe found no fallback on five-import or SQLGlot.
+- Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
 ## Phase 3 progress

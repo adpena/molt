@@ -79,7 +79,7 @@ from molt.compiler_analysis.python_parameter_classes import (
     CallEvidence,
 )
 from molt.compiler_analysis.python_namespace_writes import (
-    _own_namespace_names,
+    PythonOwnNamespaceWrites,
 )
 from molt.compiler_analysis.python_string_facts import (
     PythonStringBound,
@@ -456,6 +456,13 @@ class PythonBindingFlowPolicy:
     # expire only them and the names this module's own deferred code rebinds.
     # None: any name may change, the only premise without a graph.
     foreign_namespace_writes: tuple[str, ...] | None = None
+    # The globals this module's own deferred code may rebind, from its raw
+    # namespace summary (the Rust producer, ``SyntaxFactsTable``). Required
+    # with a closed foreign write set; scans fill it from their seeded AST
+    # admission (``admitted_own_namespace_writes``), lowering from its source
+    # catalog, so both build the same binding core. With an open foreign set
+    # no callback reads it, and ``flow_policy`` drops it from the core.
+    own_namespace_writes: PythonOwnNamespaceWrites | None = None
     # A source scan's view (``PythonNamespacePremise.scan_view``) keeps only
     # the foreign names its source can spell (``SourceModuleNames.universe``)
     # so a write of any other name neither re-keys nor revises the scan. A name
@@ -526,6 +533,9 @@ class PythonBindingPolicy(PythonBindingFlowPolicy):
             deferred_binding_path=self.deferred_binding_path,
             activation_argument_values=self.activation_argument_values,
             foreign_namespace_writes=self.foreign_namespace_writes,
+            own_namespace_writes=None
+            if self.foreign_namespace_writes is None
+            else self.own_namespace_writes,
             foreign_namespace_universe=self.foreign_namespace_universe,
             callback_member_writes=self.callback_member_writes,
             entry_invalid_members=self.entry_invalid_members,
@@ -3727,11 +3737,7 @@ class _Analyzer:
             self._has_empty_module_expiry = True
         return self.states.taint_slots(state_id, self.module_slot_mask)
 
-    def _configure_callback_namespace(
-        self,
-        tree: ast.Module,
-        ast_digest_admission: _PythonAstDigestAdmission | None,
-    ) -> None:
+    def _configure_callback_namespace(self) -> None:
         """Bound the globals a callback can rebind, when the policy verifies it.
 
         Without a graph premise every global stays callback-exposed. With one,
@@ -3740,16 +3746,16 @@ class _Analyzer:
         that reflects its own namespace dynamically keeps the whole namespace.
         """
         foreign = self.policy.foreign_namespace_writes
-        own = (
-            _own_namespace_names(
-                tree,
-                target_python=self.policy.target_python,
-                ast_digest_admission=ast_digest_admission,
+        if foreign is None:
+            return
+        own_writes = self.policy.own_namespace_writes
+        if own_writes is None:
+            raise LookupError(
+                "a closed foreign write set needs the module's own namespace"
+                " writes on the policy (own_namespace_writes)"
             )
-            if foreign is not None
-            else None
-        )
-        if foreign is None or own is None:
+        own = own_writes.names
+        if own is None:
             return
         self._source_callback_names = own
         names = own | frozenset(foreign)
@@ -10464,7 +10470,7 @@ class _Analyzer:
         self.module_slots = set(module.slots.values())
         self.module_slot_mask = sum(1 << slot for slot in self.module_slots)
         declared_slots = len(self.slot_names)
-        self._configure_callback_namespace(tree, ast_digest_admission)
+        self._configure_callback_namespace()
         if (
             self._foreign_universe is not None
             and self._callback_module_names is not None
@@ -12147,7 +12153,11 @@ def analyze_python_source_bindings(
     filename: str = "<unknown>",
     policy: PythonBindingPolicy = PythonBindingPolicy(),
 ) -> PythonBindingIndex:
-    """Parse and analyze source through the deterministic single-flight cache."""
+    """Parse and analyze source through the deterministic single-flight cache.
+
+    A closed foreign write set needs the module's own writes on the policy
+    (``own_namespace_writes``): this entry has no scan admission to read.
+    """
 
     digest = python_source_digest(source)
     return _cached_binding_index(

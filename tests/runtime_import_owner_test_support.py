@@ -30,8 +30,12 @@ def scan_as_runtime_owner(
     custody: _RuntimeImportScanCustody | None,
     import_scan_mode: ImportScanMode = "full",
     namespace_premise: PythonNamespacePremise | None = None,
+    ast_digest_admission: _PythonAstDigestAdmission,
 ) -> _ImportScanRequests:
-    """The completed scan: a non-owner's is strict; an owner's has the catalog."""
+    """The completed scan: a non-owner's is strict; an owner's has the catalog.
+
+    ``ast_digest_admission`` is the tree's admission, seeded with its source's
+    namespace summary (``tests.namespace_summary_test_support``)."""
     projection = _ModuleResolutionCache().collect_graph_imports(
         source_path,
         tree,
@@ -40,6 +44,7 @@ def scan_as_runtime_owner(
         import_scan_mode=import_scan_mode,
         runtime_import_custody=custody,
         namespace_premise=namespace_premise,
+        ast_digest_admission=ast_digest_admission,
     )
     requests = _collect_import_scan_requests(
         projection,
@@ -48,7 +53,7 @@ def scan_as_runtime_owner(
         module_name=module_name,
         import_scan_mode=import_scan_mode,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        ast_digest_admission=_PythonAstDigestAdmission(tree),
+        ast_digest_admission=ast_digest_admission,
         namespace_premise=namespace_premise,
     )
     if requests.runtime_catalog is None:

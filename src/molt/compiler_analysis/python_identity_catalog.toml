@@ -2,6 +2,16 @@
 # Bit positions are stable cache identities; never renumber an existing entry.
 schema_version = 3
 
+# The module attributes the import protocol reads when ``import M`` finds M
+# done: ``__spec__`` (and its ``_initializing``), the module's class (which
+# owns attribute lookup) and ``__path__`` (``_handle_fromlist``).
+import_spec_attributes = ["__spec__", "__class__", "__path__"]
+
+# Native descriptors of exact builtin containers and whether each directly
+# writes its receiver. Callbacks a method invokes are a separate fact.
+# List/dict rows cover their native callable descriptors, including slot
+# methods; the other kinds keep the currently modeled descriptor subset.
+
 [identity_bits]
 IMPORTLIB_MODULE = 0
 IMPORTLIB_IMPORT_MODULE = 1
@@ -217,6 +227,112 @@ TYPE_DELATTR = 211
 INTRINSIC_OPERATOR_METHODCALLER_TYPE = 212
 OPERATOR_METHODCALLER = 213
 OPERATOR_MODULE = 214
+
+[builtin_method.list]
+__add__ = false
+__class_getitem__ = false
+__contains__ = false
+__delitem__ = true
+__eq__ = false
+__ge__ = false
+__getattribute__ = false
+__getitem__ = false
+__gt__ = false
+__iadd__ = true
+__imul__ = true
+__init__ = true
+__iter__ = false
+__le__ = false
+__len__ = false
+__lt__ = false
+__mul__ = false
+__ne__ = false
+__new__ = false
+__repr__ = false
+__reversed__ = false
+__rmul__ = false
+__setitem__ = true
+__sizeof__ = false
+append = true
+clear = true
+copy = false
+count = false
+extend = true
+index = false
+insert = true
+pop = true
+remove = true
+reverse = true
+sort = true
+
+[builtin_method.dict]
+__class_getitem__ = false
+__contains__ = false
+__delitem__ = true
+__eq__ = false
+__ge__ = false
+__getattribute__ = false
+__getitem__ = false
+__gt__ = false
+__init__ = true
+__ior__ = true
+__iter__ = false
+__le__ = false
+__len__ = false
+__lt__ = false
+__ne__ = false
+__new__ = false
+__or__ = false
+__repr__ = false
+__reversed__ = false
+__ror__ = false
+__setitem__ = true
+__sizeof__ = false
+clear = true
+copy = false
+fromkeys = false
+get = false
+items = false
+keys = false
+pop = true
+popitem = true
+setdefault = true
+update = true
+values = false
+
+[builtin_method.tuple]
+count = false
+index = false
+
+[builtin_method.str]
+find = false
+split = false
+replace = false
+startswith = false
+endswith = false
+count = false
+join = false
+lstrip = false
+rstrip = false
+strip = false
+
+[builtin_method.bytes]
+find = false
+split = false
+replace = false
+startswith = false
+endswith = false
+count = false
+join = false
+
+[builtin_method.bytearray]
+find = false
+split = false
+replace = false
+startswith = false
+endswith = false
+count = false
+join = false
 
 [native_initializer]
 DATACLASS = ["PARAMETERS", "POSITIONAL", "DEFAULTS", "KWDEFAULTS", "CAPTURE_NAMES", "CAPTURES", "STORES", "POST_INIT_INPUTS", "FACTORY_MARKER", "FROZEN_OBJECT", "ANNOTATIONS", "GLOBALS", "MODULE"]

@@ -417,6 +417,7 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
     from molt.cli.module_graph_discovery import _load_module_import_scan
     from molt.cli.module_resolution import _ModuleResolutionCache
     from molt.cli.module_source import PythonSourceSnapshot
+    from molt.cli.syntax_facts import default_syntax_facts_table
     from molt.cli.stdlib_source_summaries import (
         InstalledStdlibSourceSummaries,
         encode_stdlib_source_summaries,
@@ -473,10 +474,10 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
         parser_change.setattr(sys, "version", sys.version + " (different parser)")
         assert syntax.line_identity(snapshot, package="parent", target=target) is None
 
-    syntax.seed(snapshot, package="unrelated", target=target, admission=admission)
-    assert not admission.namespace_summaries
-    syntax.seed(snapshot, package="parent", target=target, admission=admission)
-    summary = admission.namespace_summaries[target.feature_version, "parent"]
+    # The archive holds no summaries: the Rust producer's syntax facts do.
+    summary = default_syntax_facts_table().seed_namespace_summary(
+        admission, snapshot.text, target, package="parent"
+    )
     assert summary.own_names == frozenset({"local"})
     assert [(write.module, write.name) for write in summary.foreign_writes] == [
         ("parent.receiver", "inserted")
@@ -525,12 +526,7 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
 
     module.write_text("print('edited')\n", "utf-8")
     edited = PythonSourceSnapshot.capture(module)
-    admission = _PythonAstDigestAdmission(
-        _parse_source_for_target(edited.content, target_python=target)
-    )
     assert syntax.line_identity(edited, package="parent", target=target) is None
-    syntax.seed(edited, package="parent", target=target, admission=admission)
-    assert not admission.namespace_summaries
 
     stage_stdlib_source_summaries_fixture(installation.parent, contents + b"\n")
     with pytest.raises(ValueError, match="differ from their manifest"):
