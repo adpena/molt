@@ -17,7 +17,7 @@ dependencies = [
     "msgspec>=0.22.0",
     "packaging>=26.2",
     "rich>=15.0.0",
-    "ty>=0.0.83",
+    "ty>=1.0.0",
 ]
 
 [tool.uv]
@@ -48,6 +48,7 @@ constraint-dependencies = [
     "virtualenv>=21.14.13",
     # Release-age exemptions: each admits only the one release that its
     # [tool.uv.exclude-newer-package] entry names.
+    "ty==1.0.0",
 ]
 
 # Release-age exemptions: each admits one release younger than the 7-day
@@ -58,6 +59,7 @@ constraint-dependencies = [
 # --prune-expired` deletes those that have aged out; `molt update` runs it
 # first.
 [tool.uv.exclude-newer-package]
+ty = "2026-12-01T16:47:32Z"  # 1.0.0 (HF-62): adopt the first stable type checker; ages out 2026-12-08
 
 [tool.ruff]
 line-length = 88
@@ -281,7 +283,7 @@ dev = [
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
     "ruff>=0.16.8",
-    "ty>=0.0.83",
+    "ty>=1.0.0",
     "setuptools>=84.2.1",
     "django>=6.1.1",
     "idna>=3.20",

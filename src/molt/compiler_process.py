@@ -87,7 +87,7 @@ def exit_process(code: object) -> NoReturn:
     # ``threading._shutdown``, which also runs threading's exit callbacks (the
     # ones concurrent.futures uses to join its workers). It then runs the atexit
     # callbacks and flushes the standard streams. Only the freeing comes later.
-    threading._shutdown()  # ty: ignore[unresolved-attribute]
+    threading._shutdown()  # ty: ignore[missing-attribute]
     atexit._run_exitfuncs()
     _shutdown_spawn_tracker()
     for stream in (sys.stdout, sys.stderr):
