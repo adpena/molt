@@ -254,6 +254,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/output.py": _FrontendInputRole.REPORTING,
         "cli/progress.py": _FrontendInputRole.REPORTING,
         "input_report.py": _FrontendInputRole.REPORTING,
+        # Topology reports directory entries to the unchanged-build record.
+        "build_record_schema_generated.py": _FrontendInputRole.REPORTING,
         "backend_environment.py": _BUILD,
         "backend_executable_names.py": _BUILD,
         "browser_asset_closure.py": _BUILD,

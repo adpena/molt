@@ -108,7 +108,7 @@ schema = "molt-perf-methodology-v1"
 # v185: the Rust namespace-summary producer replaces its Python counterpart
 # (HF-938 Q1), changing the work measured by compile-latency benchmarks.
 version = 185
-content_sha256 = "1964b1115a23e77ab5cafd46919e91fdfe84d3fd39845224f73272afc2ceb30c"
+content_sha256 = "c0e6daa2f4619fce12264b9110b2ac1f0fceab971f9904e3b93e2b7157606243"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -437,6 +437,22 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/cli/python_import_resolution.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
+
+[[methodology]]
+path = "src/molt/cli/project_roots.py"
+role = "selects the project root and its configuration for compiler benchmark builds"
+
+[[mechanics]]
+path = "src/molt/cli/compiler_identity.py"
+reason = "used by project-root command readiness checks; benchmark project selection reads only the root markers and explicit override"
+
+[[mechanics]]
+path = "src/molt/cli/output.py"
+reason = "formats project-root diagnostics after the command decides success or failure"
+
+[[mechanics]]
+path = "src/molt/build_record_schema_generated.py"
+reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
 
 [[methodology]]
 path = "src/molt/cli/python_import_topology.py"

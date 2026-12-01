@@ -20,11 +20,10 @@ pub mod schema_generated;
 #[cfg(unix)]
 mod selection_generated;
 
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(all(test, unix))]
 mod cargo_test_artifacts {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../test_support/cargo_test_artifacts.rs"
+        "/../test_support/cargo_test_artifact_directory.rs"
     ));
 }
