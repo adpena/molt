@@ -15,7 +15,9 @@ use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInpu
 use crate::tree::{NodeId, SourceKey, Tree};
 
 mod publication;
-pub use publication::{ImportedFunctionPublication, PublicationObligation, PublishedFunction};
+pub use publication::{
+    ImportedCallContext, ImportedFunctionPublication, PublicationObligation, PublishedFunction,
+};
 
 /// A module's position in this solve's admitted catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -363,6 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn resident_publications_withdraw_unreached_owner_calls() {
+        let sources = [
+            "def run():\n    from bridge import dispatch\n    dispatch()\nrun()\n",
+            "def run():\n    from bridge import dispatch\n    dispatch()\nif False:\n    run()\n",
+            "from implementation import dispatch\n",
+            "def dispatch():\n    pass\n",
+        ];
+        let target = TargetMinor::from_minor(12).unwrap();
+        let trees = sources.map(|source| tree_of(source, 12));
+        let tables = trees.each_ref().map(|tree| module_table(tree, target));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let mut cache = ProgramScanCache::default();
+        for (entry_version, active) in [(0, true), (0, true), (1, false), (0, true)] {
+            let modules = [
+                ("entry", entry_version),
+                ("bridge", 2),
+                ("implementation", 3),
+            ]
+            .map(|(name, version)| ProgramModule {
+                name,
+                tree: &trees[version],
+                table: &tables[version],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let actual = cache.discover(&modules, &[ENTRY]).unwrap();
+            assert_eq!(actual, discover_program(&modules, &[ENTRY]).unwrap());
+            if active {
+                let [row] = actual[&ENTRY].imported_functions.as_slice() else {
+                    panic!("expected one reached lexical owner call");
+                };
+                assert_eq!(row.functions.len(), 1);
+                assert_eq!(row.functions[0].module, ModuleId(2));
+            } else {
+                assert_eq!(actual.keys().copied().collect::<Vec<_>>(), [ENTRY]);
+                assert!(actual[&ENTRY].imported_functions.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn cached_locals_requalify_uninterned_provider_members() {
         use crate::closed_world::cfg::NameId;
 
@@ -373,7 +421,7 @@ mod tests {
         let target = TargetMinor::from_minor(12).unwrap();
         let trees = source.map(|(_, text)| tree_of(text, 12));
         let tables = trees.each_ref().map(|tree| module_table(tree, target));
-        assert!(tables[1].names.find(&Box::<str>::from("missing")).is_none());
+        assert!(tables[1].names.find("missing").is_none());
         let names: Vec<_> = (0..tables[1].names.len())
             .map(|index| NameId::from_index(u32::try_from(index).unwrap()))
             .collect();
@@ -447,7 +495,7 @@ mod tests {
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
         let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let spec = table.names.find(&Box::<str>::from("__spec__")).unwrap();
+        let spec = table.names.find("__spec__").unwrap();
         let whole = closed_callback();
         let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
         let mut cache = ProgramScanCache::default();
@@ -487,7 +535,7 @@ mod tests {
             "def change():\n    global __all__\n    __all__ = ['other']\n__all__ = ['entry']\n";
         let tree = tree_of(source, 12);
         let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let export = table.names.find(&Box::<str>::from("__all__")).unwrap();
+        let export = table.names.find("__all__").unwrap();
         let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
         let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
         assert_eq!(own.admits(export), foreign.admits(export));

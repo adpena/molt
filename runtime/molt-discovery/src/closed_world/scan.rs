@@ -336,13 +336,10 @@ pub struct LocalFunctionCall {
     pub definition: NodeId,
 }
 
-/// The module initializer's reached regions and completion.
+/// Whether the module initializer can complete normally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InitializerFlow {
     pub normal_exit: bool,
-    /// Reached call expressions in immediate regions, in source-key order.
-    /// The transfer can also record deferred or dead call expressions.
-    pub call_sites: Vec<SourceKey>,
 }
 
 /// What one scan unit's execution imports and declares.
@@ -382,6 +379,9 @@ pub struct UnitScan {
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
+    /// Reached call expressions in immediate regions, in source-key order.
+    /// The transfer can also record deferred or dead call expressions.
+    pub(super) reached_call_sites: Vec<SourceKey>,
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
     pub completions: Vec<(SourceKey, Vec<SourceKey>)>,
@@ -649,19 +649,27 @@ pub fn scan_unit(
         unit == ScanUnit::Module,
         table.scopes.annotation_execution,
     );
+    let reachable_calls = regions.iter().filter_map(|&(site, phase)| {
+        if phase == RegionPhase::Evaluate
+            && executed.contains(&site)
+            && let Node::Call { func, .. } = tree.node(site)
+        {
+            Some((site, *func))
+        } else {
+            None
+        }
+    });
+    out.reached_call_sites = reachable_calls
+        .clone()
+        .map(|(site, _)| tree.source_key(site))
+        .collect();
+    out.reached_call_sites.sort_unstable();
+    out.reached_call_sites.dedup();
     if unit == ScanUnit::Module {
         let mut eligible = HashMap::new();
-        let mut call_sites = Vec::new();
-        out.local_calls = regions
-            .iter()
-            .filter_map(|&(site, phase)| {
-                if phase != RegionPhase::Evaluate
-                    || !executed.contains(&site)
-                    || !matches!(tree.node(site), Node::Call { .. })
-                {
-                    return None;
-                }
-                call_sites.push(tree.source_key(site));
+        out.local_calls = reachable_calls
+            .clone()
+            .filter_map(|(site, _)| {
                 let definition = evaluation.initializer_function_definition(site)?;
                 if !executed.contains(&definition) {
                     return None;
@@ -682,11 +690,7 @@ pub fn scan_unit(
                 immediate.then_some(LocalFunctionCall { site, definition })
             })
             .collect();
-        call_sites.sort_unstable();
-        out.initializer_flow = Some(InitializerFlow {
-            normal_exit,
-            call_sites,
-        });
+        out.initializer_flow = Some(InitializerFlow { normal_exit });
         if !out.local_calls.is_empty() {
             let safe = evaluation
                 .safe_initializer_call_sites(out.local_calls.iter().map(|call| call.site));
@@ -698,12 +702,7 @@ pub fn scan_unit(
         ScanUnit::Owner(owner) => Some(tree.source_key(owner)),
     };
     out.attribute_writes = attribute_writes(tree, evaluation, &executed, &regions, owner_key);
-    let source_calls: HashSet<SourceKey> = evaluation
-        .source_calls(None, &all_scopes(table))
-        .into_iter()
-        .map(|call| call.owner)
-        .collect();
-    out.call_imports = call_imports(tree, evaluation, &executed, &regions, &source_calls);
+    out.call_imports = call_imports(tree, evaluation, reachable_calls);
     evaluation.prepare_iterations(&scopes);
     (out.demands, out.uses_runtime_import_protocol) = Demands {
         tree,
@@ -1119,12 +1118,6 @@ impl Demands<'_, '_, '_> {
 }
 
 /// Every scope of the module, for a fact the whole analysis holds.
-fn all_scopes(table: &ModuleTable) -> HashSet<ScopeId> {
-    (0..table.scopes.scopes.len())
-        .map(|index| ScopeId(index as u32))
-        .collect()
-}
-
 /// The import callable signatures of the catalog, each with the identities
 /// that share it, in catalog order (`import_callable_groups`).
 fn import_callable_groups() -> Vec<(ImportCallable, IdentityMask)> {
@@ -1149,24 +1142,19 @@ fn import_callable_groups() -> Vec<(ImportCallable, IdentityMask)> {
 fn call_imports(
     tree: &Tree,
     evaluation: &mut ModuleEvaluation<'_>,
-    executed: &HashSet<NodeId>,
-    regions: &[(NodeId, RegionPhase)],
-    source_calls: &HashSet<SourceKey>,
+    reached_calls: impl Iterator<Item = (NodeId, NodeId)>,
 ) -> Vec<CallImport> {
+    // Snapshot membership before evaluating operands can publish more calls.
+    let calls: Vec<_> = reached_calls
+        .filter(|&(call, _)| evaluation.has_published_call(tree.source_key(call)))
+        .collect();
+    if calls.is_empty() {
+        return Vec::new();
+    }
     let groups = import_callable_groups();
     let mut out: Vec<CallImport> = Vec::new();
-    for &(call, phase) in regions {
-        let Node::Call { func, .. } = tree.node(call) else {
-            continue;
-        };
-        let source = tree.source_key(call);
-        if phase != RegionPhase::Evaluate
-            || !executed.contains(&call)
-            || !source_calls.contains(&source)
-        {
-            continue;
-        }
-        let callees = evaluation.identities(*func);
+    for (call, func) in calls {
+        let callees = evaluation.identities(func);
         let closed = !callees.is_empty() && (callees & !SOURCE_CALLABLE_IDENTITIES).is_empty();
         for (callable, identities) in &groups {
             if closed && !callees.intersects(*identities) {
