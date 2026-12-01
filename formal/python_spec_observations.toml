@@ -111,3 +111,19 @@ description = "Observe receiver and order of generic iterator and size callbacks
 model = "formal/lean/MoltPython/Spec/PositionalExpansion.lean"
 checker = "formal/tests/check_python_positional_spec.py"
 next = "Confirm the single-star tuple conversion rule in native and Wasm, independently from iterator destruction."
+
+[[fixtures]]
+path = "tests/differential/basic/args_kwargs_eval_order.py"
+sha256 = "d89448a2899c6e7e7d43454c96eee6b5be5ff29567d9ba4d5fdd18f4c47225ef"
+
+[[fixtures.observations]]
+id = "call.preparation-aborts-later-effects"
+description = "Do not evaluate later arguments or enter the target after preparation fails."
+model = "formal/lean/MoltPython/Spec/MixedExpansion.lean"
+checker = "formal/tests/check_python_mixed_spec.py"
+next = "Extend to named keyword groups and verify compiled traces, not just the modeled two-phase case."
+
+[[fixtures.observations]]
+id = "call.argument-frame-ownership"
+description = "Preserve cleanup order and object lifetime across preparation, dispatch, parameter rebinding and traceback retention."
+next = "Model object custody separately from the first failing phase."

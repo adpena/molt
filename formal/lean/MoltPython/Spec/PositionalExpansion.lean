@@ -81,7 +81,7 @@ theorem direct_modern_ignores_size_methods (script : StarScript) :
 
 open Lean
 
-private def eventString : StarEvent → String
+def starEventName : StarEvent → String
   | .iter => "iter"
   | .length => "len"
   | .hint => "hint"
@@ -108,6 +108,6 @@ def positionalExpansionOutputs (inputs : List Json) : Except String (List Json) 
       | .error tag =>
         let (name, origin) := errorRecord tag
         Json.mkObj [("raise", toJson name), ("identity", toJson origin)]
-    return Json.mkObj [("events", toJson (trace.map eventString)), ("outcome", result)]
+    return Json.mkObj [("events", toJson (trace.map starEventName)), ("outcome", result)]
 
 end MoltPython.Spec

@@ -367,6 +367,22 @@ owns the minor-version decision; the generic star path alone is not
 evidence of a mismatch. Multiple stars, exact builtin fast paths,
 ownership, finalizer timing and compiled conformance remain separate.
 
+### Scheduling both expansion phases
+
+`call.expand_mixed` composes the positional and keyword callback
+models. In `f(*source(), **mapping())`, the source expression runs
+first, but the mapping is evaluated and merged before the source is
+iterated. In `f(99, *source(), **mapping())`, iteration runs first.
+The first failed phase prevents the second phase and the function
+body from running. The probes use two distinct exceptions to check
+that this ordering changes the observable winner.
+
+[CPython's call code generator](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L4150-L4200)
+and [Molt's argument planner](../src/molt/compiler_analysis/python_call_arguments.py)
+separate evaluation from materialization. This model covers one
+mapping and one generic star, with or without a single literal
+prefix, not all argument expression forms or compiled execution.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to
