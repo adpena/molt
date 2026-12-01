@@ -139,23 +139,23 @@ impl EmissionOrigin {
 #[cfg(molt_backend_daemon)]
 #[derive(Debug)]
 pub(crate) struct DaemonCacheEntry {
-    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) bytes: Box<[u8]>,
     pub(crate) origin: EmissionOrigin,
 }
 #[cfg(molt_backend_daemon)]
 impl DaemonCacheEntry {
-    pub(crate) fn new(bytes: Arc<[u8]>, origin: EmissionOrigin) -> Self {
+    pub(crate) fn new(bytes: Box<[u8]>, origin: EmissionOrigin) -> Self {
         Self { bytes, origin }
     }
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.origin.retained_bytes()
             - std::mem::size_of::<EmissionOrigin>()
             + self.bytes.len()
-            + 4 * std::mem::size_of::<usize>()
+            + 2 * std::mem::size_of::<usize>() // shared cache generation header
     }
     #[cfg(test)]
     pub(crate) fn fixture(bytes: impl AsRef<[u8]>) -> Arc<Self> {
-        let bytes: Arc<[u8]> = Arc::from(bytes.as_ref());
+        let bytes = Box::<[u8]>::from(bytes.as_ref());
         let origin = EmissionOrigin::daemon(
             AddressedInputIdentity::fixture(),
             ContentIdentity::of_bytes(&bytes),
