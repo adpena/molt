@@ -563,6 +563,7 @@ fn clear_runtime_callback_roots(
     changed |= concurrent_clear_runtime_state(py, state);
     changed |= clear_task_state(py, state);
     changed |= signal_clear_state(py, state);
+    changed |= crate::state::thread_state::clear_for_teardown(py, state);
     changed |= clear_thread_context(py);
     changed |= sys_ext_clear_state(py, state);
     changed |= c_api_module_clear_state(py, state);

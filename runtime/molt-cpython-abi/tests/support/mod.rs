@@ -522,6 +522,7 @@ fn assert_installed_runtime_hooks(requested: RuntimeHooks) {
             gc_is_enabled,
             check_signals,
             set_interrupt,
+            set_async_exc,
             interrupt_occurred,
             notify_pending_calls,
             sequence_check,

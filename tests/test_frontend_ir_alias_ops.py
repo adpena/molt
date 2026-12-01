@@ -9,6 +9,7 @@ import pytest
 
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
+from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator, compile_to_tir
 from molt.frontend.class_model import GuardedInitializerCandidate
@@ -1453,3 +1454,34 @@ def test_super_method_prefix_consumes_nullable_before_keyword_or_suspension(
         if op["kind"] in {"call_func", "call_guarded", "state_yield"}
     ]
     assert effects and all(ops.index(prefix) < ops.index(op) for op in effects)
+
+
+@pytest.mark.parametrize(
+    ("module_name", "role", "native"),
+    [
+        # CPython implements sys in C: Molt's sys is C glue.
+        ("sys", "stdlib", True),
+        # CPython ships os as Python source: Molt's os is Python code.
+        ("os", "stdlib", False),
+        # A user module named like a C module is user code.
+        ("sys", "user", False),
+        # A dotted child has a distinct source provider.
+        ("sys.helper", "stdlib", False),
+    ],
+)
+def test_c_glue_functions_carry_the_native_execution_kind(
+    module_name: str, role: ModuleSourceRole, native: bool
+) -> None:
+    # HF-1035: SourceOwner.C_GLUE from CPYTHON_C_MODULES and the source role.
+    gen = SimpleTIRGenerator(
+        module_name=module_name,
+        module_source_role=role,
+        target_python=(3, 15),
+    )
+    gen.visit(ast.parse("def f():\n    return 1\n"))
+    kinds = {
+        func.get("execution_kind")
+        for func in gen.to_json()["functions"]
+        if func.get("module") == module_name
+    }
+    assert kinds == ({"native"} if native else {None})

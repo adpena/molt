@@ -228,8 +228,10 @@ impl ConcurrentRuntimeState {
     fn publish_stopped_pending(&self, pending: bool) {
         self.stopped_pending.store(pending, Ordering::Release);
         if pending {
-            self.pending_work
-                .request(crate::state::pending_work::PendingWorkKind::PoolRetirement);
+            crate::state::thread_state::request_on_current(
+                crate::state::pending_work::PendingWorkKind::PoolRetirement,
+                &self.pending_work,
+            );
         }
     }
 }

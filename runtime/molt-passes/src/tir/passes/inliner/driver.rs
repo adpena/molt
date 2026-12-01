@@ -126,28 +126,37 @@ fn report_inline_census(
     non_inlinable: &HashSet<String>,
 ) {
     let index_of = module.body_index();
-    let mut verdicts: HashMap<molt_ir::FunctionId, &'static str> = HashMap::default();
+    let mut verdicts = HashMap::default();
     let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
-    for &caller in &module.ids {
-        for site in call_graph.static_call_sites(caller) {
-            let verdict = *verdicts.entry(site.callee).or_insert_with(|| {
-                let Some(body) = index_of
-                    .get(site.callee.index())
-                    .copied()
-                    .flatten()
-                    .map(|index| &module.functions[index])
-                else {
-                    return "External";
-                };
-                if non_inlinable.contains(&body.name) {
-                    return "SharedPartition";
-                }
-                match classify_inline_eligibility(site.callee, body, call_graph, summaries, tti) {
-                    InlineEligibility::Eligible => "Eligible",
-                    InlineEligibility::WhyNot(reason) => reason.as_str(),
-                    InlineEligibility::Unknown => "Unknown",
-                }
-            });
+    for (&caller_id, caller) in module.ids.iter().zip(&module.functions) {
+        for site in call_graph.static_call_sites(caller_id) {
+            let verdict = *verdicts
+                .entry((site.callee, caller.execution_kind))
+                .or_insert_with(|| {
+                    let Some(body) = index_of
+                        .get(site.callee.index())
+                        .copied()
+                        .flatten()
+                        .map(|index| &module.functions[index])
+                    else {
+                        return "External";
+                    };
+                    if let Some(reason) = InlineWhyNot::execution_kind_boundary(
+                        caller.execution_kind,
+                        body.execution_kind,
+                    ) {
+                        return reason.as_str();
+                    }
+                    if non_inlinable.contains(&body.name) {
+                        return "SharedPartition";
+                    }
+                    match classify_inline_eligibility(site.callee, body, call_graph, summaries, tti)
+                    {
+                        InlineEligibility::Eligible => "Eligible",
+                        InlineEligibility::WhyNot(reason) => reason.as_str(),
+                        InlineEligibility::Unknown => "Unknown",
+                    }
+                });
             *counts.entry(verdict).or_default() += 1;
         }
     }
@@ -357,7 +366,11 @@ pub fn run_inliner(
             let admitted: Vec<_> = sites
                 .iter()
                 .map(|site| {
-                    let budget = inlinable.get(&site.callee).map(|(_, budget)| *budget);
+                    let budget = inlinable.get(&site.callee).and_then(|&(index, budget)| {
+                        InlineWhyNot::execution_kind_boundary(
+                            caller.execution_kind, module.functions[index].execution_kind,
+                        ).is_none().then_some(budget)
+                    });
                     let op = &caller.blocks[&site.block].ops[site.op_index];
                     // A recognized packed read is the leaf a composed wrapper
                     // projects; splicing its body would erase the call the

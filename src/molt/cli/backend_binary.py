@@ -63,7 +63,7 @@ from molt.cli.static_archive_identity import (
 from molt.exact_json import canonical_json_sha256, read_exact
 from molt import input_report as _input_report
 from molt.source_admission import admitted_source_files, source_directories
-from molt.file_publication import atomic_write_bytes
+from molt.file_publication import atomic_write_bytes, resolve_owned_path
 from molt.file_hashing import (
     _hash_source_tree_metadata,
     _hash_source_tree_paths,
@@ -424,7 +424,7 @@ def stored_host_tools(
         if generation is not None:
             try:
                 observed = StableRegularFileObservation.capture(
-                    generation, label="stored host-tool executable"
+                    resolve_owned_path(generation), label="stored host-tool executable"
                 )
             except (OSError, ValueError):
                 pass

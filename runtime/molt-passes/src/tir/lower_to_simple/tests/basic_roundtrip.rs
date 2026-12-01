@@ -918,6 +918,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     });
@@ -1362,6 +1363,7 @@ fn tir_round_trip_preserves_ret_args() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1438,6 +1440,7 @@ fn checked_add_two_result_round_trip_survives_relift() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1529,6 +1532,7 @@ fn checked_mul_two_result_round_trip_survives_relift() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

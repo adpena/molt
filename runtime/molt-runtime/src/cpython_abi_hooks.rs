@@ -374,6 +374,27 @@ unsafe extern "C" fn hook_set_interrupt(signum: c_int) -> c_int {
     crate::builtins::signal_ext::signal_set_interrupt(i64::from(signum))
 }
 
+unsafe extern "C" fn hook_set_async_exc(
+    thread_id: u64,
+    exception_bits: u64,
+    present: bool,
+) -> c_int {
+    with_gil(|py| {
+        let Some(thread) = crate::runtime_state(py).thread_states.find(thread_id) else {
+            return 0;
+        };
+        // The slot owns a reference; CPython's `Py_XNewRef(exc)`.
+        let exception = present.then(|| {
+            crate::inc_ref_bits(py, exception_bits);
+            exception_bits
+        });
+        if let Some(replaced) = thread.set_async_exception(exception) {
+            crate::dec_ref_bits(py, replaced);
+        }
+        1
+    })
+}
+
 unsafe extern "C" fn hook_interrupt_occurred() -> c_int {
     with_gil(|py| c_int::from(crate::builtins::signal_ext::signal_interrupt_occurred(py)))
 }
@@ -6074,6 +6095,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 gc_is_enabled: hook_gc_is_enabled,
                 check_signals: hook_check_signals,
                 set_interrupt: hook_set_interrupt,
+                set_async_exc: hook_set_async_exc,
                 interrupt_occurred: hook_interrupt_occurred,
                 notify_pending_calls: hook_notify_pending_calls,
                 sequence_check: hook_sequence_check,

@@ -375,7 +375,7 @@ def _modules_with_any_reason(
     return frozenset(
         name
         for name in module_graph
-        if module_reasons.get(name, set()).intersection(reason_set)
+        if not reason_set.isdisjoint(module_reasons.get(name, ()))
     )
 
 

@@ -178,12 +178,14 @@ def capacity_bytes_from_gib(value: float) -> int:
     return math.ceil(byte_value)
 
 
-def minimum_headroom_bytes(env: Mapping[str, str] | None = None) -> int:
-    """Return the canonical minimum free-space threshold for builds in bytes."""
-
-    return _gib_setting_bytes(
+def minimum_headroom_bytes(
+    env: Mapping[str, str] | None = None, *, hot: HotState | None = None
+) -> int:
+    """Return the build floor in bytes, including the selected hot reserve."""
+    floor = _gib_setting_bytes(
         env, DISK_GUARD_HIGH_WATER_ENV, DEFAULT_MINIMUM_HEADROOM_BYTES
     )
+    return floor if hot is None else max(floor, hot.reserve_bytes)
 
 
 def scratch_budget_bytes(env: Mapping[str, str] | None = None) -> int:
@@ -316,7 +318,7 @@ def hot_state_under_pressure(artifact_root: Path, env: Mapping[str, str]) -> boo
         free = _default_measure_free_bytes(hot.root)
     except OSError:
         return False
-    return free < max(hot.reserve_bytes, minimum_headroom_bytes(env))
+    return free < minimum_headroom_bytes(env, hot=hot)
 
 
 @typed_cache(maxsize=None)

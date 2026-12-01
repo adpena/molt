@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import BinaryIO
 
@@ -1302,6 +1303,24 @@ def _two_generation_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "hash": canonical_json_sha256(source),
     }
     return coordinate, ensure
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS /tmp system link")
+def test_stored_backend_reuses_canonical_executable_under_system_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_cargo_cache: Path
+) -> None:
+    target = Path("/tmp") / short_cargo_cache.relative_to(Path("/tmp").resolve())
+    store = ProductStore(target / "host-tool")
+    monkeypatch.setattr(cli_backend_binary, "host_tool_store", lambda _root: store)
+    _, ensure = _two_generation_fixture(tmp_path, monkeypatch)
+    built = ensure("v1")
+    assert built.is_relative_to(target.resolve())
+    monkeypatch.setattr(
+        cli_backend_binary,
+        "_run_resolved_cargo_plan",
+        lambda *_a, **_k: pytest.fail("stored backend should not rebuild"),
+    )
+    assert ensure("v1") == built
 
 
 @pytest.mark.skipif(os.name == "nt", reason="settled POSIX observation cost contract")
