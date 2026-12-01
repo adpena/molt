@@ -30,7 +30,7 @@ impl<'a> Evaluator<'a> {
         };
         let previous = self.resolve(results, value);
         let callback_writes = match var.storage {
-            Storage::Global => self.policy.callback.admits(var.name),
+            Storage::Global => self.callback.admits(var.name),
             Storage::ClassNamespace => true,
             Storage::Cell(_) => self.cell_exposed(var, at),
             Storage::Fast => false,
@@ -1140,7 +1140,7 @@ impl<'a> Evaluator<'a> {
         // definition runs): a callback may rebind it through that closure.
         let cell = self.cell_exposed(var, at);
         let admits = match var.storage {
-            Storage::Global => self.policy.callback.admits(var.name),
+            Storage::Global => self.callback.admits(var.name),
             Storage::ClassNamespace => true,
             Storage::Cell(_) => cell,
             Storage::Fast => false,
@@ -1166,8 +1166,8 @@ impl<'a> Evaluator<'a> {
                         storage: Storage::Global,
                         ..var
                     };
-                    let global_dirty = (self.policy.callback.admits(var.name) && !global.clean)
-                        || !global.star_clean;
+                    let global_dirty =
+                        (self.callback.admits(var.name) && !global.clean) || !global.star_clean;
                     self.public_view(
                         results,
                         global_var,

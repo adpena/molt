@@ -34,7 +34,7 @@ use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
 
 /// The import context of the scanned module (`ModuleImportContext`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleContext<'a> {
     /// `None` for the entry script.
     pub module_name: Option<&'a str>,

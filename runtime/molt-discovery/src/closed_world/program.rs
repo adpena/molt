@@ -4,12 +4,14 @@
 //! premise. The scan retains the requests and binding facts that later rules
 //! need to settle import resolution and callable activation.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
+use crate::closed_world::premise::{CallbackReadLog, CallbackReads};
 use crate::closed_world::scan::{ModuleContext, ScanUnit, UnitScan, scan_unit};
 use crate::closed_world::scope::ScopeId;
 use crate::closed_world::table::ModuleTable;
-use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy};
+use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
 use crate::tree::{NodeId, SourceKey, Tree};
 
 mod publication;
@@ -21,14 +23,14 @@ pub struct ModuleId(pub usize);
 
 /// The inputs of one admitted module. Its tree and table must describe the
 /// same canonical source and target. Its policy is for the initializer.
-pub struct ProgramModule<'a> {
+pub struct ProgramModule<'source, 'policy> {
     /// Canonical name in the source catalog, including for script entries.
-    pub name: &'a str,
-    pub tree: &'a Tree,
-    pub table: &'a ModuleTable,
-    pub context: ModuleContext<'a>,
-    pub policy: &'a UnitPolicy<'a>,
-    pub opaque_activation_sources: Option<&'a [SourceKey]>,
+    pub name: &'source str,
+    pub tree: &'source Tree,
+    pub table: &'source ModuleTable,
+    pub context: ModuleContext<'source>,
+    pub policy: &'policy UnitPolicy<'policy>,
+    pub opaque_activation_sources: Option<&'policy [SourceKey]>,
 }
 
 /// Why the solve rejected its input catalog or roots before scanning.
@@ -49,9 +51,9 @@ pub enum SourceAdmission {
 }
 
 /// One unit's scan and the catalog outcome of each import candidate.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct UnitDiscovery {
-    scan: UnitScan,
+    scan: Arc<UnitScan>,
     admissions: Vec<SourceAdmission>,
 }
 
@@ -77,14 +79,14 @@ impl UnitDiscovery {
 }
 
 /// A captured activation and the exact local definition it invokes.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ContextualCallDiscovery {
     pub definition: NodeId,
     pub unit: UnitDiscovery,
 }
 
 /// A reached module's initializer and the function bodies it can activate.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ModuleDiscovery {
     pub initializer: UnitDiscovery,
     /// The defining nodes belong to this module's canonical tree.
@@ -95,12 +97,158 @@ pub struct ModuleDiscovery {
     pub imported_functions: Vec<ImportedFunctionPublication>,
 }
 
+#[derive(Clone, Copy)]
+enum ActivationScan {
+    Owner(NodeId),
+    Contextual { site: NodeId, definition: NodeId },
+}
+
+#[derive(Clone)]
+struct LocalScans {
+    initializer: Arc<UnitScan>,
+    publication: Arc<publication::InitializerPublication>,
+    activations: Vec<(ActivationScan, Arc<UnitScan>)>,
+}
+
+impl LocalScans {
+    fn evaluate(module: &ProgramModule<'_, '_>, reads: Option<&CallbackReadLog>) -> Self {
+        let mut evaluation =
+            ModuleEvaluation::observing(module.tree, module.table, module.policy, reads);
+        let scan = |evaluation: &mut ModuleEvaluation<'_>, unit| {
+            scan_unit(
+                module.tree,
+                module.table,
+                evaluation,
+                &module.context,
+                unit,
+                module.opaque_activation_sources,
+            )
+        };
+        let initializer = scan(&mut evaluation, ScanUnit::Module)
+            .expect("a canonical module has an initializer scan");
+        let publication = publication::normal_exit(module, &evaluation, &initializer);
+        let mut activations = Vec::new();
+        let mut owners = HashSet::new();
+        let mut sites = HashSet::new();
+        let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
+        for call in &initializer.local_calls {
+            let Some(row) = ssa.initializer_call(call.site) else {
+                continue;
+            };
+            let activation = if row.captures.is_empty() {
+                ActivationScan::Owner(call.definition)
+            } else {
+                ActivationScan::Contextual {
+                    site: call.site,
+                    definition: call.definition,
+                }
+            };
+            if matches!(activation, ActivationScan::Owner(definition) if owners.contains(&definition))
+                || sites.contains(&call.site)
+            {
+                continue;
+            }
+            let Some(body) =
+                evaluation.with_initializer_activation(call.site, call.definition, |evaluation| {
+                    scan(evaluation, ScanUnit::Owner(call.definition))
+                })
+            else {
+                continue;
+            };
+            match activation {
+                ActivationScan::Owner(definition) => owners.insert(definition),
+                ActivationScan::Contextual { site, .. } => sites.insert(site),
+            };
+            activations.push((activation, Arc::new(body)));
+        }
+        Self {
+            initializer: Arc::new(initializer),
+            publication: Arc::new(publication),
+            activations,
+        }
+    }
+}
+
+struct CachedLocalScans<'source> {
+    tree: &'source Tree,
+    table: &'source ModuleTable,
+    context: ModuleContext<'source>,
+    inputs: UnitPolicyInputs,
+    opaque_activation_sources: Option<Vec<SourceKey>>,
+    reads: CallbackReads,
+    scans: LocalScans,
+}
+
+/// Reuse local evaluations between solves over immutable source tables.
+/// Each module keeps only its latest evaluation. Catalog admission and
+/// cross-module publication run for every solve under the supplied policies.
+#[derive(Default)]
+pub struct ProgramScanCache<'source> {
+    modules: HashMap<&'source str, CachedLocalScans<'source>>,
+    #[cfg(test)]
+    evaluations: usize,
+}
+
+impl<'source> ProgramScanCache<'source> {
+    pub fn discover(
+        &mut self,
+        modules: &[ProgramModule<'source, '_>],
+        roots: &[ModuleId],
+    ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
+        discover_with(modules, roots, |module| self.evaluate(module))
+    }
+
+    fn evaluate(&mut self, module: &ProgramModule<'source, '_>) -> LocalScans {
+        let inputs = UnitPolicyInputs::from(module.policy);
+        if let Some(prior) = self.modules.get(module.name)
+            && std::ptr::eq(prior.tree, module.tree)
+            && std::ptr::eq(prior.table, module.table)
+            && prior.context == module.context
+            && prior.inputs == inputs
+            && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
+            && prior.reads.holds_under(module.policy.callback)
+        {
+            return prior.scans.clone();
+        }
+
+        #[cfg(test)]
+        {
+            self.evaluations += 1;
+        }
+        let log = CallbackReadLog::default();
+        let scans = LocalScans::evaluate(module, Some(&log));
+        self.modules.insert(
+            module.name,
+            CachedLocalScans {
+                tree: module.tree,
+                table: module.table,
+                context: module.context.clone(),
+                inputs,
+                opaque_activation_sources: module
+                    .opaque_activation_sources
+                    .map(<[SourceKey]>::to_vec),
+                reads: log.finish(),
+                scans: scans.clone(),
+            },
+        );
+        scans
+    }
+}
+
 /// Scan the admitted sources reachable from `roots` through C2's initializer
 /// import candidates and operand-free, exact local calls. A body with
 /// captures is considered under each proved initializer call's bindings.
 pub fn discover_program(
-    modules: &[ProgramModule<'_>],
+    modules: &[ProgramModule<'_, '_>],
     roots: &[ModuleId],
+) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
+    discover_with(modules, roots, |module| LocalScans::evaluate(module, None))
+}
+
+fn discover_with<'source>(
+    modules: &[ProgramModule<'source, '_>],
+    roots: &[ModuleId],
+    mut evaluate: impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     let mut names = HashMap::with_capacity(modules.len());
     for (index, module) in modules.iter().enumerate() {
@@ -132,17 +280,12 @@ pub fn discover_program(
     publications.resize_with(modules.len(), || None);
     while let Some(id) = queue.pop_front() {
         let module = &modules[id.0];
-        let mut evaluation = ModuleEvaluation::new(module.tree, module.table, module.policy);
-        let scan = scan_unit(
-            module.tree,
-            module.table,
-            &mut evaluation,
-            &module.context,
-            ScanUnit::Module,
-            module.opaque_activation_sources,
-        )
-        .expect("a canonical module has an initializer scan");
-        let mut admit = |scan: UnitScan| {
+        let LocalScans {
+            initializer,
+            publication,
+            activations,
+        } = evaluate(module);
+        let mut admit = |scan: Arc<UnitScan>| {
             let admissions = scan
                 .imports
                 .iter()
@@ -158,50 +301,19 @@ pub fn discover_program(
                 .collect();
             UnitDiscovery { scan, admissions }
         };
-        let initializer = admit(scan);
-        publications[id.0] = Some(publication::normal_exit(
-            module,
-            &evaluation,
-            initializer.scan(),
-        ));
+        let initializer = admit(initializer);
+        publications[id.0] = Some(publication);
         let mut owners = BTreeMap::new();
         let mut contextual_calls = BTreeMap::new();
-        let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
-        for call in &initializer.scan.local_calls {
-            let Some(row) = ssa.initializer_call(call.site) else {
-                continue;
-            };
-            let capture_free = row.captures.is_empty();
-            if (capture_free && owners.contains_key(&call.definition))
-                || contextual_calls.contains_key(&call.site)
-            {
-                continue;
-            }
-            let Some(scan) =
-                evaluation.with_initializer_activation(call.site, call.definition, |evaluation| {
-                    scan_unit(
-                        module.tree,
-                        module.table,
-                        evaluation,
-                        &module.context,
-                        ScanUnit::Owner(call.definition),
-                        module.opaque_activation_sources,
-                    )
-                })
-            else {
-                continue;
-            };
+        for (activation, scan) in activations {
             let unit = admit(scan);
-            if capture_free {
-                owners.insert(call.definition, unit);
-            } else {
-                contextual_calls.insert(
-                    call.site,
-                    ContextualCallDiscovery {
-                        definition: call.definition,
-                        unit,
-                    },
-                );
+            match activation {
+                ActivationScan::Owner(definition) => {
+                    owners.insert(definition, unit);
+                }
+                ActivationScan::Contextual { site, definition } => {
+                    contextual_calls.insert(site, ContextualCallDiscovery { definition, unit });
+                }
             }
         }
         discovered.insert(
@@ -234,6 +346,139 @@ mod tests {
         CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
     }
 
+    fn premise_policy(callback: &CallbackWritable) -> UnitPolicy<'_> {
+        UnitPolicy {
+            callback,
+            canonical_imports: true,
+            noncanonical_imports: &[],
+            callback_member_writes: Default::default(),
+            entry_invalid_members: Default::default(),
+            foreign_writes_builtins: false,
+            target_minor: 12,
+            target_sys_platform: None,
+            native_class_preparation: false,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        }
+    }
+
+    #[test]
+    fn cached_locals_requalify_uninterned_provider_members() {
+        use crate::closed_world::cfg::NameId;
+
+        let source = [
+            ("entry", "from provider import missing\nmissing()\n"),
+            ("provider", "pass\n"),
+        ];
+        let target = TargetMinor::from_minor(12).unwrap();
+        let trees = source.map(|(_, text)| tree_of(text, 12));
+        let tables = trees.each_ref().map(|tree| module_table(tree, target));
+        assert!(tables[1].names.find(&Box::<str>::from("missing")).is_none());
+        let names: Vec<_> = (0..tables[1].names.len())
+            .map(|index| NameId::from_index(u32::try_from(index).unwrap()))
+            .collect();
+        let whole = closed_callback();
+        let view = CallbackWritable::from_premise(Some(&[]), Some(&names), Some(&[]));
+        assert!(
+            names
+                .iter()
+                .all(|&name| whole.admits(name) == view.admits(name))
+        );
+
+        let replacement_provider_table = module_table(&trees[1], target);
+        let mut cache = ProgramScanCache::default();
+        for (callback, may_write) in [(&whole, false), (&view, true), (&whole, false)] {
+            let policies = [premise_policy(&whole), premise_policy(callback)];
+            let modules = [0, 1].map(|index| ProgramModule {
+                name: source[index].0,
+                tree: &trees[index],
+                table: &tables[index],
+                context: ModuleContext {
+                    module_name: Some(source[index].0),
+                    is_package: false,
+                },
+                policy: &policies[index],
+                opaque_activation_sources: None,
+            });
+            let cached = cache.discover(&modules, &[ENTRY]).unwrap();
+            assert_eq!(cached, discover_program(&modules, &[ENTRY]).unwrap());
+            assert_eq!(cache.evaluations, 2);
+            let [row] = cached[&ENTRY].imported_functions.as_slice() else {
+                panic!("expected one published binding");
+            };
+            assert!(
+                row.unresolved
+                    .contains(&PublicationObligation::MemberMayBeAbsentAtExit)
+            );
+            assert_eq!(
+                row.unresolved
+                    .contains(&PublicationObligation::NamespaceWrites),
+                may_write
+            );
+        }
+        // Same admitted sources, new catalog indices: never cache an
+        // admission or a ModuleId with the unit's source-owned facts.
+        let policy = premise_policy(&whole);
+        for (provider_table, evaluations) in [(&tables[1], 2), (&replacement_provider_table, 3)] {
+            let mut modules = [1, 0].map(|index| ProgramModule {
+                name: source[index].0,
+                tree: &trees[index],
+                table: &tables[index],
+                context: ModuleContext {
+                    module_name: Some(source[index].0),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            modules[0].table = provider_table;
+            let entry = ModuleId(1);
+            let cached = cache.discover(&modules, &[entry]).unwrap();
+            assert_eq!(cached, discover_program(&modules, &[entry]).unwrap());
+            assert_eq!(cache.evaluations, evaluations);
+            assert_eq!(
+                cached[&entry].imported_functions[0].provider,
+                SourceAdmission::Admitted(ModuleId(0))
+            );
+        }
+    }
+
+    #[test]
+    fn cached_scans_reject_changed_consumed_callback_reads() {
+        let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
+        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let spec = table.names.find(&Box::<str>::from("__spec__")).unwrap();
+        let whole = closed_callback();
+        let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
+        let mut cache = ProgramScanCache::default();
+        for (callback, evaluations, runtime) in [
+            (&whole, 1, false),
+            (&whole, 1, false),
+            (&changed, 2, true),
+            (&changed, 2, true),
+        ] {
+            let policy = premise_policy(callback);
+            let modules = [ProgramModule {
+                name: "p.m",
+                tree: &tree,
+                table: &table,
+                context: ModuleContext {
+                    module_name: Some("p.m"),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            }];
+            let cached = cache.discover(&modules, &[ENTRY]).unwrap();
+            assert_eq!(cached, discover_program(&modules, &[ENTRY]).unwrap());
+            assert_eq!(cache.evaluations, evaluations);
+            let [site] = cached[&ENTRY].initializer.scan().sites.as_slice() else {
+                panic!("expected one relative import");
+            };
+            assert_eq!(site.plan.requires_runtime_execution, runtime);
+        }
+    }
+
     #[test]
     fn captured_import_uses_the_binding_at_call_time() {
         let source = "target = 'early'\ndef activate():\n    __import__(target)\ntarget = 'actual'\nactivate()\ntarget = 'late'\n";
@@ -246,7 +491,7 @@ mod tests {
             ],
             &[ENTRY],
             &[],
-            &CallbackWritable::All,
+            &CallbackWritable::ALL,
         )
         .unwrap();
         assert_eq!(
@@ -280,7 +525,7 @@ mod tests {
             ),
             (
                 "target = 'candidate'\ndef activate():\n    callback()\n    __import__(target)\nactivate()\n",
-                CallbackWritable::All,
+                CallbackWritable::ALL,
             ),
         ] {
             let reached = run_program_fixture_with_callback(
@@ -349,7 +594,7 @@ mod tests {
                 &[("entry", source), ("stale", "")],
                 &[ENTRY],
                 &[],
-                &CallbackWritable::All,
+                &CallbackWritable::ALL,
             )
             .unwrap();
             let module = &reached[&ENTRY];
@@ -367,7 +612,7 @@ mod tests {
                 &[("entry", source), ("stale", "")],
                 &[ENTRY],
                 &[],
-                &CallbackWritable::All,
+                &CallbackWritable::ALL,
             )
             .unwrap();
             let module = &reached[&ENTRY];
