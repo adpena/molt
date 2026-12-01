@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use super::cfg::{self, BlockId, Cfg, Event, Names, Var};
+use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
 use crate::tree::{Node, Tree};
@@ -29,6 +30,178 @@ fn tree_of(source: &str, minor: u8) -> Tree {
 fn scopes_of(tree: &Tree, minor: u8) -> ScopeTree {
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
     ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
+}
+
+fn run_program_fixture(
+    sources: &[(&str, &str)],
+    roots: &[ModuleId],
+    activation_arguments: &[(crate::tree::NodeId, Box<str>)],
+) -> Result<std::collections::BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
+    use super::premise::CallbackWritable;
+    use super::program::{ProgramModule, discover_program};
+    use super::scan::ModuleContext;
+    use super::transfer::{CodeRebinding, UnitPolicy};
+
+    let target = TargetMinor::from_minor(12).unwrap();
+    let trees: Vec<_> = sources
+        .iter()
+        .map(|(_, source)| tree_of(source, 12))
+        .collect();
+    let tables: Vec<_> = trees
+        .iter()
+        .map(|tree| super::table::module_table(tree, target))
+        .collect();
+    let policy = UnitPolicy {
+        callback: &CallbackWritable::All,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        native_class_preparation: false,
+        activation_arguments,
+        code_rebinding: CodeRebinding::Closed,
+    };
+    let modules: Vec<_> = sources
+        .iter()
+        .zip(trees.iter().zip(&tables))
+        .map(|(&(name, _), (tree, table))| ProgramModule {
+            name,
+            tree,
+            table,
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        })
+        .collect();
+    discover_program(&modules, roots)
+}
+
+#[test]
+fn program_source_closure_follows_import_cycles_without_executing_a_read_function() {
+    let sources = [
+        (
+            "molt_cycle_left",
+            "import molt_cycle_right\ndef hold():\n    import molt_cycle_unused\nsaved = hold\n",
+        ),
+        ("molt_cycle_right", "import molt_cycle_left\n"),
+        ("molt_cycle_unused", "pass\n"),
+    ];
+    let left = ModuleId(0);
+    let right = ModuleId(1);
+    for roots in [&[left][..], &[left, right, left][..], &[right, left][..]] {
+        let reached = run_program_fixture(&sources, roots, &[]).unwrap();
+        assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [left, right]);
+        assert_eq!(
+            reached[&left].candidates().collect::<Vec<_>>(),
+            [("molt_cycle_right", SourceAdmission::Admitted(right))]
+        );
+        assert_eq!(
+            reached[&right].candidates().collect::<Vec<_>>(),
+            [("molt_cycle_left", SourceAdmission::Admitted(left))]
+        );
+        let scan = reached[&left].scan();
+        let [held] = scan.declarations.as_slice() else {
+            panic!("expected the retained function declaration");
+        };
+        assert!(scan.demands.iter().any(|demand| {
+            demand.source == held.owner && demand.phase == crate::facts::result::DemandPhase::Read
+        }));
+    }
+}
+
+#[test]
+fn program_source_closure_keeps_unresolved_sites_under_their_module() {
+    let sources = [
+        ("left", "import absent\n__import__(external)\n"),
+        ("right", "import absent\n__import__(external)\n"),
+    ];
+    let left = ModuleId(0);
+    let right = ModuleId(1);
+    let reached = run_program_fixture(&sources, &[left, right], &[]).unwrap();
+    for id in [left, right] {
+        let module = &reached[&id];
+        assert_eq!(
+            module.candidates().collect::<Vec<_>>(),
+            [("absent", SourceAdmission::RequiresResolver)]
+        );
+        let [statement, call] = module.scan().sites.as_slice() else {
+            panic!("expected the statement and the dynamic call");
+        };
+        assert_eq!(statement.source, reached[&left].scan().sites[0].source);
+        assert!(statement.request.is_some());
+        assert!(call.request.is_none());
+        assert!(call.plan.requires_runtime);
+    }
+}
+
+#[test]
+fn program_source_closure_retains_imported_call_evidence_without_admitting_its_body() {
+    let sources = [
+        (
+            "entry",
+            "from provider import activate\nactivate('third')\n",
+        ),
+        ("provider", "def activate(name):\n    __import__(name)\n"),
+        ("third", "pass\n"),
+    ];
+    let reached = run_program_fixture(&sources, &[ModuleId(0)], &[]).unwrap();
+    assert_eq!(
+        reached.keys().copied().collect::<Vec<_>>(),
+        [ModuleId(0), ModuleId(1)]
+    );
+    let entry = &reached[&ModuleId(0)];
+    assert_eq!(
+        entry.candidates().collect::<Vec<_>>(),
+        [
+            ("provider", SourceAdmission::Admitted(ModuleId(1))),
+            ("provider.activate", SourceAdmission::RequiresResolver),
+        ]
+    );
+    let [binding] = entry.scan().bindings.as_slice() else {
+        panic!("expected one import binding");
+    };
+    assert_eq!(binding.member.as_deref(), Some("activate"));
+    assert!(
+        entry
+            .scan()
+            .calls
+            .iter()
+            .any(|call| call.callees.contains(&binding.alias))
+    );
+}
+
+#[test]
+fn program_source_closure_refuses_invalid_catalogs_and_roots() {
+    use crate::tree::NodeId;
+
+    let entry = ("entry", "pass\n");
+    let root = ModuleId(0);
+    let missing = ModuleId(1);
+    assert_eq!(
+        run_program_fixture(&[("", "pass\n")], &[root], &[]).unwrap_err(),
+        ProgramInputError::EmptyModuleName(root)
+    );
+    assert_eq!(
+        run_program_fixture(&[entry, entry], &[root], &[]).unwrap_err(),
+        ProgramInputError::DuplicateModuleName {
+            first: root,
+            second: missing
+        }
+    );
+    assert_eq!(
+        run_program_fixture(&[entry], &[root, missing], &[]).unwrap_err(),
+        ProgramInputError::UnknownRoot(missing)
+    );
+    assert_eq!(
+        run_program_fixture(&[entry], &[root], &[(NodeId(0), "argument".into())]).unwrap_err(),
+        ProgramInputError::ContextualModulePolicy(root)
+    );
 }
 
 #[test]
@@ -2229,14 +2402,14 @@ fn owner_scans_fixture_agrees_with_python() {
 /// wider than a JSON number: every integer of 16 or more digits outside a
 /// string is read as decimal text ([`mask_of`] parses it).
 fn recorded_scan_line(line: &str) -> serde_json::Value {
-    let mut quoted = String::with_capacity(line.len());
+    let mut quoted = Vec::with_capacity(line.len());
     let (mut in_string, mut escaped) = (false, false);
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
         if in_string {
-            quoted.push(byte as char);
+            quoted.push(byte);
             match (escaped, byte) {
                 (true, _) => escaped = false,
                 (false, b'\\') => escaped = true,
@@ -2250,10 +2423,7 @@ fn recorded_scan_line(line: &str) -> serde_json::Value {
             in_string = true;
         }
         let starts_number = byte.is_ascii_digit()
-            && !matches!(
-                quoted.as_bytes().last(),
-                Some(b'.' | b'e' | b'E' | b'-' | b'+')
-            );
+            && !matches!(quoted.last(), Some(b'.' | b'e' | b'E' | b'-' | b'+'));
         if starts_number {
             let end = bytes[index..]
                 .iter()
@@ -2261,21 +2431,35 @@ fn recorded_scan_line(line: &str) -> serde_json::Value {
                 .map_or(bytes.len(), |offset| index + offset);
             let fractional = matches!(bytes.get(end), Some(b'.' | b'e' | b'E'));
             if end - index >= 16 && !fractional {
-                quoted.push('"');
-                quoted.push_str(&line[index..end]);
-                quoted.push('"');
+                quoted.push(b'"');
+                quoted.extend_from_slice(&bytes[index..end]);
+                quoted.push(b'"');
             } else {
-                quoted.push_str(&line[index..end]);
+                quoted.extend_from_slice(&bytes[index..end]);
             }
             index = end;
             continue;
         }
-        // Copy one whole UTF-8 character.
-        let width = line[index..].chars().next().map_or(1, char::len_utf8);
-        quoted.push_str(&line[index..index + width]);
-        index += width;
+        quoted.push(byte);
+        index += 1;
     }
-    serde_json::from_str(&quoted).expect("a JSON line")
+    serde_json::from_slice(&quoted).expect("a JSON line")
+}
+
+#[test]
+fn recorded_scan_lines_keep_unicode_spellings_and_wide_masks() {
+    let literal = "\u{feff}café\" 🐍12345678901234567890";
+    let key = "clé";
+    let expected = serde_json::json!({
+        key: literal,
+        "mask": "123456789012345678901234567890",
+    });
+    let line = format!(
+        "{{{}:{},\"mask\":123456789012345678901234567890}}",
+        serde_json::to_string(key).unwrap(),
+        serde_json::to_string(literal).unwrap()
+    );
+    assert_eq!(recorded_scan_line(&line), expected);
 }
 
 /// Development harness for the scan projection over a scratch recording

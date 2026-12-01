@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
+use crate::backend_process::protocol::schema_generated::{SyntaxFactsRequest, SyntaxFactsSource};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -236,11 +237,22 @@ fn syntax_facts_request(source: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!(
-        "{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},\"syntax_facts\":{{\"target_minor\":15,\
-         \"store\":null,\"sources\":[{{\"key\":\"{key}\",\"path\":null,\"text\":{}}}]}}}}",
-        serde_json::to_string(source).expect("json string")
-    )
+    let request = SyntaxFactsRequest {
+        target_minor: 15,
+        store: None,
+        sources: vec![SyntaxFactsSource {
+            key,
+            path: None,
+            text: Some(source.to_owned()),
+            package: None,
+            support_roots: Vec::new(),
+        }],
+    };
+    serde_json::json!({
+        "version": BACKEND_DAEMON_PROTOCOL_VERSION,
+        "syntax_facts": request,
+    })
+    .to_string()
 }
 
 #[test]
