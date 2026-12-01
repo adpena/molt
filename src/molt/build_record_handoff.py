@@ -4,13 +4,12 @@ After a build-record miss the launcher (``runtime/molt-launcher``) execs Python
 with ``MOLT_BUILD_RECORD_HANDOFF``: the hex of a MessagePack
 ``build_record_schema_generated.Handoff`` naming the request's key, the record
 path and why the record missed. The first statement of ``molt.cli.__main__``
-takes it from the environment, before any process can start, so no other
+consumes it through the CLI environment owner before any process can start, so no other
 process ever receives it (invariant I7); this module holds it for the build.
 """
 
 from __future__ import annotations
 
-from collections.abc import MutableMapping
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -29,14 +28,13 @@ _HANDOFF: Handoff | HandoffRejection | None = None
 _TAKEN = False
 
 
-def take(environ: MutableMapping[str, str]) -> None:
-    """Pop the handoff once; a later call only removes the variable again.
+def accept(raw: str | None) -> None:
+    """Accept the consumed launcher value once; a later call leaves it alone.
 
     A malformed or foreign-schema handoff retains its refusal so a verbose
     build can name why it ran without a record.
     """
     global _HANDOFF, _TAKEN
-    raw = environ.pop(HANDOFF_VARIABLE, None)
     if _TAKEN:
         return
     _TAKEN = True

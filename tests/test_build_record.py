@@ -3018,15 +3018,12 @@ def test_the_handoff_is_taken_once_and_foreign_values_are_refused() -> None:
             ),
         ):
             build_record_handoff._HANDOFF, build_record_handoff._TAKEN = None, False
-            environ = {build_record_handoff.HANDOFF_VARIABLE: value}
-            build_record_handoff.take(environ)
-            assert build_record_handoff.HANDOFF_VARIABLE not in environ
+            build_record_handoff.accept(value)
             assert build_record_handoff.current() == expected
-        # A later take only strips the variable again: the first value stays.
+        # A later accepted value never replaces the first one.
         build_record_handoff._HANDOFF, build_record_handoff._TAKEN = None, False
-        build_record_handoff.take({build_record_handoff.HANDOFF_VARIABLE: encoded})
-        again = {build_record_handoff.HANDOFF_VARIABLE: "00"}
-        build_record_handoff.take(again)
-        assert not again and build_record_handoff.current() == handoff
+        build_record_handoff.accept(encoded)
+        build_record_handoff.accept("00")
+        assert build_record_handoff.current() == handoff
     finally:
         build_record_handoff._HANDOFF, build_record_handoff._TAKEN = saved

@@ -146,21 +146,10 @@ def main(build_fn: Callable[[BuildRequest], int] | None = None) -> int:
         parser.print_help()
         sys.exit(0)
 
-    if args.command == "build":
-        from molt import build_record_handoff
+    from molt.cli.entrypoint_dispatch import recording_command
 
-        handoff = build_record_handoff.current()
-        if isinstance(handoff, build_record_handoff.HandoffRejection):
-            if args.verbose:
-                print(f"Build record not used: {handoff.value}", file=sys.stderr)
-        elif handoff is not None:
-            from molt.build_record import report_python_startup
-            from molt.cli.build_command import recording_launcher_build
-
-            with recording_launcher_build(build_fn, handoff) as recorded_build:
-                report_python_startup()
-                return _dispatch_parsed_command(args, parser, recorded_build)
-    return _dispatch_parsed_command(args, parser, build_fn)
+    with recording_command(args, build_fn) as recorded_build:
+        return _dispatch_parsed_command(args, parser, recorded_build)
 
 
 def _dispatch_parsed_command(

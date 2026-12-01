@@ -2,14 +2,14 @@
 launcher runs in an environment (``-P -m molt.cli``) and the bundle bootstrap
 runs through ``runpy``."""
 
-import os
 import sys
 
 from molt import build_record_handoff
+from molt.cli.env_overrides import take_launcher_handoff
 
 # The launcher's handoff reaches this process only: take it before anything
 # can start a child (HF-250, invariant I7).
-build_record_handoff.take(os.environ)
+build_record_handoff.accept(take_launcher_handoff())
 
 from molt.host_python import unsupported_frontend_python  # noqa: E402
 
