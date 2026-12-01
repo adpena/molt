@@ -208,6 +208,35 @@ and is expensive to retrofit:
    rewrites (HF-204), so learned heuristics and AI agents can propose optimizations that the
    compiler verifies instead of trusts.
 
+### Checking the discovery result
+
+Use a positive rule stratum for current reachability. A candidate set closed under the rules
+covers every derivable fact. To claim exact closure, every retained fact also needs support
+from current inputs. A derivation rank can check this independently of solver order: each
+proof cites a rule and lower-ranked premises. The rank belongs to the derivation, so cyclic
+source graphs can still have finite proofs. An unknown runtime writer or unresolved request
+remains an explicit obligation outside such an exact claim. Check negative conclusions only
+after their supporting stratum settles.
+[Szabó et al., OOPSLA](https://real.mtak.hu/113768/1/3276509.pdf)
+
+For a call-time binding, check the emitted event ID, source generation and transfer across
+each incoming normal or exceptional edge. Lean can prove coverage by induction over paths
+once those transfer rules have concrete semantics. The existing TIR translation validator and
+Python expression model cover narrower domains. An import removed from the graph requires a
+forward coverage argument for every realized request. Use the existing independent-checker
+policy and TIR proof-kind registry when a TIR pass consumes such a fact.
+[Typed identity and independent checks](foundation/typed_identity_state_machines.md)
+
+Use Quint for schedules and publication. Bind semantic observations at edit, failure, retry
+and commit to implementation traces. Require the distinguishing transition to occur and a
+selected mutant to fail on that transition. A four-revision Python discovery experiment with
+two mutually recursive functions produced the same graph with fresh and reused caches at
+each edit. The optional leaf remained after one caller was removed, disappeared after the
+last caller was removed, and returned after a caller was restored. A research Quint trace
+check reproduced those observations and rejected the stale-union mutant. A Lean prototype
+established the ranked-closure implication for monotone positive rules. Connecting a checker
+to the production Rust solver and measuring its costs remain HF-938 work.
+
 ## Phase 1 progress
 
 - R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor

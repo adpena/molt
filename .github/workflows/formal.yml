@@ -10,9 +10,9 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   MOLT_QUINT_NPM_PACKAGE: "@informalsystems/quint@0.33.1"
-  MOLT_QUINT_RUST_EVALUATOR_VERSION: "v0.7.0"
+  MOLT_QUINT_RUST_EVALUATOR_VERSION: "v0.7.1"
   MOLT_QUINT_RUST_EVALUATOR_ASSET: "quint_evaluator-x86_64-unknown-linux-gnu.tar.gz"
-  MOLT_QUINT_RUST_EVALUATOR_SHA256: "869adb8762a518483eb39f67fde622253a58527494e15afe77d610a0b6dab7d2"
+  MOLT_QUINT_RUST_EVALUATOR_SHA256: "ce0502bdef65dc26c242a9e56379a9bb26de6f3db38f0e3989339d46a542f5eb"
 
 jobs:
   formal-lean:
@@ -88,6 +88,13 @@ jobs:
       - name: Install Quint Rust evaluator
         run: |
           set -euo pipefail
+          # The CLI selects its own evaluator. Verify the checked archive is the one it will run.
+          manager="$RUNNER_TEMP/quint/lib/node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js"
+          selected=$(node -p 'require(process.argv[1]).QUINT_EVALUATOR_VERSION' "$manager")
+          if [[ "$selected" != "$MOLT_QUINT_RUST_EVALUATOR_VERSION" ]]; then
+            echo "Quint requires evaluator $selected, workflow provisions $MOLT_QUINT_RUST_EVALUATOR_VERSION" >&2
+            exit 1
+          fi
           evaluator_dir="$HOME/.quint/rust-evaluator-${MOLT_QUINT_RUST_EVALUATOR_VERSION}"
           asset_path="$RUNNER_TEMP/${MOLT_QUINT_RUST_EVALUATOR_ASSET}"
           mkdir -p "$evaluator_dir"
