@@ -322,13 +322,14 @@ def c_modules(snapshot: SourceSnapshot) -> frozenset[str]:
     package) and not frozen Python code. Molt provides these as C glue."""
     data = version_data(snapshot)
     python = {name for name in data.py_modules if "." not in name}
+    frozen = _frozen_roots(snapshot)
     return frozenset(
         name
         for name in data.modules
         if "." not in name
         and name not in python
         and name not in data.packages
-        and name not in _frozen_roots(snapshot)
+        and name not in frozen
     )
 
 

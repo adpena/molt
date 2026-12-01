@@ -9,6 +9,7 @@ import pytest
 
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
+from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator, compile_to_tir
 from molt.frontend.class_model import GuardedInitializerCandidate
@@ -1464,10 +1465,12 @@ def test_super_method_prefix_consumes_nullable_before_keyword_or_suspension(
         ("os", "stdlib", False),
         # A user module named like a C module is user code.
         ("sys", "user", False),
+        # A dotted child has a distinct source provider.
+        ("sys.helper", "stdlib", False),
     ],
 )
 def test_c_glue_functions_carry_the_native_execution_kind(
-    module_name: str, role: str, native: bool
+    module_name: str, role: ModuleSourceRole, native: bool
 ) -> None:
     # HF-1035: SourceOwner.C_GLUE from CPYTHON_C_MODULES and the source role.
     gen = SimpleTIRGenerator(

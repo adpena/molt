@@ -648,6 +648,24 @@ fn async_work_polls(f: &TirFunction) -> usize {
 }
 
 #[test]
+fn python_to_native_glue_keeps_its_call_return_observation() {
+    let caller = looped_caller_with_polls(false);
+    let mut callee = const_callee();
+    callee.execution_kind = molt_ir::ir::ExecutionKind::Native;
+    let mut module = module(vec![caller, callee]);
+    let (graph, summaries) = analysis(&module);
+    let stats = run_inliner(
+        &mut module,
+        &graph,
+        &summaries,
+        &TargetInfo::native_release_fast(),
+        &HashSet::default(),
+    );
+    assert_eq!(stats.sites_inlined, 0);
+    assert_eq!(async_work_polls(&module.functions[0]), 2);
+}
+
+#[test]
 fn run_inliner_retires_an_inlined_calls_poll_and_keeps_the_back_edge_poll() {
     // J4 (call_anatomy.md 4.8): the call-return poll belongs to a call. The
     // inlined body is no call, so only the back edge keeps a poll. A poll

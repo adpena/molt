@@ -1870,6 +1870,9 @@ mod tests {
             &native,
         );
         let mut contract_mutations = Vec::new();
+        let mut native_glue = baseline.clone();
+        native_glue.execution_kind = molt_ir::ir::ExecutionKind::Native;
+        contract_mutations.push(native_glue);
         let mut changed = baseline.clone();
         changed.return_abi = molt_ir::FunctionReturnAbi::Value;
         contract_mutations.push(changed);

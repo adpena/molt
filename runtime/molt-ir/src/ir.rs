@@ -558,7 +558,7 @@ pub enum CodeTemperature {
 /// returns. So a native body gets no call-return polls; its caller's own
 /// call-return poll observes the work. Loop backedges still poll, so a long
 /// glue loop keeps servicing signals and the GIL hand-over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecutionKind {
     /// Python code: CPython checks the eval breaker after calls.

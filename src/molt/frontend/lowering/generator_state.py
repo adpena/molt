@@ -462,10 +462,10 @@ class GeneratorStateMixin(GeneratorMixinBase):
         # SourceOwner.C_GLUE (HF-1035): a stdlib module standing in for one
         # CPython implements in C runs as C-level code. Its functions carry
         # `execution_kind = native`.
-        self.c_glue_module = (
+        self.c_glue_module: bool = (
             module_source_role == "stdlib"
             and module_name is not None
-            and module_name.partition(".")[0]
+            and module_name
             in CPYTHON_C_MODULES[f"{target_python[0]}.{target_python[1]}"]
         )
         self.namespace_premise: PythonNamespacePremise | None = namespace_premise
