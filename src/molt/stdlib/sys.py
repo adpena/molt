@@ -624,3 +624,31 @@ if _require_intrinsic("molt_sys_platform")() == "darwin":
 ) = _metadata_views()
 del _metadata_views
 del _require_intrinsic
+
+
+# CPython 3.14 added `sys._jit` (Python/sysmodule.c `_jit_module`), a module
+# named "sys._jit" that sys holds but `sys.modules` does not list. Molt
+# compiles ahead of time, so no frame runs CPython JIT code: each query
+# answers False, as on a CPython build without the JIT. CPython's
+# `test.support` reads `sys._jit.is_enabled()` at import.
+if version_info[1] >= 14:
+
+    def is_available() -> bool:
+        """Return True if the current Python executable supports JIT compilation, and False otherwise."""
+        return False
+
+    def is_enabled() -> bool:
+        """Return True if JIT compilation is enabled for the current Python process (implies sys._jit.is_available()), and False otherwise."""
+        return False
+
+    def is_active() -> bool:
+        """Return True if the topmost Python frame is currently executing JIT code (implies sys._jit.is_enabled()), and False otherwise."""
+        return False
+
+    _jit = type(modules["builtins"])(
+        "sys._jit", "Utilities for observing just-in-time compilation."
+    )
+    _jit.is_available = is_available
+    _jit.is_enabled = is_enabled
+    _jit.is_active = is_active
+    del is_available, is_enabled, is_active
