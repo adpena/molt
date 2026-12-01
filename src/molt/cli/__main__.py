@@ -4,20 +4,20 @@ runs through ``runpy``."""
 
 import sys
 
-from molt import build_record_handoff
-from molt.cli.env_overrides import take_launcher_handoff
-
-# The launcher's handoff reaches this process only: take it before anything
-# can start a child (HF-250, invariant I7).
-build_record_handoff.accept(take_launcher_handoff())
-
-from molt.host_python import unsupported_frontend_python  # noqa: E402
+from molt.host_python import unsupported_frontend_python
 
 # Name an unsupported interpreter before an unrelated import fails (HF-759).
 _UNSUPPORTED = unsupported_frontend_python()
 if _UNSUPPORTED is not None:
     print(f"molt: error: {_UNSUPPORTED}", file=sys.stderr)
     raise SystemExit(2)
+
+from molt import build_record_handoff  # noqa: E402
+from molt.cli.env_overrides import take_launcher_handoff  # noqa: E402
+
+# The preflight above cannot start a child. Consume launcher transport before
+# importing the compiler or starting any child (HF-250, invariant I7).
+build_record_handoff.accept(take_launcher_handoff())
 
 from typing import NoReturn  # noqa: E402
 
