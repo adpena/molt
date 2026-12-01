@@ -484,6 +484,8 @@ simpleir_function_reference_s_value_kinds = ["func_new", "func_new_closure"]
 # or external target (decoded at TIR ingest, HF-821 B1); `alloc_task` may name
 # a runtime poll function (`molt_async_sleep_poll`); `object_new_bound` names
 # the initializer its inline construction enters (design 79, fact 1).
+# `published`: only Rust's recovered function signature turns this cell read
+# into a required compiled reference. An ordinary read has no function edge.
 # Dead-function elimination retains exactly the ids these operations carry.
 simpleir_function_reference_roles = [
     { kind = "call", role = "optional" },
@@ -493,6 +495,8 @@ simpleir_function_reference_roles = [
     { kind = "call_class_candidate", role = "required" },
     { kind = "func_new", role = "required" },
     { kind = "func_new_closure", role = "required" },
+    { kind = "module_get_global", role = "published" },
+    { kind = "static_cell_load", role = "published" },
     { kind = "alloc_task", role = "optional" },
     { kind = "call_async", role = "optional" },
     { kind = "stateful_locals_register", role = "optional" },

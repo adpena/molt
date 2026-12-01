@@ -5700,6 +5700,8 @@ def test_defined_function_reference_authority_is_distinct_and_generated() -> Non
         "alloc_task": "Optional",
         "call_async": "Optional",
         "stateful_locals_register": "Optional",
+        "module_get_global": "Published",
+        "static_cell_load": "Published",
         # A planned construction names its proven initializer (design 79).
         "object_new_bound": "Optional",
     }
@@ -5714,7 +5716,9 @@ def test_defined_function_reference_authority_is_distinct_and_generated() -> Non
     ]
     projected: dict[str, object] = {}
     exec(gen.render_py(data), projected)
-    assert projected["SIMPLEIR_FUNCTION_REFERENCE_KINDS"] == expected
+    assert projected["SIMPLEIR_FUNCTION_REFERENCE_KINDS"] == {
+        kind for kind in expected if roles[kind] != "Published"
+    }
     assert projected["SIMPLEIR_FUNCTION_REFERENCE_S_VALUE_KINDS"] == {
         "func_new",
         "func_new_closure",
