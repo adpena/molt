@@ -375,6 +375,13 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   A from-import used as a callee can also carry a module-qualified candidate from its provider's
   normal exit. The publication retains its initialization-order, resolver and mutation obligations.
   Import-cycle membership comes from one strong-component decomposition of the admitted graph.
+  Reexports now propagate possible declarations through demanded provider members. Each
+  intermediate from-import retains its own unresolved binding. Member demands and exit
+  origins meet once per pair in one solve generation. Two disjoint joins cover old demands
+  with new candidates and new demands with all candidates. The discovery certificate proves
+  this set equality, and the Rust tests compare dispatch with the Cartesian product across
+  arrival orders. On SQLGlot 30.24.0, the package's `diff` export led to the declaration
+  in `sqlglot.diff` at line 67, in agreement with isolated CPython.
 - C1 construction at the current C3 semantics (2026-12-01). SSA forwards a sole
   reachable predecessor in forward control flow, then lays each value directly into its
   event's interval in reverse postorder. The standard-library oracle also compares that
