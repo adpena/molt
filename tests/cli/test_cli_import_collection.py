@@ -654,7 +654,7 @@ def test_prefixed_module_root_is_external_admission_root(
     (vendor_package / "__init__.py").write_text("", encoding="utf-8")
     monkeypatch.setenv("MOLT_MODULE_ROOTS", f"upstream.pkg={vendor_package}")
 
-    resolved = cli_build_inputs._resolve_module_root_resolution(
+    resolved = cli_module_resolution.resolve_module_roots(
         ROOT,
         ROOT,
         entry_search_root=ROOT,
@@ -4847,7 +4847,7 @@ def test_respect_pythonpath_keeps_repo_src_internal(
     src_root = ROOT / "src"
     monkeypatch.setenv("PYTHONPATH", str(src_root))
 
-    resolved = cli_build_inputs._resolve_module_root_resolution(
+    resolved = cli_module_resolution.resolve_module_roots(
         ROOT,
         ROOT,
         entry_search_root=ROOT,

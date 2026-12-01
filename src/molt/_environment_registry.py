@@ -3894,7 +3894,7 @@ _REGISTRY_JSON = r"""{
       "kind": "bool",
       "name": "MOLT_HERMETIC_MODULE_ROOTS",
       "output_neutral": false,
-      "owner": "src/molt/cli/build_inputs.py",
+      "owner": "src/molt/cli/module_resolution.py",
       "summary": "Truthy values (1, true, yes, on) stop molt build from auto-adding .venv and .molt-venv site-packages. The entry search root (CPython sys.path[0]), discovered src and vendor roots, MOLT_MODULE_ROOTS, respected PYTHONPATH, and explicit lib paths remain searchable; this value also keys the molt-run wrapper build cache.",
       "values": []
     },
@@ -4455,7 +4455,7 @@ _REGISTRY_JSON = r"""{
       "kind": "path-list",
       "name": "MOLT_MODULE_ROOTS",
       "output_neutral": false,
-      "owner": "src/molt/cli/build_inputs.py",
+      "owner": "src/molt/cli/module_resolution.py",
       "summary": "os.pathsep-separated external module roots for molt build imports, the compiled runtime's sys.path, and Cython package custody; each entry is a plain path or a dotted alias (pkg.name=/path), missing entries are reported, and this value keys the molt-run wrapper build cache. Plain roots follow the entry search root; unset leaves the default entry, src, vendor, and automatic site-package policies in effect.",
       "values": []
     },

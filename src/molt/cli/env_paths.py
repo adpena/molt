@@ -7,9 +7,15 @@ from molt.process_environment import ProcessEnvironmentBuilder
 import os
 from pathlib import Path
 
-from molt.cli.deps import _molt_venv_path
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.source_root import MOLT_SOURCE_ROOT_ENV
+
+
+MOLT_VENV_DIR = ".molt-venv"
+
+
+def _molt_venv_path(project_root: Path) -> Path:
+    return project_root / MOLT_VENV_DIR
 
 
 def _vendor_roots(
