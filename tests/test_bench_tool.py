@@ -859,7 +859,10 @@ def test_measure_molt_run_classifies_rss_guard_failure(
     }
 
 
-def test_bench_batch_server_starts_in_guarded_process_group(monkeypatch) -> None:
+def test_bench_batch_server_starts_in_guarded_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     captured: dict[str, object] = {}
 
     class FakeClient:
@@ -873,7 +876,12 @@ def test_bench_batch_server_starts_in_guarded_process_group(monkeypatch) -> None
 
     monkeypatch.setattr(bench_tool, "BatchCompileServerClient", FakeClient)
 
-    server = bench_tool._BenchBatchBuildServer({})
+    server = bench_tool._BenchBatchBuildServer(
+        {
+            "MOLT_EXT_ROOT": str(tmp_path),
+            "CARGO_TARGET_DIR": str(tmp_path / "target"),
+        }
+    )
     assert captured == {}
     server.start()
     server.close()
@@ -1147,7 +1155,12 @@ def test_classified_retry_and_eviction_preserve_the_lane_guard(
         start_guard,
     )
     monkeypatch.setattr(bench_tool, "BatchCompileServerClient", Client)
-    server = bench_tool._BenchBatchBuildServer({})
+    server = bench_tool._BenchBatchBuildServer(
+        {
+            "MOLT_EXT_ROOT": str(tmp_path),
+            "CARGO_TARGET_DIR": str(tmp_path / "target"),
+        }
+    )
     project = tmp_path / "sealed-project"
     project.mkdir()
     server.start()
