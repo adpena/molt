@@ -72,7 +72,7 @@ pub(super) fn project(
     let Node::Module { body } = tree.node(Tree::ROOT) else {
         return SourceAllExports::Incomplete;
     };
-    let export = table.names.find(&"__all__".into());
+    let export = table.names.find("__all__");
     if evaluation.foreign_namespace_write(export) {
         return SourceAllExports::Unknown(ForeignWrite);
     }
@@ -136,7 +136,7 @@ pub(super) fn project(
         proof = SourceAllExports::Unknown(uncertainty);
     }
     if proof == SourceAllExports::Absent
-        && let Some(name) = table.names.find(&"__getattr__".into())
+        && let Some(name) = table.names.find("__getattr__")
     {
         let written = scopes.iter().any(|scope| {
             table.graphs[scope.index()].cfg().blocks.iter().any(|block| {

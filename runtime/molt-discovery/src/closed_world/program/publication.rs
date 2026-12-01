@@ -458,7 +458,7 @@ fn qualify_provider(
     }
     // A source binding crosses module-local interners here. The remaining
     // lookup and write-premise queries use the provider's typed NameId.
-    let name = module.table.names.find(&Box::<str>::from(member));
+    let name = module.table.names.find(member);
     if module.policy.callback.admits_provider_member(name) {
         row.unresolved.push(PublicationObligation::NamespaceWrites);
     }

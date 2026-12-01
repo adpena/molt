@@ -145,6 +145,23 @@ mod tests {
     use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
 
     #[test]
+    fn source_tables_transfer_between_workers_and_share_lazy_ssa() {
+        let target = TargetMinor::from_minor(12).unwrap();
+        let table = std::thread::spawn(move || {
+            let tree = tree_of("def read(x):\n    return x\n", target.minor());
+            module_table(&tree, target)
+        })
+        .join()
+        .unwrap();
+        assert!(table.graphs[1].ssa.get().is_none());
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| table.graphs[1].ssa());
+            let local = table.graphs[1].ssa();
+            assert!(std::ptr::eq(local, worker.join().unwrap()));
+        });
+    }
+
+    #[test]
     fn owner_ssa_is_shared_and_only_materializes_when_queried() {
         let tree = tree_of(
             "def queried():\n    import leaf\ndef dormant():\n    import other\n",
