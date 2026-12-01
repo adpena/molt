@@ -6,7 +6,6 @@ SafeTensors do not pay the compile-time cost of unrelated format loaders.
 """
 
 import json
-import math
 import struct
 import _intrinsics as _molt_intrinsics
 from . import Buffer
@@ -17,7 +16,7 @@ Tensor = None
 _SAFETENSOR_DTYPES = {
     "F64": ("d", 8),
     "F32": ("f", 4),
-    "F16": (None, 2),
+    "F16": ("e", 2),
     "BF16": (None, 2),
     "I64": ("q", 8),
     "I32": ("i", 4),
@@ -124,28 +123,6 @@ class _SafeTensorMap:
             yield self[key]
 
 
-def _decode_f16(raw: bytes) -> list:
-    """Decode IEEE 754 half-precision floats to Python floats."""
-    result = []
-    for i in range(0, len(raw), 2):
-        h = struct.unpack_from("<H", raw, i)[0]
-        sign = (h >> 15) & 1
-        exp = (h >> 10) & 0x1F
-        frac = h & 0x3FF
-
-        if exp == 0:
-            val = math.ldexp(frac, -24)
-        elif exp == 31:
-            val = float("inf") if frac == 0 else float("nan")
-        else:
-            val = math.ldexp(frac + 1024, exp - 25)
-
-        if sign:
-            val = -val
-        result.append(val)
-    return result
-
-
 def _decode_bf16(raw: bytes) -> list:
     """Decode BFloat16 values to Python floats."""
     result = []
@@ -158,9 +135,7 @@ def _decode_bf16(raw: bytes) -> list:
 
 
 def _decode_safetensor_values(raw: bytes, dtype_str: str) -> list:
-    if dtype_str == "F16":
-        values = _decode_f16(raw)
-    elif dtype_str == "BF16":
+    if dtype_str == "BF16":
         values = _decode_bf16(raw)
     else:
         info = _SAFETENSOR_DTYPES.get(dtype_str)
@@ -168,7 +143,10 @@ def _decode_safetensor_values(raw: bytes, dtype_str: str) -> list:
             raise ValueError(f"Unsupported SafeTensors dtype: {dtype_str}")
         fmt_char, elem_size = info
         count = len(raw) // elem_size
-        values = list(struct.unpack(f"<{count}{fmt_char}", raw))
+        if dtype_str == "F16" and len(raw) % elem_size:
+            # Preserve the unpack_from error for an incomplete final element.
+            struct.unpack_from("<e", raw, count * elem_size)
+        values = struct.unpack(f"<{count}{fmt_char}", raw)
     return [float(v) for v in values]
 
 

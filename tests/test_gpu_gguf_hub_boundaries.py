@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import struct
 import urllib.error
 import urllib.request
@@ -7,7 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from molt.gpu.gguf import GGUF_MAGIC, GGUF_TYPE_Q5_0, load_gguf
+from molt.gpu.gguf import (
+    GGUF_MAGIC,
+    GGUF_TYPE_F16,
+    GGUF_TYPE_Q4_0,
+    GGUF_TYPE_Q5_0,
+    GGUF_TYPE_Q8_0,
+    load_gguf,
+)
 from molt.gpu.hub import download_model
 
 
@@ -46,6 +54,38 @@ def _write_gguf_fixture(
         handle.write(b"\0" * padding)
         for _, _, _, _, payload in tensors:
             handle.write(payload)
+
+
+def test_load_gguf_f16_special_values(tmp_path: Path) -> None:
+    path = tmp_path / "half.gguf"
+    raw = struct.pack("<7H", 0x3C00, 0x0001, 0x8000, 0x7C00, 0xFC00, 0x7E00, 0xFC01)
+    _write_gguf_fixture(path, tensors=[("weights", 1, [7], GGUF_TYPE_F16, raw)])
+
+    values = load_gguf(str(path)).get_tensor("weights").to_list()
+    assert values[:5] == [1.0, 2**-24, -0.0, math.inf, -math.inf]
+    assert math.copysign(1.0, values[2]) == -1.0
+    assert all(math.isnan(value) for value in values[5:])
+
+
+@pytest.mark.parametrize(
+    "dtype, quants",
+    [(GGUF_TYPE_Q4_0, b"\x99" * 16), (GGUF_TYPE_Q8_0, b"\x01" * 32)],
+)
+def test_load_gguf_quantized_f16_scales(
+    tmp_path: Path, dtype: int, quants: bytes
+) -> None:
+    path = tmp_path / "quantized.gguf"
+    raw = b"".join(
+        struct.pack("<H", bits) + quants for bits in (0x4000, 0x8000, 0xFC01)
+    )
+    _write_gguf_fixture(path, tensors=[("weights", 1, [96], dtype, raw)])
+
+    values = load_gguf(str(path)).get_tensor("weights").to_list()
+    assert values[:32] == [2.0] * 32
+    assert all(
+        value == 0.0 and math.copysign(1.0, value) == -1.0 for value in values[32:64]
+    )
+    assert all(math.isnan(value) for value in values[64:])
 
 
 def test_load_gguf_rejects_unsupported_metadata_type(tmp_path: Path) -> None:
