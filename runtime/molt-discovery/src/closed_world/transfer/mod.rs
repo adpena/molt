@@ -2344,6 +2344,12 @@ impl<'a> ModuleEvaluation<'a> {
         crate::closed_world::deferred::sorted(refs)
     }
 
+    pub(super) fn has_published_call(&self, site: SourceKey) -> bool {
+        self.evaluators
+            .values()
+            .any(|evaluator| evaluator.calls.contains_key(&site))
+    }
+
     /// The source calls the evaluation of `scopes` published inside
     /// `region`, or everywhere, in key order, joined across scopes.
     pub fn source_calls(
