@@ -152,6 +152,13 @@ an untyped argument) or cold. A bracket that stays on a hot operation costs one 
 one bind per binding and one unlink, still far less than the heap task it replaces. The
 operation's own Origin check follows the unlink and takes 4.2.
 
+When a hot observer bracket survives, restore the caller and inlining statistics before
+trying a reduced set of call sites. A retry must remove at least one admitted site and
+leave at least one site to try. With a fixed observable-site mask this permits at most one
+reduced attempt. Check the observer again on that attempt. A surviving bracket restores
+the original caller, even when it came from a remaining packed wrapper or exceptional
+continuation.
+
 ### 4.5 Frame-state bindings
 
 - **Fusion.** The slot plan (`generator_fusion/slots.rs`) gives every user frame slot its
