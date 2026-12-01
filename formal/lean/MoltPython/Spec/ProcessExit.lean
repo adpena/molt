@@ -53,7 +53,62 @@ theorem late_callback_invalidates_empty_obligation (initial : List String) (call
   have bad := (skip_drain_iff_no_pending ⟨initial ++ [callbackLine], [.finalizer tail]⟩).mp equal
   cases bad
 
+/-- Top-level, uncaught SystemExit payloads in the bounded subprocess model. -/
+inductive ExitRequest where
+  | noValue
+  | code (status : Nat)
+  | message (text : String)
+  deriving Lean.FromJson
+
+def ExitRequest.status : ExitRequest → Nat
+  | .noValue => 0
+  | .code status => status
+  | .message _ => 1
+
+def ExitRequest.diagnostic : ExitRequest → List String
+  | .message text => [text]
+  | _ => []
+
+/-- An exit callback error is unraisable; unsuccessful standard stream
+flushing instead changes the result delivered to the parent process. -/
+structure ExitCleanup where
+  callbackFails : Bool
+  stdoutFlushFails : Bool
+  stderrFlushFails : Bool
+  deriving Lean.FromJson
+
+def ExitCleanup.status (cleanup : ExitCleanup) (requested : Nat) : Nat :=
+  if cleanup.stdoutFlushFails || cleanup.stderrFlushFails then 120 else requested
+
+theorem cleanup_overrides_status_iff (cleanup : ExitCleanup) (requested : Nat)
+    (different : requested ≠ 120) :
+    cleanup.status requested ≠ requested ↔
+      cleanup.stdoutFlushFails = true ∨ cleanup.stderrFlushFails = true := by
+  cases cleanup with
+  | mk callback stdout stderr =>
+    cases stdout <;> cases stderr <;> simp [ExitCleanup.status, Ne.symm different]
+
+theorem callback_failure_alone_keeps_status (failed : Bool) (requested : Nat) :
+    ExitCleanup.status ⟨failed, false, false⟩ requested = requested := rfl
+
 open Lean
+
+/-- The labels here are the output of the checker's explicit unraisablehook,
+not a specification of CPython's default traceback rendering. -/
+def exitResultOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM fun row => do
+    let request ← row.getObjValAs? ExitRequest "request"
+    if request.status > 255 then throw "exit status outside the bounded subprocess model"
+    if let .message value := request then
+      unless value.toList.all (fun c => c >= ' ' && c <= '~') do
+        throw "message must be one printable ASCII line"
+    let cleanup ← row.getObjValAs? ExitCleanup "cleanup"
+    let stdout := if cleanup.callbackFails then ["next callback"] else []
+    let stderr := request.diagnostic ++
+      (if cleanup.callbackFails then ["unraisable OSError: callback"] else []) ++
+      (if cleanup.stdoutFlushFails then ["unraisable OSError: stdout"] else [])
+    return Json.mkObj [("stdout", toJson stdout), ("stderr", toJson stderr),
+                       ("status", toJson (cleanup.status request.status))]
 
 def processExitOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM fun row => do

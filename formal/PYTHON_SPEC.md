@@ -408,8 +408,27 @@ are separate from this source-level projection.
 
 The pending list is a projection of already known output obligations
 in their observed order. It does not establish an ordering for arbitrary
-object finalizers or infer reachability. Callback failures, drain errors,
-GC, worker shutdown and embedded teardown are not modeled.
+object finalizers or infer reachability. GC, worker shutdown and embedded teardown are not modeled.
+
+`process.exit_result` checks the separate status and diagnostic boundary
+for an uncaught `SystemExit`. No argument value gives status 0, a
+bounded nonnegative integer gives that status, and a printable ASCII
+message gives status 1 and a stderr line. An exit callback's exception is
+reported without replacing the requested status or skipping the next
+callback. A failing flush of either standard output stream changes the
+parent-visible status to 120. The checker installs an explicit
+`sys.unraisablehook`; its trace distinguishes a stdout flush failure
+from the quiet stderr flush failure without asserting the format of the
+default traceback. It checks all combinations, including a string
+message preceding the cleanup error. Lean proves the exact condition
+for changing a status other than 120.
+
+See [top-level CPython exception handling](https://github.com/python/cpython/blob/v3.15.2/Python/pythonrun.c#L564-L635),
+[the lifecycle flush](https://github.com/python/cpython/blob/v3.15.2/Python/pylifecycle.c#L1887-L1918),
+and [the sys.exit contract](https://docs.python.org/3.15/library/sys.html#sys.exit).
+This checks a bounded Linux subprocess projection, not general
+exception rendering or arbitrary payloads, an interpreter embedding,
+or runtime behavior in a generated Molt program.
 
 ### Flagging a conformance difference
 

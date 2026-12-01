@@ -95,6 +95,57 @@ def probes():
     )
 
 
+EXIT_RESULT = r"""
+import atexit
+import os
+import sys
+
+def report(event):
+    msg = "unraisable " + type(event.exc_value).__name__ + ": " + str(event.exc_value)
+    os.write(2, (msg + "\n").encode())
+
+sys.unraisablehook = report
+
+def fail_callback():
+    raise OSError("callback")
+
+def fail_stdout():
+    raise OSError("stdout")
+
+def fail_stderr():
+    raise OSError("stderr")
+
+if {callback}:
+    atexit.register(lambda: os.write(1, b"next callback\n"))
+    atexit.register(fail_callback)
+if {stdout}:
+    sys.stdout.flush = fail_stdout
+if {stderr}:
+    sys.stderr.flush = fail_stderr
+sys.exit({argument})
+"""
+
+
+def result_probes():
+    requests = [
+        (None, "noValue"),
+        (7, {"code": {"status": 7}}),
+        ("requested stop", {"message": {"text": "requested stop"}}),
+    ]
+    for argument, request in requests:
+        for callback in (False, True):
+            for stdout in (False, True):
+                for stderr in (False, True):
+                    yield (
+                        EXIT_RESULT.format(argument=repr(argument), callback=callback,
+                                           stdout=stdout, stderr=stderr),
+                        {"request": request, "cleanup": {
+                            "callbackFails": callback, "stdoutFlushFails": stdout,
+                            "stderrFlushFails": stderr,
+                        }},
+                    )
+
+
 def subprocess_result(code):
     # An inherited unbuffered setting would invalidate the negative control.
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
@@ -104,12 +155,7 @@ def subprocess_result(code):
             "status": done.returncode}
 
 
-def main():
-    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
-        raise SystemExit("usage (CPython): check_python_exit_spec.py /path/to/python_spec")
-    executable = Path(sys.argv[1]).resolve(strict=True)
-    operation = "process.exit"
-    cases = list(probes())
+def check(executable, operation, cases):
     inputs = [row for _, row in cases]
     with tempfile.TemporaryDirectory(prefix="molt-exit-spec-") as tmp:
         request = Path(tmp) / "request.json"
@@ -118,7 +164,15 @@ def main():
         result = subprocess.run([executable, request], capture_output=True, text=True, timeout=20)
         actual = read_reply(executable, operation, result, len(inputs))
         compare_rows(executable, operation, inputs, [subprocess_result(code) for code, _ in cases], actual)
-    print(f"{len(inputs)} process exit traces matched CPython {sys.version.split()[0]}")
+    print(f"{len(inputs)} {operation} traces matched CPython {sys.version.split()[0]}")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
+        raise SystemExit("usage (CPython): check_python_exit_spec.py /path/to/python_spec")
+    executable = Path(sys.argv[1]).resolve(strict=True)
+    check(executable, "process.exit", list(probes()))
+    check(executable, "process.exit_result", list(result_probes()))
 
 
 if __name__ == "__main__":
