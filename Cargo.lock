@@ -2941,6 +2941,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
+ "ryu",
 ]
 
 [[package]]
