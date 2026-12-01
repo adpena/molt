@@ -197,14 +197,18 @@ def test_module_chunks_share_the_enclosing_python_execution_frame() -> None:
         assert "trace_enter_slot" not in kinds
         assert "trace_exit" not in kinds
         assert chunk["execution_context"] == "inherited"
+    chunk_names = {chunk["name"] for chunk in chunks}
     chunk_calls = [
-        op
+        (op, func["ops"][index + 1])
         for func in ir["functions"]
-        for op in func["ops"]
-        if op.get("s_value") in {chunk["name"] for chunk in chunks}
+        for index, op in enumerate(func["ops"])
+        if op.get("s_value") in chunk_names
     ]
     assert chunk_calls
-    assert all(op.get("passes_execution_context") is True for op in chunk_calls)
+    for call, transfer in chunk_calls:
+        assert call.get("passes_execution_context") is True
+        assert transfer["kind"] == "check_exception"
+        assert transfer["exception_edge"] == ExceptionEdgeKind.UNWIND
 
 
 @pytest.mark.parametrize("chunked", [False, True])
