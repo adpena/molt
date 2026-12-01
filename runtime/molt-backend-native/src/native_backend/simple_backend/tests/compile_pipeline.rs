@@ -1233,6 +1233,7 @@ fn native_compiles_canonical_bare_get_attr() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -1786,6 +1787,7 @@ fn native_backend_skips_profile_store_imports_when_function_has_no_store_ops() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -1835,6 +1837,7 @@ fn compile_check_exception_target_shape(name: &str, target: Option<i64>) {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -1976,6 +1979,7 @@ fn native_backend_compiles_exception_label_guard_if_without_else() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }],
@@ -2103,6 +2107,7 @@ fn native_backend_compiles_tir_roundtripped_exception_label_guard_if_without_els
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -2217,6 +2222,7 @@ fn native_backend_compiles_tir_roundtripped_nested_loops() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

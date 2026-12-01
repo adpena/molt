@@ -85,7 +85,13 @@ pub(super) fn analyze_call_site_module<'a>(
     // StaticDirect, module-resident callee is even a candidate; everything else
     // is `Unknown` (no body to gate against).
     let inlinable = match resolved_callee {
-        Some((id, callee)) => classify_inline_eligibility(id, callee, call_graph, summaries, tti),
+        Some((id, callee)) => match super::InlineWhyNot::execution_kind_boundary(
+            func.execution_kind,
+            callee.execution_kind,
+        ) {
+            Some(reason) => InlineEligibility::WhyNot(reason),
+            None => classify_inline_eligibility(id, callee, call_graph, summaries, tti),
+        },
         None => InlineEligibility::Unknown,
     };
 
