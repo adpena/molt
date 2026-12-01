@@ -79,6 +79,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.CellStore, `MoltPython.Spec.CellProtocol,
              `MoltPython.Spec.CallBinding, `MoltPython.Spec.KeywordExpansion,
              `MoltPython.Spec.PositionalExpansion, `MoltPython.Spec.MixedExpansion,
+             `MoltPython.Spec.ProcessExit,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
 @[default_target]

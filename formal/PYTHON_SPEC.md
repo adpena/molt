@@ -383,6 +383,34 @@ separate evaluation from materialization. This model covers one
 mapping and one generic star, with or without a single literal
 prefix, not all argument expression forms or compiled execution.
 
+### Observable process exit
+
+`process.exit` distinguishes normal shutdown from immediate exit. The
+normal model runs successful callbacks in reverse registration order,
+then discharges known output obligations. An obligation can be created
+by an exit callback, so an empty list **before** callbacks does not
+justify skipping the drain. Lean proves that skipping the modeled output
+drain agrees with running it exactly when its post-callback list is empty.
+An immediate exit preserves already visible output and skips the modeled
+callbacks and pending output.
+
+The checker uses child processes so a finalizer, a suspended generator, or
+a buffered file over descriptor 1 can emit after the main code returns.
+It checks output lines, empty stderr and exit status for these cases. The
+separate buffered file need not be flushed by the first standard-stream
+flush. [CPython lifecycle](https://github.com/python/cpython/blob/v3.15.2/Python/pylifecycle.c#L2210-L2328),
+[atexit rules](https://docs.python.org/3/library/atexit.html), and
+[immediate exit](https://docs.python.org/3/library/os.html#os._exit) govern
+the reference behavior. Molt's [runtime lifecycle](../runtime/molt-runtime/src/state/runtime_state.rs)
+and [process teardown](../runtime/molt-runtime/src/state/lifecycle.rs)
+own product transitions. The four [main branch witnesses](https://github.com/adpena/molt/commit/435dbac03250ef3214bb548349494b431724720d)
+are separate from this source-level projection.
+
+The pending list is a projection of already known output obligations
+in their observed order. It does not establish an ordering for arbitrary
+object finalizers or infer reachability. Callback failures, drain errors,
+GC, worker shutdown and embedded teardown are not modeled.
+
 ### Flagging a conformance difference
 
 Use the relevant PEPs and the corresponding pinned CPython source to

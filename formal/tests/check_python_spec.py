@@ -34,7 +34,8 @@ def main() -> None:
         for filename in ("check_python_expr_spec.py", "check_python_finally_spec.py",
                          "check_python_list_spec.py", "check_python_cell_spec.py",
                          "check_python_call_spec.py", "check_python_keyword_spec.py",
-                         "check_python_positional_spec.py", "check_python_mixed_spec.py"):
+                         "check_python_positional_spec.py", "check_python_mixed_spec.py",
+                         "check_python_exit_spec.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):
