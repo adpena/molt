@@ -1407,14 +1407,15 @@ def red_test_gate(tests: Sequence[str]) -> SelectedGate:
 def uncovered_red_tests(
     red: Sequence[str], gates: Sequence[SelectedGate]
 ) -> tuple[str, ...]:
-    """The tests a red main failed that none of ``gates`` ran.
+    """The tests a red main failed that none of ``gates`` covers in precheck.
 
-    A gate covers a test when its command names the test's node or its file.
+    A precheck gate covers a test when its command names the test's node or
+    its file. A postsubmit-only gate cannot satisfy the publication check.
     """
     ran = {
         argument
         for gate in gates
-        if isinstance(gate.command, tuple)
+        if gate.precheck and isinstance(gate.command, tuple)
         for argument in gate.command
         if isinstance(argument, str) and argument.startswith("tests/")
     }
@@ -1523,8 +1524,8 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs))
-        # A red main's failing tests the selection misses run here; a test
-        # whose file this landing deletes is fixed by the deletion.
+        # A red main's failing tests that the precheck misses run here; a
+        # test whose file this landing deletes is fixed by the deletion.
         from tools.molt_dev_queue import main_red_failures, queue_paths
 
         red = [
