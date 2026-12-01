@@ -3,6 +3,7 @@
 //! from-import still needs proof of the module and namespace it observes.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -11,7 +12,6 @@ use super::{ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDisco
 use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::incidences::Incidences;
-use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::scan::UnitScan;
 use crate::closed_world::scope::{ScopeId, Storage};
 use crate::closed_world::transfer::ModuleEvaluation;
@@ -95,7 +95,7 @@ struct FromImport(usize);
 /// callable declaration supplies shape; reaching value provenance supplies
 /// identity. A same-spelled declaration alone cannot publish a function.
 pub(super) fn normal_exit(
-    module: &ProgramModule<'_>,
+    module: &ProgramModule<'_, '_>,
     evaluation: &ModuleEvaluation<'_>,
     scan: &UnitScan,
 ) -> InitializerPublication {
@@ -160,9 +160,9 @@ pub(super) fn normal_exit(
 /// values after source closure. The closure is neither widened nor used
 /// to run any newly identified candidate body.
 pub(super) fn project_calls(
-    modules: &[ProgramModule<'_>],
+    modules: &[ProgramModule<'_, '_>],
     catalog: &HashMap<&str, ModuleId>,
-    publications: &[Option<InitializerPublication>],
+    publications: &[Option<Arc<InitializerPublication>>],
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
 ) {
     let components = import_components(modules.len(), discovered);
@@ -246,9 +246,9 @@ enum Origin {
 }
 
 fn propagate_origins(
-    modules: &[ProgramModule<'_>],
+    modules: &[ProgramModule<'_, '_>],
     catalog: &HashMap<&str, ModuleId>,
-    publications: &[Option<InitializerPublication>],
+    publications: &[Option<Arc<InitializerPublication>>],
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
     mut requests: VecDeque<(Member, CallBinding)>,
 ) {
@@ -259,7 +259,7 @@ fn propagate_origins(
         let row = incidences.entry(member).or_insert_with(|| {
             let mut row = Incidences::default();
             if let Some(InitializerPublication::Normal { names, .. }) =
-                &publications[member.module.0]
+                publications[member.module.0].as_deref()
                 && let Some(binding) = &names[member.name.index()]
             {
                 for &declaration in &binding.declarations {
@@ -396,7 +396,7 @@ fn admitted_providers(unit: &UnitDiscovery) -> impl Iterator<Item = ModuleId> + 
 fn qualify_provider(
     row: &mut ImportedFunctionPublication,
     provider: ModuleId,
-    module: &ProgramModule<'_>,
+    module: &ProgramModule<'_, '_>,
     publication: &InitializerPublication,
     member: &str,
     cyclic: bool,
@@ -408,7 +408,7 @@ fn qualify_provider(
     // A source binding crosses module-local interners here. The remaining
     // lookup and write-premise queries use the provider's typed NameId.
     let name = module.table.names.find(&Box::<str>::from(member));
-    if callback_may_write(module.policy.callback, name) {
+    if module.policy.callback.admits_provider_member(name) {
         row.unresolved.push(PublicationObligation::NamespaceWrites);
     }
     let InitializerPublication::Normal {
@@ -429,13 +429,6 @@ fn qualify_provider(
         row.unresolved.push(PublicationObligation::StarImportWrite);
     }
     name
-}
-
-fn callback_may_write(premise: &CallbackWritable, name: Option<NameId>) -> bool {
-    match name {
-        Some(name) => premise.admits(name),
-        None => !matches!(premise, CallbackWritable::Bounded { universe: None, .. }),
-    }
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ pub(super) fn run_program_fixture(
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     use super::premise::CallbackWritable;
-    run_program_fixture_with_callback(sources, roots, activation_arguments, &CallbackWritable::All)
+    run_program_fixture_with_callback(sources, roots, activation_arguments, &CallbackWritable::ALL)
 }
 
 pub(super) fn run_program_fixture_with_callback(
@@ -1366,7 +1366,7 @@ fn module_name_facts_against_recorded_bindings() {
                         fact.invalidated,
                         fact.bound,
                         serde_json::json!([row[1], row[3], row[4]]),
-                        matches!(callback, CallbackWritable::All)
+                        callback.is_unrestricted()
                     );
                 }
             }
@@ -2850,59 +2850,59 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     let cases: [(&str, CallbackWritable, &[&str]); 11] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["typing", "typing.TYPE_CHECKING", "b"],
         ),
         (
             "import typing as t\nif t.TYPE_CHECKING:\n    import a\nimport c\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["typing", "c"],
         ),
         (
             "import typing\nclass K:\n    if typing.TYPE_CHECKING:\n        import a\n    import d\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["typing", "d"],
         ),
         // `__import__` imports its name and each fromlist child; a starred
         // operand leaves the binding to run time.
         (
             "m = __import__(\"a.b\", None, None, (\"C\",), 0)\nn = __import__(*names)\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["a.b", "a.b.C"],
         ),
         (
             "import importlib\nimportlib.import_module(\"x.y\")\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!s}\")\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["importlib", "x.y"],
         ),
         (
             "import importlib\nimportlib.import_module(f\"x.{'y'!r}\")\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["importlib"],
         ),
         // A call in a function body does not run at module init.
         (
             "def f():\n    __import__(\"z\")\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &[],
         ),
         // A nonempty tuple of exception types can still fail to match.
         (
             "try:\n    opaque()\nexcept (KeyError, IndexError):\n    import first\nexcept ValueError:\n    import second\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["first", "second"],
         ),
         // Before any callback the loader's `__package__` holds.
-        ("from . import x\n", CallbackWritable::All, &["p", "p.x"]),
+        ("from . import x\n", CallbackWritable::ALL, &["p", "p.x"]),
         // After an import that may run code, an open premise loses it.
         (
             "import other\nfrom . import x\n",
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &["other"],
         ),
     ];
@@ -2960,7 +2960,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
         .unwrap();
     let policy = UnitPolicy {
-        callback: &CallbackWritable::All,
+        callback: &CallbackWritable::ALL,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -3035,25 +3035,19 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
     };
     let cases = [
         (
-            CallbackWritable::Bounded {
-                names: Default::default(),
-                universe: None,
-            },
+            CallbackWritable::from_premise(Some(&[]), None, Some(&[])),
             &["p", "p.x"][..],
             &[][..],
             false,
         ),
         (
-            CallbackWritable::Bounded {
-                names: [spec].into_iter().collect(),
-                universe: None,
-            },
+            CallbackWritable::from_premise(Some(&[spec]), None, Some(&[])),
             &["p", "p.x"][..],
             &[][..],
             true,
         ),
         (
-            CallbackWritable::All,
+            CallbackWritable::ALL,
             &[][..],
             &[ImportError::UnknownPackage][..],
             false,
@@ -3104,7 +3098,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
     let tree = tree_of("result = __import__('a.b', fromlist=external)\n", 12);
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &CallbackWritable::All,
+        callback: &CallbackWritable::ALL,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -3166,7 +3160,7 @@ fn formatted_imports_read_proven_activation_arguments() {
     };
     for (activation_arguments, expected) in [(&arguments[..], &["x.y"][..]), (&[][..], &[][..])] {
         let policy = UnitPolicy {
-            callback: &CallbackWritable::All,
+            callback: &CallbackWritable::ALL,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
@@ -3198,7 +3192,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
 
-    let callback = CallbackWritable::All;
+    let callback = CallbackWritable::ALL;
     let context = ModuleContext {
         module_name: Some("entry"),
         is_package: false,
@@ -3292,7 +3286,7 @@ fn activation_partitions_follow_literal_tests() {
     for (source, expected) in cases {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let callback = CallbackWritable::All;
+        let callback = CallbackWritable::ALL;
         let unit = UnitPolicy {
             callback: &callback,
             canonical_imports: true,
@@ -3516,7 +3510,7 @@ def use(left, right, sink, alternate, index):
     );
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
-        callback: &CallbackWritable::All,
+        callback: &CallbackWritable::ALL,
         canonical_imports: true,
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
@@ -3616,7 +3610,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
         let tree = tree_of(source, 12);
         let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
         let policy = UnitPolicy {
-            callback: &CallbackWritable::All,
+            callback: &CallbackWritable::ALL,
             canonical_imports: true,
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
