@@ -9,6 +9,7 @@ pub mod cfg;
 pub mod deferred;
 pub mod partitions;
 pub mod premise;
+pub mod program;
 pub mod regions;
 pub mod scan;
 pub mod scope;
