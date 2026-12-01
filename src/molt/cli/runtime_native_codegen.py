@@ -14,6 +14,7 @@ from molt.toolchain_identity import (
     StableRegularFileIdentity,
     verify_stable_regular_file_identity,
 )
+from molt.file_publication import resolve_owned_path
 
 
 class RuntimeCallableBinding(Protocol):
@@ -74,7 +75,7 @@ class NativeRuntimeCodegenBinding:
         ):
             raise ValueError("native runtime binding changed receipt coordinate")
         verify_stable_regular_file_identity(self.manifest, label="native link receipt")
-        if self.runtime_lib.resolve(strict=True) != self.archive.path:
+        if resolve_owned_path(self.runtime_lib) != self.archive.path:
             raise ValueError(
                 "native runtime path no longer names its codegen generation"
             )
