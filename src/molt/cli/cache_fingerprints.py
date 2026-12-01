@@ -267,6 +267,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         # Builds the import admission policy from the environment. Discovery
         # applies it live (its rules live in cli/models.py); records see its
         # effects only as the keyed premise and context module sets.
+        # Module search roots and topology probes are captured by the import request.
+        "cli/env_paths.py": _BUILD,
         "cli/external_native.py": _BUILD,
         "cli/project_roots.py": _BUILD,
         # Discovery keys the normal-result mask in its namespace premise.
