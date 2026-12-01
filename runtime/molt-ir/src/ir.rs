@@ -1088,19 +1088,21 @@ fn validate_parameter_custody(func: &FunctionIR) -> Result<(), String> {
 /// parameters its declaration transfers. Its operand custody therefore equals
 /// the target's parameter custody position by position; the callee supplies a
 /// leading closure parameter itself. A runtime entry in the boxed runtime ABI
-/// never adopts. A guarded call binds a speculative candidate, so only its own
-/// instruction custody applies, and a target outside this document is checked
-/// where it is declared.
+/// never adopts. A proven guarded call enters the same machine entry with
+/// the captured callable removed. A speculative call binds at runtime.
 fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
     for caller in ir.functions.iter().filter(|function| !function.is_extern) {
         for (op_index, op) in caller.ops.iter().enumerate() {
-            if !matches!(
-                simpleir_call_target_role(op.kind),
-                Some(
-                    SimpleIrCallTargetRole::InternalRequired
-                        | SimpleIrCallTargetRole::ExternalOrRuntime
+            let captured = op.kind == crate::OpKind::CallGuarded && op.proven_target;
+            if !captured
+                && !matches!(
+                    simpleir_call_target_role(op.kind),
+                    Some(
+                        SimpleIrCallTargetRole::InternalRequired
+                            | SimpleIrCallTargetRole::ExternalOrRuntime
+                    )
                 )
-            ) {
+            {
                 continue;
             }
             let arity = op.args.as_ref().map_or(0, Vec::len);
@@ -1126,7 +1128,8 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
                     .first()
                     .is_some_and(|param| param == crate::MOLT_CLOSURE_PARAM_NAME),
             );
-            for position in 0..arity {
+            let first_argument = usize::from(captured);
+            for position in first_argument..arity {
                 let operand = op
                     .cold()
                     .argument_custody
@@ -1136,7 +1139,7 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
                     .unwrap_or_default();
                 let parameter = target
                     .parameter_custody
-                    .get(position + closure)
+                    .get(position - first_argument + closure)
                     .copied()
                     .unwrap_or_default();
                 if operand != parameter {
@@ -4472,6 +4475,28 @@ mod json_parse_tests {
             Some(vec![Transferred, Transferred, Transferred]);
         super::validate_direct_call_custody(&guarded)
             .expect("a guarded call's adoption is its own instruction fact");
+
+        for has_closure in [false, true] {
+            let mut ir = extern_call_contract_ir(crate::OpKind::CallGuarded, has_closure, 3);
+            ir.functions[0].ops[0].proven_target = true;
+            let mut parameters = vec![Borrowed, Transferred, Borrowed];
+            if has_closure {
+                parameters.insert(0, Borrowed);
+            }
+            ir.functions[1].parameter_custody = parameters;
+            ir.functions[0].ops[0].cold_mut().argument_custody =
+                Some(vec![Transferred, Transferred, Borrowed, Borrowed]);
+            let error = super::validate_direct_call_custody(&ir)
+                .expect_err("moving a transfer to a different parameter changes ownership");
+            assert!(
+                error.contains("operand 1 custody Transferred disagrees"),
+                "{error}"
+            );
+            ir.functions[0].ops[0].cold_mut().argument_custody =
+                Some(vec![Transferred, Borrowed, Transferred, Borrowed]);
+            super::validate_direct_call_custody(&ir)
+                .expect("the callable is captured and every Python argument matches");
+        }
 
         let runtime = SimpleIR {
             functions: vec![FunctionIR {

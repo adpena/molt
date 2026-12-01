@@ -850,6 +850,10 @@ def test_a_call_of_a_proven_init_once_function_is_marked_proven() -> None:
         ({"supplied": 2, "arity": 1}, "passes 2 of 1 parameters"),
         ({"kind": "func_new_closure"}, "not a func_new without a closure"),
         ({"entry_custody": ()}, "entry custody differs"),
+        (
+            {"arity": 2, "supplied": 2, "entry_custody": ("borrowed", "transferred")},
+            "entry custody differs",
+        ),
         ({"call_custody": False}, "entry custody differs"),
         ({"supplied": 0, "arity": 0}, "entry custody differs"),
     ],

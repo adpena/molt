@@ -975,8 +975,10 @@ keyword call went through a heap `CallArgs` builder that matched keyword strings
 Now each `def`'s `PythonSignature` rides on its `func_new`, a call with named keywords (no `*` or
 `**`) of a name the frontend knows as a function crosses the wire as one `call_keywords`
 (operands in source order plus `KeywordNames`), and the
-module phase's first step (`passes/call_binding.rs`) binds every call whose callee the program
-proves through the one compile-time binder (`molt_ir::call_binding::bind_static_call`) into the
+whole-program and object-constituent pipelines both pass proven calls through the compile-time
+binder (`molt_ir::call_binding::bind_static_call`, in `passes/call_binding.rs`) before
+terminal lifetime placement. A constituent reads the signature carried with the published target
+and the external declaration's physical arity. Binding produces the
 ordinary proven positional call: operands permuted into entry order, so evaluation order is
 unchanged and no name is compared at run time. A call it cannot bind keeps its keyword form and
 takes `molt_call_vector_owned(callable, words, npos, nkw)`, whose spilled words are the adopted
@@ -986,6 +988,33 @@ bound (`__kwdefaults__` mutates in place). Keyword calls of other callees keep t
 slice 4 moves them to the vector entry. Slices 2-6 (positional defaults through
 `function_default`, fixed-shape `*t`/`**d`, keyword calls of unknown callees, unknown-shape stars,
 unknown-callee inline admission) are in `docs/agent/V1_HANDOFF_FINDINGS.md`, HF-670.
+
+**Shared stdlib qualification (HF-847, HF-670, 2026-12-01).** In the vendored FASTA workload,
+`bisect.bisect_right` calls `_bisect.bisect_right` across modules with four positional arguments
+and an explicit `key`. The initializer proof supplies the target and its Python signature before
+partitioning. An object constituent binds the arguments before terminal drops and emits a direct
+branch to the declared entry. Its recursion, exception, frame and argument ownership behavior
+follow the existing proven positional call. Each supplied argument's custody must match the
+physical entry, excluding its captured callable and any lexical closure transport.
+
+At `n=100000` on macOS arm64, both release backends removed 800,000 vector helper entries.
+The original and candidate printed all 1,016,745 bytes emitted by CPython 3.12.16. Following one
+warmup, eight alternating pairs produced these medians on the complete executable.
+
+| Backend | Retired instructions, before → after | Wall ms, before → after | Machine-code section bytes, before → after |
+| --- | ---: | ---: | ---: |
+| LLVM | 12,450,488,972 → 9,360,480,703 | 422.49 → 321.72 | 7,070,584 → 7,070,392 |
+| Cranelift | 12,774,043,919 → 9,593,753,673 | 432.16 → 324.54 | 7,963,000 → 7,966,968 |
+
+Each binary still resumes the globally retained generator 800,000 times and executes 800,000
+bisections. The outer call through the local `bb` also remains generic. It omits positional
+and keyword-only defaults. Three LLVM product builds with prebuilt tools and a fresh compiler
+cache per sample took median 5.65 s before and 6.01 s after within the compiler. The backend
+subprocess took median 1.90 s and 1.92 s. Guarded process-tree peak RSS medians were 914.0 MB
+and 967.9 MB. A shared-cache provider-edit witness checked both qualified and from-import calls
+through a stable definition, decoration and rebinding, mutation of `__code__` and
+`__kwdefaults__`, and restoration of the original source. Each generation matched CPython on
+large integers, subclass overrides, binding errors, exception flow and finalizer ordering.
 
 **Invariant J2 (call refinement).** For every site, when its guard holds, the native call and the
 generic call produce the same observable result, exceptions and reference effects. Check: a test

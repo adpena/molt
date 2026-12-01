@@ -95,6 +95,28 @@ pub struct ModulePhaseOutcome {
     pub clones: Vec<super::passes::type_flow::SpecializedClone>,
 }
 
+/// Bind calls against the declarations in this document. This also applies
+/// to an object constituent whose callee is declared in another object.
+pub fn bind_module_calls(
+    module: &mut TirModule,
+    linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+) -> super::passes::call_binding::CallBindingReport {
+    let binding = super::passes::call_binding::run(module, linkage);
+    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
+        && (binding.keyword_calls != 0 || binding.builder_keyword_calls != 0)
+    {
+        let mut text = binding.summary(&module.name);
+        text.push('\n');
+        for line in &binding.refused {
+            text.push_str(line);
+            text.push('\n');
+        }
+        eprint!("{text}");
+        let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", text);
+    }
+    binding
+}
+
 /// Transform `module`; return what changed and the rows it appended.
 ///
 /// `tti` is the unified cost model (Tier-0 S2): the single source of truth for
@@ -121,24 +143,12 @@ pub fn run_module_pipeline(
     // any whole-program consumer reads a call's shape: a bound call is an
     // ordinary proven positional call for type flow, the call graph and the
     // inliner alike. A refused call keeps its keyword form and says why.
-    let binding = super::passes::call_binding::run(module, linkage);
+    let binding = bind_module_calls(module, linkage);
     let bound_functions: Vec<String> = binding
         .changed
         .iter()
         .map(|&index| module.table.symbol(module.ids[index]).to_string())
         .collect();
-    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
-        && (binding.keyword_calls != 0 || binding.builder_keyword_calls != 0)
-    {
-        let mut text = binding.summary(&module.name);
-        text.push('\n');
-        for line in &binding.refused {
-            text.push_str(line);
-            text.push('\n');
-        }
-        eprint!("{text}");
-        let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", text);
-    }
     emit_module_stage_audit(
         "after-call-binding",
         module,
