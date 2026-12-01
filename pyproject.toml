@@ -307,7 +307,6 @@ build-backend = [
 ]
 release = [
     "auditwheel==6.8.2; sys_platform == 'linux'",
-    "build==1.6.1",
     "delocate==0.13.0; sys_platform == 'darwin'",
     "setuptools==84.2.1",
     "wheel==0.48.0",

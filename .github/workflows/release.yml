@@ -129,10 +129,10 @@ jobs:
           git archive --format=tar --output=dist/source.tar HEAD
           tar -xf dist/source.tar -C dist/source-a
           tar -xf dist/source.tar -C dist/source-b
-          uv run --no-sync python -m build --wheel --no-isolation --skip-dependency-check \
-            --outdir "$GITHUB_WORKSPACE/dist/wheel-a" dist/source-a
-          uv run --no-sync python -m build --wheel --no-isolation --skip-dependency-check \
-            --outdir "$GITHUB_WORKSPACE/dist/wheel-b" dist/source-b
+          uv build --offline --wheel --no-build-isolation --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
+            --out-dir "$GITHUB_WORKSPACE/dist/wheel-a" dist/source-a
+          uv build --offline --wheel --no-build-isolation --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
+            --out-dir "$GITHUB_WORKSPACE/dist/wheel-b" dist/source-b
           primary="$(uv run --no-sync python -m tools.release.release_authority select-one \
             --root dist/wheel-a --pattern '*.whl')"
           secondary="$(uv run --no-sync python -m tools.release.release_authority select-one \
