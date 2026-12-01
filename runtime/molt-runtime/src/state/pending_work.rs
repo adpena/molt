@@ -1,4 +1,4 @@
-//! Runtime-scoped eval breaker. Sources publish their own work before setting
+//! Eval-breaker summary for a runtime or attached thread. Sources publish their own work before setting
 //! a bit; this summary never owns callbacks, objects, or their lifetimes.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,11 +13,14 @@ pub(crate) enum PendingWorkKind {
     /// A thread waited a switch interval for the GIL (CPython
     /// `_PY_GIL_DROP_REQUEST_BIT`); the holder's next poll hands it over.
     GilDropRequest = 16,
+    /// A thread holds an asynchronous exception (CPython
+    /// `_PY_ASYNC_EXCEPTION_BIT`); the thread state owns the operand.
+    AsyncException = 32,
 }
 
-/// One aligned word, shared by a runtime's producers and lent to compiled code
-/// by its execution record. The execution lease retains its runtime and hence
-/// this allocation across callbacks, isolate switches and shutdown.
+/// One aligned word lent to compiled code by its execution record. The
+/// execution lease retains the owning runtime across callbacks, isolate
+/// switches and shutdown.
 #[repr(transparent)]
 pub(crate) struct PendingWork(AtomicU32);
 

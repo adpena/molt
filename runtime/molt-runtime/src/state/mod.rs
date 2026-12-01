@@ -16,6 +16,7 @@ pub(crate) mod program_stack;
 mod program_stack_generated;
 pub(crate) mod recursion;
 pub(crate) mod runtime_state;
+pub(crate) mod thread_state;
 pub(crate) mod tls;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

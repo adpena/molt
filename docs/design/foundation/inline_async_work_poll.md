@@ -5,7 +5,7 @@
 > Current authorities: `docs/design/foundation/call_anatomy.md` and `78_whole_program_type_flow.md`.
 
 
-Compiled call-return and loop-backedge observations read a runtime-scoped
+Compiled call-return and loop-backedge observations read their thread's
 pending-work word before entering the runtime. The word summarizes readiness;
 the signal slots, GC scheduler, stopped-pool FIFO and C pending-call ring retain
 their work and lifetime authority. No callback or Python object lives in the
@@ -15,7 +15,7 @@ summary. `state/pending_work.rs` owns its closed reason type and transitions.
 
 `ExecutionTls` remains the invocation's thread record. Its layout in
 `molt-codegen-abi` lends the address of one aligned atomic u32 owned by the
-attached `RuntimeState`. GC, signals and concurrent retirement hold the same
+thread's `ThreadState` in the attached `RuntimeState` (HF-1034). GC, signals and concurrent retirement hold the same
 allocation through `Arc`; C pending-call publication uses the existing admitted,
 signal-safe notification route. The runtime execution lease retains the origin
 through callbacks, isolate switches, suspension and finalization. Backends take
@@ -25,19 +25,58 @@ The generated-object ABI's revision 6 fingerprints the record prefix offsets
 and work-word width and replaces both old link witnesses; no old-runtime alias
 can satisfy a new object's field access.
 
-The summary is shared by threads attached to that runtime. A worker can observe
-main-thread-only work and take a harmless cold path; it cannot consume that
-work or clear its bit. This avoids a thread registry and broadcast/lifetime
-protocol solely for distributing hints. Main-thread-only signal and C pending
-call execution keeps its existing custody checks. Isolates have distinct words;
-the process signal/pending-call route belongs to the primary runtime.
+### Thread states (HF-1034, 2026-11-30)
+
+Each runtime keeps one reference-counted `ThreadState` per attached thread
+(`state/thread_state.rs`), as CPython 3.13 keeps one `eval_breaker` per
+`PyThreadState`. It holds the thread's pending-work word and its
+asynchronous-exception slot (`PyThreadState.async_exc`). `bind_execution_state`
+lends the thread's word to compiled code; generated code is unchanged, because
+it already reads the word through the thread record. The registered main thread
+(the pending-call authority's identity) shares the runtime word, which signal delivery and C pending calls hold,
+so those producers stay async-signal-safe and allocation-free.
+
+| Reason | Target |
+| --- | --- |
+| Signals, C pending calls | the runtime word, which the registered main thread polls |
+| GIL drop request | the GIL holder's word, published process-wide while it holds the GIL (the GIL is one process mutex, so isolates share the route) |
+| Asynchronous exception | the named thread's state |
+| GC, pool retirement | the scheduling thread's word (CPython `_Py_ScheduleGC(tstate)`) |
+
+A GIL waiter uses the same sequentially consistent admission and withdrawal
+order as signal notification. Before retiring a word, the runtime rebinds the
+departing thread's published poll address to the still-live runtime word. A
+GIL suspend and restore during notifier quiescence or a teardown callback
+can then only republish the live address. The departing scheduler transfers
+unserviced GC and pool-retirement bits to the runtime's main poll.
+
+A state leaves when its thread's custody ends (a shared-heap worker's exit or
+a borrowing thread's last lease unless it holds an unraised exception) and at
+runtime teardown, which releases unraised operands. The C ABI's NULL clears
+the slot. A non-NULL operand is checked at delivery, where an exception class
+is instantiated and any other Python object raises SystemError, as in
+CPython 3.13's [thread-state
+setter](https://github.com/python/cpython/blob/v3.13.0/Python/pystate.c#L2185-L2225)
+and [eval breaker](https://github.com/python/cpython/blob/v3.13.0/Python/ceval_gil.c#L1207-L1215).
+
+Step 2 (open, HF-1034): one record. The C-API `ThreadStateRecord` in
+`molt-cpython-abi` is the same entity, per thread and runtime, with its own
+registry. Fold the two: move `PendingWork` to `molt-codegen-abi`, give the
+record the word and the slot, and re-lend the word when the outer execution
+boundary attaches or destroys the record (it can attach after the binding;
+raw WASM entries keep the runtime word, as a single-threaded target may).
+
+The earlier design shared one word per runtime to avoid a thread registry. That
+left work aimed at one thread with no target: a GIL holder inside an isolate
+never saw a drop request, and asynchronous exceptions and stop-the-world had no
+route.
 
 ## Publication and service
 
 | Reason | Publication boundary | Readiness authority |
 | --- | --- | --- |
 | Signals | `SignalRuntimeState::record_delivery` | signal pending slots / tripped summary |
-| GIL drop request | `concurrency::gil::take_gil`, after a waiter's switch interval (`signal_ext::notify_gil_drop_request`) | the bit itself (`PendingWork::take`) |
+| GIL drop request | `concurrency::gil::take_gil`, after a waiter's switch interval (`state::thread_state::request_gil_drop`, to the holder's word) | the bit itself (`PendingWork::take`) |
 | GC | allocation threshold scheduling and resource-failure rearm | `GcRuntimeState.pending` |
 | Pool retirement | `schedule_stopped_pool` | stopped FIFO / `stopped_pending` |
 | C pending calls | `Py_AddPendingCall`'s existing notification hook, after ring publication | ready ring head |
@@ -51,8 +90,8 @@ recheck: a waiter that `try_lock_for(switch interval)` does not serve sets the
 bit, and the holder's service clears it with `take`, then suspends and
 reacquires the GIL; `unlock_fair` hands the mutex to the queued waiter. A
 waiter that is still queued after the clear sets the bit again one interval
-later. The request travels through the primary runtime's word, so a GIL holder
-running inside an isolate does not see it (unverified cell).
+later. The request reaches the holder's own word, inside an isolate too.
+A thread that takes the GIL clears its own stale request.
 
 Each producer publishes its source, then performs a release `fetch_or` of its
 reason. Only after the service attempt does the consumer perform an acquire-release

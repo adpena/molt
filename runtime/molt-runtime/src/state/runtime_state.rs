@@ -388,6 +388,12 @@ impl RuntimePolicy {
     }
 }
 
+/// Serials start at 1: zero marks an empty thread-record cache.
+fn next_runtime_serial() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) struct RuntimeState {
     policy: OnceLock<RuntimePolicy>,
     /// External native threads borrowing this exact heap, plus its closed bit.
@@ -398,6 +404,10 @@ pub(crate) struct RuntimeState {
     /// `ExecutionTls::recursion_limit_ptr`, so it is a u64 on every target.
     pub(crate) recursion_limit: AtomicU64,
     pub(crate) pending_work: std::sync::Arc<super::pending_work::PendingWork>,
+    /// The attached threads' states (CPython `interp->threads`, HF-1034).
+    pub(crate) thread_states: super::thread_state::ThreadStates,
+    /// Unique across the process; never reused, unlike `identity`.
+    serial: u64,
     pub(crate) gc: crate::object::gc::GcRuntimeState,
     pub(crate) gc_running: AtomicBool,
     pub(crate) gc_last_failure: AtomicU8,
@@ -501,6 +511,12 @@ impl RuntimeState {
 
     pub(crate) fn new() -> Self {
         Self::with_process_registry(ProcessRegistry::new())
+    }
+
+    /// The process-unique serial thread records cache their state by.
+    #[inline]
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// A lease pins the primary allocation through isolate teardown. Inherit
@@ -644,6 +660,8 @@ impl RuntimeState {
             socket_state: SocketRuntimeState::new(),
             signal: SignalRuntimeState::new(pending_work.clone()),
             pending_work,
+            thread_states: super::thread_state::ThreadStates::new(),
+            serial: next_runtime_serial(),
             process_tasks: Mutex::new(HashMap::new()),
             code_slots: OnceLock::new(),
             start_time: OnceLock::new(),
@@ -1535,8 +1553,16 @@ pub(crate) fn bind_execution_state(tls: &crate::state::ExecutionTls) {
         .set(state.map_or(std::ptr::null(), std::ptr::from_ref));
     // Runtime-originated callbacks receive the token directly, without the
     // host entry helper. Publish every compiled borrow at its lifetime owner.
-    tls.pending_work_ptr
-        .set(state.map_or(0, |state| state.pending_work.word_ptr() as u64));
+    // Compiled code polls this thread's own word (HF-1034).
+    tls.pending_work_ptr.set(state.map_or(0, |state| {
+        let thread = crate::state::thread_state::attach_current(tls, state);
+        // SAFETY: the registry holds the state while the record caches it.
+        unsafe { (*thread).word().word_ptr() as u64 }
+    }));
+    #[cfg(not(target_arch = "wasm32"))]
+    if tls.gil_depth.get() > 0 {
+        crate::state::thread_state::publish_gil_holder(tls);
+    }
     tls.recursion_limit_ptr
         .set(state.map_or(0, |state| state.recursion_limit.as_ptr() as u64));
     tls.object_class
@@ -1574,6 +1600,11 @@ fn builtin_object_class_bits(state: &RuntimeState) -> u64 {
 /// Reset the binding once this thread holds neither a lease nor drain custody.
 pub(crate) fn release_execution_state_binding(tls: &crate::state::ExecutionTls) {
     if tls.lease_depth.get() == 0 && tls.shutdown_drain_depth.get() == 0 {
+        let bound = tls.bound_state.get();
+        if !bound.is_null() {
+            // SAFETY: the binding is still live until the unbind below.
+            crate::state::thread_state::detach_idle(tls, unsafe { &*bound });
+        }
         unbind_execution_state(tls);
     }
 }
@@ -1581,6 +1612,10 @@ pub(crate) fn release_execution_state_binding(tls: &crate::state::ExecutionTls) 
 /// Reset the binding unconditionally; readers then resolve in full. Lifecycle
 /// edges that unpublish or free a state call it for their own thread.
 pub(crate) fn unbind_execution_state(tls: &crate::state::ExecutionTls) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if tls.gil_depth.get() > 0 {
+        crate::state::thread_state::withdraw_gil_holder(tls);
+    }
     tls.bound_state.set(std::ptr::null());
     tls.pending_work_ptr.set(0);
     tls.recursion_limit_ptr.set(0);
