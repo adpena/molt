@@ -1802,6 +1802,7 @@ pub struct ModuleEvaluation<'a> {
     evaluators: HashMap<ScopeId, Evaluator<'a>>,
     results: Results,
     initializer_activation: bool,
+    all_exports: Option<crate::closed_world::exports::SourceAllExports>,
 }
 
 pub(super) struct InitializerExitValue<'a> {
@@ -1829,7 +1830,97 @@ impl<'a> ModuleEvaluation<'a> {
             evaluators: HashMap::from([(ScopeId::MODULE, evaluator)]),
             results,
             initializer_activation: false,
+            all_exports: None,
         }
+    }
+
+    pub(super) fn all_exports(&mut self) -> crate::closed_world::exports::SourceAllExports {
+        if let Some(exports) = &self.all_exports {
+            return exports.clone();
+        }
+        let exports = crate::closed_world::exports::project(self.tree, self.table, self);
+        self.all_exports = Some(exports.clone());
+        exports
+    }
+
+    pub(super) fn foreign_namespace_write(&self, name: Option<NameId>) -> bool {
+        self.evaluators[&ScopeId::MODULE]
+            .callback
+            .foreign_write(name)
+    }
+
+    /// Namespace reads and operations that may let executed code see the
+    /// namespace where the export list is stored.
+    pub(super) fn expression_observes_namespace(&mut self, node: NodeId) -> bool {
+        use crate::effects_generated::*;
+        const NAMESPACE_EFFECTS: PythonEffectMask = PYTHON_EFFECT_REFLECTS_NAMESPACE
+            | PYTHON_EFFECT_READS_GLOBAL_NAMESPACE
+            | PYTHON_EFFECT_READS_FRAME_STATE
+            | PYTHON_EFFECT_WRITES_GLOBAL_NAMESPACE
+            | PYTHON_EFFECT_WRITES_FRAME_STATE
+            | PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON
+            | PYTHON_EFFECT_INVOKES_DESCRIPTOR
+            | PYTHON_EFFECT_INVOKES_ITERATION_CALLBACK
+            | PYTHON_EFFECT_INVOKES_CONTEXT_CALLBACK
+            | PYTHON_EFFECT_INVOKES_COMPARISON_CALLBACK
+            | PYTHON_EFFECT_RUNS_FINALIZER
+            | PYTHON_EFFECT_RUNS_WEAKREF_CALLBACK;
+        self.fact(node).is_none_or(|fact| {
+            fact.effects & NAMESPACE_EFFECTS != NO_EFFECTS
+                || fact
+                    .identities
+                    .intersects(crate::catalog_generated::FRAME_NAMESPACE_IDENTITIES)
+        })
+    }
+
+    pub(super) fn namespace_effects(
+        &mut self,
+        scopes: &HashSet<ScopeId>,
+        executed: &HashSet<NodeId>,
+    ) -> HashSet<NodeId> {
+        self.solve_scopes(scopes);
+        let mut nodes = HashSet::new();
+        for (&scope, evaluator) in &mut self.evaluators {
+            if !scopes.contains(&scope) {
+                continue;
+            }
+            let graph = &self.table.graphs[scope.index()];
+            let operations: Vec<_> = evaluator
+                .active
+                .iter()
+                .filter_map(|(&at, &active)| active.then_some(at))
+                .collect();
+            for at in operations {
+                let Event::Effect { node, kind } = *event(self.table, scope, at) else {
+                    continue;
+                };
+                if !executed.contains(&node) {
+                    continue;
+                }
+                let observes = match self.tree.node(node) {
+                    Node::ClassDef { .. } => {
+                        evaluator.effect_writes_contents(&mut self.results, at)
+                    }
+                    expression if kind == EffectKind::Operation && expression.is_expr() => false,
+                    _ => true,
+                };
+                if observes {
+                    nodes.insert(node);
+                }
+            }
+            for &(at, previous) in &graph.ssa().overwrites {
+                let node = match *event(self.table, scope, at) {
+                    Event::Write { node, .. } | Event::Delete { node, .. } => node,
+                    _ => unreachable!("a binding replacement is a write or delete"),
+                };
+                if executed.contains(&node)
+                    && evaluator.initializer_binding_can_release(&mut self.results, at, previous)
+                {
+                    nodes.insert(node);
+                }
+            }
+        }
+        nodes
     }
 
     /// Whether the scanned activation binds proven string arguments

@@ -23,6 +23,7 @@ use crate::closed_world::cfg::NameId;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
     writes: CallbackWrites,
+    foreign: Option<HashSet<NameId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ enum CallbackWrites {
 impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
+        foreign: None,
     };
 
     /// Build the set from a premise's parts.
@@ -60,7 +62,10 @@ impl CallbackWritable {
             },
             _ => CallbackWrites::All,
         };
-        Self { writes }
+        Self {
+            writes,
+            foreign: foreign.map(|names| names.iter().copied().collect()),
+        }
     }
 
     #[cfg(test)]
@@ -83,7 +88,14 @@ impl CallbackWritable {
     }
 
     fn answer(&self, question: CallbackQuestion) -> bool {
+        if let CallbackQuestion::ForeignWrite(name) = question {
+            return self
+                .foreign
+                .as_ref()
+                .is_none_or(|foreign| name.is_some_and(|name| foreign.contains(&name)));
+        }
         match (&self.writes, question) {
+            (_, CallbackQuestion::ForeignWrite(_)) => unreachable!(),
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
             | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted)
             | (
@@ -112,6 +124,7 @@ impl CallbackWritable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CallbackQuestion {
+    ForeignWrite(Option<NameId>),
     MayRebind(NameId),
     ExplicitSlot(NameId),
     Unrestricted,
@@ -153,6 +166,12 @@ impl<'a> CallbackReader<'a> {
 
     pub(super) fn admits(self, name: NameId) -> bool {
         self.read(CallbackQuestion::MayRebind(name))
+    }
+
+    /// Whether code outside the module may write a named export slot.
+    /// Own writes and names outside a projected universe do not answer it.
+    pub(super) fn foreign_write(self, name: Option<NameId>) -> bool {
+        self.read(CallbackQuestion::ForeignWrite(name))
     }
 
     pub(super) fn writes_slot(self, name: NameId) -> bool {

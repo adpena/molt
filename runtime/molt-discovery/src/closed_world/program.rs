@@ -480,6 +480,48 @@ mod tests {
     }
 
     #[test]
+    fn cached_exports_distinguish_foreign_and_own_writes() {
+        use crate::closed_world::scan::{ExportUncertainty, SourceAllExports};
+
+        let source =
+            "def change():\n    global __all__\n    __all__ = ['other']\n__all__ = ['entry']\n";
+        let tree = tree_of(source, 12);
+        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let export = table.names.find(&Box::<str>::from("__all__")).unwrap();
+        let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
+        let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
+        assert_eq!(own.admits(export), foreign.admits(export));
+        let known = SourceAllExports::Known([Box::<str>::from("entry")].into());
+        let unknown = SourceAllExports::Unknown(ExportUncertainty::ForeignWrite);
+
+        let mut cache = ProgramScanCache::default();
+        for (callback, expected, evaluations) in [
+            (&own, &known, 1),
+            (&own, &known, 1),
+            (&foreign, &unknown, 2),
+            (&foreign, &unknown, 2),
+            (&own, &known, 3),
+        ] {
+            let policy = premise_policy(callback);
+            let modules = [ProgramModule {
+                name: "provider",
+                tree: &tree,
+                table: &table,
+                context: ModuleContext {
+                    module_name: Some("provider"),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            }];
+            let cached = cache.discover(&modules, &[ENTRY]).unwrap();
+            assert_eq!(cached, discover_program(&modules, &[ENTRY]).unwrap());
+            assert_eq!(&cached[&ENTRY].initializer.scan().all_exports, expected);
+            assert_eq!(cache.evaluations, evaluations);
+        }
+    }
+
+    #[test]
     fn captured_import_uses_the_binding_at_call_time() {
         let source = "target = 'early'\ndef activate():\n    __import__(target)\ntarget = 'actual'\nactivate()\ntarget = 'late'\n";
         let reached = run_program_fixture_with_callback(

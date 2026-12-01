@@ -90,11 +90,19 @@ _ScanUnit = Literal["module", "owner"]
 # Per unit: the fixture schema and the payload fields each scan line keeps.
 _SCAN_FIXTURES: dict[_ScanUnit, tuple[str, tuple[str, ...]]] = {
     "module": (
-        "molt.discovery-vectors.module-scans.v1",
-        ("module_name", "is_package", "imports", "star_modules", "source_bindings"),
+        "molt.discovery-vectors.module-scans.v2",
+        (
+            "module_name",
+            "is_package",
+            "imports",
+            "star_modules",
+            "source_bindings",
+            "all_exports",
+            "uses_runtime_import_protocol",
+        ),
     ),
     "owner": (
-        "molt.discovery-vectors.owner-scans.v1",
+        "molt.discovery-vectors.owner-scans.v2",
         (
             "module_name",
             "is_package",
@@ -106,6 +114,8 @@ _SCAN_FIXTURES: dict[_ScanUnit, tuple[str, tuple[str, ...]]] = {
             "source_sites",
             "source_values",
             "source_demands",
+            "all_exports",
+            "uses_runtime_import_protocol",
         ),
     ),
 }

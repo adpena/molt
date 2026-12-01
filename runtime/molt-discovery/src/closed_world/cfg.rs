@@ -198,6 +198,8 @@ pub struct Cfg {
     pub target_sources: HashMap<NodeId, WriteSource>,
     /// Each `return` statement and the block that executes it.
     pub returns: Vec<(NodeId, BlockId)>,
+    /// Entry block of each top-level module statement, in source order.
+    pub(super) module_statements: Vec<Option<BlockId>>,
     /// The block the scope's code falls off the end from, when its last
     /// statement does not leave (`return`, `raise`, `break`, `continue`):
     /// the body completes normally exactly when this block is reachable.
@@ -296,11 +298,17 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names)
     builder.current = entry;
     let info = scopes.scope(scope);
     let exit;
+    let mut module_statements = Vec::new();
     match info.kind {
         ScopeKind::Module => {
             if let Node::Module { body } = tree.node(info.node) {
                 let body = body.clone();
-                builder.statements(&body);
+                for statement in body {
+                    module_statements.push(
+                        (builder.block().terminator == Terminator::Open).then_some(builder.current),
+                    );
+                    builder.statement(statement);
+                }
             }
             exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
             builder.terminate(Terminator::Return);
@@ -337,6 +345,7 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names)
         entry,
         target_sources: builder.target_sources,
         returns: builder.returns,
+        module_statements,
         exit,
     }
 }
