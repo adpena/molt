@@ -98,14 +98,14 @@ fn program_source_closure_follows_import_cycles_without_executing_a_read_functio
         let reached = run_program_fixture(&sources, roots, &[]).unwrap();
         assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [left, right]);
         assert_eq!(
-            reached[&left].candidates().collect::<Vec<_>>(),
+            reached[&left].initializer.candidates().collect::<Vec<_>>(),
             [("molt_cycle_right", SourceAdmission::Admitted(right))]
         );
         assert_eq!(
-            reached[&right].candidates().collect::<Vec<_>>(),
+            reached[&right].initializer.candidates().collect::<Vec<_>>(),
             [("molt_cycle_left", SourceAdmission::Admitted(left))]
         );
-        let scan = reached[&left].scan();
+        let scan = reached[&left].initializer.scan();
         let [held] = scan.declarations.as_slice() else {
             panic!("expected the retained function declaration");
         };
@@ -127,13 +127,16 @@ fn program_source_closure_keeps_unresolved_sites_under_their_module() {
     for id in [left, right] {
         let module = &reached[&id];
         assert_eq!(
-            module.candidates().collect::<Vec<_>>(),
+            module.initializer.candidates().collect::<Vec<_>>(),
             [("absent", SourceAdmission::RequiresResolver)]
         );
-        let [statement, call] = module.scan().sites.as_slice() else {
+        let [statement, call] = module.initializer.scan().sites.as_slice() else {
             panic!("expected the statement and the dynamic call");
         };
-        assert_eq!(statement.source, reached[&left].scan().sites[0].source);
+        assert_eq!(
+            statement.source,
+            reached[&left].initializer.scan().sites[0].source
+        );
         assert!(statement.request.is_some());
         assert!(call.request.is_none());
         assert!(call.plan.requires_runtime);
@@ -145,7 +148,7 @@ fn initializer_call_evidence_names_the_reachable_local_definition() {
     let source = "def activate():\n    return 1\nactivate()\n";
     let module = ModuleId(0);
     let reached = run_program_fixture(&[("entry", source)], &[module], &[]).unwrap();
-    let [call] = reached[&module].scan().local_calls.as_slice() else {
+    let [call] = reached[&module].initializer.scan().local_calls.as_slice() else {
         panic!("expected one reachable local call");
     };
     let tree = tree_of(source, 12);
@@ -172,8 +175,62 @@ fn initializer_call_evidence_excludes_uncertain_or_deferred_bodies() {
     ] {
         let module = ModuleId(0);
         let reached = run_program_fixture(&[("entry", source)], &[module], &[]).unwrap();
-        assert!(reached[&module].scan().local_calls.is_empty(), "{source}");
+        assert!(
+            reached[&module].initializer.scan().local_calls.is_empty(),
+            "{source}"
+        );
     }
+}
+
+#[test]
+fn program_source_closure_scans_the_proven_capture_free_owner() {
+    let sources = [
+        (
+            "entry",
+            "import peer\ndef activate():\n    import leaf\nactivate()\n",
+        ),
+        ("peer", "def activate():\n    import dormant\n"),
+        ("leaf", "pass\n"),
+        ("dormant", "pass\n"),
+    ];
+    let entry = ModuleId(0);
+    let peer = ModuleId(1);
+    let leaf = ModuleId(2);
+    let reached = run_program_fixture(&sources, &[entry], &[]).unwrap();
+    assert_eq!(
+        reached.keys().copied().collect::<Vec<_>>(),
+        [entry, peer, leaf]
+    );
+    assert_eq!(
+        reached[&entry].initializer.candidates().collect::<Vec<_>>(),
+        [("peer", SourceAdmission::Admitted(peer))]
+    );
+    let [call] = reached[&entry].initializer.scan().local_calls.as_slice() else {
+        panic!("expected one exact local call");
+    };
+    let owners = &reached[&entry].owners;
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        owners[&call.definition].candidates().collect::<Vec<_>>(),
+        [("leaf", SourceAdmission::Admitted(leaf))]
+    );
+    assert!(reached[&peer].owners.is_empty());
+}
+
+#[test]
+fn program_source_closure_keeps_call_evidence_when_bindings_are_needed() {
+    let sources = [
+        (
+            "entry",
+            "target = 'leaf'\ndef activate():\n    __import__(target)\nactivate()\n",
+        ),
+        ("leaf", "pass\n"),
+    ];
+    let entry = ModuleId(0);
+    let reached = run_program_fixture(&sources, &[entry], &[]).unwrap();
+    assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [entry]);
+    assert_eq!(reached[&entry].initializer.scan().local_calls.len(), 1);
+    assert!(reached[&entry].owners.is_empty());
 }
 
 #[test]
@@ -193,18 +250,19 @@ fn program_source_closure_retains_imported_call_evidence_without_admitting_its_b
     );
     let entry = &reached[&ModuleId(0)];
     assert_eq!(
-        entry.candidates().collect::<Vec<_>>(),
+        entry.initializer.candidates().collect::<Vec<_>>(),
         [
             ("provider", SourceAdmission::Admitted(ModuleId(1))),
             ("provider.activate", SourceAdmission::RequiresResolver),
         ]
     );
-    let [binding] = entry.scan().bindings.as_slice() else {
+    let [binding] = entry.initializer.scan().bindings.as_slice() else {
         panic!("expected one import binding");
     };
     assert_eq!(binding.member.as_deref(), Some("activate"));
     assert!(
         entry
+            .initializer
             .scan()
             .calls
             .iter()
