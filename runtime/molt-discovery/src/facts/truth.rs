@@ -13,7 +13,9 @@ use crate::catalog_generated::{IdentityMask, OTHER_IDENTITY, PythonIdentity};
 use crate::tree::{Node, NodeId, Tree};
 use crate::value::{PyInt, Scalar};
 
-use super::result::{DeferredSet, Fields, Item, Kind, KindSet, ResultData, ResultId, Results};
+use super::result::{
+    DeferredSet, Fields, Item, Items, Kind, KindSet, ResultData, ResultId, Results,
+};
 
 /// Bounds checked before allocation: beyond them a fold forgets the
 /// constant and keeps the exact kind and mandatory evaluation.
@@ -250,21 +252,85 @@ impl Results {
                         .map(|result| self.get(*result).element.unwrap_or(self.unknown))
                         .collect()
                 });
-            if let Some(children) = &child_results
-                && !completed.contains_key(children)
-                && !expanded
-            {
-                pending.push((current.clone(), true));
-                pending.push((children.clone(), false));
-                continue;
+            let positions = self.joinable_tuple_positions(&current);
+            if !expanded {
+                let missing: Vec<_> = child_results
+                    .iter()
+                    .chain(positions.iter().flatten())
+                    .filter(|children| !completed.contains_key(*children))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    pending.push((current, true));
+                    pending.extend(missing.into_iter().map(|children| (children, false)));
+                    continue;
+                }
             }
-            let joined = self.join_flat(&current, child_results.map(|key| completed[&key]));
+            let element = child_results.map(|key| completed[&key]);
+            let joined_items = positions.zip(element).and_then(|(positions, element)| {
+                let summary = self.get(element);
+                let items: Option<Vec<_>> = positions
+                    .iter()
+                    .map(|key| {
+                        let result = completed[key];
+                        let mut position = self.data(result);
+                        position.source_origins = summary.source_origins;
+                        position.exposed_source_origins = summary.exposed_source_origins;
+                        (&position == summary).then_some(Item {
+                            result,
+                            expanded: false,
+                        })
+                    })
+                    .collect();
+                items.map(|items| self.intern_items(items))
+            });
+            let joined = self.join_flat(&current, element, joined_items);
             completed.insert(current, joined);
         }
         completed[results]
     }
 
-    fn join_flat(&mut self, current: &[ResultId], element: Option<ResultId>) -> ResultId {
+    /// An immutable tuple's known positions survive a join of equally sized,
+    /// unexpanded layouts. Each output position depends only on that position
+    /// in the alternatives. Keep the existing element summary for all
+    /// non-provenance facts and for unknown or differently shaped layouts.
+    fn joinable_tuple_positions(&self, current: &[ResultId]) -> Option<Vec<Vec<ResultId>>> {
+        let first = self.get(current[0]);
+        let first_items = first.items?;
+        if first.kind != Kind::Tuple
+            || current[1..]
+                .iter()
+                .all(|&id| self.get(id).items == Some(first_items))
+        {
+            return None;
+        }
+        let members = self.item_list(first_items);
+        if members.iter().any(|item| item.expanded) {
+            return None;
+        }
+        let mut positions: Vec<_> = members.iter().map(|item| vec![item.result]).collect();
+        for &id in &current[1..] {
+            let alternative = self.get(id);
+            if alternative.kind != Kind::Tuple {
+                return None;
+            }
+            let items = self.item_list(alternative.items?);
+            if items.len() != positions.len() || items.iter().any(|item| item.expanded) {
+                return None;
+            }
+            for (position, item) in positions.iter_mut().zip(items.iter()) {
+                position.push(item.result);
+            }
+        }
+        Some(positions)
+    }
+
+    fn join_flat(
+        &mut self,
+        current: &[ResultId],
+        element: Option<ResultId>,
+        joined_items: Option<Items>,
+    ) -> ResultId {
         let first = self.data(current[0]);
         let mut kind = first.kind;
         let mut scalar_kinds = first.scalar_kinds;
@@ -345,7 +411,7 @@ impl Results {
         fields.kind = kind;
         fields.scalar_kinds = scalar_kinds;
         fields.evaluation_required = evaluation_required;
-        fields.items = items;
+        fields.items = joined_items.or(items);
         fields.release_may_call = release_may_call;
         fields.fresh_container = fresh_container;
         fields.length = length;

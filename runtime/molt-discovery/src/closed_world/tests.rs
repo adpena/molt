@@ -590,6 +590,7 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
         let mut names = Names::default();
         let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
         let form = ssa::build(&tree, &graph);
+        ssa::assert_program_order(&graph, &form);
         let oracle = reaching(&graph);
         for (at, value) in &form.reads {
             let mut atoms = BTreeSet::new();
@@ -1953,18 +1954,29 @@ fn site_json(site: &super::scan::ImportSite) -> serde_json::Value {
             "execution": plan.requires_runtime_execution,
         })
     };
+    let metadata = |value: Option<&super::scan::MetadataValue>| {
+        let (kind, value) = value.map_or(("absent", None), super::scan::MetadataValue::parts);
+        serde_json::json!({ "kind": kind, "value": value })
+    };
     let request = site.request.as_ref().map(|request| {
+        use super::scan::ImportGlobals;
+        let globals_state = match &request.globals {
+            ImportGlobals::Captured(state) => Some(serde_json::json!({
+                "package": metadata(state.package.as_ref()),
+                "spec_parent": metadata(state.spec_parent.as_ref()),
+                "name": metadata(state.name.as_ref()),
+                "has_path": state.has_path,
+            })),
+            ImportGlobals::Omitted | ImportGlobals::Supplied => None,
+        };
         serde_json::json!({
             "kind": request.kind.as_str(),
             "name": request.name,
             "level": request.level,
             "fromlist": request.fromlist,
-            "package_argument": request.package_argument.as_ref().map(|value| {
-                let (kind, value) = value.parts();
-                serde_json::json!({"kind": kind, "value": value})
-            }),
-            "globals_state": null,
-            "globals_were_supplied": request.globals_were_supplied,
+            "package_argument": request.package_argument.as_ref().map(|value| metadata(Some(value))),
+            "globals_state": globals_state,
+            "globals_were_supplied": request.globals != ImportGlobals::Omitted,
             "level_is_invalid": request.level_is_invalid,
         })
     });
@@ -2865,6 +2877,83 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
 }
 
 #[test]
+fn conditional_absolute_import_captures_literal_globals() {
+    use super::premise::CallbackWritable;
+    use super::scan::{
+        ImportGlobals, ImportGlobalsState, ImportRequestKind, MetadataValue, ModuleContext,
+        ScanUnit, scan_unit,
+    };
+    use super::transfer::{ModuleEvaluation, UnitPolicy};
+
+    let tree = tree_of(
+        "def owner(receiver):\n    receiver.lookup('empty', {})\n    receiver.lookup('irrelevant', {'key': 1})\n    receiver.lookup('metadata', {'__package__': 'old', '__name__': None, '__spec__': None, '__path__': [], '__package__': 'new'})\n",
+        12,
+    );
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let owner = tree
+        .walk(Tree::ROOT)
+        .into_iter()
+        .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
+        .unwrap();
+    let policy = UnitPolicy {
+        callback: &CallbackWritable::All,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        native_class_preparation: false,
+        activation_arguments: &[],
+        code_rebinding: super::transfer::CodeRebinding::Closed,
+    };
+    let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+    let scan = scan_unit(
+        &tree,
+        &table,
+        &mut evaluation,
+        &ModuleContext {
+            module_name: Some("package.owner"),
+            is_package: false,
+        },
+        ScanUnit::Owner(owner),
+        None,
+    )
+    .expect("an owner scan");
+    for (name, state) in [
+        ("empty", ImportGlobalsState::default()),
+        ("irrelevant", ImportGlobalsState::default()),
+        (
+            "metadata",
+            ImportGlobalsState {
+                package: Some(MetadataValue::Known("new".into())),
+                spec_parent: Some(MetadataValue::None),
+                name: Some(MetadataValue::None),
+                has_path: true,
+            },
+        ),
+    ] {
+        let row = scan
+            .call_imports
+            .iter()
+            .find(|row| {
+                row.site.request.as_ref().is_some_and(|request| {
+                    request.kind == ImportRequestKind::DunderImport && request.name == name
+                })
+            })
+            .expect("an open source call may dispatch to __import__");
+        assert_eq!(
+            row.site.request.as_ref().unwrap().globals,
+            ImportGlobals::Captured(state)
+        );
+        assert_eq!(row.site.plan.modules, [name]);
+        assert_eq!(row.returned_modules, [name]);
+    }
+    assert!(scan.imports.is_empty());
+}
+
+#[test]
 fn relative_imports_preserve_the_spec_check_and_unknown_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ImportError, ModuleContext, ScanUnit, scan_unit};
@@ -3325,4 +3414,93 @@ fn function_facts_against_recorded_bindings() {
             eprintln!("  {kind}: {good}/{all}");
         }
     }
+}
+
+#[test]
+fn tuple_alternatives_keep_positional_source_call_origins() {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    let tree = tree_of(
+        "\
+def use(left, right, sink, alternate, index):
+    values = (left.first, right.first)
+    if alternate:
+        values = (left.second, right.second)
+    sink(values[0])
+    sink(values[-1])
+    sink(values[index])
+",
+        12,
+    );
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
+    let policy = UnitPolicy {
+        callback: &CallbackWritable::All,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        native_class_preparation: false,
+        activation_arguments: &[],
+        code_rebinding: CodeRebinding::Closed,
+    };
+    let context = ModuleContext {
+        module_name: Some("entry"),
+        is_package: false,
+    };
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        unreachable!();
+    };
+    let mut evaluation = ModuleEvaluation::new(&tree, &table, &policy);
+    let scan = scan_unit(
+        &tree,
+        &table,
+        &mut evaluation,
+        &context,
+        ScanUnit::Owner(body[0]),
+        None,
+    )
+    .expect("a function scan");
+    let receiver_origins = |receiver| {
+        tree.walk(body[0])
+            .into_iter()
+            .filter_map(|node| match tree.node(node) {
+                Node::Attribute { value, .. }
+                    if matches!(
+                        tree.node(*value), Node::Name { id, .. } if &**id == receiver
+                    ) =>
+                {
+                    Some(tree.source_key(node))
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let left = receiver_origins("left");
+    let right = receiver_origins("right");
+    assert_eq!(left.len(), 2);
+    assert_eq!(right.len(), 2);
+    let selected: Vec<_> = scan
+        .calls
+        .iter()
+        .map(|call| {
+            let [(_, direct, exposed)] = call.arguments.as_slice() else {
+                panic!("expected one source argument");
+            };
+            assert_eq!(direct, exposed);
+            direct.iter().copied().collect::<BTreeSet<_>>()
+        })
+        .collect();
+    assert_eq!(
+        selected,
+        [
+            left.clone(),
+            right.clone(),
+            left.union(&right).copied().collect()
+        ]
+    );
 }

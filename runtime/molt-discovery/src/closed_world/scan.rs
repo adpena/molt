@@ -79,20 +79,80 @@ impl ImportRequestKind {
     }
 }
 
-/// One import operation (`StaticImportRequest`) with no package argument
-/// and no proven globals state: the requests this port resolves.
+/// One import operation with the captured operands this scan can project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportRequest {
     pub kind: ImportRequestKind,
     pub name: String,
     pub level: u32,
     pub fromlist: Vec<String>,
-    /// Whether an `__import__` call passed its `globals` operand.
-    pub globals_were_supplied: bool,
+    /// The `globals` operand of a possible `__import__` call.
+    pub globals: ImportGlobals,
     /// The value an `import_module` call's `package` operand captures.
     pub package_argument: Option<MetadataValue>,
     /// A `__import__` level operand of a type that must raise.
     pub level_is_invalid: bool,
+}
+
+/// The supplied globals mapping and the metadata its capture establishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportGlobals {
+    Omitted,
+    Supplied,
+    Captured(ImportGlobalsState),
+}
+
+/// Metadata fields read by the relative import protocol. `None` marks an
+/// absent field, distinct from a present Python `None` value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportGlobalsState {
+    pub package: Option<MetadataValue>,
+    pub spec_parent: Option<MetadataValue>,
+    pub name: Option<MetadataValue>,
+    pub has_path: bool,
+}
+
+impl ImportGlobals {
+    /// Capture metadata from a fresh dictionary whose keys are proved.
+    /// Later writes in the display replace earlier values for the same key.
+    /// Unknown keys and unpacking leave the mapping's metadata unprojected.
+    fn from_operand(
+        tree: &Tree,
+        evaluation: &mut ModuleEvaluation<'_>,
+        node: Option<NodeId>,
+    ) -> Self {
+        let Some(node) = node else {
+            return Self::Omitted;
+        };
+        let Node::Dict { keys, values } = tree.node(node) else {
+            return Self::Supplied;
+        };
+        let mut state = ImportGlobalsState::default();
+        for (key, &value) in keys.iter().zip(values) {
+            let Some(key) = key.and_then(|key| import_name_value(tree, evaluation, key)) else {
+                return Self::Supplied;
+            };
+            let Scalar::Str(key) = key else {
+                continue;
+            };
+            match &*key {
+                "__package__" => state.package = Some(evaluation.metadata_value(value)),
+                "__name__" => state.name = Some(evaluation.metadata_value(value)),
+                "__spec__" => {
+                    state.spec_parent = Some(match tree.node(value) {
+                        Node::Constant {
+                            value: crate::tree::Constant::None,
+                        } => MetadataValue::None,
+                        Node::Constant { .. } => MetadataValue::Invalid,
+                        _ => MetadataValue::Unknown,
+                    });
+                }
+                "__path__" => state.has_path = true,
+                _ => {}
+            }
+        }
+        Self::Captured(state)
+    }
 }
 
 /// An import metadata value captured from an operand
@@ -1238,14 +1298,18 @@ fn call_import_transfers(
     if level != Some(0) {
         return Vec::new();
     }
-    // A globals operand that may be a module namespace or an explicit
-    // mapping captures its metadata state; any other leaves none.
-    let globals = bound.role(ImportArgumentRole::Globals);
-    if let Some(globals) = globals
-        && (matches!(tree.node(globals), Node::Dict { .. })
-            || evaluation
-                .identities(globals)
-                .intersects(PythonIdentity::CURRENT_GLOBALS.mask()))
+    // A level-zero import does not consult package metadata. Preserve the
+    // captured metadata for literal mappings, while leaving dynamic module
+    // globals to the caller's import-state transfer.
+    let globals_operand = bound.role(ImportArgumentRole::Globals);
+    let globals = ImportGlobals::from_operand(tree, evaluation, globals_operand);
+    if matches!(globals, ImportGlobals::Supplied)
+        && globals_operand.is_some_and(|operand| {
+            matches!(tree.node(operand), Node::Dict { .. })
+                || evaluation
+                    .identities(operand)
+                    .intersects(PythonIdentity::CURRENT_GLOBALS.mask())
+        })
     {
         return Vec::new();
     }
@@ -1269,7 +1333,7 @@ fn call_import_transfers(
         name: name.to_string(),
         level: 0,
         fromlist: if dunder { fromlist.clone() } else { Vec::new() },
-        globals_were_supplied: globals.is_some(),
+        globals,
         package_argument,
         level_is_invalid: false,
     };
@@ -1739,7 +1803,7 @@ impl Projector<'_, '_, '_> {
                     name: name.to_string(),
                     level: 0,
                     fromlist: Vec::new(),
-                    globals_were_supplied: false,
+                    globals: ImportGlobals::Omitted,
                     package_argument: None,
                     level_is_invalid: false,
                 },
@@ -1796,7 +1860,7 @@ impl Projector<'_, '_, '_> {
             name: module.unwrap_or("").to_owned(),
             level,
             fromlist: members.iter().map(|member| (*member).to_owned()).collect(),
-            globals_were_supplied: false,
+            globals: ImportGlobals::Omitted,
             package_argument: None,
             level_is_invalid: false,
         };
@@ -1979,7 +2043,7 @@ impl Projector<'_, '_, '_> {
                     name: name.to_string(),
                     level: 0,
                     fromlist: Vec::new(),
-                    globals_were_supplied: false,
+                    globals: ImportGlobals::Omitted,
                     package_argument: None,
                     level_is_invalid: false,
                 },
@@ -2029,7 +2093,11 @@ impl Projector<'_, '_, '_> {
                 name: name.to_string(),
                 level: 0,
                 fromlist: fromlist.iter().map(|item| item.to_string()).collect(),
-                globals_were_supplied: bound.role(ImportArgumentRole::Globals).is_some(),
+                globals: ImportGlobals::from_operand(
+                    tree,
+                    self.evaluation,
+                    bound.role(ImportArgumentRole::Globals),
+                ),
                 package_argument: None,
                 level_is_invalid: false,
             };

@@ -149,6 +149,7 @@ struct CallEvents {
 
 struct Builder<'c> {
     cfg: &'c Cfg,
+    rank: &'c [usize],
     preds: Vec<Vec<(BlockId, bool)>>,
     vars: Vec<Var>,
     var_ids: HashMap<Var, VarId>,
@@ -170,8 +171,10 @@ struct Builder<'c> {
 /// event maps to the value that reaches it; a phi has one operand per
 /// predecessor edge; no trivial phi remains.
 pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
+    let rank = block_ranks(cfg);
     let mut builder = Builder {
         cfg,
+        rank: &rank,
         preds: cfg.predecessors(),
         vars: Vec::new(),
         var_ids: HashMap::new(),
@@ -211,10 +214,9 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     captured.dedup();
     let mut loop_entries = Vec::new();
     if !captured.is_empty() {
-        let rank = block_ranks(cfg);
-        for (index, preds) in builder.preds.clone().iter().enumerate() {
+        for index in 0..builder.preds.len() {
             let block = BlockId(index as u32);
-            let head = preds
+            let head = builder.preds[index]
                 .iter()
                 .any(|&(pred, _)| rank[pred.index()] >= rank[index] && rank[index] != usize::MAX);
             if head {
@@ -258,7 +260,7 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
         .into_iter()
         .map(|(block, var, value)| (block, var, builder.find(value)))
         .collect();
-    let mut values = builder.values.clone();
+    let mut values = std::mem::take(&mut builder.values);
     for value in values.iter_mut() {
         match value {
             ValueDef::Phi { operands, .. } => {
@@ -270,7 +272,7 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
             _ => {}
         }
     }
-    let order = program_order(cfg, &values);
+    let order = program_order(cfg, &rank, &values);
     Ssa {
         vars: builder.vars,
         values,
@@ -283,27 +285,68 @@ pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     }
 }
 
-/// [`Ssa::order`]: sort by (block rank, event position), where a block's
-/// rank is its reverse-postorder index over normal and exceptional edges
-/// and a phi sits before the block's first event.
-fn program_order(cfg: &Cfg, values: &[ValueDef]) -> Vec<ValueId> {
+/// Lay values out directly in their block's reverse-postorder interval.
+/// Each interval starts with the phis and then has one slot per event.
+/// Unreachable blocks share the final interval, ordered by event position.
+fn program_order(cfg: &Cfg, rank: &[usize], values: &[ValueDef]) -> Vec<ValueId> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let unreachable = cfg.blocks.len();
+    let mut starts = vec![0; unreachable + 1];
+    for (block, &block_rank) in cfg.blocks.iter().zip(rank) {
+        let group = block_rank.min(unreachable);
+        starts[group] = starts[group].max(1 + block.events.len());
+    }
+    let slots = exclusive_offsets(&mut starts);
+    let block_start = |block: BlockId| starts[rank[block.index()].min(unreachable)];
+    let slot = |value: &ValueDef| match value {
+        ValueDef::Entry(_) | ValueDef::Unreachable => 0,
+        ValueDef::Phi { block, .. } => block_start(*block),
+        ValueDef::Write(at) | ValueDef::Delete(at) | ValueDef::Clobber { effect: at, .. } => {
+            block_start(at.block) + 1 + at.index as usize
+        }
+    };
+    let mut next = vec![0; slots];
+    for value in values {
+        next[slot(value)] += 1;
+    }
+    exclusive_offsets(&mut next);
+    let mut order = vec![ValueId(0); values.len()];
+    for (index, value) in values.iter().enumerate() {
+        let cursor = &mut next[slot(value)];
+        order[*cursor] = ValueId(index as u32);
+        *cursor += 1;
+    }
+    order
+}
+
+/// Replace each interval length with its start and return the total length.
+fn exclusive_offsets(lengths: &mut [usize]) -> usize {
+    let mut total = 0;
+    for length in lengths {
+        let start = total;
+        total += *length;
+        *length = start;
+    }
+    total
+}
+
+#[cfg(test)]
+pub(super) fn assert_program_order(cfg: &Cfg, form: &Ssa) {
     let rank = block_ranks(cfg);
-    let position = |at: &EventRef| (rank[at.block.index()], 1 + at.index as usize);
-    let mut keyed: Vec<((usize, usize), ValueId)> = values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let key = match value {
-                ValueDef::Entry(_) | ValueDef::Unreachable => (0, 0),
-                ValueDef::Phi { block, .. } => (rank[block.index()], 0),
-                ValueDef::Write(at) | ValueDef::Delete(at) => position(at),
-                ValueDef::Clobber { effect, .. } => position(effect),
-            };
-            (key, ValueId(index as u32))
-        })
-        .collect();
-    keyed.sort();
-    keyed.into_iter().map(|(_, value)| value).collect()
+    let mut expected: Vec<_> = (0..form.values.len()).map(|i| ValueId(i as u32)).collect();
+    expected.sort_unstable_by_key(|&id| {
+        let (block, event) = match &form.values[id.index()] {
+            ValueDef::Entry(_) | ValueDef::Unreachable => (0, 0),
+            ValueDef::Phi { block, .. } => (rank[block.index()], 0),
+            ValueDef::Write(at) | ValueDef::Delete(at) | ValueDef::Clobber { effect: at, .. } => {
+                (rank[at.block.index()], 1 + at.index as usize)
+            }
+        };
+        (block, event, id)
+    });
+    assert_eq!(form.order, expected);
 }
 
 /// Each block's reverse-postorder index over normal and exceptional edges;
@@ -624,6 +667,16 @@ impl Builder<'_> {
         }
         if block == self.cfg.entry {
             let value = self.entry_value(var);
+            self.entry_memo.insert((block, var), value);
+            return value;
+        }
+        // A reachable single forward edge passes its value through directly.
+        // Keep a placeholder at joins, back edges and in unreachable cycles.
+        if let &[(pred, exceptional)] = self.preds[block.index()].as_slice()
+            && self.rank[block.index()] != usize::MAX
+            && self.rank[pred.index()] < self.rank[block.index()]
+        {
+            let value = self.read_on_edge(pred, exceptional, var);
             self.entry_memo.insert((block, var), value);
             return value;
         }

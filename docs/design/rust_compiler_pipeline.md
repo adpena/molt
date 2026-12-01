@@ -335,6 +335,22 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   A from-import used as a callee can also carry a module-qualified candidate from its provider's
   normal exit. The publication retains its initialization-order, resolver and mutation obligations.
   Import-cycle membership comes from one strong-component decomposition of the admitted graph.
+- C1 construction at the current C3 semantics (2026-12-01). SSA forwards a sole
+  reachable predecessor in forward control flow, then lays each value directly into its
+  event's interval in reverse postorder. The standard-library oracle also compares that
+  schedule with a reference sort, including ties and exception edges. Eight interleaved
+  runs per build on the same 184 SQLGlot sources, macOS arm64, release-fast, one thread,
+  measured median table construction of 399.91 ms before and 314.43 ms after. Median
+  process peak RSS was 208.09 and 158.15 MiB. Blocks stayed at 40,624 and SSA values
+  fell from 3,229,951 to 2,959,717. These measurements cover the crate's table builder.
+- C2 now projects the metadata of an explicit globals dictionary with proved keys on
+  absolute import calls. It also keeps positional source provenance for compatible
+  immutable tuple alternatives. SQLGlot's full 10,665 selected scans and the five-import
+  corpus's 777 agree on imports, bindings and import sites. Of 10,306 SQLGlot owner scans,
+  10,298 agree on conditional call imports and 10,288 on demands. Two remaining
+  demand differences concern SQLGlot's DNF normalization. CPython distinguishes the
+  positions of the two member reads when the expression classes swap across branches,
+  while the Python analysis merges both positions.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
