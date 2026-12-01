@@ -1833,7 +1833,7 @@ impl<'a> ModuleEvaluation<'a> {
             if var.storage != Storage::Global {
                 return None;
             }
-            let mut resolution = module.resolve(&mut self.results, value);
+            let mut resolution = module.resolve(&self.results, value);
             let data = self.results.get(resolution.result);
             if !data.recursively_stable || data.class_call_proofs != 0 {
                 // Keep possible origins while dropping mutable contents and hook contracts.

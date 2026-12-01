@@ -365,7 +365,13 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   blocks and 3,086,027 values. In a separate three-pair experiment isolating lazy
   construction, 359 actual initializer scans demanded 3,858 of 21,936 scope SSAs.
   Initializer replay fell from 8.69 to 7.98 s. The median first access to a demanded
-  owner rose from 210 to 237 µs on 141 sources. These are Rust discovery workloads.
+  owner rose from 210 to 237 µs on 141 sources.
+- Complete Rust scan replay fell from 0.830 to 0.437 s for the five-import recording
+  (four pairs) and from 24.63 to 14.75 s for SQLGlot (three pairs). Each run checked
+  the same selected rows. All exposed field counts and the multiset of reported
+  discrepancies matched between builds. The SQLGlot process peaked at 3.04 and
+  2.91 GiB respectively, including the recording reader. These measurements cover
+  the Rust discovery workload. Product compilation still executes the Python solve.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 

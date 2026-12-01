@@ -961,7 +961,7 @@ mod tests {
         let form = build(&tree, &graph);
         let mut prev = None;
         assert_eq!(form.reads.len(), 12);
-        for pair in form.reads.chunks_exact(2) {
+        for pair in form.reads.as_chunks::<2>().0 {
             let (at, value) = pair[0];
             assert_eq!(pair[1].1, value);
             let ValueDef::Clobber {
