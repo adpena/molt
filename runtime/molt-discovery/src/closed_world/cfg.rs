@@ -440,7 +440,7 @@ impl Builder<'_> {
     }
 
     fn var(&mut self, name: &str) -> Var {
-        let id = self.names.intern(name.into());
+        let id = self.names.intern_str(name);
         for (comprehension, targets) in self.isolates.iter().rev() {
             if targets.iter().any(|target| &**target == name) {
                 let scope = self
@@ -1535,7 +1535,7 @@ impl Builder<'_> {
                     // read it here; a store happens only if the transfer
                     // proves the receiver is the module's own dictionary.
                     let var = Var {
-                        name: self.names.intern(key.into()),
+                        name: self.names.intern_str(key),
                         storage: Storage::Global,
                         isolate: None,
                     };

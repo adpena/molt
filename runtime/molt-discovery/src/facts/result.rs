@@ -202,7 +202,7 @@ pub const DEFAULT_INIT_SUBCLASS: u8 = 2;
 
 pub type KeySet = Id<Box<[SourceKey]>>;
 pub type DeferredSet = Id<Box<[Deferred]>>;
-pub type Items = Id<Box<[Item]>>;
+pub type Items = Id<Rc<[Item]>>;
 pub type ResultId = Id<ResultData>;
 
 /// Contextual spellings that may occur. They carry source custody, never
@@ -310,7 +310,7 @@ pub struct Results {
     results: Interner<ResultData>,
     key_sets: Interner<Box<[SourceKey]>>,
     deferred_sets: Interner<Box<[Deferred]>>,
-    items: Interner<Box<[Item]>>,
+    items: Interner<Rc<[Item]>>,
     string_sets: Interner<Box<[Box<str>]>>,
     contextual_string_witnesses: bool,
     pub empty_keys: KeySet,
@@ -454,8 +454,8 @@ impl Results {
         self.deferred_sets.get(set)
     }
 
-    pub fn item_list(&self, items: Items) -> Rc<Box<[Item]>> {
-        self.items.shared(items)
+    pub fn item_list(&self, items: Items) -> Rc<[Item]> {
+        Rc::clone(self.items.get(items))
     }
 
     pub fn intern_keys(&mut self, mut keys: Vec<SourceKey>) -> KeySet {
@@ -471,7 +471,9 @@ impl Results {
     }
 
     pub fn intern_items(&mut self, items: Vec<Item>) -> Items {
-        self.items.intern(items.into_boxed_slice())
+        self.items
+            .find(items.as_slice())
+            .unwrap_or_else(|| self.items.intern(items.into()))
     }
 
     pub fn union_keys(&mut self, left: KeySet, right: KeySet) -> KeySet {

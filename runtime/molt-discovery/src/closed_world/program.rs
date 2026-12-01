@@ -421,7 +421,7 @@ mod tests {
         let target = TargetMinor::from_minor(12).unwrap();
         let trees = source.map(|(_, text)| tree_of(text, 12));
         let tables = trees.each_ref().map(|tree| module_table(tree, target));
-        assert!(tables[1].names.find(&Box::<str>::from("missing")).is_none());
+        assert!(tables[1].names.find("missing").is_none());
         let names: Vec<_> = (0..tables[1].names.len())
             .map(|index| NameId::from_index(u32::try_from(index).unwrap()))
             .collect();
@@ -495,7 +495,7 @@ mod tests {
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
         let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let spec = table.names.find(&Box::<str>::from("__spec__")).unwrap();
+        let spec = table.names.find("__spec__").unwrap();
         let whole = closed_callback();
         let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
         let mut cache = ProgramScanCache::default();
@@ -535,7 +535,7 @@ mod tests {
             "def change():\n    global __all__\n    __all__ = ['other']\n__all__ = ['entry']\n";
         let tree = tree_of(source, 12);
         let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
-        let export = table.names.find(&Box::<str>::from("__all__")).unwrap();
+        let export = table.names.find("__all__").unwrap();
         let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
         let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
         assert_eq!(own.admits(export), foreign.admits(export));

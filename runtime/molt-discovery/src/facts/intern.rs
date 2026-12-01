@@ -1,10 +1,9 @@
 //! Hash-consing: each distinct value is stored once and named by a dense id,
 //! so equality is an integer comparison and copies are free.
 
-use indexmap::IndexSet;
+use indexmap::{Equivalent, IndexSet};
 use std::hash::Hash;
 use std::marker::PhantomData;
-use std::rc::Rc;
 
 /// A dense id of an interned `T`.
 pub struct Id<T>(u32, PhantomData<fn() -> T>);
@@ -44,7 +43,7 @@ impl<T> std::fmt::Debug for Id<T> {
 
 /// One table of interned values.
 pub struct Interner<T> {
-    values: IndexSet<Rc<T>>,
+    values: IndexSet<T>,
 }
 
 impl<T: Hash + Eq> Default for Interner<T> {
@@ -57,10 +56,7 @@ impl<T: Hash + Eq> Default for Interner<T> {
 
 impl<T: Hash + Eq> Interner<T> {
     pub fn intern(&mut self, value: T) -> Id<T> {
-        if let Some(id) = self.find(&value) {
-            return id;
-        }
-        let (index, _) = self.values.insert_full(Rc::new(value));
+        let (index, _) = self.values.insert_full(value);
         Id::from_index(u32::try_from(index).expect("fewer than 2**32 interned values"))
     }
 
@@ -68,14 +64,10 @@ impl<T: Hash + Eq> Interner<T> {
         &self.values[id.index()]
     }
 
-    pub fn find(&self, value: &T) -> Option<Id<T>> {
+    pub fn find<Q: Hash + Equivalent<T> + ?Sized>(&self, value: &Q) -> Option<Id<T>> {
         self.values
             .get_index_of(value)
             .map(|index| Id::from_index(u32::try_from(index).expect("an interned id")))
-    }
-
-    pub fn shared(&self, id: Id<T>) -> Rc<T> {
-        Rc::clone(&self.values[id.index()])
     }
 
     pub fn len(&self) -> usize {
@@ -84,5 +76,11 @@ impl<T: Hash + Eq> Interner<T> {
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+impl Interner<Box<str>> {
+    pub fn intern_str(&mut self, text: &str) -> Id<Box<str>> {
+        self.find(text).unwrap_or_else(|| self.intern(text.into()))
     }
 }
