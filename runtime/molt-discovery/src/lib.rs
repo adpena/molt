@@ -10,6 +10,7 @@
 pub mod admission;
 pub mod canonical;
 pub mod catalog_generated;
+pub mod closed_world;
 pub mod facts;
 pub mod lexical;
 pub mod lower;

@@ -237,13 +237,22 @@ and is expensive to retrofit:
   1,064 native support slices); 431 of those cases (Ruff's corpus and construct-covering stdlib
   sources, 1.98 MB of JSON lines) are the recorded vectors of `namespace_summary_vectors.rs`. Measurements: see
   the HF-938 row.
-- Next (HF-938, integrator re-plan of 2026-11-29): the binding solve is one strongly connected
-  query. Its Rust parts land first as crate-only changes, each checked against recorded vectors with
-  no product consumer: P1 the unit core fixpoint, P2 slot layouts, P3 write refinement, P4 the scan
-  projection, P5 premise aggregation, P6 the demand solver, P7 the post-fixpoint stratum. Then one
-  switch moves the driver, its continuation loops, the one request and one artifact per build, the
-  consumers and every deletion. The solve computes the least fixpoint of a monotone formulation;
-  the replay probe found no fallback on five-import or SQLGlot.
+- Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
+  closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
+  one source (scopes, graphs in evaluation order, SSA); part 2 is one least-fixpoint solve over the
+  program's tables (Andersen-style points-to, an on-the-fly call graph, and the premise, demands and
+  module graph as derived relations), whose typed facts TIR reads directly. Its crate-only parts
+  land first: C1 tables, C2 unit transfer (with the recorded-premise adapter), C3 rules and final
+  state, C4 the second stratum and the facts schema; then the switch deletes the Python producers;
+  then TIR consumers T1-T4. The recorded scan vectors (five-import 783, SQLGlot 10,673) stay the
+  exact oracle.
+- C1, tables (HF-938 core, 2026-11-30): `src/closed_world/` builds the scope tree and each name's
+  storage, each scope's control-flow graph (effect points, exceptional edges carrying block-entry
+  values, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
+  with memory variables clobbered at effect points). Crate-only; no product consumer. Every SSA form
+  agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
+  sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
+  canonicalize; 110 ms for tables (1.30 us per line).
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 

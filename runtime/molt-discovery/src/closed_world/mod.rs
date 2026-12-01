@@ -1,0 +1,14 @@
+//! The closed-world core (`rsolve.core.design.md`): per-module tables built
+//! from one source, then one solve over the program's tables.
+//!
+//! Part 1, the tables, is built bottom-up here: the scope tree and name
+//! storage ([`scope`]), each scope's control-flow graph in evaluation order
+//! ([`cfg`]) and its SSA form ([`ssa`]).
+
+pub mod cfg;
+pub mod scope;
+pub mod ssa;
+pub mod table;
+
+#[cfg(test)]
+mod tests;
