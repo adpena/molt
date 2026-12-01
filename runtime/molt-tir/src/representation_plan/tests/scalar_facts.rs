@@ -282,3 +282,50 @@ fn producer_carrier_plan_refcount_obligations_require_a_value_proof() {
         assert!(!plan.boxed_refcount_is_noop(value));
     }
 }
+
+#[test]
+fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
+    use crate::tir::ops::{OpCode, TirOp};
+    use molt_ir::ir::CodeTemperature;
+
+    for temperature in [CodeTemperature::Hot, CodeTemperature::Cold] {
+        let mut body = TirFunction::new(
+            "namespace_slot_bases".into(),
+            vec![TirType::I64],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        body.code_temperature = temperature;
+        let entry = body.entry_block;
+        let unknown_int = body.blocks[&entry].args[0].id;
+        let global_base = body.fresh_value();
+        let static_base = body.fresh_value();
+        let wide = body.fresh_value();
+        let mut static_op = TirOp::new(OpCode::StaticCellBase, vec![], vec![static_base]);
+        static_op
+            .attrs
+            .insert("s_value".into(), AttrValue::Str("fixture".into()));
+        let mut wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]);
+        wide_op.attrs.insert(
+            "s_value".into(),
+            AttrValue::Str("1267650600228229401496703205376".into()),
+        );
+        body.blocks.get_mut(&entry).unwrap().ops = vec![
+            TirOp::new(OpCode::GlobalSlotBase, vec![unknown_int], vec![global_base]),
+            static_op,
+            wide_op,
+        ];
+        let plan = ProducerCarrierPlan::build(&body);
+        for base in [global_base, static_base] {
+            assert_eq!(plan.repr_by_value[&base], Repr::BoxedImmortal);
+            assert!(plan.carrier_refcount_is_noop(base));
+            assert!(plan.repr_by_value[&base].boxed_refcount_is_noop());
+            assert_eq!(
+                plan.repr_by_value[&base].carrier_type(&TirType::I64),
+                TirType::DynBox
+            );
+        }
+        assert!(!plan.repr_by_value[&unknown_int].boxed_refcount_is_noop());
+        assert!(!plan.repr_by_value[&wide].boxed_refcount_is_noop());
+    }
+}
