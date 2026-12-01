@@ -1757,6 +1757,7 @@ mod tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -1869,6 +1870,9 @@ mod tests {
             &native,
         );
         let mut contract_mutations = Vec::new();
+        let mut native_glue = baseline.clone();
+        native_glue.execution_kind = molt_ir::ir::ExecutionKind::Native;
+        contract_mutations.push(native_glue);
         let mut changed = baseline.clone();
         changed.return_abi = molt_ir::FunctionReturnAbi::Value;
         contract_mutations.push(changed);
@@ -1956,6 +1960,7 @@ mod tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -2068,6 +2073,7 @@ mod tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::None,
         };
@@ -2183,6 +2189,7 @@ mod tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: crate::ExecutionContextPolicy::Inherited,
         }];

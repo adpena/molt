@@ -425,7 +425,10 @@ fn the_record_image_is_empty_and_carries_its_name_and_lookup() {
         (&b""[..], MethodSiteLookup::Ordinary),
         (b"m", MethodSiteLookup::Ordinary),
         (b"method_x", MethodSiteLookup::Ordinary),
-        (b"__enter__", MethodSiteLookup::Special(SpecialMethod::Enter)),
+        (
+            b"__enter__",
+            MethodSiteLookup::Special(SpecialMethod::Enter),
+        ),
         (b"__exit__", MethodSiteLookup::Special(SpecialMethod::Exit)),
     ] {
         let mut image = vec![0xAA; method_site_record_size(name.len())];

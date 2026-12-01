@@ -16,7 +16,7 @@ when a capacity-selected output volume changes.
 | Cargo outputs, product store | Existing DX target and product selectors | Existing build-output retention and 25 GiB admission floor |
 | Native proof-supervisor store | Artifact root `proof-supervisor/<implementation-source-key>` | Thirty days since last use; existing checkout-state lifetime locks protect provisioning and readers |
 | Compile cache | Artifact root `.molt_cache`; unbound SDK user-cache selection has checkout custody | Existing entry locks and last-use byte/age budget |
-| Hot state (HF-942) | `~/.molt/hot-state/<artifact-root key>`, named by the artifact root's `hot-state.v1.json` and bound only when home is another volume; mirrors the artifact root's relative paths | Build and scratch admission within the configured mirror require 50 GiB of raw free space. The record's byte budget (140 GiB, owner 2026-11-29) covers every byte below the root: checkout Cargo targets, Python environments, the kache store, locks and records. The daily pass (`disk_guard.collect`) measures the root and frees the excess on the hot volume by the existing eligibility and age order; the compile-cache retention also trims its hot entries. |
+| Hot state (HF-942) | `~/.molt/hot-state/<artifact-root key>`, or `<volume>/Molt/hot-state/<key>` on a dedicated build volume, named by the artifact root's `hot-state.v1.json` and bound only when home is another volume; mirrors the artifact root's relative paths | Build and scratch admission within the configured mirror require the record's `reserve_bytes` of raw free space (default 50 GiB, which protects a shared home volume; a dedicated build volume states its own). The record's byte budget (140 GiB, owner 2026-11-29) covers every byte below the root: checkout Cargo targets, Python environments, the kache store, locks and records. The daily pass (`disk_guard.collect`) measures the root and frees the excess on the hot volume by the existing eligibility and age order; the compile-cache retention also trims its hot entries. |
 | uv, pip, Ruff, kache caches | Artifact root provider directories | Provider protocols; never unlink uv internals |
 | Development environments | Artifact root existing checkout-addressed layout | Existing shared-use locks and last-use policy |
 | Browser/Edgebox package environments | Existing checkout-provisioning paths | Lock-file producer admission, shared use through child closure, last-use budget |
@@ -591,3 +591,110 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
 4. Admission: differential and Cargo job counts scale by
    `20 ms / measured latency` of a 100-byte read plus a one-line append in the
    run's temporary directory (`resource_pressure.disk_admitted_jobs`).
+
+**Dedicated build volume (owner 2026-11-30).** Time Machine keeps hourly local
+snapshots of every volume it backs up, and a snapshot pins each block a build
+rewrites or deletes. With hot state on the home data volume, build churn
+became permanent until the backup finished: internal free space fell from
+48.5 GiB to 24 GiB in about four hours of builds during the first backup since
+2026-04-03, and hot admission then refused every gate, so Cargo targets and
+guard scratch fell back to the artifact sparsebundle (small-file latency
+25.9 ms against 0.10 ms internal). Hot state therefore lives on its own APFS
+volume in the internal container (`MoltHot`, 150 GB quota), excluded from Time
+Machine as a volume, so no local snapshot covers it and deleted build state
+frees its blocks at once. The quota bounds Molt's share of the container; the
+record's `reserve_bytes` (10 GiB there) replaces the shared-home floor, which
+would waste a third of a dedicated volume. `storage rebind --home <volume>
+--reserve-gb N` writes the record; consumers repopulate the new root from their
+own sources (kache restores, Cargo builds, Python environments re-provision,
+since a copied environment carries stale absolute paths), and the former root
+is reported for retirement once idle. Every reserve consumer (build and scratch
+admission, the pressure trigger, compile-cache retention and the disk guard)
+reads the record, not the constant.
+
+## Artifact-level retirement and typed storage settings (owner direction, 2026-11-30)
+
+Owner direction: automatic retirement happens at the build-artifact level;
+the storage settings are streamlined, standardized and typed.
+
+**Findings (2026-11-30).**
+
+- Retirement works per location, not per artifact. About twelve paths retire
+  state, each with its own policy:
+  - `disk_guard` `gc`, `ensure_free` and `retire_environments`;
+  - `cache_eviction`;
+  - `uv_environment.retire_unused`;
+  - `molt_dev_storage` `trim`, `retire_idle_controllers` and `retire_regenerable`;
+  - `build_record.trim_if_due`;
+  - `trunk_loop.retire_terminal_runs`;
+  - `molt_dev_queue.retire_old_records`;
+  - `molt_cache_prune`;
+  - kache's own collector.
+
+  They find candidates by path globs (`lane-*`, `codex-*`, `sess-*`,
+  `cargo-target-*`) or by records kept under one root. Rebinding the artifact
+  root to `/Volumes/VertigoDataTier/MoltRoot` hid every farm run recorded under
+  the former root. `retire_terminal_runs` then had nothing to retire, and
+  molt-gate refused every build for disk.
+- Admission refuses and never reclaims. Reclamation runs daily, so a full
+  volume stops work until the next pass or an operator.
+- A farm host has no collector over its own disk. The Mac retires farm runs
+  from its own records.
+- Settings are spread out:
+  - About 40 of the 815 registered `MOLT_*` variables cover storage, in eight
+    units (GB, MB, bytes, KB, days, hours, minutes, seconds). The count
+    includes retired names the registry keeps for its diagnostics, so the live
+    count is lower; slice 1 takes the exact live set from the registry.
+  - Some are duplicate pairs (`MOLT_BACKEND_TIR_CACHE_DISK_MB` and `_BYTES`).
+  - Two booleans encode one three-way choice of artifact placement
+    (`MOLT_PREFER_EXTERNAL_ARTIFACTS` and `MOLT_REQUIRE_EXTERNAL_ARTIFACTS`).
+  - Thresholds are code constants in five modules: the 50 GiB hot reserve, the
+    140 GiB hot budget, 25 GiB build admission, the 20 GiB external floor, the
+    25 GB high-water and 40 GB target marks, and the 40 GiB kache budget.
+
+**Design.** One primitive, one collector, one settings type.
+
+1. **Artifact record.** Every byte Molt writes belongs to one artifact with a
+   typed identity:
+   - a kind, from a closed enum generated from one table;
+   - a key;
+   - the volume it lives on;
+   - an owner lease (checkout, lane, run or none);
+   - a retention class (regenerable, durable evidence or user);
+   - its size and last use.
+
+   The producer writes the record when it publishes. Consumers touch last use
+   through one call. Records live in an index on the artifact's own volume and
+   host, so a rebind or another host can never orphan them.
+2. **One collector and one policy.** The collector retires an artifact that no
+   lease holds when its owner is gone, it has been idle past its class's
+   horizon, or its volume is over budget (least recently used first). It runs
+   on three triggers:
+   - an admission shortfall: reclaim, measure again, then admit, or refuse
+     and name the record that blocked;
+   - lane retirement: the lane's artifacts retire with the lane;
+   - a periodic pass.
+
+   The same code runs on every host, the farm included.
+3. **Typed settings.** One `StorageSettings` schema per host profile, using
+   `ByteSize` and `Duration` types with one unit each. It loads from one TOML
+   table, validates environment overrides, and generates its documentation.
+   Duplicate and stale variables retire with their last consumer.
+
+Prior art (recalled, not re-surveyed):
+
+- Nix garbage-collection roots: live leases protect what they reach.
+- Cargo's global cache tracker: last use recorded in SQLite, then `cargo clean gc`.
+- Bazel's disk-cache garbage collection.
+- uv's `cache prune`.
+
+**Slices.**
+
+1. The settings type, with the thresholds migrated into it and no behavior
+   change. Duplicate variables are deleted.
+2. The artifact index, written at publish for the large kinds: Cargo targets,
+   Python environments, product generations and farm runs.
+3. The collector with reclaim on admission. The path-glob candidate sets
+   retire.
+4. The farm runs the same collector on its own volume. The Mac-side record
+   dependence is deleted.

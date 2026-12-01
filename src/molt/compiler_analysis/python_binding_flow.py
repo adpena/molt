@@ -38,6 +38,16 @@ if TYPE_CHECKING:
     from _collections_abc import dict_items, dict_keys, dict_values
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    CODE_EXECUTION_CALL_IDENTITIES,
+    DYNAMIC_IMPORT_CALL_IDENTITIES,
+    DYNAMIC_IMPORT_MODULE_IDENTITIES,
+    FRAME_NAMESPACE_IDENTITIES,
+    IMPORT_MACHINERY_CALL_IDENTITIES,
+    LOCALS_READER_CALL_IDENTITIES,
+    MODULE_OR_UNKNOWN_IDENTITIES,
+    NAMESPACE_READER_CALL_IDENTITIES,
+    RELEASE_ROOTED_IDENTITIES,
+    USER_CALLABLE_IDENTITIES,
     BUILTIN_RETURN_CAPTURES,
     COMPILER_INTRINSIC_CALLABLES,
     ALL_INTRINSIC_CALLABLE_IDENTITIES,
@@ -79,20 +89,22 @@ from molt.compiler_analysis.python_parameter_classes import (
     CallEvidence,
 )
 from molt.compiler_analysis.python_namespace_writes import (
-    _own_namespace_names,
+    PythonOwnNamespaceWrites,
 )
 from molt.compiler_analysis.python_string_facts import (
     PythonStringBound,
     python_string_spelling,
 )
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceKey,
     PythonSourceProjection,
     python_source_projection_key,
     _PythonAstDigestAdmission,
     python_source_digest,
     python_node_source_key,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 
 from molt.compiler_analysis.python_binding_facts import (
@@ -227,62 +239,6 @@ from molt.compiler_analysis.python_source_keys import (
     python_pattern_is_capture_only,
 )
 
-# Fixed identity masks as plain ints: hot paths test them per call, and
-# IntFlag arithmetic builds a pseudo-member on every composition.
-# Builtins that execute source code.
-_CODE_EXECUTION_CALL_IDENTITIES: Final = int(
-    PythonIdentity.BUILTIN_EVAL | PythonIdentity.BUILTIN_EXEC
-)
-# Callables that import a module named at run time.
-_DYNAMIC_IMPORT_CALL_IDENTITIES: Final = int(
-    PythonIdentity.BUILTINS_IMPORT | PythonIdentity.IMPORTLIB_IMPORT_MODULE
-)
-# Modules that own a dynamic import callable.
-_DYNAMIC_IMPORT_MODULE_IDENTITIES: Final = int(
-    PythonIdentity.BUILTINS_MODULE | PythonIdentity.IMPORTLIB_MODULE
-)
-# Values that read or expose a frame or module namespace.
-_FRAME_NAMESPACE_IDENTITIES: Final = int(
-    PythonIdentity.CURRENT_MODULE
-    | PythonIdentity.CURRENT_GLOBALS
-    | PythonIdentity.CURRENT_LOCALS
-    | PythonIdentity.CURRENT_FRAME
-    | PythonIdentity.BUILTIN_GLOBALS
-    | PythonIdentity.BUILTIN_LOCALS
-    | PythonIdentity.BUILTIN_VARS
-)
-# Callables that run the import machinery.
-_IMPORT_MACHINERY_CALL_IDENTITIES: Final = int(
-    PythonIdentity.BUILTINS_IMPORT
-    | PythonIdentity.IMPORTLIB_IMPORT_MODULE
-    | PythonIdentity.IMPORTLIB_FIND_SPEC
-)
-# Builtins that return the calling frame's locals.
-_LOCALS_READER_CALL_IDENTITIES: Final = int(
-    PythonIdentity.BUILTIN_LOCALS | PythonIdentity.BUILTIN_VARS
-)
-# The current module or an unknown value.
-_MODULE_OR_UNKNOWN_IDENTITIES: Final = int(
-    PythonIdentity.CURRENT_MODULE | PythonIdentity.OTHER
-)
-# Builtins that return a namespace mapping.
-_NAMESPACE_READER_CALL_IDENTITIES: Final = int(
-    PythonIdentity.BUILTIN_GLOBALS
-    | PythonIdentity.BUILTIN_LOCALS
-    | PythonIdentity.BUILTIN_VARS
-)
-# Facts whose release cannot run user code.
-_RELEASE_ROOTED_IDENTITIES: Final = int(
-    PythonIdentity.CURRENT_GLOBALS
-    | PythonIdentity.STATIC_FALSE
-    | PythonIdentity.UNBOUND
-)
-# Callables defined by user code.
-_USER_CALLABLE_IDENTITIES: Final = int(
-    PythonIdentity.USER_FUNCTION | PythonIdentity.USER_CLASS
-)
-
-
 _ANALYSIS_SCHEMA: Final = 90
 _BUILTIN_SHAPE_IDENTITY_MASK: Final[IdentityMask] = sum(BUILTIN_SHAPE_NAMES_BY_IDENTITY)
 _RELEASE_CALLBACK_EFFECTS: Final[EffectMask] = (
@@ -385,8 +341,8 @@ def python_dynamic_import_facts_required(
     Default traversal includes the complete AST; a source dependency consumer
     may supply the canonical eager-region projection for module-only policy.
     """
-    call_identities = _DYNAMIC_IMPORT_CALL_IDENTITIES
-    module_identities = _DYNAMIC_IMPORT_MODULE_IDENTITIES
+    call_identities = DYNAMIC_IMPORT_CALL_IDENTITIES
+    module_identities = DYNAMIC_IMPORT_MODULE_IDENTITIES
     for node in ast.walk(tree) if nodes is None else nodes:
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             declaration = BUILTIN_IDENTITIES.get(node.id)
@@ -456,6 +412,13 @@ class PythonBindingFlowPolicy:
     # expire only them and the names this module's own deferred code rebinds.
     # None: any name may change, the only premise without a graph.
     foreign_namespace_writes: tuple[str, ...] | None = None
+    # The globals this module's own deferred code may rebind, from its raw
+    # namespace summary (the Rust producer, ``SyntaxFactsTable``). Required
+    # with a closed foreign write set; scans fill it from their seeded AST
+    # admission (``admitted_own_namespace_writes``), lowering from its source
+    # catalog, so both build the same binding core. With an open foreign set
+    # no callback reads it, and ``flow_policy`` drops it from the core.
+    own_namespace_writes: PythonOwnNamespaceWrites | None = None
     # A source scan's view (``PythonNamespacePremise.scan_view``) keeps only
     # the foreign names its source can spell (``SourceModuleNames.universe``)
     # so a write of any other name neither re-keys nor revises the scan. A name
@@ -526,6 +489,9 @@ class PythonBindingPolicy(PythonBindingFlowPolicy):
             deferred_binding_path=self.deferred_binding_path,
             activation_argument_values=self.activation_argument_values,
             foreign_namespace_writes=self.foreign_namespace_writes,
+            own_namespace_writes=None
+            if self.foreign_namespace_writes is None
+            else self.own_namespace_writes,
             foreign_namespace_universe=self.foreign_namespace_universe,
             callback_member_writes=self.callback_member_writes,
             entry_invalid_members=self.entry_invalid_members,
@@ -2437,7 +2403,7 @@ def _identity_can_release(mask: IdentityMask) -> bool:
     # rooted by the executing function are intrinsically safe here. INERT_VALUE
     # is a value/truth class, not a retained-owner proof; result facts own its
     # release safety.
-    rooted = _RELEASE_ROOTED_IDENTITIES
+    rooted = RELEASE_ROOTED_IDENTITIES
     return bool(mask & ~rooted)
 
 
@@ -3727,11 +3693,7 @@ class _Analyzer:
             self._has_empty_module_expiry = True
         return self.states.taint_slots(state_id, self.module_slot_mask)
 
-    def _configure_callback_namespace(
-        self,
-        tree: ast.Module,
-        ast_digest_admission: _PythonAstDigestAdmission | None,
-    ) -> None:
+    def _configure_callback_namespace(self) -> None:
         """Bound the globals a callback can rebind, when the policy verifies it.
 
         Without a graph premise every global stays callback-exposed. With one,
@@ -3740,16 +3702,16 @@ class _Analyzer:
         that reflects its own namespace dynamically keeps the whole namespace.
         """
         foreign = self.policy.foreign_namespace_writes
-        own = (
-            _own_namespace_names(
-                tree,
-                target_python=self.policy.target_python,
-                ast_digest_admission=ast_digest_admission,
+        if foreign is None:
+            return
+        own_writes = self.policy.own_namespace_writes
+        if own_writes is None:
+            raise LookupError(
+                "a closed foreign write set needs the module's own namespace"
+                " writes on the policy (own_namespace_writes)"
             )
-            if foreign is not None
-            else None
-        )
-        if foreign is None or own is None:
+        own = own_writes.names
+        if own is None:
             return
         self._source_callback_names = own
         names = own | frozenset(foreign)
@@ -4395,14 +4357,7 @@ class _Analyzer:
         # `property(fget)` retains `fget` as the namespace would retain the
         # plain function, annotations included; it runs no Python code when
         # constructed (HF-847). The other wrappers keep their capture rule.
-        capture = (
-            (
-                PythonIdentity.RETAINED_CALLABLE_WRAPPER,
-                PythonElementProtocol.PROPERTY.value,
-            )
-            if constructor.identities == int(PythonIdentity.BUILTIN_PROPERTY)
-            else BUILTIN_RETURN_CAPTURES.get(constructor.identities)
-        )
+        capture = BUILTIN_RETURN_CAPTURES.get(constructor.identities)
         if (
             capture is None
             or function.identities != int(PythonIdentity.USER_FUNCTION)
@@ -5513,14 +5468,14 @@ class _Analyzer:
             # invalid arity still raises before publishing any result.
             effects |= ALLOCATES | RAISES
         elif (
-            callee & _NAMESPACE_READER_CALL_IDENTITIES
+            callee & NAMESPACE_READER_CALL_IDENTITIES
             and not node.args
             and not node.keywords
         ):
             result = NO_IDENTITIES
             if callee & int(PythonIdentity.BUILTIN_GLOBALS) or scope.kind == "module":
                 result |= int(PythonIdentity.CURRENT_GLOBALS)
-            if scope.kind != "module" and callee & _LOCALS_READER_CALL_IDENTITIES:
+            if scope.kind != "module" and callee & LOCALS_READER_CALL_IDENTITIES:
                 result |= int(PythonIdentity.CURRENT_LOCALS)
             if not exact:
                 # Deferred/rebound activation lookup can still select the
@@ -5608,7 +5563,7 @@ class _Analyzer:
             ):
                 result |= OTHER_IDENTITY
             effects |= ALLOCATES | RAISES
-        elif callee & _IMPORT_MACHINERY_CALL_IDENTITIES:
+        elif callee & IMPORT_MACHINERY_CALL_IDENTITIES:
             result = OTHER_IDENTITY
             effects |= (
                 EXECUTES_ARBITRARY_PYTHON | INVOKES_IMPORT_SYSTEM | ALLOCATES | RAISES
@@ -5831,13 +5786,13 @@ class _Analyzer:
                 member = _literal_string(node.args[1])
                 if member is not None:
                     state_id = self._invalidate_member_target(state_id, owner, member)
-                if owner & _MODULE_OR_UNKNOWN_IDENTITIES and (
+                if owner & MODULE_OR_UNKNOWN_IDENTITIES and (
                     member is None or member in MODULE_IMPORT_METADATA_NAMES
                 ):
                     # A failed exact-owner proof cannot rule out sys.modules.get
                     # (or another lookup) returning this module.
                     effects |= WRITES_MODULE_METADATA | WRITES_GLOBAL_NAMESPACE
-        elif callee & _CODE_EXECUTION_CALL_IDENTITIES:
+        elif callee & CODE_EXECUTION_CALL_IDENTITIES:
             effects |= UNKNOWN_EFFECTS
         else:
             effects |= UNKNOWN_EFFECTS
@@ -6106,7 +6061,7 @@ class _Analyzer:
                 # The key or cache entry can be rebound. Keep the possible
                 # current-module effects, and let the cache graph decide which
                 # source value the exact dictionary read can actually select.
-                identities = _MODULE_OR_UNKNOWN_IDENTITIES
+                identities = MODULE_OR_UNKNOWN_IDENTITIES
                 if owner_identities == int(PythonIdentity.SYS_MODULES):
                     result_override = StaticExpressionResult(
                         identities=identities,
@@ -6256,7 +6211,7 @@ class _Analyzer:
             evaluation_effects |= argument_effects
             metadata_at_invocation = (
                 self._module_metadata_borrowing_snapshot(state_id, scope)
-                if callee_result.identities & _IMPORT_MACHINERY_CALL_IDENTITIES
+                if callee_result.identities & IMPORT_MACHINERY_CALL_IDENTITIES
                 else NO_MODULE_METADATA_PROOF
             )
             receiver_result = (
@@ -6287,7 +6242,7 @@ class _Analyzer:
             )
             callee_fact = self.transfer.expressions.get(self._node_key(node.func))
             incomplete_module_callee = not callee_result.result.deferred_complete and (
-                bool(callee_result.identities & _USER_CALLABLE_IDENTITIES)
+                bool(callee_result.identities & USER_CALLABLE_IDENTITIES)
                 or bool(callee_result.result.deferred)
                 or callee_fact is not None
                 and callee_fact.binding_invalidated
@@ -6455,7 +6410,7 @@ class _Analyzer:
                                 {DeferredExecution(owner_scope.source, "escape")}
                             )
                         owner_scope = owner_scope.parent
-            if callee_result.identities & _DYNAMIC_IMPORT_CALL_IDENTITIES:
+            if callee_result.identities & DYNAMIC_IMPORT_CALL_IDENTITIES:
                 # An import call returns a module, as an import statement binds
                 # one: the call itself is the source the module value flows from.
                 result_override = replace(
@@ -6646,7 +6601,7 @@ class _Analyzer:
             )
             if (
                 namespace_escape
-                or callee_result.identities & _CODE_EXECUTION_CALL_IDENTITIES
+                or callee_result.identities & CODE_EXECUTION_CALL_IDENTITIES
             ):
                 module_metadata_effects |= WRITES_MODULE_METADATA
             returned_deferred = frozenset(
@@ -7206,7 +7161,7 @@ class _Analyzer:
             effects |= boundary
             if isinstance(node, ast.JoinedStr):
                 static_value = python_string_spelling(node)
-        if identities & _FRAME_NAMESPACE_IDENTITIES:
+        if identities & FRAME_NAMESPACE_IDENTITIES:
             self._namespace_observation_epoch += 1
         expression_result = self._record_expression(
             node,
@@ -10464,7 +10419,7 @@ class _Analyzer:
         self.module_slots = set(module.slots.values())
         self.module_slot_mask = sum(1 << slot for slot in self.module_slots)
         declared_slots = len(self.slot_names)
-        self._configure_callback_namespace(tree, ast_digest_admission)
+        self._configure_callback_namespace()
         if (
             self._foreign_universe is not None
             and self._callback_module_names is not None
@@ -12147,7 +12102,11 @@ def analyze_python_source_bindings(
     filename: str = "<unknown>",
     policy: PythonBindingPolicy = PythonBindingPolicy(),
 ) -> PythonBindingIndex:
-    """Parse and analyze source through the deterministic single-flight cache."""
+    """Parse and analyze source through the deterministic single-flight cache.
+
+    A closed foreign write set needs the module's own writes on the policy
+    (``own_namespace_writes``): this entry has no scan admission to read.
+    """
 
     digest = python_source_digest(source)
     return _cached_binding_index(

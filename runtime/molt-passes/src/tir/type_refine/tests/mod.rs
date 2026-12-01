@@ -22,6 +22,7 @@ fn single_block_func(ops: Vec<TirOp>, next_value: u32) -> TirFunction {
         name: "test".into(),
         execution_context: Default::default(),
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         param_names: vec![],
         param_types: vec![],
         exact_param_types: Vec::new(),

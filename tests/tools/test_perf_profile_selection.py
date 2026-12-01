@@ -1480,6 +1480,8 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
     import json
     import subprocess
 
+    from tests.process_guard_common import install_module_view
+
     source, _custody = source_only_perf_checkout
     builds = []
     resolutions = []
@@ -1502,7 +1504,7 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
     )
     script = source / "bench_probe.py"
     script.write_text('print("guest output")\n', encoding="utf-8")
-    for key in ("NODE_OPTIONS", "NODE_NO_WARNINGS", "PYTHONHOME"):
+    for key in ("NODE_OPTIONS", "NODE_NO_WARNINGS", "PYTHONHOME", "PYTHONPATH"):
         monkeypatch.setenv(key, "independent-ambient-policy")
     monkeypatch.setattr(measure.bench, "_prune_backend_daemons", lambda env: None)
 
@@ -1567,7 +1569,13 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
         assert command == [str(node_path), "-p", "process.versions.node"]
         return subprocess.CompletedProcess(command, 0, "24.1.0\n", "")
 
-    monkeypatch.setattr(node_runtime.process_guard, "run_completed_command", node_probe)
+    install_module_view(
+        monkeypatch,
+        "process_guard",
+        node_runtime.process_guard,
+        node_runtime,
+        run_completed_command=node_probe,
+    )
 
     def sample(command, **kwargs):
         calls.append((command, kwargs))
@@ -1603,8 +1611,12 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
             host_stderr="host warning retained\n" if is_molt else "",
         )
 
-    monkeypatch.setattr(
-        measure.bench.harness_memory_guard, "guarded_completed_process", compiler
+    install_module_view(
+        monkeypatch,
+        "harness_memory_guard",
+        measure.bench.harness_memory_guard,
+        measure.bench,
+        guarded_completed_process=compiler,
     )
     monkeypatch.setattr(measure.bench, "resolve_benchmark_run_args", lambda path: [])
     monkeypatch.setattr(measure, "_run_measured_command", sample)

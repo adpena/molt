@@ -1814,6 +1814,18 @@ def _discovery_pass(
                     filename=str(snapshot.path),
                     target_python=target_python,
                 )
+                # A scan loaded from the record parsed nothing: seed the
+                # summary the binding analysis reads (HF-938 Q1).
+                resolution_cache.syntax_facts.seed_namespace_summary(
+                    parsed.admission,
+                    snapshot.text,
+                    target_python,
+                    snapshot.path,
+                    utf8_file=snapshot.utf8_file,
+                    package=python_package_name(
+                        job.module_name, is_package=bool(authority.is_package)
+                    ),
+                )
                 return _source_import_scan.source_body_argument_classes(
                     parsed.tree,
                     parsed.admission,
@@ -2506,42 +2518,6 @@ def _discover_module_graph(
 
 
 @_source_tree_fingerprint_transaction()
-def _load_module_imports(
-    path: Path,
-    *,
-    module_name: str,
-    is_package: bool,
-    import_scan_mode: ImportScanMode,
-    purpose: _source_import_scan.SourceImportPurpose,
-    tree: ast.AST,
-    resolution_cache: _module_resolution._ModuleResolutionCache,
-    project_root: Path | None,
-    roots: Sequence[Path] | None = None,
-    stdlib_root: Path | None = None,
-    stdlib_allowlist: set[str] | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    runtime_import_custody: _RuntimeImportScanCustody | None = None,
-    namespace_premise: PythonNamespacePremise | None = None,
-) -> tuple[str, ...]:
-    return _load_module_import_scan(
-        path,
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode=import_scan_mode,
-        purpose=purpose,
-        tree=tree,
-        resolution_cache=resolution_cache,
-        project_root=project_root,
-        roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        target_python=target_python,
-        runtime_import_custody=runtime_import_custody,
-        namespace_premise=namespace_premise,
-    ).scan.imports
-
-
-@_source_tree_fingerprint_transaction()
 def _load_module_import_scan(
     path: Path,
     *,
@@ -2835,16 +2811,19 @@ def _load_module_import_scan(
             target_python=target_python,
         )
         tree, ast_digest_admission = selected.tree, selected.admission
-    elif (
-        shipped_stdlib
-        and snapshot is not None
-        and (syntax := resolution_cache.installed_stdlib_source_summaries) is not None
-    ):
-        syntax.seed(
-            snapshot,
+    if isinstance(tree, ast.Module):
+        # The scan reads the source's raw namespace summary from the Rust
+        # producer (HF-938 Q1), for the selection it scans.
+        if source is None:
+            raise ValueError("a source scan needs its text for the namespace summary")
+        resolution_cache.syntax_facts.seed_namespace_summary(
+            ast_digest_admission,
+            snapshot.text if snapshot is not None else source,
+            target_python,
+            snapshot.path if snapshot is not None else None,
+            utf8_file=snapshot is not None and snapshot.utf8_file,
             package=python_package_name(module_name, is_package=is_package),
-            target=target_python,
-            admission=ast_digest_admission,
+            support_roots=native_support_function_roots,
         )
     with collect_scan_premise_reads(namespace_premise) as freeze_reads:
         import_projection, requests = _collect_module_import_scan(

@@ -2541,6 +2541,10 @@ fn run_shared_thread(
         let payload_failed =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(payload)).is_err();
         handle.release_call(execution.token());
+        crate::state::thread_state::detach_current(
+            execution.token(),
+            crate::runtime_state(execution.token()),
+        );
         drop(execution);
         payload_failed
     }));

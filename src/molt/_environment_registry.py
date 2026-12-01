@@ -1502,6 +1502,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_BUILD_RECORD_HANDOFF",
+      "output_neutral": false,
+      "owner": "src/molt/build_record_handoff.py",
+      "summary": "The native launcher's build-record handoff after a miss: the hex of a MessagePack Handoff (runtime/build_record_schema.toml) naming the request key, the record path and the miss; runtime/molt-launcher sets it only on the final compiler process, molt.cli.__main__ takes it first, the bundle bootstrap passes it to no other child, and an inherited value never enters the request key; a person never sets it.",
+      "values": []
+    },
+    {
       "audience": "user",
       "default": "0",
       "kind": "bool",

@@ -1383,17 +1383,39 @@ def changed_differential_gate(programs: Sequence[str]) -> SelectedGate:
     )
 
 
+def red_test_gate(tests: Sequence[str]) -> SelectedGate:
+    """One try-run gate for the tests a red main failed that no selected gate
+    runs: a landing on a red main runs them (stop the line), so a fix lands
+    without a hand-picked selection."""
+    return SelectedGate(
+        command=(
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "auto",
+            "--molt-worker-memory-gb=1.75",
+            *tests,
+        ),
+        toolchains=DIFFERENTIAL_TOOLCHAINS,
+        pytest=True,
+        try_run=True,
+    )
+
+
 def uncovered_red_tests(
     red: Sequence[str], gates: Sequence[SelectedGate]
 ) -> tuple[str, ...]:
-    """The tests a red main failed that none of ``gates`` ran.
+    """The tests a red main failed that none of ``gates`` covers in precheck.
 
-    A gate covers a test when its command names the test's node or its file.
+    A precheck gate covers a test when its command names the test's node or
+    its file. A postsubmit-only gate cannot satisfy the publication check.
     """
     ran = {
         argument
         for gate in gates
-        if isinstance(gate.command, tuple)
+        if gate.precheck and isinstance(gate.command, tuple)
         for argument in gate.command
         if isinstance(argument, str) and argument.startswith("tests/")
     }
@@ -1502,6 +1524,20 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs))
+        # A red main's failing tests that the precheck misses run here; a
+        # test whose file this landing deletes is fixed by the deletion.
+        from tools.molt_dev_queue import main_red_failures, queue_paths
+
+        red = [
+            test
+            for test in uncovered_red_tests(main_red_failures(queue_paths(repo)), gates)
+            if git._run(
+                ["cat-file", "-e", f"{commit}:{test.partition('::')[0]}"], check=False
+            ).returncode
+            == 0
+        ]
+        if red:
+            gates.append(red_test_gate(red))
 
     try:
         gates = [

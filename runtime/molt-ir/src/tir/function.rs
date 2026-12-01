@@ -38,6 +38,8 @@ pub struct TirFunction {
     /// through cached TIR and every relift.
     #[serde(default)]
     pub code_temperature: crate::ir::CodeTemperature,
+    /// Python code or C-module glue (HF-1035).
+    pub execution_kind: crate::ir::ExecutionKind,
     /// Original parameter names, aligned 1:1 with `param_types` and the entry
     /// block arguments. These are preserved through the TIR round-trip so
     /// backends do not have to recover parameter identity from synthetic
@@ -206,6 +208,7 @@ impl TirFunction {
             return_abi,
             execution_context: ExecutionContextPolicy::None,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             param_names: param_types
                 .iter()
                 .enumerate()

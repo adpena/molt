@@ -35,6 +35,7 @@
 //! copies: a `*args` forwarding chain or a short literal tuple fits, and
 //! code size grows by at most the copies of one bounded body.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::deterministic_hash::HashSet;
 
@@ -313,7 +314,7 @@ fn unpack_items(func: &mut TirFunction, iterator: ValueId, items: &[ValueId]) ->
         "value".into(),
         AttrValue::Int(i64::try_from(items.len()).expect("a bounded tuple")),
     );
-    unpack.mark_nothrow_proof();
+    unpack.mark_proof(ProofKind::Nothrow);
     let ops = &mut func.blocks.get_mut(&block).expect("constructor block").ops;
     let mut at = index + 1;
     while ops.get(at).is_some_and(|op| {

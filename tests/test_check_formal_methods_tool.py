@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 import tools.check_formal_methods as check_formal_methods
 import shutil
@@ -50,6 +54,42 @@ def test_quint_seed_matrix_is_deterministic_and_regression_bearing() -> None:
     assert "0x8ccc0ae2ed66b340" in seeds
     assert all(seed.startswith("0x") for seed in seeds)
     assert check_formal_methods.KNOWN_BAD_SEED.startswith("0x")
+
+
+def test_publication_gate_rejects_skipped_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run_without_late_completion(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        output = next(
+            arg.removeprefix("--out=") for arg in cmd if arg.startswith("--out=")
+        )
+        Path(output).write_text(
+            json.dumps(
+                {
+                    "stage": "testing",
+                    "passed": [
+                        "unrelatedEditTest",
+                        "changedDependencyCompletionTest",
+                        "concurrentWritersTest",
+                    ],
+                    "failed": [],
+                    "ignored": ["lateCompletionTest"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        check_formal_methods.harness_memory_guard,
+        "guarded_completed_process",
+        run_without_late_completion,
+    )
+    result = check_formal_methods.check_cache_publication_schedules("quint")
+    assert not result.passed
+    assert "lateCompletionTest" in result.detail
 
 
 def test_known_bad_quint_uses_main_module_and_requires_violation(

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import (
     BoundMethodHint,
@@ -24,8 +26,10 @@ def _compile_whole_program(source: str) -> dict[str, Any]:
     """Lower ``source`` as the whole closed program (``compile_to_tir``'s
     defaults with the ``WHOLE_PROGRAM`` premise)."""
     generator = SimpleTIRGenerator(
-        type_hint_policy="ignore", namespace_premise=WHOLE_PROGRAM
+        type_hint_policy="ignore",
+        namespace_premise=WHOLE_PROGRAM,
     )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(ast.parse(source))
     return generator.to_json()
 
@@ -817,7 +821,21 @@ def build(value):
         ),
     )
     generator = SimpleTIRGenerator(
-        module_name="open_dataclass", namespace_premise=premise
+        module_name="open_dataclass",
+        namespace_premise=premise,
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(
+        (
+            """
+from dataclasses import dataclass as record, field
+@record
+class Point:
+    x: int
+    y: list = field(default_factory=list)
+def build(value):
+    return Point(value)
+"""
+        )
     )
     generator.visit(tree)
     ir = generator.to_json()

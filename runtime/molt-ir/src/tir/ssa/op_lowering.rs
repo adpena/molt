@@ -1,4 +1,5 @@
 use crate::deterministic_hash::HashMap;
+use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::ir::OpIR;
 
@@ -227,7 +228,7 @@ impl<'a> SsaContext<'a> {
         }
         if op.stable_instance_class {
             attrs.insert(
-                crate::class_identity::STABLE_INSTANCE_CLASS_ATTR.into(),
+                ProofKind::StableInstanceClass.attr().into(),
                 AttrValue::Bool(true),
             );
         }

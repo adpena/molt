@@ -95,6 +95,10 @@ primitive_operator_effect_cases = [
 #   - [[source_call_kind]] — per-SPELLING source Python call instructions
 #                  (design 20 §1.6): the spellings that may carry typed
 #                  `argument_custody`, and their first adoptable operand.
+#   - [[proof]] — every proof kind a pass records on an op so later passes or
+#                  codegen may remove work (HF-1029, typed_identity_state_machines.md
+#                  "Self-checking proofs"): its TIR attribute, claim and runtime
+#                  witness. A kind without a witness fails generation.
 #   - [[absorbing_kind]] — per-SPELLING result-absorption facts for Copy-lifted
 #                  constructors (`*_new`) whose result owns operand lifetimes
 #                  without becoming first-class [[kind]] aliases.
@@ -6862,3 +6866,63 @@ tag = 0
 name = "Unwind"
 wire = "unwind"
 tag = 1
+
+# Proof kinds (HF-1029). `attr` is the TIR attribute that carries the proof;
+# `witness` names the runtime check the checked build profile inserts beside
+# the op (one molt_codegen_abi generator per witness). Generation refuses a
+# kind without a witness, so no pass can record an unchecked proof.
+
+[[proof]]
+name = "Nothrow"
+attr = "nothrow_proof"
+claim = "The op cannot raise."
+witness = "no_pending_exception"
+
+[[proof]]
+name = "CallbackFree"
+attr = "callback_free_proof"
+claim = "The op runs no Python code."
+witness = "python_entry_count_unchanged"
+
+[[proof]]
+name = "ExactResult"
+attr = "exact_result_proof"
+claim = "The result has this exact scalar family or class."
+witness = "result_type_matches"
+
+[[proof]]
+name = "ExactResultRange"
+attr = "exact_result_range"
+claim = "The exact integer result lies in this range."
+witness = "result_in_range"
+
+[[proof]]
+name = "InlineInt"
+attr = "inline_int_proof"
+claim = "Every integer result fits the inline int47 window."
+witness = "result_fits_inline_int"
+
+[[proof]]
+name = "I64Exact"
+attr = "i64_exact_proof"
+claim = "The machine op on raw operands cannot wrap."
+witness = "no_overflow"
+
+[[proof]]
+name = "ReleaseUnobservable"
+attr = "release_unobservable"
+claim = "Releasing the allocated instance runs no finalizer and no weak-reference callback."
+witness = "release_unobservable"
+
+[[proof]]
+name = "BoundsChecked"
+attr = "bce_safe"
+claim = "The index is in bounds, so the access needs no bounds check."
+witness = "index_in_bounds"
+
+[[proof]]
+name = "StableInstanceClass"
+attr = "stable_instance_class"
+claim = "No code can assign the allocated instance's __class__."
+witness = "class_word_stable"
+

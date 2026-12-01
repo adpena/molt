@@ -3,6 +3,7 @@ from __future__ import annotations
 from molt.compilation_target import Target, is_wasm_target
 from molt.cli.syntax_facts import (
     build_syntax_facts_table,
+    close_producer_host,
     operation_syntax_facts_table,
 )
 from molt.default_paths import _default_molt_cache
@@ -73,6 +74,10 @@ from molt.cli.module_source import (
     _ModuleSourceLease,
 )
 from molt.compiler_analysis.python_imports import ModuleExecutionKind
+from molt.compiler_analysis.python_namespace_writes import (
+    PythonOwnNamespaceWrites,
+    python_package_name,
+)
 from molt.compiler_analysis.python_namespace_graph import (
     SourceModuleNames,
 )
@@ -325,6 +330,7 @@ def _prepare_frontend_analysis(
     module_sources: dict[str, str] = {}
     module_source_leases: dict[str, _ModuleSourceLease] = {}
     namespace_declarations: dict[str, SourceModuleNames] = {}
+    namespace_own_writes: dict[str, PythonOwnNamespaceWrites] = {}
     known_func_defaults: dict[str, dict[str, dict[str, Any]]] = {}
     known_func_kinds: dict[str, dict[str, str]] = {}
     module_trees: dict[str, ast.AST] = {}
@@ -334,16 +340,23 @@ def _prepare_frontend_analysis(
     # operation's table from discovery.
     syntax_facts = module_resolution_cache.syntax_facts
     snapshots: dict[str, PythonSourceSnapshot] = {}
+    module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
         try:
             snapshot = snapshots[module_name] = PythonSourceSnapshot.capture(
                 module_path
             )
+            # The lowered selection's raw namespace summary rides the same
+            # wave as the module's declarations.
             syntax_facts.expect(
                 snapshot.text,
                 target_python,
                 snapshot.path,
                 utf8_file=snapshot.utf8_file,
+                package=python_package_name(
+                    module_name, is_package=module_is_package[module_name]
+                ),
+                support_roots=source_authorities[module_name].body_selection.roots,
             )
         except (OSError, SyntaxError, UnicodeDecodeError):
             # The module's own load below reports it.
@@ -365,6 +378,20 @@ def _prepare_frontend_analysis(
                 utf8_file=snapshot.utf8_file,
             ):
                 namespace_declarations[module_name] = names
+            own_summary = syntax_facts.namespace_summary(
+                snapshot.text,
+                target_python,
+                snapshot.path,
+                utf8_file=snapshot.utf8_file,
+                package=python_package_name(
+                    module_name, is_package=module_is_package[module_name]
+                ),
+                support_roots=source_authorities[module_name].body_selection.roots,
+            )
+            if own_summary is not None:
+                namespace_own_writes[module_name] = PythonOwnNamespaceWrites.of(
+                    own_summary
+                )
             (
                 tree,
                 module_imports,
@@ -441,6 +468,7 @@ def _prepare_frontend_analysis(
         leases=module_source_leases,
         import_topology=module_resolution_cache.import_topology,
         namespace_declarations=namespace_declarations,
+        namespace_own_writes=namespace_own_writes,
     )
     return _PreparedFrontendAnalysis(
         module_graph_metadata=module_graph_metadata,
@@ -1043,7 +1071,7 @@ def _prepare_frontend_stage_state(
     )
     # Every module's syntax facts are in hand; the producer's child exits.
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()
-    syntax_facts.close()
+    close_producer_host()
     if prepared_frontend_analysis_error is not None:
         return None, return_after_build_diagnostics(prepared_frontend_analysis_error)
     assert prepared_frontend_analysis is not None

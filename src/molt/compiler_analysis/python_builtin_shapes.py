@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Final, Literal, cast
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    BUILTIN_METHODS_BY_KIND,
     BUILTIN_SHAPE_NAMES,
     IdentityMask,
     OTHER_IDENTITY,
@@ -54,104 +55,10 @@ _BUILTIN_CONTAINER_KINDS: Final[frozenset[ExpressionKind]] = frozenset(
     {"bytearray", "tuple", "list", "set", "frozenset", "dict", "range"}
 )
 # Direct native receiver writes are separate from callbacks invoked by a method.
-# List/dict rows cover their native callable descriptors, including slot methods;
-# other kinds retain the currently modeled descriptor subset.
-_METHODS_BY_KIND: Final[dict[ExpressionKind, dict[str, bool]]] = {
-    "list": {
-        "__add__": False,
-        "__class_getitem__": False,
-        "__contains__": False,
-        "__delitem__": True,
-        "__eq__": False,
-        "__ge__": False,
-        "__getattribute__": False,
-        "__getitem__": False,
-        "__gt__": False,
-        "__iadd__": True,
-        "__imul__": True,
-        "__init__": True,
-        "__iter__": False,
-        "__le__": False,
-        "__len__": False,
-        "__lt__": False,
-        "__mul__": False,
-        "__ne__": False,
-        "__new__": False,
-        "__repr__": False,
-        "__reversed__": False,
-        "__rmul__": False,
-        "__setitem__": True,
-        "__sizeof__": False,
-        "append": True,
-        "clear": True,
-        "copy": False,
-        "count": False,
-        "extend": True,
-        "index": False,
-        "insert": True,
-        "pop": True,
-        "remove": True,
-        "reverse": True,
-        "sort": True,
-    },
-    "dict": {
-        "__class_getitem__": False,
-        "__contains__": False,
-        "__delitem__": True,
-        "__eq__": False,
-        "__ge__": False,
-        "__getattribute__": False,
-        "__getitem__": False,
-        "__gt__": False,
-        "__init__": True,
-        "__ior__": True,
-        "__iter__": False,
-        "__le__": False,
-        "__len__": False,
-        "__lt__": False,
-        "__ne__": False,
-        "__new__": False,
-        "__or__": False,
-        "__repr__": False,
-        "__reversed__": False,
-        "__ror__": False,
-        "__setitem__": True,
-        "__sizeof__": False,
-        "clear": True,
-        "copy": False,
-        "fromkeys": False,
-        "get": False,
-        "items": False,
-        "keys": False,
-        "pop": True,
-        "popitem": True,
-        "setdefault": True,
-        "update": True,
-        "values": False,
-    },
-    "tuple": dict.fromkeys(("count", "index"), False),
-    "str": dict.fromkeys(
-        (
-            "find",
-            "split",
-            "replace",
-            "startswith",
-            "endswith",
-            "count",
-            "join",
-            "lstrip",
-            "rstrip",
-            "strip",
-        ),
-        False,
-    ),
-    "bytes": dict.fromkeys(
-        ("find", "split", "replace", "startswith", "endswith", "count", "join"), False
-    ),
-    "bytearray": dict.fromkeys(
-        ("find", "split", "replace", "startswith", "endswith", "count", "join"), False
-    ),
-}
+# The identity catalog owns the table (``builtin_method`` rows).
+_METHODS_BY_KIND: Final[dict[ExpressionKind, dict[str, bool]]] = cast(
+    dict[ExpressionKind, dict[str, bool]], BUILTIN_METHODS_BY_KIND
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -269,6 +269,7 @@ fn native_artifact_test_ir() -> SimpleIR {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -341,6 +342,7 @@ fn batch_external_function_names_excludes_current_batch_symbols() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -357,6 +359,7 @@ fn batch_external_function_names_excludes_current_batch_symbols() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -393,6 +396,7 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: molt_backend::ir::ExecutionContextPolicy::Inherited,
     };
@@ -421,6 +425,7 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: molt_backend::ir::ExecutionContextPolicy::Local,
     };
@@ -441,6 +446,7 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
@@ -469,6 +475,7 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };

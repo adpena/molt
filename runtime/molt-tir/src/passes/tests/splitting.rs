@@ -126,6 +126,7 @@ fn split_large_function_preserves_protected_runtime_import_entrypoint() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
         ops: vec![
@@ -163,6 +164,7 @@ fn split_large_function_preserves_protected_runtime_bootstrap_entrypoint() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
         ops: vec![
@@ -196,6 +198,7 @@ fn split_large_function_still_splits_regular_large_functions() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: ExecutionContextPolicy::Inherited,
         ops: vec![
@@ -590,6 +593,7 @@ fn split_large_function_threads_cross_chunk_builtin_type_tag() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: ExecutionContextPolicy::Inherited,
         ops: vec![
@@ -776,6 +780,7 @@ fn split_large_function_clones_shared_suffix_exception_handler() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: ExecutionContextPolicy::Inherited,
         ops,
@@ -945,6 +950,7 @@ fn split_large_function_delays_suffix_clone_until_cleanup_reads_are_available() 
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: ExecutionContextPolicy::Inherited,
         ops,
@@ -1001,6 +1007,7 @@ fn split_large_function_void_only_stub_returns_none() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: ExecutionContextPolicy::Inherited,
         ops: vec![
@@ -1622,6 +1629,7 @@ fn split_megafunctions_splits_module_chunks_at_native_default_threshold() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: ExecutionContextPolicy::Inherited,
             ops,

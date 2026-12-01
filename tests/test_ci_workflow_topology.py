@@ -4382,6 +4382,11 @@ def test_quint_workflows_pin_patched_node24_toolchain() -> None:
         r'MOLT_QUINT_RUST_EVALUATOR_SHA256: "[0-9a-f]{64}"', formal_workflow
     )
     assert "Install Quint Rust evaluator" in formal_workflow
+    assert "require(process.argv[1]).QUINT_EVALUATOR_VERSION" in formal_workflow
+    assert (
+        'if [[ "$selected" != "$MOLT_QUINT_RUST_EVALUATOR_VERSION" ]]'
+        in formal_workflow
+    )
     assert "sha256sum --check" in formal_workflow
     # Quint installs with the pinned npm into its own prefix, never PATH's npm.
     assert (

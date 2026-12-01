@@ -1532,7 +1532,8 @@ pub(crate) fn with_exit(py: &crate::PyToken<'_>, manager: u64, exception: u64) -
         }
         let value = ExceptionValue::pin(py, exception);
         let class = exception_class(py, exception).expect("an exception has a class");
-        let traceback = exception_traceback(py, exception).expect("an exception has a traceback slot");
+        let traceback =
+            exception_traceback(py, exception).expect("an exception has a traceback slot");
         crate::call_callable3(py, method, class.bits(), value.bits(), traceback.bits())
     })
 }

@@ -5,6 +5,8 @@ from functools import partial
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingPolicy,
     analyze_python_bindings,
@@ -237,7 +239,15 @@ def _exposure(
     target: tuple[int, int], premise: PythonNamespacePremise | None
 ) -> dict[str, bool]:
     gen = SimpleTIRGenerator(
-        module_name="exposure", target_python=target, namespace_premise=premise
+        module_name="exposure",
+        target_python=target,
+        namespace_premise=premise,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def probe(n):\n    for i in range(n):\n        yield i\n"
+            "def probe_plain(): return 1\n"
+        )
     )
     gen.visit(
         ast.parse(

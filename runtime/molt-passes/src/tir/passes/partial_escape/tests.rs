@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::passes::frame_home_placement::{self, Bindings};
 use molt_ir::ExecutionContextPolicy;
 
@@ -45,8 +46,8 @@ fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
     let mut op = op(OpCode::StoreAttr, vec![object, value], vec![]);
     op.origin = Some(OpKind::Store);
     op.attrs.insert("value".into(), AttrValue::Int(offset));
-    op.mark_nothrow_proof();
-    op.mark_callback_free_proof();
+    op.mark_proof(ProofKind::Nothrow);
+    op.mark_proof(ProofKind::CallbackFree);
     op
 }
 
@@ -57,7 +58,7 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
         "class_definition".into(),
         AttrValue::Str("class:m:Point".into()),
     );
-    op.mark_release_unobservable();
+    op.mark_proof(ProofKind::ReleaseUnobservable);
     op
 }
 
@@ -214,7 +215,9 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
             }
             let store = &block.ops[next];
             assert_eq!(store.plain_typed_slot_store(), Some((object, 0)));
-            assert!(store.has_nothrow_proof() && store.has_callback_free_proof());
+            assert!(
+                store.has_proof(ProofKind::Nothrow) && store.has_proof(ProofKind::CallbackFree)
+            );
             let write = &block.ops[next + 1];
             assert!(frame_home_placement::is_home_store(write));
             assert_eq!(write.operands, vec![object]);
@@ -258,7 +261,7 @@ fn an_unquiet_class_stays_on_the_heap() {
     let mut func = point_loop(vec![]);
     func.blocks.get_mut(&BlockId(2)).unwrap().ops[0]
         .attrs
-        .remove(crate::tir::ops::RELEASE_UNOBSERVABLE_ATTR);
+        .remove(ProofKind::ReleaseUnobservable.attr());
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(allocations(&func, BlockId(2)), 1);

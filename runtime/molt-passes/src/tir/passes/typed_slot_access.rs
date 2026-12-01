@@ -371,7 +371,7 @@ pub fn analyze(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreshStoreProof {
     /// The overwritten word's release runs no code: the store runs no Python
-    /// code either (`TirOp::mark_callback_free_proof`).
+    /// code either (`TirOp::mark_proof(ProofKind::CallbackFree)`).
     pub callback_free: bool,
 }
 

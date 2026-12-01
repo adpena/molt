@@ -722,6 +722,8 @@ class SerializationMixin(
             # is the program entry and belongs to no module.
             if name != "molt_main" or module_init_symbol is not None:
                 func_entry["module"] = self.module_name
+                if self.c_glue_module:
+                    func_entry["execution_kind"] = "native"
             if self._function_binds_homes(name):
                 # A synchronous frame's entry adopts every Python argument: its
                 # prologue moves each into the argument's home. The closure

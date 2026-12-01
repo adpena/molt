@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
     from molt.frontend.lowering.function_lifecycle import PythonFrameContextScope
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+    from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
     from molt.compiler_analysis.python_lexical_scope import PythonScopeCellCaptures
     from molt.compiler_analysis.python_signature import PythonSignature
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
@@ -175,6 +176,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     module_spec_name: Any
     module_stmt_offsets: list[int]
     mutated_classes: set[ClassId]
+    namespace_own_writes: PythonOwnNamespaceWrites | None
     namespace_premise: PythonNamespacePremise | None
     native_callable_exports: dict[str, dict[str, Any]]
     native_python_exports: set[str]
@@ -221,6 +223,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         module_source_role: ModuleSourceRole = ...,
         namespace_premise: PythonNamespacePremise | None = ...,
         binding_namespace_view: PythonNamespacePremise | None = ...,
+        namespace_own_writes: PythonOwnNamespaceWrites | None = ...,
         enable_phi: bool = ...,
         known_modules: set[str] | None = ...,
         direct_call_modules: set[str] | None = ...,

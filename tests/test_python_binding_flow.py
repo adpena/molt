@@ -32,7 +32,6 @@ from molt.compiler_analysis.python_value_identity import (
 from molt.compiler_analysis.python_binding_flow import (
     PythonBindingFlowPolicy,
     PythonBindingPolicy,
-    analyze_python_source_bindings,
 )
 from molt.compiler_analysis.python_imports import ModuleImportContext
 
@@ -55,6 +54,10 @@ from molt.compiler_analysis.static_truth import (
     StaticExpressionResult,
     UNKNOWN_EXPRESSION_RESULT,
 )
+from tests.namespace_summary_test_support import (
+    analyze_source_bindings,
+    rust_own_namespace_writes,
+)
 
 
 # A whole program with no PEP 667 frame-locals writer (HF-901): its callbacks
@@ -63,15 +66,20 @@ NO_FRAME_LOCALS_WRITER = PythonBindingPolicy(frame_locals_writer=None)
 
 
 def test_binding_revisions_share_admitted_lexical_work() -> None:
-    tree = ast.parse(
+    source = (
         "published = 1\n"
         "def outer(seed):\n"
         "    def inner(default=seed):\n"
         "        return default, published\n"
         "    return inner\n"
     )
+    tree = ast.parse(source)
     admission = _PythonAstDigestAdmission(tree)
-    policy = PythonBindingFlowPolicy(target_python=(3, 12), foreign_namespace_writes=())
+    policy = PythonBindingFlowPolicy(
+        target_python=(3, 12),
+        foreign_namespace_writes=(),
+        own_namespace_writes=rust_own_namespace_writes(source),
+    )
     first = python_binding_flow._Analyzer(policy, admission.digest)
     first.analyze(tree, ast_digest_admission=admission)
     authority = first._dependency_authority
@@ -97,7 +105,7 @@ def test_binding_revisions_share_admitted_lexical_work() -> None:
 
 
 def _last_call(source: str):
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assert index.calls
     return index.calls[-1]
 
@@ -114,7 +122,7 @@ def _last_call(source: str):
 def test_class_builder_read_uses_only_the_executing_builtins(prefix, expected):
     source = prefix + "class C: pass\n"
     node = ast.parse(source).body[-1]
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     identity = index.class_builder_identity(node)
     assert (identity is PythonIdentity.BUILTIN_BUILD_CLASS) is expected
 
@@ -130,7 +138,7 @@ def test_class_builder_read_precedes_bases_and_follows_decorators():
         "class After: pass\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assert (
         index.class_builder_identity(tree.body[-2])
         is PythonIdentity.BUILTIN_BUILD_CLASS
@@ -155,9 +163,9 @@ def test_source_activation_arguments_drive_canonical_flow_and_expire_on_store(re
     expected = namespace["hook"]("chosen")
     parameter = python_node_source_key(tree.body[0].args.args[0])
     policy = PythonBindingPolicy(activation_argument_values=((parameter, "chosen"),))
-    facts = analyze_python_source_bindings(source, policy=policy)
-    assert facts is analyze_python_source_bindings(source, policy=policy)
-    assert facts is not analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source, policy=policy)
+    assert facts is analyze_source_bindings(source, policy=policy)
+    assert facts is not analyze_source_bindings(source)
     reached = {
         node.value.value
         for node in ast.walk(tree)
@@ -173,7 +181,7 @@ def test_deferred_globals_method_preserves_possible_not_exact_identity(
     method, arguments
 ):
     source = f"def mutate():\n    globals().{method}({arguments})\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call_node = ast.parse(source).body[0].body[0].value
     call = index.call_fact(call_node)
     identity = (
@@ -207,7 +215,7 @@ def test_pending_expression_read_captures_resolved_binding(expression: str) -> N
         "def f(value, replacement, condition, source, consume):\n"
         f"    return {expression}\n"
     )
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     reads = [
         node
         for node in ast.walk(ast.parse(source))
@@ -230,7 +238,7 @@ def test_pending_expression_read_captures_resolved_binding(expression: str) -> N
 )
 def test_stable_or_different_storage_does_not_capture_name(expression: str) -> None:
     source = f"def f(value, replacement, source):\n    return {expression}\n"
-    facts = analyze_python_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
+    facts = analyze_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
     outer = ast.parse(source).body[0]
     reads = [
         node
@@ -255,7 +263,7 @@ def test_live_frame_write_boundary_requires_expression_capture(
     target, expected, boundary
 ) -> None:
     source = f"def f(value, callback, other):\n    return (value, {boundary})\n"
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     read = ast.parse(source).body[0].body[0].value.elts[0]
@@ -279,7 +287,7 @@ def test_frame_callbacks_expire_local_value_facts(target, boundary) -> None:
     source = (
         f"def f(callback, other):\n    value = 17\n    {boundary}\n    return value\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     read = ast.parse(source).body[0].body[-1].value
@@ -294,7 +302,7 @@ def test_frame_callback_can_replace_saved_callable_identity(target) -> None:
     source = (
         "def f(callback):\n    callee = len\n    callback()\n    return callee(())\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     call = ast.parse(source).body[0].body[-1].value
@@ -309,7 +317,7 @@ def test_frame_local_facts_survive_inert_operations_and_fresh_stores(
     target, body
 ) -> None:
     source = f"def f(callback):\n    value = 17\n    {body}\n    return value\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(ast.parse(source).body[0].body[-1].value)
@@ -322,7 +330,7 @@ def test_frame_callback_store_cannot_hide_displaced_finalizer_reentry(target) ->
     # The callback may install a finalizable object. Replacing it publishes
     # 17, then runs that object's finalizer, which can replace the binding again.
     source = "def f(callback):\n    value = 1\n    callback()\n    value = 17\n    return value\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(ast.parse(source).body[0].body[-1].value)
@@ -343,7 +351,7 @@ def test_import_metadata_projection_is_independent_of_unrelated_deferred_return(
     for suffix in ("", "def unrelated():\n    return 1\n"):
         current = source + suffix
         tree = ast.parse(current)
-        index = analyze_python_source_bindings(
+        index = analyze_source_bindings(
             current,
             policy=PythonBindingPolicy(
                 module_name="pkg.entry", module_spec_name="pkg.entry"
@@ -387,7 +395,7 @@ def test_statement_namespace_observability_uses_executed_binding_facts(
     source: str, observed: list[bool]
 ) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     facts = [index.statement_fact(statement) for statement in tree.body]
     assert all(fact is not None for fact in facts)
     assert [
@@ -399,7 +407,7 @@ def test_statement_namespace_observability_uses_executed_binding_facts(
 def test_namespace_projection_preserves_original_expression_and_fails_closed() -> None:
     source = "if (globals,):\n    pass\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     conditional = tree.body[0]
     assert isinstance(conditional, ast.If)
     synthetic = ast.copy_location(ast.Expr(value=conditional.test), conditional)
@@ -417,7 +425,7 @@ def test_function_annotation_observation_respects_target_and_future(
         "def helper(value: observer()) -> observer():\n    pass\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     eager = target < (3, 14) and not future
@@ -439,7 +447,7 @@ def test_statement_callback_boundary_invalidates_later_binding_reads(
     source: str,
 ) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     read = next(
         node
         for node in ast.walk(tree)
@@ -459,7 +467,7 @@ def test_statement_callback_boundary_invalidates_later_binding_reads(
 )
 def test_type_parameter_scopes_shadow_namespace_builtins(source: str) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     reads = [
         node
         for node in ast.walk(tree)
@@ -505,7 +513,7 @@ def test_call_reaching_a_nonlocal_deleter_may_leave_the_cell_empty(
         and isinstance(statement.targets[0], ast.Name)
         and isinstance(statement.value, ast.Name)
     }
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     unbound = python_binding_flow.UNBOUND_IDENTITY
@@ -534,7 +542,7 @@ def test_call_without_a_nonlocal_deleter_keeps_the_cell_bound(
     assert isinstance(outer, ast.FunctionDef)
     after = outer.body[-1]
     assert isinstance(after, ast.Assign)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(after.value)
@@ -560,7 +568,7 @@ def test_eager_annotation_walrus_shadows_module_before_definition(
     assert isinstance(outer, ast.FunctionDef)
     before = outer.body[0]
     assert isinstance(before, ast.Assign)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     scope = next(scope for scope in index.scopes if scope.name == "outer")
@@ -593,7 +601,7 @@ def test_eager_nested_annotation_load_observes_later_closure_rebinding(
     )
     annotation = inner.args.args[0].annotation
     assert annotation is not None
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(annotation)
@@ -615,7 +623,7 @@ def test_ast_only_annotation_declarations_respect_lexical_policy(
         f"    def inner{'[T]' if generic else ''}(value: (flag := False)):\n"
         "        pass\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     scope = next(scope for scope in index.scopes if scope.name == "outer")
@@ -636,7 +644,7 @@ def test_generic_defaults_use_enclosing_scope_not_type_parameters(
     tree = ast.parse(source)
     function = tree.body[-1]
     assert isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     for default in (*function.args.defaults, *function.args.kw_defaults):
@@ -673,7 +681,7 @@ def test_nested_annotation_dependencies_are_transitive(
     )
     annotation = inner.args.args[0].annotation
     assert annotation is not None
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(annotation)
@@ -699,7 +707,7 @@ def test_deep_closure_load_observes_rebinding_after_intermediate_definition() ->
         and node.id == "flag"
         and isinstance(node.ctx, ast.Load)
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(read)
     assert fact is not None and fact.result.truth is None
 
@@ -808,7 +816,7 @@ def test_transitive_dependency_scopes_are_summarized_once(depth: int) -> None:
 def test_eager_variable_annotation_observes_assigned_value() -> None:
     source = "globals: globals = 0\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = tree.body[0]
     assert isinstance(statement, ast.AnnAssign)
     fact = index.expression_fact(statement.annotation)
@@ -833,7 +841,7 @@ def test_class_preparation_callbacks_precede_body_name_reads(
     assert isinstance(statement, ast.ClassDef)
     read = statement.body[-1]
     assert isinstance(read, ast.Assign)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(read.value)
     assert fact is not None
     if header:
@@ -852,7 +860,7 @@ def test_prepared_mapping_store_delete_do_not_prove_later_lookup_values() -> Non
         "    after = value\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     subject = tree.body[0]
     assert isinstance(subject, ast.ClassDef)
     for statement in (subject.body[1], subject.body[3]):
@@ -889,7 +897,7 @@ def test_prepared_namespace_uses_classderef_reads_but_not_deref_writes() -> None
 def test_plain_class_preserves_explicit_module_binding_writes() -> None:
     source = "class Helper:\n    global len\n    len = 1\nresult = len\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assignment = tree.body[-1]
     assert isinstance(assignment, ast.Assign)
     fact = index.expression_fact(assignment.value)
@@ -992,7 +1000,7 @@ def test_generic_class_annotation_lookup_obeys_versioned_scope_policy(
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.FunctionDef) and node.name == "helper"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(target_python=target),
     )
@@ -1026,7 +1034,7 @@ def test_prepared_class_nonlocal_stores_target_cell_but_reads_can_call_mapping()
     subject = next(
         node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ClassDef)
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     read = subject.body[2]
     assert isinstance(read, ast.Assign)
     fact = index.expression_fact(read.value)
@@ -1059,7 +1067,7 @@ def test_initially_plain_class_namespace_key_mutation_enables_lookup_callbacks(
         for node in ast.walk(tree)
         if isinstance(node, ast.Name) and node.id == "probe"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(target_python=target),
     )
@@ -1110,7 +1118,7 @@ def test_name_binding_invalidation_is_source_ordered_and_scope_aware(
     source: str, name: str, expected: list[bool]
 ) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
+    index = analyze_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
     reads = sorted(
         (
             node
@@ -1139,7 +1147,7 @@ def test_name_binding_invalidation_is_source_ordered_and_scope_aware(
 )
 def test_builtin_shadowing_uses_binding_authority(source: str, bound: bool) -> None:
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call))
     fact = index.expression_fact(call.func)
     assert fact is not None
@@ -1170,7 +1178,7 @@ def test_partial_namespace_binding_projects_builtin_fallback_on_normal_load(
     owner = tree.body[0] if scope_kind == "class" else None
     assignment = owner.body[-1] if isinstance(owner, ast.ClassDef) else tree.body[-1]
     assert isinstance(assignment, ast.Assign)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(assignment.value)
     assert fact is not None
     assert has_unknown_shape(index.expression_result(assignment.value))
@@ -1233,7 +1241,7 @@ def test_partial_lexical_cell_absence_raises_without_builtin_fallback(
         and node.value.id in {"value", "unknown_builtin_name"}
     )
     assert isinstance(returned.value, ast.Name)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(returned.value)
     assert fact is not None
     result = index.expression_result(returned.value)
@@ -1277,7 +1285,7 @@ def test_class_preparation_and_nested_activation_widen_captured_payload() -> Non
         key=lambda node: node.lineno,
     )
     assert len(reads) == 3
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     direct_result, inline_result, nested_result = (
         index.expression_result(read) for read in reads
     )
@@ -1333,7 +1341,7 @@ def test_comprehension_activation_separates_first_iterator_from_captured_body(
         for node in ast.walk(tree)
         if isinstance(node, (ast.GeneratorExp, ast.ListComp))
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     first = index.expression_result(comprehension.generators[0].iter)
     assert first.kind == "tuple" and first.length == 1
     body = index.expression_result(comprehension.elt)
@@ -1354,7 +1362,7 @@ def test_generator_target_is_current_activation_local_not_foreign_cell() -> None
     comprehension = next(
         node for node in ast.walk(tree) if isinstance(node, ast.GeneratorExp)
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(comprehension.elt)
     assert fact is not None and fact.binding_is_bound
     assert not fact.identities & int(PythonIdentity.UNBOUND)
@@ -1380,7 +1388,7 @@ def test_nonlocal_write_releases_foreign_cell_before_reading_its_new_value() -> 
         and node.value.id == "value"
     )
     assert isinstance(returned.value, ast.Name)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(returned.value)
     result = index.expression_result(returned.value)
     assert fact is not None
@@ -1490,9 +1498,7 @@ def test_callback_capable_method_keeps_binding_invalidated() -> None:
     tree = ast.parse(source)
     result_statement = tree.body[-1]
     assert isinstance(result_statement, ast.Assign)
-    fact = analyze_python_source_bindings(source).expression_fact(
-        result_statement.value
-    )
+    fact = analyze_source_bindings(source).expression_fact(result_statement.value)
 
     assert fact is not None
     assert fact.binding_invalidated
@@ -1518,7 +1524,7 @@ def test_append_retains_nested_argument_until_receiver_drop() -> None:
     assert isinstance(append_statement.value, ast.Call)
     assert isinstance(result_statement, ast.Expr)
     assert isinstance(drop_statement, ast.Assign)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call_fact = index.call_fact(append_statement.value)
     result_fact = index.expression_fact(result_statement.value)
     drop_fact = index.statement_fact(drop_statement)
@@ -1559,7 +1565,7 @@ def test_append_retains_nested_argument_until_receiver_drop() -> None:
 def test_truth_callbacks_precede_branch_consumers_and_not_clean_rebindings(
     source: str, expected: list[bool]
 ) -> None:
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     reads = sorted(
         (
             node
@@ -1635,7 +1641,7 @@ def test_binding_history_diff_visits_only_changed_trie_branches() -> None:
 
 
 def _identity_on_line(source: str, line: int, identity: PythonIdentity) -> bool:
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     return any(
         fact.node[0] == line and identity_fact_is_exact(fact.identities, identity)
         for fact in index.expressions
@@ -1713,7 +1719,7 @@ def test_find_spec_member_rebinding_invalidates_all_aliases() -> None:
 
 
 def test_intrinsic_require_alias_has_one_exact_binding_identity() -> None:
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         "from _intrinsics import require_intrinsic as require\n"
         "require('molt_demo', globals())\n"
     )
@@ -1735,7 +1741,7 @@ def test_immutable_target_intrinsic_returns_actual_target_value(
         f"if take({intrinsic!r})() == {expected!r}:\n    selected = 1\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_sys_platform=platform)
     )
     condition = tree.body[1].test
@@ -1774,7 +1780,7 @@ def test_immutable_target_reader_identity_flows_through_captured_alias(acquisiti
     )
     # The existing closed graph premise protects aliases from unrelated calls;
     # the fact does not grant a new namespace or lifetime exemption.
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_sys_platform="linux",
@@ -1814,7 +1820,7 @@ def test_immutable_target_property_does_not_override_unknown_or_invalid_call(
         + prefix
         + f"if {query} == 'win32':\n    selected = 1\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_sys_platform="linux")
     )
     condition = ast.parse(source).body[-1].test
@@ -1831,7 +1837,7 @@ def test_immutable_target_property_does_not_override_unknown_or_invalid_call(
 )
 def test_target_property_fact_requires_canonical_acquisition_identity(imports):
     source = imports + "\nif take('molt_sys_platform')() == 'win32':\n    pass\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_sys_platform="linux")
     )
     assert index.expression_result(ast.parse(source).body[-1].test).truth is None
@@ -1845,9 +1851,9 @@ def test_target_property_requires_known_target_and_ignores_mutable_sys_member():
     )
     condition = ast.parse(source).body[-1].test
     policy = PythonBindingPolicy(foreign_namespace_writes=(), callback_member_writes=0)
-    unknown = analyze_python_source_bindings(source, policy=policy)
+    unknown = analyze_source_bindings(source, policy=policy)
     assert unknown.expression_result(condition).truth is None
-    known = analyze_python_source_bindings(
+    known = analyze_source_bindings(
         source, policy=replace(policy, target_sys_platform="linux")
     )
     assert known.expression_result(condition).truth is True
@@ -1893,7 +1899,7 @@ def test_statically_dead_branch_does_not_manufacture_possible_shadow() -> None:
     ],
 )
 def test_boolean_short_circuit_does_not_index_dead_call(expression: str) -> None:
-    index = analyze_python_source_bindings(f"import importlib\n{expression}\n")
+    index = analyze_source_bindings(f"import importlib\n{expression}\n")
     assert index.calls == ()
 
 
@@ -2048,7 +2054,7 @@ def test_globals_and_frame_capabilities_share_exact_identities() -> None:
     assert _identity_on_line(source, 3, PythonIdentity.CURRENT_GLOBALS)
     cache_read = next(
         fact
-        for fact in analyze_python_source_bindings(source).expressions
+        for fact in analyze_source_bindings(source).expressions
         if fact.node[0] == 4 and fact.node[-1] == "Subscript"
     )
     assert identity_fact_may_be(cache_read.identities, PythonIdentity.CURRENT_MODULE)
@@ -2139,7 +2145,7 @@ def test_import_calls_fail_preserves_import_state_capability() -> None:
 
 
 def test_noncanonical_import_policy_exposes_possible_identity() -> None:
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         "import importlib\nimportlib.import_module('pkg.leaf')\n",
         policy=PythonBindingPolicy(standard_imports_are_canonical=False),
     )
@@ -2155,10 +2161,10 @@ def test_target_python_gates_eager_annotation_effects() -> None:
         "from importlib import import_module\n"
         "value: import_module('pkg.annotation') = None\n"
     )
-    eager = analyze_python_source_bindings(
+    eager = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=(3, 13))
     )
-    deferred = analyze_python_source_bindings(
+    deferred = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=(3, 14))
     )
     assert len(eager.calls) == 1
@@ -2174,7 +2180,7 @@ def test_content_cache_is_single_flight_and_filename_independent() -> None:
     source = "import importlib\nimportlib.import_module('pkg.leaf')\n"
 
     def analyze(index: int):
-        return analyze_python_source_bindings(source, filename=f"module_{index}.py")
+        return analyze_source_bindings(source, filename=f"module_{index}.py")
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         indexes = list(executor.map(analyze, range(32)))
@@ -2314,7 +2320,7 @@ def test_binding_cache_single_flight_exception_wakes_waiters_and_recovers() -> N
 
 def test_policy_context_is_part_of_cache_and_index_identity() -> None:
     source = "import importlib\n"
-    linux = analyze_python_source_bindings(
+    linux = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_sys_platform="linux",
@@ -2324,7 +2330,7 @@ def test_policy_context_is_part_of_cache_and_index_identity() -> None:
             module_execution_kind="imported",
         ),
     )
-    windows = analyze_python_source_bindings(
+    windows = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_sys_platform="win32",
@@ -2432,7 +2438,7 @@ def test_flow_policy_dimensions_cannot_share_a_fixpoint(
         replace(base, analyze_deferred_bodies=False),
         replace(base, standard_imports_are_canonical=False),
     )
-    indexes = [analyze_python_source_bindings(source, policy=p) for p in policies]
+    indexes = [analyze_source_bindings(source, policy=p) for p in policies]
     assert flow.python_binding_core_computations() == len(policies)
     assert len({id(index.calls) for index in indexes}) == len(policies)
     assert len(indexes[6].calls) < len(indexes[0].calls)
@@ -2464,8 +2470,8 @@ def test_binding_core_reuses_only_unread_opaque_activation_inputs(
         callback_member_writes=0,
         opaque_activation_sources=(),
     )
-    closed = analyze_python_source_bindings(source, policy=policy)
-    irrelevant = analyze_python_source_bindings(
+    closed = analyze_source_bindings(source, policy=policy)
+    irrelevant = analyze_source_bindings(
         source,
         policy=replace(
             policy, opaque_activation_sources=(python_node_source_key(unused),)
@@ -2475,7 +2481,7 @@ def test_binding_core_reuses_only_unread_opaque_activation_inputs(
     assert irrelevant.expression_fact(read).exact_builtin_name() == "len"
     assert flow.python_binding_core_computations() == 1
 
-    reopened = analyze_python_source_bindings(
+    reopened = analyze_source_bindings(
         source,
         policy=replace(
             policy, opaque_activation_sources=(python_node_source_key(run),)
@@ -2484,7 +2490,7 @@ def test_binding_core_reuses_only_unread_opaque_activation_inputs(
     assert reopened.expression_fact(read).exact_builtin_name() is None
     assert flow.python_binding_core_computations() == 2
 
-    open_policy = analyze_python_source_bindings(
+    open_policy = analyze_source_bindings(
         source, policy=replace(policy, opaque_activation_sources=None)
     )
     assert open_policy.expression_fact(read).exact_builtin_name() is None
@@ -2514,8 +2520,8 @@ def test_binding_core_reuses_equal_enclosing_activation_answers(
         callback_member_writes=0,
         opaque_activation_sources=(python_node_source_key(outer),),
     )
-    outer_opaque = analyze_python_source_bindings(source, policy=policy)
-    inner_opaque = analyze_python_source_bindings(
+    outer_opaque = analyze_source_bindings(source, policy=policy)
+    inner_opaque = analyze_source_bindings(
         source,
         policy=replace(
             policy, opaque_activation_sources=(python_node_source_key(inner),)
@@ -2525,7 +2531,7 @@ def test_binding_core_reuses_equal_enclosing_activation_answers(
     assert inner_opaque.expression_fact(read).exact_builtin_name() is None
     assert flow.python_binding_core_computations() == 1
 
-    precise = analyze_python_source_bindings(
+    precise = analyze_source_bindings(
         source, policy=replace(policy, opaque_activation_sources=())
     )
     assert precise.expression_fact(read).exact_builtin_name() == "len"
@@ -2548,13 +2554,13 @@ def test_binding_core_revisits_call_exposure_when_the_callee_becomes_opaque(
         callback_member_writes=0,
         opaque_activation_sources=(),
     )
-    closed = analyze_python_source_bindings(source, policy=policy)
+    closed = analyze_source_bindings(source, policy=policy)
     assert not any(
         ref.phase == "escape"
         for ref in closed.expression_fact(statement.value).deferred_execution
     )
 
-    reopened = analyze_python_source_bindings(
+    reopened = analyze_source_bindings(
         source,
         policy=replace(
             policy, opaque_activation_sources=(python_node_source_key(accept),)
@@ -2634,17 +2640,17 @@ def test_binding_revision_matches_fresh_facts_after_leaf_or_prefix_reuse(
         else replace(policy, opaque_activation_sources=(python_node_source_key(owner),))
     )
     with flow.python_binding_revision_scope():
-        closed = analyze_python_source_bindings(source, policy=policy)
+        closed = analyze_source_bindings(source, policy=policy)
         cold_jobs = len(jobs)
         jobs.clear()
-        actual = analyze_python_source_bindings(source, policy=revised)
+        actual = analyze_source_bindings(source, policy=revised)
         if reused_prefix is None:
             assert jobs == [python_node_source_key(owner)]
         else:
             assert len(jobs) == cold_jobs - reused_prefix
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    expected = analyze_python_source_bindings(source, policy=revised)
+    expected = analyze_source_bindings(source, policy=revised)
     assert (
         replace(actual, state_count=expected.state_count, telemetry=expected.telemetry)
         == expected
@@ -2674,18 +2680,18 @@ def test_unread_foreign_slots_do_not_publish_source_values(
         foreign_namespace_universe=frozenset({foreign_name, "first"}),
         opaque_activation_sources=(),
     )
-    initial = analyze_python_source_bindings(source, policy=policy)
-    analyze_python_source_bindings(
+    initial = analyze_source_bindings(source, policy=policy)
+    analyze_source_bindings(
         source, policy=replace(policy, foreign_namespace_writes=("first",))
     )
     revised = replace(
         policy, foreign_namespace_writes=tuple(sorted((foreign_name, "first")))
     )
-    projected = analyze_python_source_bindings(source, policy=revised)
+    projected = analyze_source_bindings(source, policy=revised)
     assert flow.python_binding_core_computations() == 1
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    fresh = analyze_python_source_bindings(source, policy=revised)
+    fresh = analyze_source_bindings(source, policy=revised)
     assert replace(projected, telemetry=fresh.telemetry) == fresh
     assert projected.source_namespaces == initial.source_namespaces
     assert foreign_name in dict(projected.scopes[0].binding_slots)
@@ -2724,13 +2730,13 @@ def test_foreign_slot_retirement_matches_fresh_binding_facts(
         foreign_namespace_universe=frozenset(before) | frozenset(after),
         opaque_activation_sources=(),
     )
-    analyze_python_source_bindings(source, policy=policy)
+    analyze_source_bindings(source, policy=policy)
     requested = replace(policy, foreign_namespace_writes=after)
-    revised = analyze_python_source_bindings(source, policy=requested)
+    revised = analyze_source_bindings(source, policy=requested)
     assert flow.python_binding_core_computations() == (1 if reusable else 2)
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    fresh = analyze_python_source_bindings(source, policy=requested)
+    fresh = analyze_source_bindings(source, policy=requested)
     assert replace(revised, telemetry=fresh.telemetry) == fresh
 
 
@@ -2778,15 +2784,15 @@ def test_small_binding_revision_reuses_initializer_and_independent_jobs(
         policy, opaque_activation_sources=(python_node_source_key(changed),)
     )
     with flow.python_binding_revision_scope():
-        eager = analyze_python_source_bindings(source, policy=policy)
+        eager = analyze_source_bindings(source, policy=policy)
         assert len(jobs) == 3
         jobs.clear()
-        actual = analyze_python_source_bindings(source, policy=revised)
+        actual = analyze_source_bindings(source, policy=revised)
         assert len(starts) == 1
         assert jobs == [python_node_source_key(changed)]
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    fresh = analyze_python_source_bindings(source, policy=revised)
+    fresh = analyze_source_bindings(source, policy=revised)
     assert (
         replace(actual, state_count=fresh.state_count, telemetry=fresh.telemetry)
         == fresh
@@ -2806,8 +2812,8 @@ def test_foreign_writer_to_previously_unbound_name_reopens_analysis(
         opaque_activation_sources=(),
         callback_member_writes=0,
     )
-    closed = analyze_python_source_bindings(source, policy=policy)
-    with_writer = analyze_python_source_bindings(
+    closed = analyze_source_bindings(source, policy=policy)
+    with_writer = analyze_source_bindings(
         source, policy=replace(policy, foreign_namespace_writes=("len",))
     )
     load = ast.parse(source).body[0].body[0].value.func
@@ -2859,19 +2865,19 @@ def test_foreign_growth_preserves_drained_body_coordinates(
 
     monkeypatch.setattr(flow._Analyzer, "_run_deferred_job", count)
     with flow.python_binding_revision_scope():
-        analyze_python_source_bindings(source, policy=policy)
+        analyze_source_bindings(source, policy=policy)
         assert len(jobs) == 10
         jobs.clear()
-        revised = analyze_python_source_bindings(source, policy=first)
+        revised = analyze_source_bindings(source, policy=first)
         assert jobs == [python_node_source_key(node) for node in tree.body[4:]]
         jobs.clear()
-        twice_revised = analyze_python_source_bindings(source, policy=second)
+        twice_revised = analyze_source_bindings(source, policy=second)
         assert jobs == [python_node_source_key(node) for node in tree.body[8:]]
         jobs.clear()
         written_builtin = replace(
             second, foreign_namespace_writes=("added", "another", "len")
         )
-        invalidated = analyze_python_source_bindings(source, policy=written_builtin)
+        invalidated = analyze_source_bindings(source, policy=written_builtin)
         assert jobs == [python_node_source_key(node) for node in tree.body]
 
     for actual, requested in (
@@ -2880,7 +2886,7 @@ def test_foreign_growth_preserves_drained_body_coordinates(
         (invalidated, written_builtin),
     ):
         monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-        fresh = analyze_python_source_bindings(source, policy=requested)
+        fresh = analyze_source_bindings(source, policy=requested)
         assert (
             replace(actual, state_count=fresh.state_count, telemetry=fresh.telemetry)
             == fresh
@@ -2898,13 +2904,13 @@ def test_first_foreign_slot_reopens_module_wide_expiry(
         foreign_namespace_universe=frozenset({"unused"}),
         opaque_activation_sources=(),
     )
-    analyze_python_source_bindings(source, policy=policy)
+    analyze_source_bindings(source, policy=policy)
     revised = replace(policy, foreign_namespace_writes=("unused",))
-    actual = analyze_python_source_bindings(source, policy=revised)
+    actual = analyze_source_bindings(source, policy=revised)
     assert flow.python_binding_core_computations() == 2
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    assert actual == analyze_python_source_bindings(source, policy=revised)
+    assert actual == analyze_source_bindings(source, policy=revised)
 
 
 def test_context_cache_lifetime_is_owned_and_bounded_by_core(
@@ -2949,9 +2955,7 @@ def test_source_factory_is_lazy_and_projection_failure_does_not_poison_core(
 
     monkeypatch.setattr(ast, "parse", record_parse)
     for name in ("one", "two", "one"):
-        analyze_python_source_bindings(
-            "pass\n", policy=PythonBindingPolicy(module_name=name)
-        )
+        analyze_source_bindings("pass\n", policy=PythonBindingPolicy(module_name=name))
     assert parses == 1
     from molt.compiler_analysis import python_imports
 
@@ -2969,8 +2973,8 @@ def test_source_factory_is_lazy_and_projection_failure_does_not_poison_core(
         python_imports, "_analyze_module_import_flow_uncached", fail_once
     )
     with pytest.raises(ValueError, match="projection interrupted"):
-        analyze_python_source_bindings("__package__ = 'pkg'\nfrom . import child\n")
-    index = analyze_python_source_bindings("__package__ = 'pkg'\nfrom . import child\n")
+        analyze_source_bindings("__package__ = 'pkg'\nfrom . import child\n")
+    index = analyze_source_bindings("__package__ = 'pkg'\nfrom . import child\n")
     assert index.module_import_flow
     assert attempts == 2
     assert parses == 3
@@ -2994,7 +2998,7 @@ def test_concurrent_contexts_share_one_single_flight_core(
     source = "__package__ = 'pkg'\nfrom . import child\n"
 
     def fetch(number):
-        return analyze_python_source_bindings(
+        return analyze_source_bindings(
             source, policy=PythonBindingPolicy(module_name=f"pkg.mod{number % 4}")
         )
 
@@ -3025,7 +3029,7 @@ def test_completed_assignment_effects_do_not_alias_mutable_analyzer() -> None:
 
 def test_reparse_query_uses_stable_source_keys_not_ast_identity() -> None:
     source = "import importlib\nimportlib.import_module('pkg.leaf')\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     reparsed_call = next(
         node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
     )
@@ -3072,7 +3076,7 @@ def test_default_parameter_retains_possible_dunder_import_identity() -> None:
         "    return importer(name)\n"
         "load('pkg.leaf')\n"
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     importer_call = next(fact for fact in index.calls if fact.node[0] == 2)
 
     assert importer_call.callee_may_be(PythonIdentity.BUILTINS_IMPORT)
@@ -3114,7 +3118,7 @@ def test_shared_literal_result_drives_source_ordered_branch_bindings(test: str):
     ],
 )
 def test_reentrant_unbound_and_lexical_names_never_become_static_gates(source: str):
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_sys_platform="win32")
     )
     for node in ast.walk(ast.parse(source)):
@@ -3124,7 +3128,7 @@ def test_reentrant_unbound_and_lexical_names_never_become_static_gates(source: s
 
 def test_class_load_name_uses_module_fallback_before_local_assignment():
     source = "from typing import TYPE_CHECKING\nclass C:\n    if TYPE_CHECKING:\n        pass\n    TYPE_CHECKING = True\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     node = next(
         node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.If)
     )
@@ -3133,7 +3137,7 @@ def test_class_load_name_uses_module_fallback_before_local_assignment():
 
 def test_deferred_annotation_class_namespace_is_not_a_captured_constant():
     source = "class C:\n    flag = False\n    type Alias = int if flag else str\nC.flag = True\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     test = next(
         node.test for node in ast.walk(ast.parse(source)) if isinstance(node, ast.IfExp)
     )
@@ -3174,7 +3178,7 @@ def test_mapping_unpack_invalidates_before_later_display_expressions():
 def test_accumulated_keys_invalidate_after_later_insertion(expression: str) -> None:
     source = f"x = 0\nresult = {expression}\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     reads = [
         node
         for node in ast.walk(tree)
@@ -3233,7 +3237,7 @@ def test_existing_key_collision_oracle_rebinds_before_next_operand(
 def test_inert_or_empty_key_insertions_preserve_binding_facts(expression: str) -> None:
     source = f"x = 0\nresult = {expression}\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     read = next(
         node
         for node in ast.walk(tree)
@@ -3273,7 +3277,7 @@ def test_binding_replacement_finalizer_can_rewrite_or_resurrect_name(
     exec(source, namespace)
     assert namespace["seen"] == 2
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = tree.body[-1]
     assert isinstance(statement, ast.Assign)
     fact = index.expression_fact(statement.value)
@@ -3284,7 +3288,7 @@ def test_binding_replacement_finalizer_can_rewrite_or_resurrect_name(
 @pytest.mark.parametrize("replacement", ["x = 1", "x: int = 1", "(x := 1)"])
 def test_proven_inert_binding_replacement_preserves_new_value(replacement: str) -> None:
     source = f"x = 0\n{replacement}\nseen = x\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = ast.parse(source).body[-1]
     assert isinstance(statement, ast.Assign)
     fact = index.expression_fact(statement.value)
@@ -3367,7 +3371,7 @@ def test_captured_namespace_owner_release_can_finalize_contents(
     tree = ast.parse(source)
     statement = tree.body[1].body[1].body[1]
     assert isinstance(statement, ast.Assign)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.statement_fact(statement)
@@ -3404,7 +3408,7 @@ def test_import_publication_releases_callback_populated_target(
     assert namespace["seen"] == "reentered"
     statement = ast.parse(source).body[-1]
     assert isinstance(statement, ast.Assign)
-    fact = analyze_python_source_bindings(source).expression_fact(statement.value)
+    fact = analyze_source_bindings(source).expression_fact(statement.value)
     assert fact is not None and fact.binding_invalidated and fact.static_value is None
 
 
@@ -3439,7 +3443,7 @@ def test_import_installed_finalizers_rewrite_later_static_bindings() -> None:
     assert namespace["seen"] == (True, "reentered")
 
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = tree.body[-1]
     assert isinstance(statement, ast.Assign)
     assert isinstance(statement.value, ast.Tuple)
@@ -3502,7 +3506,7 @@ def test_condition_callback_can_install_old_finalizable_binding(
     namespace: dict[str, object] = {}
     exec(source, namespace)
     assert namespace["seen"] == 2
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     statement = ast.parse(source).body[-1]
     assert isinstance(statement, ast.Assign)
     fact = index.expression_fact(statement.value)
@@ -3511,7 +3515,7 @@ def test_condition_callback_can_install_old_finalizable_binding(
 
 def test_future_import_purity_still_requires_canonical_import_policy() -> None:
     source = "from __future__ import annotations\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(standard_imports_are_canonical=False)
     )
     assert index.module_namespace_may_be_observed(ast.parse(source).body[0])
@@ -3567,7 +3571,7 @@ def test_callback_exposed_binding_storage_tracks_reentrant_finalizers(
     namespace: dict[str, object] = {}
     exec(source, namespace)
     assert namespace["seen"] == 2
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     read = next(
         node
         for node in ast.walk(ast.parse(source))
@@ -3581,7 +3585,7 @@ def test_callback_exposed_binding_storage_tracks_reentrant_finalizers(
 
 def test_uncaptured_fast_local_is_not_callback_exposed_storage() -> None:
     source = "def run(x):\n    x = 1\n    return x\n"
-    index = analyze_python_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
+    index = analyze_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
     read = next(
         node
         for node in ast.walk(ast.parse(source))
@@ -3603,7 +3607,7 @@ def test_uncaptured_fast_local_is_not_callback_exposed_storage() -> None:
     ],
 )
 def test_call_expansion_effects_follow_shared_schedule(arguments: str, stable: bool):
-    index = analyze_python_source_bindings("import importlib\nf(" + arguments + ")\n")
+    index = analyze_source_bindings("import importlib\nf(" + arguments + ")\n")
     call = (
         next(
             call
@@ -3643,14 +3647,14 @@ def test_comparison_callbacks_precede_later_chain_consumers(operator: str):
 )
 def test_known_false_comparison_stops_before_unreachable_chain_operand(prefix: str):
     source = "import importlib\n" + prefix + " == importlib.import_module('dead')\n"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assert index.calls == ()
 
 
 def test_comparison_truth_callbacks_invalidate_later_static_member_reads():
     source = "import typing\nprobe == 0 == typing.TYPE_CHECKING\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     member = next(node for node in ast.walk(tree) if isinstance(node, ast.Attribute))
     assert index.expression_result(member).truth is None
 
@@ -3668,7 +3672,7 @@ def test_static_false_member_preserves_walrus_owner_evaluation(module: str):
         f"import {module} as typing\nif (alias := typing).TYPE_CHECKING:\n    pass\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     node = next(node for node in ast.walk(tree) if isinstance(node, ast.If))
     result = index.expression_result(node.test)
     assert result.truth is False
@@ -3709,7 +3713,7 @@ def test_static_false_member_preserves_walrus_owner_evaluation(module: str):
 def test_class_annotation_storage_owner_is_a_whole_body_binding_fact(
     source, target, owners
 ):
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     classes = [
@@ -3730,7 +3734,7 @@ def test_numeric_unary_binding_retains_exact_value_without_callback_taint(
 ) -> None:
     source = f"value = 1\nresult = {expression}\ncopy = result\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     for node in (tree.body[1].value, tree.body[2].value):
         fact = index.expression_fact(node)
         assert fact is not None
@@ -3747,7 +3751,7 @@ def test_numeric_unary_binding_does_not_resurrect_expired_or_overloaded_values(
 ) -> None:
     source = prefix + "result = -value\n"
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).expression_fact(tree.body[-1].value)
+    fact = analyze_source_bindings(source).expression_fact(tree.body[-1].value)
     assert fact is not None and fact.static_value is None
     assert not fact.result.value_known
     assert fact.effects & python_binding_flow.EXECUTES_ARBITRARY_PYTHON
@@ -3766,7 +3770,7 @@ def test_deferred_namespace_builtin_retains_possible_but_not_exact_result(
 ):
     source = f"def read():\n    return {builtin}()\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = tree.body[0].body[0].value
     fact = index.expression_fact(call)
     assert fact is not None
@@ -3780,7 +3784,7 @@ def test_deferred_namespace_builtin_retains_possible_but_not_exact_result(
 def test_module_namespace_builtin_keeps_exact_current_globals_result(builtin):
     source = f"namespace = {builtin}()\n"
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).expression_fact(tree.body[0].value)
+    fact = analyze_source_bindings(source).expression_fact(tree.body[0].value)
     assert fact is not None and fact.identities == int(PythonIdentity.CURRENT_GLOBALS)
     assert fact.result.kind == "dict"
 
@@ -3788,7 +3792,7 @@ def test_module_namespace_builtin_keeps_exact_current_globals_result(builtin):
 def test_invalid_globals_call_does_not_publish_namespace_provenance():
     source = "namespace = globals(1)\n"
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).expression_fact(tree.body[0].value)
+    fact = analyze_source_bindings(source).expression_fact(tree.body[0].value)
     assert fact is not None
     assert not fact.identities & int(PythonIdentity.CURRENT_GLOBALS)
 
@@ -3826,7 +3830,7 @@ def test_exact_activation_namespace_requires_dict_receiver_for_mutation(mutation
     )
     tree = ast.parse(source)
     body = tree.body[0].body
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     receiver = index.expression_fact(body[1].value)
     assert receiver is not None
     assert receiver.identities == int(PythonIdentity.CURRENT_GLOBALS)
@@ -3970,7 +3974,7 @@ def test_globals_dict_result_uses_activation_owner_across_eager_scopes(source, s
         for node in ast.walk(tree)
         if isinstance(node, ast.Attribute) and node.attr == "__globals__"
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(receiver)
     assert fact is not None
     assert fact.identities == int(PythonIdentity.CURRENT_GLOBALS)
@@ -3982,7 +3986,7 @@ def test_annotation_globals_dict_result_obeys_eager_or_deferred_activation(targe
     source = "def annotated(value: (lambda: None).__globals__): pass\n"
     tree = ast.parse(source)
     receiver = tree.body[0].args.args[0].annotation
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=target)
     )
     fact = index.expression_fact(receiver)
@@ -4057,9 +4061,7 @@ def test_builtin_acquisition_forms_share_identity_and_replacement_guard(
     for replacement in ("", f"builtins.{name} = replacement\n"):
         source = "import builtins\n" + replacement + acquire
         tree = ast.parse(source)
-        fact = analyze_python_source_bindings(source).expression_fact(
-            tree.body[-1].value
-        )
+        fact = analyze_source_bindings(source).expression_fact(tree.body[-1].value)
         assert fact is not None
         if replacement:
             assert not fact.identities & int(identity)
@@ -4087,9 +4089,7 @@ def test_imported_namespace_builtins_preserve_eager_and_deferred_result_provenan
         )
         tree = ast.parse(source)
         statements = tree.body[0].body if deferred else tree.body
-        fact = analyze_python_source_bindings(source).expression_fact(
-            statements[-1].value
-        )
+        fact = analyze_source_bindings(source).expression_fact(statements[-1].value)
         expected = (
             PythonIdentity.CURRENT_LOCALS
             if deferred and name != "globals"
@@ -4126,7 +4126,7 @@ def test_from_import_member_acquisition_observes_callback_and_replacement_guards
         + f"\nfrom {module} import {member} as acquired\nvalue = acquired\n"
     )
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).expression_fact(tree.body[-1].value)
+    fact = analyze_source_bindings(source).expression_fact(tree.body[-1].value)
     assert fact is not None and fact.identities & OTHER_IDENTITY
     if boundary == "callback()":
         assert fact.identities & int(identity)
@@ -4147,7 +4147,7 @@ def test_possible_currentframe_transports_globals_without_callback_elision(
     source = f"def read():\n    {acquire}\n    return {callee}().f_globals\n"
     tree = ast.parse(source)
     expression = tree.body[0].body[-1].value
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     frame = index.expression_fact(expression.value)
     namespace = index.expression_fact(expression)
     assert frame is not None
@@ -4173,7 +4173,7 @@ def test_possible_currentframe_transports_globals_without_callback_elision(
 )
 def test_namespace_provenance_requires_valid_frame_call_and_matching_member(source):
     tree = ast.parse(source)
-    fact = analyze_python_source_bindings(source).expression_fact(tree.body[-1].value)
+    fact = analyze_source_bindings(source).expression_fact(tree.body[-1].value)
     assert fact is not None
     assert not fact.identities & int(PythonIdentity.CURRENT_GLOBALS)
 
@@ -4239,7 +4239,7 @@ def test_metadata_storage_preserves_deleted_slot_presence_across_joins(
 @pytest.mark.parametrize("prefix,pristine", [("", True), ("del __package__\n", False)])
 def test_metadata_name_and_invocation_share_loader_pristine_proof(prefix, pristine):
     source = prefix + "__import__('child', {'__package__': __package__}, level=1)\n"
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     tree = ast.parse(source)
     call = tree.body[-1].value
     name = next(
@@ -4259,7 +4259,7 @@ def test_metadata_name_and_invocation_share_loader_pristine_proof(prefix, pristi
 
 def test_import_argument_deletion_keeps_read_pristine_but_invalidates_borrow():
     source = "__import__('child', {'__package__': __package__}, globals().__delitem__('__package__'), [], 1)"
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     call = ast.parse(source).body[0].value
     name = call.args[1].values[0]
     read = facts.expression_fact(name)
@@ -4282,10 +4282,8 @@ def test_relative_statement_and_current_globals_call_share_entry_custody(
     call_source = prefix + "__import__('child', globals(), level=1)\n"
     statement = ast.parse(statement_source).body[-1]
     call = ast.parse(call_source).body[-1].value
-    statement_fact = analyze_python_source_bindings(statement_source).statement_fact(
-        statement
-    )
-    call_fact = analyze_python_source_bindings(call_source).call_fact(call)
+    statement_fact = analyze_source_bindings(statement_source).statement_fact(statement)
+    call_fact = analyze_source_bindings(call_source).call_fact(call)
     assert statement_fact is not None and call_fact is not None
     assert statement_fact.module_metadata_at_entry.admits_current_namespace is admitted
     assert call_fact.module_metadata_at_invocation.admits_current_namespace is admitted
@@ -4294,7 +4292,7 @@ def test_relative_statement_and_current_globals_call_share_entry_custody(
 def test_metadata_proof_is_not_computed_for_unrelated_calls_or_statements():
     from molt.compiler_analysis.python_binding_facts import NO_MODULE_METADATA_PROOF
 
-    facts = analyze_python_source_bindings("value = len((1, 2))\n")
+    facts = analyze_source_bindings("value = len((1, 2))\n")
     assert all(f.module_metadata is NO_MODULE_METADATA_PROOF for f in facts.expressions)
     assert all(
         f.module_metadata_at_invocation is NO_MODULE_METADATA_PROOF for f in facts.calls
@@ -4351,10 +4349,10 @@ def test_source_discovery_reuses_single_flight_strict_context_projection(
         else (strict_policy, source_policy)
     )
     for policy in policies:
-        first = analyze_python_source_bindings(source, policy=policy)
-        assert first is analyze_python_source_bindings(source, policy=policy)
-    strict = analyze_python_source_bindings(source, policy=strict_policy)
-    discovery = analyze_python_source_bindings(source, policy=source_policy)
+        first = analyze_source_bindings(source, policy=policy)
+        assert first is analyze_source_bindings(source, policy=policy)
+    strict = analyze_source_bindings(source, policy=strict_policy)
+    discovery = analyze_source_bindings(source, policy=source_policy)
     assert strict.expressions is discovery.expressions
     assert strict.module_import_flow.states_by_node == (
         discovery.module_import_flow.states_by_node
@@ -4390,7 +4388,7 @@ def test_selected_importer_identity_matches_cpython_object(select: str) -> None:
     exec(compile(source, "<selected-importer-oracle>", "exec"), namespace)
     assert namespace["load"] is builtins.__import__
     assert namespace["loaded"].__name__ == "math"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = ast.parse(source).body[-1].value
     fact = index.call_fact(call)
     assert fact is not None
@@ -4406,7 +4404,7 @@ def test_unknown_dictionary_default_retains_importer_alternative(method: str) ->
     namespace = {}
     exec(compile(source, "<default-selection-oracle>", "exec"), namespace)
     assert namespace["loaded"].__name__ == "math"
-    fact = analyze_python_source_bindings(source).calls[-1]
+    fact = analyze_source_bindings(source).calls[-1]
     assert fact.callee_may_be(PythonIdentity.BUILTINS_IMPORT)
     assert not fact.callee_is(PythonIdentity.BUILTINS_IMPORT)
 
@@ -4423,7 +4421,7 @@ def test_stored_aggregate_transports_namespace_exposure(display: str) -> None:
         observed["namespace"] if isinstance(observed, dict) else observed[0]
     ) is namespace
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     argument = index.expression_fact(tree.body[-1].value.args[0])
     assert argument is not None and argument.exposes_module_globals
     assert argument.result.exposes_module_globals
@@ -4434,7 +4432,7 @@ def test_selected_globals_identity_does_not_become_ordinary_dict_identity() -> N
     namespace = {}
     exec(source, namespace)
     assert namespace["selected"] is namespace
-    fact = analyze_python_source_bindings(source).expression_fact(
+    fact = analyze_source_bindings(source).expression_fact(
         ast.parse(source).body[0].value
     )
     assert fact is not None and identity_fact_is_exact(
@@ -4442,7 +4440,7 @@ def test_selected_globals_identity_does_not_become_ordinary_dict_identity() -> N
     )
     assert fact.result.kind == "dict" and fact.exposes_module_globals
     ordinary = "selected = ({},)[0]\n"
-    fact = analyze_python_source_bindings(ordinary).expression_fact(
+    fact = analyze_source_bindings(ordinary).expression_fact(
         ast.parse(ordinary).body[0].value
     )
     assert fact is not None and not fact.identities & int(
@@ -4463,7 +4461,7 @@ def test_selected_mutable_result_expires_contents_after_sibling_retirement() -> 
     namespace = {}
     exec(compile(source, "<selection-retirement-oracle>", "exec"), namespace)
     assert namespace["loaded"] == "replacement"
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     selected = index.expression_fact(ast.parse(source).body[2].value)
     assert selected is not None and selected.result.items is None
     possible = selected.result.element_result
@@ -4483,7 +4481,7 @@ def test_selected_importlib_callable_survives_module_binding_replacement() -> No
     namespace = {}
     exec(compile(source, "<captured-importlib-oracle>", "exec"), namespace)
     assert namespace["loaded"].__name__ == "math"
-    fact = analyze_python_source_bindings(source).calls[-1]
+    fact = analyze_source_bindings(source).calls[-1]
     assert fact.callee_may_be(PythonIdentity.IMPORTLIB_IMPORT_MODULE)
     assert "import_module" in fact.possible_import_call_kinds()
 
@@ -4506,7 +4504,7 @@ def test_selected_deferred_globals_keeps_foreign_dict_protocol() -> None:
     FunctionType(namespace["mutate"].__code__, foreign)()
     assert events == ["key"]
     node = ast.parse(source).body[0].body[0].value
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     receiver = index.expression_fact(node.func.value)
     call = index.call_fact(node)
     assert receiver is not None and receiver.identities & int(
@@ -4550,7 +4548,7 @@ def test_namespace_evaluation_event_is_distinct_from_result_exposure(
     )
     assert contains_globals is exposes_globals
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_fact(tree.body[0].value)
     assert fact is not None and fact.module_namespace_observable
     assert index.module_namespace_may_be_observed(tree.body[0])
@@ -4561,7 +4559,7 @@ def test_namespace_evaluation_event_is_distinct_from_result_exposure(
 def test_generator_value_exposure_is_deferred_without_yield_value_guarantees() -> None:
     source = "values = (globals() for _ in (0,))\nalias = values\nconsume(alias)\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     expression = tree.body[0].value
     generator = index.expression_fact(expression)
     payload = index.expression_fact(expression.elt)
@@ -4588,7 +4586,7 @@ def test_deferred_generator_does_not_capture_stale_importer_identity() -> None:
     exec(compile(source, "<deferred-yield-oracle>", "exec"), namespace)
     assert namespace["loaded"] == "replacement"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     iteration = index.iteration_fact(tree.body[-1])
     assert iteration is not None
     yielded = iteration.element_result
@@ -4609,7 +4607,7 @@ def test_unknown_binding_and_iteration_keep_namespace_exposure_only(
     )
     source = "values = (globals(),)\ncallback()\n" + tail
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = tree.body[-1].body[0].value if iteration else tree.body[-1].value
     argument = index.expression_fact(call.args[0])
     assert argument is not None and argument.exposes_module_globals
@@ -4645,7 +4643,7 @@ def test_deferred_capture_retains_namespace_exposure_without_value_proof(
         and isinstance(node.func, ast.Name)
         and node.func.id == "consume"
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     argument = index.expression_fact(call.args[0])
     assert argument is not None and argument.exposes_module_globals
     assert has_unknown_shape(argument.result) and argument.result.release_may_call
@@ -4677,7 +4675,7 @@ def test_comprehension_backedges_join_values_and_importer_identity(
     assert namespace["calls"] == [None, builtins.__import__]
     assert namespace["loaded"].sqrt(81) == 9.0
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     values = index.expression_result(tree.body[1].value)
     assert values.element_result is not None
     assert values.element_result.truth is None
@@ -4705,7 +4703,7 @@ def test_comprehension_zero_paths_and_filter_backedges(
     exec(compile(source, "<comprehension-control-oracle>", "exec"), namespace)
     assert namespace["values"] == expected and namespace["after"] == after
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_result(tree.body[-1].value)
     if after == 0:
         assert fact.value_known and fact.value == 0
@@ -4724,7 +4722,7 @@ def test_generator_body_writes_do_not_enter_creation_state() -> None:
     assert list(namespace["values"]) == [1, 1]
     assert namespace["y"] == 1
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     fact = index.expression_result(tree.body[-1].value)
     assert fact.value_known and fact.value == 0
 
@@ -4776,7 +4774,7 @@ def test_callback_retains_possible_importer_without_exact_call_proof(
     namespace = {"callback": lambda: None}
     exec(compile(source, "<possible-importer-retention>", "exec"), namespace)
     assert namespace["loaded"].sqrt(81) == 9.0
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     call = index.call_fact(ast.parse(source).body[-1].value)
     assert call is not None and call.callee_may_be(PythonIdentity.BUILTINS_IMPORT)
     assert not call.callee_is(PythonIdentity.BUILTINS_IMPORT)
@@ -4898,7 +4896,7 @@ def test_implicit_operation_fact_carries_its_executed_values(method, operation):
         + "\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     node = tree.body[-1]
     fact = index.statement_fact(node)
     effects = fact.module_metadata_effects if fact is not None else 0
@@ -4950,7 +4948,7 @@ _NO_FOREIGN_WRITES = {"foreign_namespace_writes": (), "callback_member_writes": 
 def _module_facts(
     source: str, **premise: object
 ) -> python_binding_flow.PythonBindingIndex:
-    return analyze_python_source_bindings(
+    return analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             module_name="pkg.mod",
@@ -5217,7 +5215,7 @@ def test_call_result_source_is_distinct_from_callee_and_tracks_real_returns():
     assert namespace["function"] is namespace["target"]
     assert namespace["answer"] == 7
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     target, make, assignment, invocation = tree.body
     call_key = python_node_source_key(assignment.value)
     assert index.expression_result(assignment.value).source_origins == {call_key}
@@ -5259,7 +5257,7 @@ def test_callable_declarations_precede_deferred_body_results() -> None:
         for c in module.co_consts
         if isinstance(c, CodeType)
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(analyze_deferred_bodies=False)
     )
     assert tuple(row.kind for row in index.source_callable_declarations) == expected
@@ -5276,7 +5274,7 @@ def test_annotation_evaluator_does_not_publish_the_source_lambda_signature() -> 
     definition = ast.parse(source).body[0]
     annotation = definition.args.args[0].annotation
     owner = python_node_source_key(annotation)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=(3, 14))
     )
     (declaration,) = [
@@ -5300,7 +5298,7 @@ def test_generator_call_result_retains_suspension_not_a_returned_callable():
     assert next(namespace["value"]) == 3
     namespace["value"].close()
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     from molt.compiler_analysis.python_function_kind import FunctionKind
 
     (declaration,) = index.source_callable_declarations
@@ -5388,7 +5386,7 @@ def test_generator_source_kind_matches_cpython_code_scope(expression):
         else FunctionKind.GENERATOR
     )
     assert generator_code.co_flags & (inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR)
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     kinds = {item.owner: item.kind for item in facts.source_callable_declarations}
     assert kinds[python_node_source_key(generator)] == expected
 
@@ -5446,7 +5444,7 @@ def test_class_cell_reads_follow_cpython_symtable(source: str, lookup: str) -> N
         for node in ast.walk(tree)
         if isinstance(node, ast.Name) and node.id == "__class__"
     )
-    fact = analyze_python_source_bindings(source).expression_fact(read)
+    fact = analyze_source_bindings(source).expression_fact(read)
     assert fact is not None
     assert fact.name_lookup == lookup
     if lookup == "lexical":
@@ -5538,7 +5536,7 @@ def test_mixed_intrinsic_acquisition_preserves_literal_selector_provenance(
         "if flag: take = replacement\n"
         f"reader = take({selector!r})\nreader()\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -5760,7 +5758,11 @@ def test_finite_namespace_mutation_publishes_one_batch_without_key_branches(
         + f"for key in {names!r}:\n    globals().{method}(key, None)\n    break\n"
     )
     analyzer = ObservedAnalyzer(
-        PythonBindingFlowPolicy(foreign_namespace_writes=(), callback_member_writes=0),
+        PythonBindingFlowPolicy(
+            foreign_namespace_writes=(),
+            callback_member_writes=0,
+            own_namespace_writes=rust_own_namespace_writes(source),
+        ),
         python_source_digest(source),
     )
     analyzer.analyze(ast.parse(source))
@@ -5803,7 +5805,7 @@ def test_target_version_tuple_proves_only_feature_version(minor: int) -> None:
         "if version[1] >= 15:\n    selected = 1\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_python=(3, minor),
@@ -5857,7 +5859,7 @@ def test_target_version_fact_keeps_unknown_and_invalidated_values(prefix, query)
         + prefix
         + f"if {query} >= 15:\n    selected=1\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_python=(3, 15))
     )
     result = index.expression_result(ast.parse(source).body[-1].test)
@@ -5888,7 +5890,7 @@ def test_retained_descriptor_fresh_function_construction_keeps_effects(construct
 
     source = f"class Box:\n    @{constructor}\n    def method(cls):\n        return 1\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -5913,9 +5915,11 @@ def test_retained_descriptor_fresh_function_construction_keeps_effects(construct
     ],
 )
 def test_retained_descriptor_unproven_constructor_or_function_stays_broad(source):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assert not any(
         element.protocol
         in {PythonElementProtocol.CLASS_METHOD, PythonElementProtocol.STATIC_METHOD}
@@ -5927,9 +5931,11 @@ def test_retained_descriptor_older_function_metadata_is_not_fresh_acquisition():
     source = (
         "def method():\n    pass\nmethod.__doc__=opaque\nwrapped=classmethod(method)\n"
     )
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     assert not any(
         element.protocol == PythonElementProtocol.CLASS_METHOD
         for element in _proven_descriptor_origins(index)
@@ -5940,14 +5946,16 @@ def test_retained_descriptor_older_function_metadata_is_not_fresh_acquisition():
     "body,retained", [("return global_payload", True), ("return __class__", False)]
 )
 def test_retained_descriptor_function_lookup_obeys_function_scope(body, retained):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = (
         "global_payload=()\nclass Box:\n    @classmethod\n    def method(cls):\n        "
         + body
         + "\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -5963,10 +5971,12 @@ def test_retained_descriptor_function_lookup_obeys_function_scope(body, retained
 
 
 def test_retained_descriptor_outer_cell_remains_unproven():
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = "def outer():\n    payload=()\n    @classmethod\n    def method(cls):\n        return payload\n    return method\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -5990,11 +6000,13 @@ def test_native_class_preparation_is_independent_of_prior_import_or_callback(
     prefix, entry
 ):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = prefix + "class Box:\n    @classmethod\n    def method(cls): return 1\n"
     for model in PythonClassPreparation:
-        index = analyze_python_source_bindings(
+        index = analyze_source_bindings(
             source,
             policy=PythonBindingPolicy(
                 class_preparation=model,
@@ -6019,9 +6031,11 @@ def test_native_class_preparation_is_independent_of_prior_import_or_callback(
 )
 def test_native_class_preparation_preserves_custom_prepare_callback(header):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         header + "\n    @classmethod\n    def method(cls): pass\n",
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
@@ -6058,7 +6072,7 @@ def test_native_class_namespace_callbacks_after_birth_keep_unknown_mapping(branc
         for n in ast.walk(tree)
         if isinstance(n, ast.Name) and n.id == "marker" and isinstance(n.ctx, ast.Load)
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
@@ -6080,7 +6094,7 @@ def test_native_class_namespace_repeated_birth_does_not_inherit_old_callback_epo
         for n in ast.walk(tree)
         if isinstance(n, ast.Name) and n.id == "marker" and isinstance(n.ctx, ast.Load)
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
@@ -6104,7 +6118,7 @@ def test_native_class_preparation_does_not_change_foreign_deferred_activation():
         and n.id == "captured"
         and isinstance(n.ctx, ast.Load)
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE
@@ -6137,14 +6151,16 @@ def test_retained_descriptor_defaults_use_evaluated_immutable_value_fact(
     default, retained
 ):
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = (
         "alias=None\nclass Box:\n    @classmethod\n    def method(cls,value="
         + default
         + "): pass\n"
     )
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
@@ -6163,14 +6179,16 @@ def test_retained_descriptor_defaults_use_evaluated_immutable_value_fact(
 
 def test_retained_descriptor_immutable_default_does_not_erase_evaluation_callbacks():
     from molt.compiler_analysis.python_binding_facts import PythonClassPreparation
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
     from molt.compiler_analysis.python_effects_generated import (
         EXECUTES_ARBITRARY_PYTHON,
     )
 
     source = "class Box:\n    @classmethod\n    def method(cls,value=(opaque(),None)[1]): pass\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
@@ -6206,7 +6224,7 @@ def test_synthetic_intrinsic_from_owns_callable_despite_public_hook_mutation(
     )
 
     source = f"from {provider} import {member} as selected\nselected()\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             standard_imports_are_canonical=False,
@@ -6223,7 +6241,7 @@ def test_synthetic_intrinsic_from_owns_callable_despite_public_hook_mutation(
 
 def test_synthetic_intrinsic_from_keeps_immutable_reader_under_import_hooks():
     source = "from _intrinsics import require_intrinsic as take\nvalue=take('molt_os_name')()\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_sys_platform="wasi",
@@ -6239,7 +6257,7 @@ def test_runtime_probe_result_depends_on_execution_model(
     molt_runtime_linked: bool,
 ) -> None:
     source = "from _intrinsics import runtime_active as selected\nselected()\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(molt_runtime_linked=molt_runtime_linked)
     )
     call = ast.parse(source).body[-1].value
@@ -6260,7 +6278,7 @@ def test_runtime_probe_result_depends_on_execution_model(
 )
 def test_synthetic_intrinsic_from_does_not_weaken_ordinary_or_rebound_paths(source):
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             target_sys_platform="wasi",
@@ -6290,7 +6308,7 @@ def test_synthetic_intrinsic_from_retains_per_alias_release_callbacks():
     assert namespace["seen_first"] == "first-reentered"
     assert namespace["seen_second"] == "second-reentered"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     from molt.compiler_analysis.python_effects_generated import (
         RUNS_FINALIZER,
         RELEASES_REFERENCE,
@@ -6312,7 +6330,7 @@ def test_synthetic_intrinsic_from_deferred_acquisition_owns_new_local_callable()
     source = "def later():\n    from pkg._intrinsics import require_intrinsic as take\n    return take('molt_os_name')\n"
     tree = ast.parse(source)
     call = tree.body[0].body[-1].value
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             entry_invalid_members=int(PythonMember.IMPORT_HOOKS)
@@ -6324,7 +6342,7 @@ def test_synthetic_intrinsic_from_deferred_acquisition_owns_new_local_callable()
 def test_synthetic_intrinsic_from_class_mapping_still_can_replace_read():
     source = "class C(metaclass=opaque):\n    from _intrinsics import require_intrinsic as take\n    value=take('molt_os_name')()\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source, policy=PythonBindingPolicy(target_sys_platform="wasi")
     )
     assert not index.expression_result(tree.body[0].body[-1].value).value_known
@@ -6338,7 +6356,7 @@ def test_synthetic_intrinsic_from_allocation_failure_preserves_intermediate_alia
         "except MemoryError:\n    seen=f\n"
     )
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     observed = index.expression_result(
         tree.body[1].handlers[0].body[0].value
     ).identities
@@ -6384,7 +6402,7 @@ def test_synthetic_intrinsic_from_allocation_failure_preserves_intermediate_alia
 )
 def test_decorator_identity_follows_resolved_alias(source, identity):
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -6411,7 +6429,7 @@ def test_decorator_identity_rejects_rebinding_and_noncanonical_provider(
     definition = "@resolved\ndef function(): pass\n"
     source = header + replacement + definition
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -6420,7 +6438,7 @@ def test_decorator_identity_rejects_rebinding_and_noncanonical_provider(
     assert not facts.expression_is(tree.body[-1].decorator_list[0], identity)
     source = header + definition
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6460,7 +6478,7 @@ def test_noncanonical_provider_import_invalidates_visible_foreign_write(
     )
     assert observed.stdout.strip() == "True"
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=("FLAG",),
@@ -6491,7 +6509,7 @@ def test_dataclass_annotation_and_field_aliases_have_canonical_identity(
     exec(compile(source, "<dataclass-member-oracle>", "exec"), namespace)
     assert namespace["value"] is getattr(importlib.import_module(module), member)
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -6502,7 +6520,7 @@ def test_dataclass_annotation_and_field_aliases_have_canonical_identity(
         "value = selected", "selected = object()\nvalue = selected"
     )
     tree = ast.parse(rebound)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         rebound,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(), callback_member_writes=0
@@ -6519,7 +6537,7 @@ def test_closed_activation_globals_preserve_source_callable_class_and_builtin():
     assert type(namespace["result"][1]) is namespace["Box"]
     assert namespace["result"][2] == 0
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6543,7 +6561,7 @@ def test_closed_activation_history_keeps_initial_and_later_definitions_distinct(
     exec(compile(source, "<activation-history-oracle>", "exec"), namespace)
     assert (namespace["before"], namespace["after"]) == ("initial", "replacement")
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6576,7 +6594,7 @@ def test_closed_activation_still_invalidates_actual_named_writers(foreign):
     exec(compile(source, "<activation-writer-oracle>", "exec"), namespace)
     assert namespace["result"] == "replacement"
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=writes,
@@ -6593,7 +6611,7 @@ def test_closed_activation_history_keeps_deletion_unbound():
     exec(compile(source, "<activation-deletion-oracle>", "exec"), namespace)
     assert namespace["before"] == 1 and namespace["missing"]
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6623,7 +6641,7 @@ def test_opaque_activation_keeps_functiontype_globals_and_enclosing_context(nest
     tree = ast.parse(source)
     outer = tree.body[1]
     read = outer.body[0].body[0].value.func if nested else outer.body[0].value.func
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6753,7 +6771,7 @@ def test_closed_activation_does_not_bypass_custom_class_mapping():
         and isinstance(node.func, ast.Name)
         and node.func.id == "len"
     )
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6781,7 +6799,7 @@ def test_closed_activation_keeps_star_import_builtin_shadow():
     exec(compile(source, "<star-activation-oracle>", "exec"), namespace)
     assert namespace["result"] == 99
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6800,7 +6818,7 @@ def test_closed_activation_keeps_own_namespace_escape_unknown():
     exec(compile(source, "<namespace-escape-activation-oracle>", "exec"), namespace)
     assert namespace["result"] == "replacement"
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6822,7 +6840,7 @@ def test_closed_activation_keeps_own_namespace_escape_unknown():
 def test_attribute_builtin_identity_follows_alias_and_replacement(name, identity):
     source = f"import builtins\nselect = builtins.{name}\nselect(owner, 'member')\n"
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     assert facts.expression_is(tree.body[-1].value.func, identity)
     # The runtime oracle distinguishes the builtin from a same-spelled value.
     namespace = {"owner": ModuleType("attribute_owner")}
@@ -6832,7 +6850,7 @@ def test_attribute_builtin_identity_follows_alias_and_replacement(name, identity
 
     assert namespace["select"] is getattr(builtins, name)
     replaced = f"def {name}(*args): return 99\n{name}(owner, 'member')\n"
-    facts = analyze_python_source_bindings(replaced)
+    facts = analyze_source_bindings(replaced)
     assert not facts.expression_is(ast.parse(replaced).body[-1].value.func, identity)
 
 
@@ -6854,7 +6872,7 @@ def test_getattr_selection_transports_callable_and_fallback_sources(
     )
     tree = ast.parse(source)
     call = tree.body[-1].value
-    facts = analyze_python_source_bindings(
+    facts = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(
             foreign_namespace_writes=(),
@@ -6887,7 +6905,7 @@ def test_immutable_tuple_keeps_positions_while_callback_expires_mutable_descenda
         "    return marker, element\n"
     )
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
+    facts = analyze_source_bindings(source, policy=NO_FRAME_LOCALS_WRITER)
     marker = tree.body[0].body[3].value
     element = tree.body[0].body[4].value
     assert facts.static_value(marker) == "stable"
@@ -6910,7 +6928,7 @@ def test_native_attribute_reader_identity_tracks_alias_and_rebinding(callee):
         callback_member_writes=0,
         opaque_activation_sources=(),
     )
-    facts = analyze_python_source_bindings(source, policy=policy)
+    facts = analyze_source_bindings(source, policy=policy)
     assert facts.expression_is(
         tree.body[-1].value.func, PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS
     )
@@ -6919,7 +6937,7 @@ def test_native_attribute_reader_identity_tracks_alias_and_rebinding(callee):
         source.rsplit(f"{callee}(provider)", 1)[0]
         + f"{callee} = unknown\n{callee}(provider)\n"
     )
-    facts = analyze_python_source_bindings(replaced, policy=policy)
+    facts = analyze_source_bindings(replaced, policy=policy)
     call = ast.parse(replaced).body[-1].value
     assert not facts.expression_is(
         call.func, PythonIdentity.INTRINSIC_DATACLASSES_INIT_GLOBALS
@@ -6929,11 +6947,13 @@ def test_native_attribute_reader_identity_tracks_alias_and_rebinding(callee):
 
 @pytest.mark.parametrize("call", ["getattr", "hasattr", "delattr", "foreign"])
 def test_unknown_attribute_selector_or_callee_keeps_module_exposure(call):
-    from molt.compiler_analysis.python_source_keys import PythonElementProtocol
+    from molt.compiler_analysis.python_identity_catalog_generated import (
+        PythonElementProtocol,
+    )
 
     source = f"import provider\nmember = selector\n{call}(provider, member)\n"
     tree = ast.parse(source)
-    facts = analyze_python_source_bindings(source)
+    facts = analyze_source_bindings(source)
     module_source = python_node_source_key(tree.body[0].names[0])
     call_fact = facts.expression_fact(tree.body[-1].value)
     if call == "getattr":
@@ -7135,7 +7155,7 @@ def test_parameter_literal_classes_admit_only_literal_observation(body, expected
     analysis equals the exact one is in test_source_pure_import_requests.
     """
     source = "def hook(name):\n" + body
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     hook = python_node_source_key(ast.parse(source).body[0])
     assert dict(index.source_activation_partitions)[hook] == (expected,)
 
@@ -7152,7 +7172,7 @@ def test_parameter_literal_classes_message_needs_typed_callee_without_source_rea
     for source, expected in ((builtin, frozenset({"a"})), (shadowed, None)):
         tree = ast.parse(source)
         hook = python_node_source_key(tree.body[-1])
-        index = analyze_python_source_bindings(source)
+        index = analyze_source_bindings(source)
         assert dict(index.source_activation_partitions)[hook] == (expected,)
 
 
@@ -7192,7 +7212,7 @@ def test_parameter_literal_classes_align_with_positional_parameters():
         "    if kind in ('a', 'b'):\n        return other\n"
         "    raise ValueError(f'bad {kind}')\n"
     )
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     (partition,) = index.source_activation_partitions
     (declaration,) = index.source_callable_declarations
     assert declaration.owner == partition.owner
@@ -7223,7 +7243,7 @@ def test_a_plain_class_base_keeps_a_plain_class_namespace(
     runs after the body has finished using that mapping."""
     source = prefix + "class B(A):\n    def m(self):\n        return 1\n"
     tree = ast.parse(source)
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     body = tree.body[-1].body[0]
     fact = index.statement_fact(body)
     assert fact is not None
@@ -7244,7 +7264,7 @@ def test_callback_exposes_locals_only_to_a_frame_locals_writer(
     target: tuple[int, int], writer: str | None, invalidated: bool
 ) -> None:
     source = "def run(probe):\n    x = 1\n    probe < 0\n    return x\n"
-    index = analyze_python_source_bindings(
+    index = analyze_source_bindings(
         source,
         policy=PythonBindingPolicy(target_python=target, frame_locals_writer=writer),
     )
@@ -7300,7 +7320,7 @@ def test_type_of_a_bound_value_releases_without_running_code() -> None:
     # stays bound (its class edge holds the class).
     assert _metaclass_finalizer_events(release_while_bound=True) == []
     tree = ast.parse(_TYPE_TEMPORARY_SOURCE)
-    index = analyze_python_source_bindings(_TYPE_TEMPORARY_SOURCE)
+    index = analyze_source_bindings(_TYPE_TEMPORARY_SOURCE)
     fact = index.statement_fact(tree.body[2])
     assert fact is not None
     assert not fact.effects & python_binding_flow.RUNS_FINALIZER
@@ -7309,7 +7329,7 @@ def test_type_of_a_bound_value_releases_without_running_code() -> None:
 def test_type_of_a_temporary_value_may_release_its_class() -> None:
     assert _metaclass_finalizer_events(release_while_bound=False) == ["class released"]
     tree = ast.parse(_TYPE_TEMPORARY_SOURCE)
-    index = analyze_python_source_bindings(_TYPE_TEMPORARY_SOURCE)
+    index = analyze_source_bindings(_TYPE_TEMPORARY_SOURCE)
     fact = index.statement_fact(tree.body[3])
     assert fact is not None
     assert fact.effects & python_binding_flow.RUNS_FINALIZER
@@ -7322,7 +7342,7 @@ def test_type_of_a_temporary_value_may_release_its_class() -> None:
 )
 def test_type_of_a_bound_value_in_a_function_runs_no_code() -> None:
     tree = ast.parse(_TYPE_TEMPORARY_SOURCE)
-    index = analyze_python_source_bindings(_TYPE_TEMPORARY_SOURCE)
+    index = analyze_source_bindings(_TYPE_TEMPORARY_SOURCE)
     fact = index.statement_fact(tree.body[4].body[0])
     assert fact is not None
     assert not fact.effects & python_binding_flow.RUNS_FINALIZER
@@ -7415,12 +7435,12 @@ def test_initializer_revision_matches_fresh_binding_facts(
         initial, frame_locals_writer="frame writer", foreign_namespace_writes=writes
     )
     with flow.python_binding_revision_scope():
-        analyze_python_source_bindings(source, policy=initial)
-        result = analyze_python_source_bindings(source, policy=revised)
+        analyze_source_bindings(source, policy=initial)
+        result = analyze_source_bindings(source, policy=revised)
     assert tuple(positions) == initializer_positions
 
     monkeypatch.setattr(flow, "_CORE_CACHE", flow._BindingCache())
-    fresh = analyze_python_source_bindings(source, policy=revised)
+    fresh = analyze_source_bindings(source, policy=revised)
     assert (
         replace(result, state_count=fresh.state_count, telemetry=fresh.telemetry)
         == fresh
@@ -7467,11 +7487,9 @@ def test_opacity_revision_preserves_comprehension_scope_ownership(
         python_binding_flow, "_CORE_CACHE", python_binding_flow._BindingCache()
     )
     with python_binding_flow.python_binding_revision_scope():
-        python_binding_flow.analyze_python_source_bindings(source, policy=policy)
+        analyze_source_bindings(source, policy=policy)
         jobs.clear()
-        actual = python_binding_flow.analyze_python_source_bindings(
-            source, policy=revised
-        )
+        actual = analyze_source_bindings(source, policy=revised)
         if isolated:
             assert jobs == [changed]
         else:
@@ -7481,7 +7499,7 @@ def test_opacity_revision_preserves_comprehension_scope_ownership(
     monkeypatch.setattr(
         python_binding_flow, "_CORE_CACHE", python_binding_flow._BindingCache()
     )
-    fresh = python_binding_flow.analyze_python_source_bindings(source, policy=revised)
+    fresh = analyze_source_bindings(source, policy=revised)
     assert (
         replace(actual, state_count=fresh.state_count, telemetry=fresh.telemetry)
         == fresh
@@ -7510,6 +7528,7 @@ def test_successive_opacity_revisions_match_each_fresh_transfer(
         ),
         opaque_activation_sources=(),
         callback_member_writes=0,
+        own_namespace_writes=rust_own_namespace_writes(source),
     ).flow_policy()
     inputs = ((), (first,), (first, other), (other,), ())
     policies = [replace(base, opaque_activation_sources=active) for active in inputs]
@@ -7582,6 +7601,7 @@ def test_successive_argument_revisions_match_each_fresh_transfer(body: str) -> N
         foreign_namespace_universe=frozenset({"len", "sorted"}),
         opaque_activation_sources=(),
         callback_member_writes=0,
+        own_namespace_writes=rust_own_namespace_writes(source),
     )
     policies = [
         replace(base, activation_argument_values=arguments)
@@ -7638,7 +7658,7 @@ def test_joined_string_activation_retains_one_frame_and_existing_expiry(
     owner = tree.body[1]
     assert isinstance(owner, ast.FunctionDef)
     source_key = python_node_source_key(owner)
-    unbound = analyze_python_source_bindings(source)
+    unbound = analyze_source_bindings(source)
     actuals = [
         call.argument_strings[0]
         for call in unbound.source_calls
@@ -7708,6 +7728,7 @@ def test_local_literal_call_coverage_revisions_match_fresh_transfer(
         frame_locals_writer=None,
         foreign_namespace_writes=(),
         callback_member_writes=0,
+        own_namespace_writes=rust_own_namespace_writes(source),
     )
     changed = (
         replace(base, opaque_activation_sources=(python_node_source_key(helper),))
@@ -7754,13 +7775,14 @@ def test_body_selections_share_only_their_unchanged_job_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flow = python_binding_flow
-    tree = ast.parse(
+    source = (
         "def earlier(): return 0\n"
         "def root(value):\n"
         "    def first(): return value\n"
         "    def second(): return value + 1\n"
         "    return first\n"
     )
+    tree = ast.parse(source)
     earlier, root = tree.body
     assert isinstance(root, ast.FunctionDef)
     first, second = root.body[:2]
@@ -7773,6 +7795,7 @@ def test_body_selections_share_only_their_unchanged_job_prefix(
             opaque_activation_sources=(),
             callback_member_writes=0,
             deferred_binding_path=frozenset(map(admission.source_key, nodes)),
+            own_namespace_writes=rust_own_namespace_writes(source),
         )
         for nodes in ((root, first), (root, second), (earlier, root, second))
     ]
@@ -7821,13 +7844,14 @@ def test_selected_bodies_share_completed_initializer_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flow = python_binding_flow
-    tree = ast.parse(
+    source = (
         "import importlib\n"
         "callback()\n"
         "value = importlib.import_module('.child', __package__)\n"
         "def first(): return value\n"
         "def second(): return value\n"
     )
+    tree = ast.parse(source)
     first, second = map(python_node_source_key, tree.body[-2:])
     admission = _PythonAstDigestAdmission.for_tree(tree)
     initial = PythonBindingFlowPolicy(
@@ -7838,6 +7862,7 @@ def test_selected_bodies_share_completed_initializer_revision(
         callback_member_writes=0,
         frame_locals_writer=None,
         deferred_binding_path=frozenset({first}),
+        own_namespace_writes=rust_own_namespace_writes(source),
     )
     revised = replace(
         initial,
@@ -7893,11 +7918,12 @@ def test_selected_bodies_reuse_initializer_with_open_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flow = python_binding_flow
-    tree = ast.parse(
+    source = (
         "fallback = sorted\n"
         "def first(value): return fallback(value)\n"
         "def second(value): return len(value)\n"
     )
+    tree = ast.parse(source)
     first, second = map(python_node_source_key, tree.body[1:])
     admission = _PythonAstDigestAdmission.for_tree(tree)
     base = PythonBindingFlowPolicy(
@@ -7906,6 +7932,7 @@ def test_selected_bodies_reuse_initializer_with_open_namespace(
         frame_locals_writer=None,
         foreign_namespace_writes=None,
         deferred_binding_path=frozenset(),
+        own_namespace_writes=rust_own_namespace_writes(source),
     )
     policies = (
         base,

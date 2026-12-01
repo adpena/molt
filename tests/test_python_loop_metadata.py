@@ -8,6 +8,8 @@ import ast
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.compiler_analysis.python_binding_flow import analyze_python_bindings
 from molt.compiler_analysis.python_source_keys import python_ast_digest
 from molt.compiler_analysis.python_imports import (
@@ -155,19 +157,29 @@ def test_completion_and_assignment_siblings_preserve_closed_anchors(
 
 def test_import_consumers_share_loop_metadata_facts() -> None:
     tree = ast.parse(_SAFE)
+    admission = seeded_admission(_SAFE, tree, module_name="pkg.entry")
     assert set(
         _source_import_scan._collect_imports(
-            tree, module_name="pkg.entry", is_package=False
+            tree,
+            module_name="pkg.entry",
+            is_package=False,
+            ast_digest_admission=admission,
         )
     ) == {"pkg.child", "pkg.child.value"}
-    star = ast.parse(_SAFE.replace("import value", "import *"))
+    star_source = _SAFE.replace("import value", "import *")
+    star = ast.parse(star_source)
     assert _source_import_scan._collect_import_star_modules(
-        star, module_name="pkg.entry", is_package=False
+        star,
+        module_name="pkg.entry",
+        is_package=False,
+        ast_digest_admission=seeded_admission(
+            star_source, star, module_name="pkg.entry"
+        ),
     ) == ("pkg.child",)
     # The reached `from .child import value` names its module: the registry
     # serves it, with no runtime import protocol (D8, HF-841).
     assert not _source_import_scan._collect_imports_for_graph(
-        tree, "pkg.entry", False
+        tree, "pkg.entry", False, ast_digest_admission=admission
     ).uses_runtime_import_protocol
 
 

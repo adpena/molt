@@ -25,6 +25,7 @@ use molt_codegen_abi::method_site::{
 };
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
+use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use molt_ir::tir::ops::BuiltinCallTarget;
 
 /// The runtime's fixed-arity loaded-method calls, the cold path of a method
@@ -1110,14 +1111,16 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .flat_map(|block| &block.ops)
             .find_map(|op| match op.attrs.get("name") {
                 Some(AttrValue::Str(name)) if op.method_site() == Some(site) => {
-                    let lookup = match op.opcode {
-                        OpCode::LoadMethod => MethodSiteLookup::Ordinary,
+                    let lookup = match opcode_method_lookup_rule_table(op.opcode) {
+                        MethodLookupRule::Own => MethodSiteLookup::Ordinary,
                         // The compile-time name decides the typed identity
                         // once; the record carries it, never the spelling.
-                        OpCode::LoadSpecialMethod => {
+                        MethodLookupRule::Special => {
                             MethodSiteLookup::Special(SpecialMethod::from_name(name)?)
                         }
-                        _ => return None,
+                        MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => {
+                            return None;
+                        }
                     };
                     Some((name.as_str(), lookup))
                 }

@@ -30,7 +30,6 @@ from molt.default_paths import (
     SYNTAX_FACTS_DIRECTORY,
     syntax_facts_store_root,
     RETIRED_CACHE_LOCK_NAMES,
-    HOT_STATE_MIN_FREE_BYTES,
     RETIRED_LOCK_MIN_IDLE_S,
     hot_state,
     build_artifacts_entry,
@@ -141,6 +140,9 @@ def _hot_volume_free(root: Path) -> int:
 _HEX2 = re.compile(r"[0-9a-f]{2}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _PY3_MINOR = re.compile(r"py3[0-9]{2}")
+# A syntax facts record: its text key, then whether it names a package and
+# the digest of its package and native support selection.
+_SYNTAX_FACTS_RECORD = re.compile(r"[0-9a-f]{64}\.[np][0-9a-f]{16}")
 _BACKEND_IDLE_SECONDS = 5 * 24 * 60 * 60
 
 
@@ -732,9 +734,10 @@ def _collect_entries(
                     and not leaf.is_symlink()
                 ):
                     append(leaf)
-    # Module syntax facts (HF-938 R2): immutable records the Rust producer
-    # writes, one file per producer digest, target minor and source text. A
-    # reader that loses one recomputes it, so each file is its own entry.
+    # Module syntax facts (HF-938 R2, Q1): immutable records the Rust producer
+    # writes, one file per producer digest, target minor, source text, package
+    # and support selection. A reader that loses one recomputes it, so each
+    # file is its own entry.
     for store in sorted(
         {syntax_facts_store_root(cache_root), cache_root / SYNTAX_FACTS_DIRECTORY}
     ):
@@ -756,7 +759,7 @@ def _collect_entries(
                     for leaf in _children(shard):
                         if (
                             leaf.suffix == ".json"
-                            and _HEX64.fullmatch(leaf.stem)
+                            and _SYNTAX_FACTS_RECORD.fullmatch(leaf.stem)
                             and leaf.stem.startswith(shard.name)
                             and leaf.is_file()
                             and not leaf.is_symlink()
@@ -1191,7 +1194,7 @@ def _prune_locked(
             return budget_limit is not None and size > budget_limit
 
         # The hot-state root (HF-942) has its own cap and keeps its volume at
-        # least HOT_STATE_MIN_FREE_BYTES free: under that pressure its own
+        # least its record's reserve free: under that pressure its own
         # entries go first by last use, as kache trims to its cap.
         hot = hot_state(cache_root.parent)
         hot_bytes = (
@@ -1210,7 +1213,7 @@ def _prune_locked(
             if hot_bytes > hot.budget_bytes:
                 return True
             try:
-                return _hot_volume_free(hot.root) < HOT_STATE_MIN_FREE_BYTES
+                return _hot_volume_free(hot.root) < hot.reserve_bytes
             except OSError:
                 return False
 

@@ -272,10 +272,8 @@ def derive_python_release(snapshot: SourceSnapshot) -> tuple[int, int, int, str,
 _TAG_LEVELS = {"alpha": "a", "beta": "b", "candidate": "rc"}
 
 
-def _pathfinder_roots(snapshot: SourceSnapshot) -> set[str]:
-    """Top-level Python file providers that can be searched in path order."""
-    # A frozen child may be imported even when an earlier directory supplies
-    # the package. Keep that whole family on the existing protected route.
+def _frozen_roots(snapshot: SourceSnapshot) -> set[str]:
+    """Top-level names of every module CPython freezes (Python/frozen.c)."""
     table = next(item for item in snapshot.inputs if item.role == "frozen_imports")
     arrays = re.findall(
         r"^static const struct _frozen (\w+)\[\] = \{(.*?)^};",
@@ -288,9 +286,7 @@ def _pathfinder_roots(snapshot: SourceSnapshot) -> set[str]:
         "test_modules",
     }:
         raise ValueError(f"{table.path}: unexpected frozen import tables")
-    # The interpreter imports the filesystem codec package before the entry
-    # directory is installed in sys.path, including with site disabled.
-    protected = {"encodings"}
+    frozen: set[str] = set()
     for _, body in arrays:
         for raw in body.splitlines():
             row = raw.strip()
@@ -304,10 +300,37 @@ def _pathfinder_roots(snapshot: SourceSnapshot) -> set[str]:
             name = re.match(r'\{"([\w.]+)",', row)
             if name is None:
                 raise ValueError(f"{table.path}: unknown frozen import row {row!r}")
-            protected.add(name[1].partition(".")[0])
+            frozen.add(name[1].partition(".")[0])
+    return frozen
+
+
+def _pathfinder_roots(snapshot: SourceSnapshot) -> set[str]:
+    """Top-level Python file providers that can be searched in path order."""
+    # A frozen child may be imported even when an earlier directory supplies
+    # the package. Keep that whole family on the existing protected route.
+    # The interpreter imports the filesystem codec package before the entry
+    # directory is installed in sys.path, including with site disabled.
+    protected = {"encodings"} | _frozen_roots(snapshot)
     return {
         name for name in version_data(snapshot).py_modules if "." not in name
     } - protected
+
+
+def c_modules(snapshot: SourceSnapshot) -> frozenset[str]:
+    """Top-level stdlib modules CPython implements in C: named in
+    `sys.stdlib_module_names`, with no Python source in `Lib/` (module or
+    package) and not frozen Python code. Molt provides these as C glue."""
+    data = version_data(snapshot)
+    python = {name for name in data.py_modules if "." not in name}
+    frozen = _frozen_roots(snapshot)
+    return frozenset(
+        name
+        for name in data.modules
+        if "." not in name
+        and name not in python
+        and name not in data.packages
+        and name not in frozen
+    )
 
 
 def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
@@ -335,6 +358,20 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
     )
     rows.extend(("    }", ")", "", "STDLIB_PATHFINDER_ROOTS = frozenset("))
     rows.extend(("    " + _format_tuple(tuple(sorted(ordinary)), indent=8), ")", ""))
+    # SourceOwner.C_GLUE's input (HF-1035): a Molt module standing in for one
+    # of these runs as C-level code (no interior polls, no Python frame).
+    rows.extend(
+        (
+            "CPYTHON_C_MODULES: Mapping[str, frozenset[str]] = MappingProxyType(",
+            "    {",
+        )
+    )
+    for version in sorted(snapshots, key=_version_key):
+        names = tuple(sorted(c_modules(snapshots[version])))
+        rows.append(f"        {json.dumps(version)}: frozenset(")
+        rows.append("            " + _format_tuple(names, indent=16))
+        rows.append("        ),")
+    rows.extend(("    }", ")", ""))
     return "\n".join(rows)
 
 

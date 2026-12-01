@@ -573,6 +573,14 @@ owner = "src/molt/python_runtime_admission.py"
 summary = "Python interpreter selected by explicit development runtime-admission tools and compiler timing commands; unset falls back to PYTHON, then python3 (python on Windows). Rust compiler/runtime artifacts use pinned generated facts and do not select or depend on a build Python."
 
 [[variable]]
+name = "MOLT_BUILD_RECORD_HANDOFF"
+audience = "internal"
+kind = "string"
+default = ""
+owner = "src/molt/build_record_handoff.py"
+summary = "The native launcher's build-record handoff after a miss: the hex of a MessagePack Handoff (runtime/build_record_schema.toml) naming the request key, the record path and the miss; runtime/molt-launcher sets it only on the final compiler process, molt.cli.__main__ takes it first, the bundle bootstrap passes it to no other child, and an inherited value never enters the request key; a person never sets it."
+
+[[variable]]
 name = "MOLT_BUILD_SMOKE_EXEC"
 audience = "user"
 kind = "bool"

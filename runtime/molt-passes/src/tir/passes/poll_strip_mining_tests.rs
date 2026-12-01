@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrDict, Dialect};
 
 /// How the fixture's loop departs from the canonical counted loop.
@@ -49,7 +50,7 @@ fn int(func: &mut TirFunction, value: i64, proven: bool) -> (ValueId, TirOp) {
     let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
     constant.attrs.insert("value".into(), AttrValue::Int(value));
     if proven {
-        constant.mark_inline_int_proof();
+        constant.mark_proof(ProofKind::InlineInt);
     }
     (result, constant)
 }
@@ -100,7 +101,7 @@ fn counted_loop(variant: Variant) -> Fixture {
         args: vec![start],
     };
     let mut copy = op(OpCode::Copy, vec![param], vec![induction]);
-    copy.mark_inline_int_proof();
+    copy.mark_proof(ProofKind::InlineInt);
     if variant == Variant::SplitTest {
         copy.origin = Some(molt_ir::OpKind::BindingAlias);
     }
@@ -120,7 +121,7 @@ fn counted_loop(variant: Variant) -> Fixture {
         vec![induction, one],
         vec![next],
     );
-    step.mark_inline_int_proof();
+    step.mark_proof(ProofKind::InlineInt);
     let mut body_ops = vec![one_op, step];
     if variant == Variant::LaggedHome {
         let home = func.fresh_value();

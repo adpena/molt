@@ -404,6 +404,9 @@ fn service_async_work(_py: &PyToken<'_>) -> bool {
     // safepoint with its exception.
     let signal_raised = crate::builtins::signal_ext::signal_safepoint(_py);
     let state = crate::runtime_state(_py);
+    // Signals and C pending calls arrive on the runtime word, which only the
+    // creating (main) thread polls; the rest arrive on this thread's word.
+    let word = crate::state::thread_state::current_word(&state.pending_work);
     if crate::builtins::signal_ext::async_work_owner(_py) {
         state.pending_work.serviced(
             PendingWorkKind::Signals,
@@ -420,19 +423,15 @@ fn service_async_work(_py: &PyToken<'_>) -> bool {
     // Entry custody retains this exact origin across GC/finalizer callbacks.
     // Resolve it once for both scheduled resource owners.
     let _ = unsafe { crate::object::gc::collect_pending(_py, &state.gc) };
-    state
-        .pending_work
-        .serviced(PendingWorkKind::GarbageCollection, || {
-            state.gc.collection_scheduled()
-        });
+    word.serviced(PendingWorkKind::GarbageCollection, || {
+        state.gc.collection_scheduled()
+    });
     // Bounded retirement uses its own cheap empty check and preserves pending
     // errors only when it actually releases callback-bearing queued owners.
     crate::builtins::concurrent::concurrent_reap_stopped_pools(_py, &state.concurrent, 8);
-    state
-        .pending_work
-        .serviced(PendingWorkKind::PoolRetirement, || {
-            crate::builtins::concurrent::concurrent_retirement_pending(&state.concurrent)
-        });
+    word.serviced(PendingWorkKind::PoolRetirement, || {
+        crate::builtins::concurrent::concurrent_retirement_pending(&state.concurrent)
+    });
     let drain_failed =
         molt_cpython_abi::api::pending_calls::make_pending_calls_at_runtime_safepoint() != 0;
     if crate::builtins::signal_ext::async_work_owner(_py) {
@@ -443,10 +442,43 @@ fn service_async_work(_py: &PyToken<'_>) -> bool {
     }
     // CPython `_Py_HandlePending` last: a thread that waited the switch
     // interval gets the GIL here, at a generated poll.
-    if state.pending_work.take(PendingWorkKind::GilDropRequest) {
+    if word.take(PendingWorkKind::GilDropRequest) {
         crate::concurrency::gil::yield_gil_to_waiter();
     }
-    drain_failed || exception_pending(_py)
+    if drain_failed || exception_pending(_py) {
+        return true;
+    }
+    // CPython `_Py_HandlePending` last: this thread's asynchronous exception,
+    // on this thread's own word (HF-1034).
+    let Some(thread) = crate::state::thread_state::current(_py) else {
+        return false;
+    };
+    debug_assert!(
+        std::ptr::eq(thread.word(), word),
+        "the polled word is this thread's"
+    );
+    if !thread.word().take(PendingWorkKind::AsyncException) {
+        return false;
+    }
+    let Some(exception) = thread.take_async_exception() else {
+        return false;
+    };
+    // CPython uses _PyErr_SetNone for asynchronous delivery, which admits
+    // only classes. This is narrower than the Python raise statement.
+    if exception_is_class(_py, exception) {
+        raise_operand(_py, exception);
+    } else {
+        let operand = format_obj(_py, obj_from_bits(exception));
+        if !exception_pending(_py) {
+            raise_exception::<()>(
+                _py,
+                BuiltinExc::SystemError,
+                &format!("_PyErr_SetObject: exception {operand} is not a BaseException subclass"),
+            );
+        }
+    }
+    dec_ref_bits(_py, exception);
+    true
 }
 
 pub(crate) fn molt_exception_stack_enter_attached_body(_py: &crate::PyToken<'_>) -> u64 {
@@ -528,7 +560,13 @@ pub(crate) fn molt_exception_stack_clear_attached_body(_py: &crate::PyToken<'_>)
 }
 
 pub(crate) fn molt_raise_attached_body(_py: &crate::PyToken<'_>, exc_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
+    crate::with_attached_entry_nopanic!(_py, _py, { raise_operand(_py, exc_bits) })
+}
+
+/// The `raise` statement's operand law: a class is instantiated, an instance
+/// is raised, anything else is a TypeError. Leaves the exception pending.
+fn raise_operand(_py: &PyToken<'_>, exc_bits: u64) -> u64 {
+    {
         let exc_obj = obj_from_bits(exc_bits);
         if exc_obj.is_none() || exc_bits == 0 {
             if exception_pending(_py) {
@@ -567,7 +605,7 @@ pub(crate) fn molt_raise_attached_body(_py: &crate::PyToken<'_>, exc_bits: u64) 
         // Each compiled `with` exit calls its manager's `__exit__`; a raise
         // never runs a caller's exits.
         MoltObject::none().bits()
-    })
+    }
 }
 
 include!("../../attached_exports_generated/builtins/exceptions/exception_state_abi.rs");

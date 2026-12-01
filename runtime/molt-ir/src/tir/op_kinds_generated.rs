@@ -47694,6 +47694,113 @@ pub const fn kind_result_finalizer_source_operand_table(
     }
 }
 
+/// A proof a pass records on an op so later passes or codegen may remove
+/// work (HF-1029). Each kind has a runtime witness the checked build
+/// profile asserts beside the op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProofKind {
+    /// The op cannot raise.
+    Nothrow,
+    /// The op runs no Python code.
+    CallbackFree,
+    /// The result has this exact scalar family or class.
+    ExactResult,
+    /// The exact integer result lies in this range.
+    ExactResultRange,
+    /// Every integer result fits the inline int47 window.
+    InlineInt,
+    /// The machine op on raw operands cannot wrap.
+    I64Exact,
+    /// Releasing the allocated instance runs no finalizer and no weak-reference callback.
+    ReleaseUnobservable,
+    /// The index is in bounds, so the access needs no bounds check.
+    BoundsChecked,
+    /// No code can assign the allocated instance's __class__.
+    StableInstanceClass,
+}
+
+/// The runtime check that witnesses a proof (one molt_codegen_abi generator
+/// each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProofWitness {
+    NoPendingException,
+    PythonEntryCountUnchanged,
+    ResultTypeMatches,
+    ResultInRange,
+    ResultFitsInlineInt,
+    NoOverflow,
+    ReleaseUnobservable,
+    IndexInBounds,
+    ClassWordStable,
+    FieldWordPresent,
+}
+
+impl ProofKind {
+    /// Every proof kind, in table order.
+    pub const ALL: &'static [ProofKind] = &[
+        ProofKind::Nothrow,
+        ProofKind::CallbackFree,
+        ProofKind::ExactResult,
+        ProofKind::ExactResultRange,
+        ProofKind::InlineInt,
+        ProofKind::I64Exact,
+        ProofKind::ReleaseUnobservable,
+        ProofKind::BoundsChecked,
+        ProofKind::StableInstanceClass,
+    ];
+
+    /// The TIR attribute that carries this proof.
+    pub const fn attr(self) -> &'static str {
+        match self {
+            ProofKind::Nothrow => "nothrow_proof",
+            ProofKind::CallbackFree => "callback_free_proof",
+            ProofKind::ExactResult => "exact_result_proof",
+            ProofKind::ExactResultRange => "exact_result_range",
+            ProofKind::InlineInt => "inline_int_proof",
+            ProofKind::I64Exact => "i64_exact_proof",
+            ProofKind::ReleaseUnobservable => "release_unobservable",
+            ProofKind::BoundsChecked => "bce_safe",
+            ProofKind::StableInstanceClass => "stable_instance_class",
+        }
+    }
+
+    /// The runtime check the checked build inserts for this proof.
+    pub const fn witness(self) -> ProofWitness {
+        match self {
+            ProofKind::Nothrow => ProofWitness::NoPendingException,
+            ProofKind::CallbackFree => ProofWitness::PythonEntryCountUnchanged,
+            ProofKind::ExactResult => ProofWitness::ResultTypeMatches,
+            ProofKind::ExactResultRange => ProofWitness::ResultInRange,
+            ProofKind::InlineInt => ProofWitness::ResultFitsInlineInt,
+            ProofKind::I64Exact => ProofWitness::NoOverflow,
+            ProofKind::ReleaseUnobservable => ProofWitness::ReleaseUnobservable,
+            ProofKind::BoundsChecked => ProofWitness::IndexInBounds,
+            ProofKind::StableInstanceClass => ProofWitness::ClassWordStable,
+        }
+    }
+
+    /// What this proof claims.
+    pub const fn claim(self) -> &'static str {
+        match self {
+            ProofKind::Nothrow => "The op cannot raise.",
+            ProofKind::CallbackFree => "The op runs no Python code.",
+            ProofKind::ExactResult => "The result has this exact scalar family or class.",
+            ProofKind::ExactResultRange => "The exact integer result lies in this range.",
+            ProofKind::InlineInt => "Every integer result fits the inline int47 window.",
+            ProofKind::I64Exact => "The machine op on raw operands cannot wrap.",
+            ProofKind::ReleaseUnobservable => {
+                "Releasing the allocated instance runs no finalizer and no weak-reference callback."
+            }
+            ProofKind::BoundsChecked => {
+                "The index is in bounds, so the access needs no bounds check."
+            }
+            ProofKind::StableInstanceClass => {
+                "No code can assign the allocated instance's __class__."
+            }
+        }
+    }
+}
+
 /// Result-validity fact for op results whose bits are not valid on every
 /// outgoing edge. `ConditionalValidOnlyOnEdge` is the §2.8
 /// `IterNextUnboxed` value-out: result 0 is initialized only on the

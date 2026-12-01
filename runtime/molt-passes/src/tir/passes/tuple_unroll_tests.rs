@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{Terminator, TirBlock};
@@ -323,7 +324,7 @@ fn each_copy_reads_its_item_from_an_unpack_of_the_live_tuple() {
         .collect();
     assert_eq!(unpacks.len(), 1);
     assert_eq!(unpacks[0].results.len(), 2);
-    assert!(unpacks[0].has_nothrow_proof());
+    assert!(unpacks[0].has_proof(ProofKind::Nothrow));
     let copies_of_items = func
         .blocks
         .values()

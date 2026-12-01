@@ -63,6 +63,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 from tests.process_guard_common import (
     HUNG_CHILD_SOURCE,
     install_module_os_view,
@@ -721,12 +722,13 @@ def test_bisect_finds_the_first_failing_commit_at_every_position(length: int) ->
     assert queue.bisect_culprit(["green"], lambda _c: True) is None
 
 
-@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("verdict", ["confirmed", "flake", "inconclusive"])
 def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
-    confirmed: bool,
+    verdict: str,
+    tmp_path: Path,
 ) -> None:
     """Chromium's auto-revert rule: a culprit that fails twice while its parent
     passes is reverted on current main; an unconfirmed one is only reported."""
@@ -745,13 +747,21 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     bad = commits[1]
     calls: list[str] = []
 
-    def fails(_sandbox: object, commit: str, _tests: object) -> bool:
+    environment = object()
+
+    def fails(
+        _sandbox: object, commit: str, _tests: object, selected: object, _evidence: Path
+    ) -> bool:
+        assert selected is environment
         calls.append(commit)
-        if not confirmed and commit == bad and calls.count(bad) > 1:
+        if verdict == "inconclusive" and commit == bad:
+            raise queue.DriverError("probe did not execute the requested test")
+        if verdict == "flake" and commit == bad and calls.count(bad) > 1:
             return False  # A flake: the confirmation run passes.
         merged = _git(work, "merge-base", "--is-ancestor", bad, commit, check=False)
         return merged.returncode == 0
 
+    monkeypatch.setattr(queue, "_culprit_environment", lambda *_args: environment)
     monkeypatch.setattr(queue, "_tests_fail_at", fails)
     git = drv.Git(work)
     outcome = queue.find_and_revert_culprit(
@@ -759,13 +769,14 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
         git,
         green,
         head,
-        ["tests/test_x.py::test_y"],
+        {"tests/test_x.py::test_y": queue.PytestFailure("boom", "")},
+        evidence=tmp_path,
         remote="origin",
         branch="main",
     )
-    assert outcome["culprit"] == bad
+    assert outcome["culprit"] == (None if verdict == "inconclusive" else bad)
     main = _git(origin, "rev-parse", "main").stdout.strip()
-    if confirmed:
+    if verdict == "confirmed":
         assert outcome["reverted"] == main != head
         subject = _git(origin, "log", "-1", "--format=%s", "main").stdout.strip()
         assert subject.startswith(f"Revert {bad[:12]}")
@@ -775,10 +786,169 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
         )
     else:
         assert outcome["reverted"] is None and main == head
-        assert "not confirmed" in str(outcome["reason"])
+        reason = "inconclusive" if verdict == "inconclusive" else "not confirmed"
+        assert reason in str(outcome["reason"])
 
 
-def test_many_failing_tests_get_no_automatic_culprit() -> None:
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("pass", False),
+        ("fail", True),
+        ("missing", None),
+        ("wrong-node", None),
+        ("wrong-failure", None),
+        ("skipped", None),
+        ("collection-error", None),
+        ("setup-error", None),
+        ("guard-failed", None),
+        ("low-before", None),
+        ("low-after", None),
+        ("wrong-scratch", None),
+    ],
+)
+def test_culprit_probe_requires_exact_executed_tests_and_admitted_storage(
+    drv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal[
+        "pass",
+        "fail",
+        "missing",
+        "wrong-node",
+        "wrong-failure",
+        "skipped",
+        "collection-error",
+        "setup-error",
+        "guard-failed",
+        "low-before",
+        "low-after",
+        "wrong-scratch",
+    ],
+    expected: bool | None,
+) -> None:
+    from types import SimpleNamespace
+
+    from molt import disk_capacity, dx, temporary_artifacts
+    from tools import harness_memory_guard, molt_dev_queue as queue
+    from tools.driver_errors import DriverError
+
+    node = "tests/test_x.py::test_y"
+    env = ProcessEnvironment(
+        {
+            "MOLT_SCRATCH_STORAGE": f"disk:{tmp_path}",
+            "CARGO_TARGET_DIR": str(tmp_path / "target"),
+        }
+    )
+    sandbox = SimpleNamespace(repo=tmp_path, _run=lambda _: None)
+    context = SimpleNamespace(python_root=None)
+    capacity_checks = []
+    runs = []
+
+    def require_capacity(paths: Sequence[Path], **_kwargs: object) -> None:
+        capacity_checks.append(tuple(paths))
+        if (mode == "low-before" and len(capacity_checks) == 1) or (
+            mode == "low-after" and len(capacity_checks) == 2
+        ):
+            raise disk_capacity.DiskCapacityError("fixture capacity rejected", {})
+
+    def run(
+        command: Sequence[str], **_kwargs: object
+    ) -> harness_memory_guard.GuardedCompletedProcess[str]:
+        runs.append(command)
+        report = Path(
+            next(
+                item.split("=", 1)[1]
+                for item in command
+                if item.startswith("--junitxml=")
+            )
+        )
+        code = (
+            0 if mode in {"pass", "skipped"} else 2 if mode == "collection-error" else 1
+        )
+        if mode != "missing":
+            _junit_report(
+                report,
+                {
+                    "tests/test_x.py::test_other" if mode == "wrong-node" else node: {
+                        "pass": "passed",
+                        "skipped": "skipped",
+                    }.get(mode, "failed")
+                },
+            )
+        if mode == "setup-error":
+            report.write_text(
+                report.read_text(encoding="utf-8")
+                .replace("<failure", "<error")
+                .replace("</failure", "</error"),
+                encoding="utf-8",
+            )
+        receipt = tmp_path.parent if mode == "wrong-scratch" else tmp_path
+        return harness_memory_guard.GuardedCompletedProcess(
+            command,
+            code,
+            None,
+            None,
+            elapsed_s=0.1,
+            child_returncode=code,
+            child_stderr=None,
+            descendants_closed=mode != "guard-failed",
+            temporary_artifacts={"receipt": str(receipt / "owner.json")},
+        )
+
+    monkeypatch.setattr(
+        drv, "_gate_environment", lambda command, *_args: (command, env)
+    )
+    monkeypatch.setattr(
+        dx.RunContext, "materialize_environment", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(dx, "artifact_root", lambda *_args: tmp_path)
+    monkeypatch.setattr(
+        temporary_artifacts, "scratch_roots", lambda *_args: (tmp_path,)
+    )
+    monkeypatch.setattr(disk_capacity, "require_build_capacity", require_capacity)
+    monkeypatch.setattr(
+        harness_memory_guard.HarnessExecutionContext,
+        "from_env",
+        lambda *_args, **_kwargs: SimpleNamespace(run=run),
+    )
+
+    failures = {
+        node: queue.PytestFailure("other" if mode == "wrong-failure" else "boom", "")
+    }
+    if expected is None:
+        with pytest.raises((DriverError, ValueError)):
+            queue._tests_fail_at(
+                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+            )
+    else:
+        assert (
+            queue._tests_fail_at(
+                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+            )
+            is expected
+        )
+    assert bool(runs) == (mode != "low-before")
+    assert tmp_path in capacity_checks[0]
+
+
+def test_culprit_failure_must_have_stable_local_evidence(tmp_path: Path) -> None:
+    from tools import molt_dev_queue as queue
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+
+    node = "tests/test_x.py::test_y"
+    _junit_report(tmp_path / "gate-001.junit.xml", {node: "failed"})
+    assert queue._culprit_failures(tmp_path, [node]) == {
+        node: queue.PytestFailure("boom", "")
+    }
+    farm = tmp_path / FARM_EVIDENCE_DIRECTORY
+    farm.mkdir()
+    _junit_report(farm / "gate-001.junit.xml", {node: "failed"})
+    with pytest.raises(queue.DriverError, match="matched farm provider"):
+        queue._culprit_failures(tmp_path, [node])
+
+
+def test_many_failing_tests_get_no_automatic_culprit(tmp_path: Path) -> None:
     from tools import molt_dev_queue as queue
 
     outcome = queue.find_and_revert_culprit(
@@ -786,7 +956,11 @@ def test_many_failing_tests_get_no_automatic_culprit() -> None:
         None,  # type: ignore[arg-type]
         "g",
         "h",
-        [f"t{i}" for i in range(queue.CULPRIT_MAX_TESTS + 1)],
+        {
+            f"t{i}": queue.PytestFailure("boom", "")
+            for i in range(queue.CULPRIT_MAX_TESTS + 1)
+        },
+        evidence=tmp_path,
         remote="origin",
         branch="main",
     )
@@ -11307,10 +11481,14 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
         "seconds": [1.0],
     }
     admitted = {name: {} for name in request["toolchains"]}
-    trunk_landing.admit_result({**base, "toolchains": admitted}, request)
+    trunk_landing.admit_result(
+        {**base, "toolchains": admitted}, request, config=_gate_config()
+    )
     missing = {name: {} for name in request["toolchains"] if name != "git"}
     with pytest.raises(DriverError, match="omits admitted toolchains"):
-        trunk_landing.admit_result({**base, "toolchains": missing}, request)
+        trunk_landing.admit_result(
+            {**base, "toolchains": missing}, request, config=_gate_config()
+        )
 
 
 @pytest.mark.parametrize("keep_going", [False, True])
@@ -11350,16 +11528,20 @@ def test_remote_landing_executes_selected_gates_without_publishing(
     )
     if exitcode and not keep_going:
         with pytest.raises(CandidateFailure, match="remote landing gate failed"):
-            trunk_landing.admit_result(receipt, request)
+            trunk_landing.admit_result(receipt, request, config=_gate_config())
     else:
         # A keep-going failure is admitted; its receipt names no passed gate.
-        trunk_landing.admit_result(receipt, request)
+        trunk_landing.admit_result(receipt, request, config=_gate_config())
         assert receipt["passed"] == ([] if exitcode else [0])
     assert (
         _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
         == upstream
     )
     assert _git(work, "rev-parse", "HEAD").stdout.strip() == commit
+
+
+def _gate_config() -> GateConfig:
+    return GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
 
 
 @pytest.mark.parametrize(
@@ -11403,10 +11585,10 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         "seconds": [[0.5, "python -V"], [1.0, "gate"]],
         "toolchains": {"python": {"identity": "remote"}},
     }
-    trunk_landing.admit_result(receipt, request)
+    trunk_landing.admit_result(receipt, request, config=_gate_config())
     receipt[field] = value
     with pytest.raises(DriverError):
-        trunk_landing.admit_result(receipt, request)
+        trunk_landing.admit_result(receipt, request, config=_gate_config())
 
 
 @pytest.mark.parametrize(
@@ -11505,14 +11687,18 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
     postsubmit = trunk_landing.landing_request(
         "a" * 40, "b" * 40, gates, config=config, keep_going=True
     )
-    trunk_landing.admit_result(receipt_for(postsubmit), postsubmit)
+    trunk_landing.admit_result(
+        receipt_for(postsubmit), postsubmit, config=_gate_config()
+    )
     with pytest.raises(DriverError, match="not sent"):
-        trunk_landing.admit_result(receipt_for(postsubmit, passed=[0, 5]), postsubmit)
+        trunk_landing.admit_result(
+            receipt_for(postsubmit, passed=[0, 5]), postsubmit, config=_gate_config()
+        )
     landing = trunk_landing.landing_request(
         "a" * 40, "b" * 40, gates, config=config, keep_going=False
     )
     with pytest.raises(CandidateFailure):
-        trunk_landing.admit_result(receipt_for(landing), landing)
+        trunk_landing.admit_result(receipt_for(landing), landing, config=_gate_config())
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
@@ -11549,11 +11735,59 @@ def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
         },
         "refused_toolchains": {name: "missing AArch64" for name in refused},
     }
-    trunk_landing.admit_result(receipt, request)
+    trunk_landing.admit_result(receipt, request, config=_gate_config())
     with pytest.raises(DriverError, match="names gates it was not sent"):
-        trunk_landing.admit_result({**receipt, "passed": [0, 1]}, request)
+        trunk_landing.admit_result(
+            {**receipt, "passed": [0, 1]}, request, config=_gate_config()
+        )
     with pytest.raises(DriverError, match="omits selected gates"):
-        trunk_landing.admit_result({**receipt, "deferred": []}, request)
+        trunk_landing.admit_result(
+            {**receipt, "deferred": []}, request, config=_gate_config()
+        )
+
+
+def test_a_receipt_that_defers_every_gate_is_admitted() -> None:
+    """A host that refuses one toolchain of a gate's closure defers that gate
+    and fingerprints nothing for it (molt-gate without binaryen, 2026-11-30):
+    the receipt names only the ran gates' closure, so admission compares it
+    with that closure, not the whole request's, and a deferral is reported,
+    not refused. A deferral the refusal does not explain is still refused."""
+    from tools import trunk_landing
+
+    config = _gate_config()
+    gate = SelectedGate("echo wasm", ("python", "cargo", "wasm-opt"))
+    request = trunk_landing.landing_request(
+        "a" * 40, "b" * 40, [gate], config=config, keep_going=False
+    )
+    assert {"git", "cargo", "wasm-opt"} <= set(request["toolchains"])
+    receipt = {
+        "schema": trunk_landing.SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": "clean",
+        "request_sha256": trunk_landing.request_digest(request),
+        "status": "success",
+        "passed": [],
+        "deferred": [0],
+        "seconds": [],
+        "toolchains": {},
+        "refused_toolchains": {"wasm-opt": "binaryen is not provisioned"},
+    }
+    trunk_landing.admit_result(receipt, request, config=config)
+    with pytest.raises(DriverError, match="omits admitted toolchains"):
+        trunk_landing.admit_result(
+            {**receipt, "toolchains": {"git": {}}}, request, config=config
+        )
+    with pytest.raises(DriverError, match="other than the refused ones"):
+        trunk_landing.admit_result(
+            {**receipt, "refused_toolchains": {}}, request, config=config
+        )
+    with pytest.raises(DriverError, match="refuses toolchains it was not sent"):
+        trunk_landing.admit_result(
+            {**receipt, "refused_toolchains": {"node": "absent"}},
+            request,
+            config=config,
+        )
 
 
 def test_the_executor_defers_gates_the_host_refused(tmp_path: Path) -> None:
@@ -15837,10 +16071,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "tests/test_a.py::test_one"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
         ),
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "-q", "tests/test_b.py"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
+        ),
+        molt_dev_policy.SelectedGate(
+            command=("python", "-m", "pytest", "tests/test_c.py"),
+            toolchains=("python",),
+            pytest=True,
         ),
         molt_dev_policy.SelectedGate(command="python tools/check.py", toolchains=()),
     ]
@@ -15848,6 +16091,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
         "tests/test_c.py::test_three[param]",
     )
     assert molt_dev_policy.uncovered_red_tests((), gates) == ()
+
+
+def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
+    """2026-11-30: a docs-only landing was refused because main was red on
+    tests it does not select, while the repair that turned main green needed
+    the same tests to run. The selection now adds them as one try-run pytest
+    gate, so the landing runs them instead of being refused."""
+    from tools import molt_dev_policy
+
+    red = ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
+    gate = molt_dev_policy.red_test_gate(molt_dev_policy.uncovered_red_tests(red, []))
+    assert gate.try_run and gate.pytest
+    assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
 
 
 def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:

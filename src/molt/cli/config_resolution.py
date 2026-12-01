@@ -54,6 +54,33 @@ def _read_project_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
+def configuration_root(file: str | None) -> Path:
+    """The project whose configuration a command reads: the entry file's, or
+    the working directory's when there is no entry file."""
+    from molt.cli.project_roots import _find_project_root
+
+    if file:
+        try:
+            return _find_project_root(Path(file))
+        except OSError:
+            pass
+    return _find_project_root(Path.cwd())
+
+
+def _configuration_exists(path: Path) -> bool:
+    from molt import input_report
+
+    outcome = input_report.report_probe(path)
+    if not input_report.active():
+        return path.exists()
+    if outcome is None:
+        return False
+    if outcome[0]:
+        return True
+    input_report.refuse(f"configuration lookup failed: {path}")
+    return path.exists()
+
+
 def _load_molt_config(project_root: Path) -> dict[str, Any]:
     """The project's `molt.toml` merged with `[tool.molt]` from
     `pyproject.toml`; unreadable or malformed files contribute nothing.
@@ -66,18 +93,21 @@ def _load_molt_config(project_root: Path) -> dict[str, Any]:
 
     config: dict[str, Any] = {}
     molt_toml = project_root / "molt.toml"
-    input_report.report_probe(molt_toml)
-    if molt_toml.exists():
+    if _configuration_exists(molt_toml):
         try:
             config.update(_read_project_toml(molt_toml))
-        except (OSError, tomllib.TOMLDecodeError):
+        except OSError:
+            input_report.refuse(f"configuration read failed: {molt_toml}")
+        except tomllib.TOMLDecodeError:
             pass
     pyproject = project_root / "pyproject.toml"
-    input_report.report_probe(pyproject)
-    if pyproject.exists():
+    if _configuration_exists(pyproject):
         try:
             data = _read_project_toml(pyproject)
-        except (OSError, tomllib.TOMLDecodeError):
+        except OSError:
+            input_report.refuse(f"configuration read failed: {pyproject}")
+            data = {}
+        except tomllib.TOMLDecodeError:
             data = {}
         tool_cfg = data.get("tool", {}).get("molt", {})
         if tool_cfg:
@@ -89,10 +119,7 @@ def _load_molt_config(project_root: Path) -> dict[str, Any]:
 
 def _project_requires_python(project_root: Path) -> str | None:
     pyproject = project_root / "pyproject.toml"
-    from molt import input_report
-
-    input_report.report_probe(pyproject)
-    if not pyproject.exists():
+    if not _configuration_exists(pyproject):
         return None
     try:
         data = _read_project_toml(pyproject)

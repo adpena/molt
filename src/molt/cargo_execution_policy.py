@@ -21,8 +21,10 @@ import tomllib
 
 from . import host_capacity
 from .disk_capacity import (
+    DEFAULT_MINIMUM_HEADROOM_BYTES,
     DiskCapacityReceipt,
     FreeSpaceMeasurement,
+    minimum_headroom_bytes,
     require_build_capacity,
 )
 from .source_root import compiler_source_root
@@ -312,6 +314,7 @@ class KacheSelection:
     executable: Path
     store: Path
     max_bytes: int
+    recovery_floor_bytes: int = DEFAULT_MINIMUM_HEADROOM_BYTES
 
     def environment(self) -> dict[str, str]:
         return {
@@ -323,6 +326,7 @@ class KacheSelection:
             "KACHE_LOCAL_ONLY": "1",
             "KACHE_AUTO_CLEAN_ORPHANED_TARGETS": "0",
             "KACHE_AUTO_CLEAN_UNUSED_UNITS_DAYS": "0",
+            "KACHE_AUTO_RECOVER_MIN_FREE_BYTES": str(self.recovery_floor_bytes),
             "KACHE_AUTO_RECOVER_TARGETS": "0",
             "KACHE_AUTO_SHARE_TARGET_FILES": "0",
             "KACHE_SEED_NEW_TARGETS": "0",
@@ -356,7 +360,7 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     """
     from molt import tool_releases
     from molt.custody_layout import Regenerable, storage_rule
-    from molt.default_paths import hot_path
+    from molt.default_paths import hot_path, hot_state
     from molt.dx import configured_artifact_root
 
     artifact = configured_artifact_root(environ, relative_to=cwd)
@@ -386,7 +390,12 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
                 f"{_UNIX_SOCKET_PATH_LIMIT}-byte Unix socket limit; select a "
                 "shorter artifact root"
             )
-    return KacheSelection(discovery.executable, store, rule.retention.max_bytes)
+    return KacheSelection(
+        discovery.executable,
+        store,
+        rule.retention.max_bytes,
+        minimum_headroom_bytes(environ, hot=hot_state(artifact)),
+    )
 
 
 def select_rust_compiler_cache(

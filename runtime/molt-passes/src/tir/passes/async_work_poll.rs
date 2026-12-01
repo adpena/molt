@@ -503,28 +503,24 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
     let raise = RaiseFacts::of(func);
     let latches = polled_latches(func, &loops, &predecessors);
 
-    let call_sites = func
-        .blocks
-        .iter()
-        .flat_map(|(&block_id, block)| {
-            block
-                .ops
-                .iter()
-                .enumerate()
-                .filter_map(|(index, op)| {
-                    if !is_call_return_poll(op) {
-                        return None;
-                    }
+    // The materializer, marker and coverage verifier consume this same plan.
+    // Native glue returns to its caller before observing pending work.
+    let mut call_sites = Vec::new();
+    if func.execution_kind.polls_call_returns() {
+        for (&block_id, block) in &func.blocks {
+            for (index, op) in block.ops.iter().enumerate() {
+                if is_call_return_poll(op) {
                     let position = ExceptionOpPosition {
                         block: block_id,
                         op_index: index + 1,
                     };
-                    let target = reachable_lexical_handler(&region_facts, func, position)?;
-                    Some((block_id, index, target))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+                    if let Some(target) = reachable_lexical_handler(&region_facts, func, position) {
+                        call_sites.push((block_id, index, target));
+                    }
+                }
+            }
+        }
+    }
     let mut latch_sites_by_block: BTreeMap<_, (BTreeSet<_>, Option<i64>)> = BTreeMap::new();
     for (latch, header) in latches {
         let position = ExceptionOpPosition {
@@ -1565,10 +1561,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn generated_call_returns_and_loop_backedges_share_one_poll_marker() {
+    /// A loop whose header calls and whose latch checks: one call-return
+    /// site (the header's check) and one backedge site (the latch's).
+    fn call_then_latch(name: &str) -> (TirFunction, BlockId, BlockId) {
         let mut func = TirFunction::new(
-            "polls".into(),
+            name.into(),
             vec![],
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
@@ -1594,6 +1591,75 @@ mod tests {
                 },
             },
         );
+        (func, header, latch)
+    }
+
+    #[test]
+    fn native_glue_target_lowering_skips_interior_call_returns() {
+        for target in [
+            crate::tir::target_info::TargetInfo::native_release_fast(),
+            crate::tir::target_info::TargetInfo::llvm_release_fast(),
+        ] {
+            for execution_kind in [
+                molt_ir::ir::ExecutionKind::Python,
+                molt_ir::ir::ExecutionKind::Native,
+            ] {
+                let ir = FunctionIR {
+                    name: "call_only".into(),
+                    return_abi: molt_ir::FunctionReturnAbi::Void,
+                    execution_kind,
+                    ops: vec![
+                        OpIR {
+                            s_value: Some("work".into()),
+                            ..OpIR::new(molt_ir::OpKind::Call)
+                        },
+                        OpIR::new(molt_ir::OpKind::RetVoid),
+                    ],
+                    ..FunctionIR::default()
+                };
+                let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+                assert_valid(&tir);
+                let lowered = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
+                let polls = lowered
+                    .iter()
+                    .filter(|op| op.kind == molt_ir::OpKind::AsyncWorkPoll || op.async_work_poll)
+                    .count();
+                assert_eq!(
+                    polls,
+                    usize::from(execution_kind.polls_call_returns()),
+                    "{execution_kind:?}"
+                );
+                assert_eq!(check_coverage(&tir), Ok(()));
+            }
+        }
+    }
+
+    /// C-module glue (HF-1035): a CPython C function checks no eval breaker
+    /// at its own call returns, so the header's post-call check stays a plain
+    /// exception check; the loop latch still polls.
+    #[test]
+    fn native_glue_polls_only_at_loop_backedges() {
+        let (mut func, header, latch) = call_then_latch("glue");
+        func.execution_kind = molt_ir::ir::ExecutionKind::Native;
+        let stats = run_verified(&mut func);
+        assert_eq!(stats.attrs_changed, 1);
+        let header_check = func.blocks[&header]
+            .ops
+            .iter()
+            .find(|op| op.opcode == OpCode::CheckException)
+            .expect("post-call check");
+        assert!(!header_check.is_async_work_poll(), "no call-return poll");
+        let latch_check = func.blocks[&latch]
+            .ops
+            .iter()
+            .find(|op| op.opcode == OpCode::CheckException)
+            .expect("latch check");
+        assert!(latch_check.is_async_work_poll(), "the backedge still polls");
+    }
+
+    #[test]
+    fn generated_call_returns_and_loop_backedges_share_one_poll_marker() {
+        let (mut func, _, _) = call_then_latch("polls");
         let stats = run_verified(&mut func);
         assert_eq!(stats.attrs_changed, 2);
         for block in func.blocks.values() {

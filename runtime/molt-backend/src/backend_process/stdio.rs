@@ -117,16 +117,18 @@ pub(crate) fn run_stdio() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
-    fn request(body: &str) -> serde_json::Value {
-        let raw = format!("{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},{body}}}");
-        let payload = daemon_response_payload(&handle_answer(raw.as_bytes()).0).expect("encodes");
+    fn request(mut body: Value) -> Value {
+        body["version"] = json!(BACKEND_DAEMON_PROTOCOL_VERSION);
+        let raw = serde_json::to_vec(&body).expect("request encodes");
+        let payload = daemon_response_payload(&handle_answer(&raw).0).expect("encodes");
         serde_json::from_slice(&payload).expect("one JSON object")
     }
 
     #[test]
     fn ping_answers_pong_without_daemon_health() {
-        let response = request("\"ping\":true");
+        let response = request(json!({"ping": true}));
         assert_eq!(response["ok"], true);
         assert_eq!(response["pong"], true);
         assert!(response.get("health").is_none());
@@ -135,16 +137,12 @@ mod tests {
     #[test]
     fn syntax_facts_answer_inline_text_in_request_order() {
         let source = "import os\nX = 1\n";
-        let key = syntax_facts_key(source);
-        let response = request(&format!(
-            "\"syntax_facts\":{{\"target_minor\":15,\"store\":null,\"sources\":[\
-             {{\"key\":\"{key}\",\"path\":null,\"text\":{}}}]}}",
-            serde_json::to_string(source).expect("json string")
-        ));
+        let syntax = syntax_facts::inline_test_request(source);
+        let response = request(json!({"syntax_facts": syntax}));
         assert_eq!(response["ok"], true, "{response}");
         let result = &response["syntax_facts"]["results"][0];
         assert_eq!(result["store"], "disabled");
-        assert_eq!(result["facts"]["key"], key.as_str());
+        assert_eq!(result["facts"]["key"], syntax.sources[0].key.as_str());
         assert_eq!(result["facts"]["outcome"], "facts");
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
@@ -156,7 +154,7 @@ mod tests {
             .expect("encodes");
         let response: serde_json::Value = serde_json::from_slice(&payload).expect("json");
         assert_eq!(response["ok"], false);
-        let response = request("\"jobs\":[]");
+        let response = request(json!({"jobs": []}));
         assert_eq!(response["ok"], false);
         assert!(
             response["error"]
@@ -164,13 +162,5 @@ mod tests {
                 .is_some_and(|error| error.contains("need the daemon")),
             "{response}"
         );
-    }
-
-    fn syntax_facts_key(text: &str) -> String {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
     }
 }

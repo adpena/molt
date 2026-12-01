@@ -21,6 +21,8 @@ from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
 import pytest
 
+from tests.namespace_summary_test_support import collect_imports_for_graph_from_source
+
 from molt.cli import cache_fingerprints as fingerprints
 from molt.cli import module_graph_cache as scans
 from molt.cli import module_cache
@@ -420,8 +422,8 @@ def test_direct_scan_operations_share_identity_but_not_application_bytes(
     scans._write_persisted_import_scan(
         source,
         scan=_ImportScanRequests(
-            **_source_import_scan._collect_imports_for_graph(
-                ast.parse(source.read_text(encoding="utf-8")),
+            **collect_imports_for_graph_from_source(
+                source.read_text(encoding="utf-8"),
                 "entry",
                 import_scan_mode="full",
             )._asdict(),
@@ -887,8 +889,8 @@ def test_artifact_owned_source_retains_precomputed_execution_root_without_scanni
     )
     target_scan = _CompleteImportScan(
         _ImportScanRequests(
-            **_source_import_scan._collect_imports_for_graph(
-                ast.parse(target.read_text(encoding="utf-8")),
+            **collect_imports_for_graph_from_source(
+                target.read_text(encoding="utf-8"),
                 "target",
                 import_scan_mode="module_init",
                 namespace_premise=unknown,

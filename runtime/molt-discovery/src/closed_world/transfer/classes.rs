@@ -1,0 +1,452 @@
+//! Class and definition results: class creation, function wrappers and
+//! function results.
+
+use super::*;
+
+impl<'a> Evaluator<'a> {
+    /// The class object a class statement creates (`_exec_stmt`'s
+    /// `ClassDef` case): its own source, the code calling it may run (its
+    /// constructors and class body, `class`), what its namespace exposes,
+    /// the attribute hooks of the class and its instances, and the default
+    /// constructor and `__init_subclass__` proofs of a plain creation. A
+    /// creation that is not plain records what it may run at the
+    /// statement.
+    pub(super) fn class_result(
+        &mut self,
+        results: &mut Results,
+        definition: NodeId,
+    ) -> (ResultId, Vec<Deferred>, bool) {
+        let mut records = Vec::new();
+        use crate::facts::result::{DEFAULT_CONSTRUCTOR, DEFAULT_INIT_SUBCLASS};
+        let Node::ClassDef {
+            bases,
+            keywords,
+            decorator_list,
+            ..
+        } = self.tree.node(definition)
+        else {
+            return (results.unknown, records, false);
+        };
+        let (bases, keywords, decorated) =
+            (bases.clone(), keywords.clone(), !decorator_list.is_empty());
+        let key = self.tree.source_key(definition);
+        let escape = |source: SourceKey| Deferred {
+            source,
+            phase: DemandPhase::Escape,
+            argument_call: None,
+        };
+        let mut arguments: Vec<ResultId> = Vec::with_capacity(bases.len() + keywords.len());
+        let mut base_identities = Vec::with_capacity(bases.len());
+        for &base in &bases {
+            let fact = self.expression(results, base);
+            arguments.push(fact.result);
+            base_identities.push(fact.identities);
+        }
+        for &keyword in &keywords {
+            if let Node::Keyword { value, .. } = self.tree.node(keyword) {
+                let value = *value;
+                arguments.push(self.expression(results, value).result);
+            }
+        }
+        let object = PythonIdentity::BUILTIN_OBJECT.mask();
+        let native_root = bases.is_empty() || (bases.len() == 1 && base_identities[0] == object);
+        let plain_preparation = self.class_preparation_plain(results, definition);
+        let mut default_init_subclass = plain_preparation
+            && arguments
+                .iter()
+                .zip(
+                    base_identities
+                        .iter()
+                        .map(Some)
+                        .chain(std::iter::repeat(None)),
+                )
+                .all(|(&argument, identities)| {
+                    identities == Some(&object)
+                        || results.get(argument).class_call_proofs & DEFAULT_INIT_SUBCLASS != 0
+                });
+        let argument_data: Vec<crate::facts::result::ResultData> = arguments
+            .iter()
+            .map(|&argument| results.get(argument).clone())
+            .collect();
+        if !plain_preparation {
+            // `__mro_entries__`, metaclass selection and `__prepare__` run
+            // before the body and may receive every argument.
+            let mut refs = Vec::new();
+            for data in &argument_data {
+                refs.extend(
+                    results
+                        .keys(data.exposed_source_origins)
+                        .iter()
+                        .map(|&source| escape(source)),
+                );
+                refs.extend(
+                    results
+                        .deferred_set(data.exposed_deferred)
+                        .iter()
+                        .map(|reference| escape(reference.source)),
+                );
+            }
+            records.extend(refs);
+        }
+        let Some(mut body) = self.class_body(results, definition) else {
+            return (results.unknown, records, false);
+        };
+        let class_scope = body.scope;
+        if !native_root {
+            // A body callback may install `__init_subclass__` on a base.
+            let mut body_effects = NO_EFFECTS;
+            for node in self.tree.walk(definition) {
+                if self.table.owner(node) == class_scope && self.tree.node(node).is_expr() {
+                    body_effects |= body.expression(results, node).effects;
+                }
+            }
+            default_init_subclass &= body_effects & effects::CALLEE_ELISION_FORBIDDEN_EFFECTS == 0;
+        }
+        // The namespace where the body falls off its end.
+        let ssa = self.table.graphs[class_scope.index()].ssa();
+        let exits: Vec<(Box<str>, ValueId)> = ssa
+            .exits
+            .iter()
+            .filter(|(var, _)| ssa.var(*var).storage == Storage::ClassNamespace)
+            .map(|&(var, value)| (self.table.names.get(ssa.var(var).name).clone(), value))
+            .collect();
+        let mut namespace: Vec<(Box<str>, Resolution)> = Vec::new();
+        for (name, value) in exits {
+            let mut resolution = body.resolve(results, value);
+            if !resolution.clean {
+                // A callback since the store may have replaced the entry
+                // (`_BindingResolution.public`): the namespace holds the
+                // value or anything, without value facts.
+                resolution.identities |= OTHER_IDENTITY;
+                resolution.result = results.without_value_facts(resolution.result);
+            }
+            if resolution.identities != UNBOUND_IDENTITY && !resolution.identities.is_empty() {
+                namespace.push((name, resolution));
+            }
+        }
+        let held = PythonIdentity::INERT_VALUE.mask()
+            | PythonIdentity::STATIC_FALSE.mask()
+            | PythonIdentity::USER_FUNCTION.mask()
+            | PythonIdentity::RETAINED_CALLABLE_WRAPPER.mask();
+        let plain_creation = default_init_subclass
+            && !decorated
+            && !body.dynamic_namespace
+            && namespace.iter().all(|(_, resolution)| {
+                let identities = resolution.identities;
+                identities == UNBOUND_IDENTITY
+                    || (identities.count() == 1 && identities.intersects(held))
+            });
+        let lookup = |name: &str| {
+            namespace
+                .iter()
+                .find(|(bound, _)| &**bound == name)
+                .map(|(_, resolution)| *resolution)
+        };
+        let mut namespace_refs: Vec<Deferred> = Vec::new();
+        for data in &argument_data {
+            namespace_refs.extend(results.deferred_set(data.exposed_deferred).iter().copied());
+        }
+        for (_, resolution) in &namespace {
+            namespace_refs.extend(
+                results
+                    .deferred_set(results.get(resolution.result).exposed_deferred)
+                    .iter()
+                    .copied(),
+            );
+        }
+        namespace_refs.extend(body.class_escapes.iter().copied());
+        // A stored function binds through Python's inert descriptor; any
+        // other namespace object may have `__get__` and `__set_name__`.
+        let function_like =
+            PythonIdentity::USER_FUNCTION.mask() | PythonIdentity::RETAINED_CALLABLE_WRAPPER.mask();
+        let descriptors: Vec<ResultId> = namespace
+            .iter()
+            .filter(|(_, resolution)| {
+                !results.get(resolution.result).deferred_complete
+                    || !resolution.identities.intersects(function_like)
+            })
+            .map(|(_, resolution)| resolution.result)
+            .collect();
+        let mut descriptor_refs: Vec<Deferred> = Vec::new();
+        for &descriptor in &descriptors {
+            descriptor_refs.extend(
+                results
+                    .deferred_set(results.get(descriptor).exposed_deferred)
+                    .iter()
+                    .map(|reference| escape(reference.source)),
+            );
+        }
+        descriptor_refs.extend(
+            namespace_refs
+                .iter()
+                .filter(|reference| {
+                    !matches!(reference.phase, DemandPhase::Call | DemandPhase::Factory)
+                })
+                .map(|reference| escape(reference.source)),
+        );
+        let descriptor_refs = crate::closed_world::deferred::sorted(descriptor_refs);
+        let unknown_descriptor = descriptors.iter().any(|&descriptor| {
+            let data = results.get(descriptor);
+            data.kind == crate::facts::result::Kind::Unknown && !data.deferred_complete
+        });
+        let inherited: Vec<Option<crate::facts::result::DeferredSet>> = argument_data
+            .iter()
+            .map(|data| data.instance_attribute_hooks)
+            .collect();
+        let hooks_known = keywords.is_empty()
+            && !decorated
+            && !unknown_descriptor
+            && inherited.iter().all(Option::is_some);
+        // An instance load of a property member runs the property's `__get__`,
+        // which calls its getter (the demands turn this descriptor phase
+        // into the getter's call).
+        let property_getters: Vec<Deferred> = namespace
+            .iter()
+            .flat_map(|(_, resolution)| {
+                results
+                    .keys(results.get(resolution.result).source_origins)
+                    .to_vec()
+            })
+            .filter(|origin| {
+                body.elements
+                    .get(origin)
+                    .is_some_and(|element| element.protocol == ElementProtocol::Property)
+            })
+            .map(|source| Deferred {
+                source,
+                phase: DemandPhase::Descriptor,
+                argument_call: None,
+            })
+            .collect();
+        let (class_hooks, instance_hooks) = if hooks_known {
+            let mut instance = descriptor_refs.clone();
+            instance.extend(property_getters);
+            for hooks in inherited.into_iter().flatten() {
+                instance.extend(results.deferred_set(hooks).iter().copied());
+            }
+            for name in ["__getattribute__", "__getattr__"] {
+                if let Some(resolution) = lookup(name) {
+                    instance.extend(
+                        results
+                            .deferred_set(results.get(resolution.result).deferred)
+                            .iter()
+                            .copied(),
+                    );
+                }
+            }
+            let instance = crate::closed_world::deferred::sorted(instance);
+            (
+                Some(results.intern_deferred(descriptor_refs.clone())),
+                Some(results.intern_deferred(instance)),
+            )
+        } else {
+            (None, None)
+        };
+        if !plain_creation {
+            // Creation may run descriptor `__set_name__` hooks and an
+            // inherited `__init_subclass__`.
+            let mut refs = descriptor_refs.clone();
+            if plain_preparation && !default_init_subclass {
+                refs.push(Deferred {
+                    source: key,
+                    phase: DemandPhase::InitSubclass,
+                    argument_call: None,
+                });
+            }
+            records.extend(refs);
+        }
+        let mut constructors: Vec<Deferred> = Vec::new();
+        for name in ["__new__", "__init__"] {
+            if let Some(resolution) = lookup(name) {
+                constructors.extend(
+                    results
+                        .deferred_set(results.get(resolution.result).deferred)
+                        .iter()
+                        .copied(),
+                );
+            }
+        }
+        for data in &argument_data {
+            constructors.extend(results.deferred_set(data.deferred).iter().copied());
+        }
+        if body.dynamic_namespace {
+            // A custom preparation mapping can replace constructor bindings.
+            constructors.push(escape(key));
+        }
+        let mut class_call_proofs = 0;
+        if plain_creation {
+            if constructors.is_empty() {
+                class_call_proofs |= DEFAULT_CONSTRUCTOR;
+            }
+            if lookup("__init_subclass__").is_none() {
+                class_call_proofs |= DEFAULT_INIT_SUBCLASS;
+            }
+        }
+        let mut deferred = constructors;
+        deferred.push(Deferred {
+            source: key,
+            phase: DemandPhase::Class,
+            argument_call: None,
+        });
+        let mut exposed = namespace_refs;
+        for data in &argument_data {
+            exposed.extend(results.deferred_set(data.exposed_deferred).iter().copied());
+        }
+        let exposes_module_globals = argument_data.iter().any(|data| data.exposes_module_globals)
+            || namespace
+                .iter()
+                .any(|(_, resolution)| results.get(resolution.result).exposes_module_globals);
+        let mut fields = results.fields();
+        fields.identities = PythonIdentity::USER_CLASS.mask() | OTHER_IDENTITY;
+        fields.source_origins = results.intern_keys(vec![key]);
+        fields.deferred = results.intern_deferred(crate::closed_world::deferred::sorted(deferred));
+        fields.exposed_deferred =
+            results.intern_deferred(crate::closed_world::deferred::sorted(exposed));
+        fields.exposes_module_globals = exposes_module_globals;
+        fields.deferred_complete =
+            !decorated && argument_data.iter().all(|data| data.deferred_complete);
+        fields.attribute_hooks = class_hooks;
+        fields.instance_attribute_hooks = instance_hooks;
+        fields.class_call_proofs = class_call_proofs;
+        (results.make(fields), records, plain_creation)
+    }
+
+    /// `class_result` through this scope's cache: the class body's captured
+    /// bindings and the statement's arguments decide the creation.
+    pub(super) fn class_creation(&mut self, results: &mut Results, definition: NodeId) -> ResultId {
+        let mut captures: Vec<((NodeId, NameId), ValueId)> = self
+            .captures
+            .iter()
+            .filter(|((node, _), _)| *node == definition)
+            .map(|(key, value)| (*key, *value))
+            .collect();
+        captures.sort_by_key(|(_, value)| value.index());
+        let captures: Vec<Resolution> = captures
+            .into_iter()
+            .map(|(_, value)| self.resolve(results, value))
+            .collect();
+        let mut operand_facts = Vec::new();
+        if let Node::ClassDef {
+            bases, keywords, ..
+        } = self.tree.node(definition)
+        {
+            let operands: Vec<NodeId> = bases
+                .iter()
+                .copied()
+                .chain(
+                    keywords
+                        .iter()
+                        .filter_map(|&keyword| match self.tree.node(keyword) {
+                            Node::Keyword { value, .. } => Some(*value),
+                            _ => None,
+                        }),
+                )
+                .collect();
+            for operand in operands {
+                let fact = self.expression(results, operand);
+                operand_facts.push((fact.identities, fact.result));
+            }
+        }
+        let tainted = self
+            .define_event(definition)
+            .is_some_and(|at| self.tainted_before(at));
+        if let Some(cached) = self.class_results.get(&definition)
+            && cached.captures == captures
+            && cached.operands == operand_facts
+            && cached.tainted == tainted
+        {
+            let (result, records) = (cached.result, cached.records.clone());
+            self.record_operation(definition, records);
+            return result;
+        }
+        let (result, records, plain) = self.class_result(results, definition);
+        self.record_operation(definition, records.clone());
+        self.class_results.insert(
+            definition,
+            ClassCreation {
+                captures,
+                operands: operand_facts,
+                tainted,
+                result,
+                records,
+                plain,
+            },
+        );
+        result
+    }
+
+    /// `_fresh_function_wrapper_result`: a definition whose one decorator is
+    /// an exact builtin that retains the function (`builtin_return_capture`:
+    /// `property`, `classmethod`, `staticmethod`) binds the wrapper. The
+    /// wrapper is the decorator's source; its element reads the function
+    /// through the wrapper's protocol (`_record_function_wrapper`), and
+    /// holding the wrapper runs nothing.
+    pub(super) fn function_wrapper(
+        &mut self,
+        results: &mut Results,
+        definition: NodeId,
+        function: ResultId,
+    ) -> Option<Fact> {
+        if !self.inert_decorations.contains(&definition) {
+            return None;
+        }
+        let Node::FunctionDef { decorator_list, .. } = self.tree.node(definition) else {
+            return None;
+        };
+        let decorator = *decorator_list.first()?;
+        let constructor = self.expression(results, decorator).identities;
+        let (wrapper, protocol) = PythonIdentity::ALL
+            .into_iter()
+            .find(|identity| identity.mask() == constructor)
+            .and_then(crate::catalog_generated::builtin_return_capture)?;
+        let owner = self.tree.source_key(decorator);
+        let origins = results.keys(results.get(function).source_origins).to_vec();
+        let read = ElementRead {
+            source: owner,
+            protocol,
+            key: None,
+        };
+        record_element(&mut self.elements, read, origins);
+        let mut fields = results.fields();
+        fields.identities = wrapper.mask();
+        fields.source_origins = results.intern_keys(vec![owner]);
+        fields.deferred_complete = true;
+        fields.evaluation_required = true;
+        Some(Fact {
+            effects: NO_EFFECTS,
+            identities: wrapper.mask(),
+            result: results.make(fields),
+        })
+    }
+
+    /// `_deferred_function_result`: a function object is the source of its
+    /// value; calling it runs its body (a generator or coroutine function's
+    /// call only creates the frame its body later resumes in), and it has
+    /// no attribute hooks of its own.
+    pub(super) fn function_result(
+        &mut self,
+        results: &mut Results,
+        definition: NodeId,
+    ) -> ResultId {
+        let key = self.tree.source_key(definition);
+        let sync = crate::closed_world::scan::declaration(self.tree, self.table, definition)
+            .is_none_or(|declaration| {
+                declaration.kind == crate::closed_world::scan::FunctionKind::Sync
+            });
+        let mut fields = results.fields();
+        fields.identities = PythonIdentity::USER_FUNCTION.mask();
+        fields.source_origins = results.intern_keys(vec![key]);
+        fields.deferred = results.intern_deferred(vec![Deferred {
+            source: key,
+            phase: if sync {
+                DemandPhase::Call
+            } else {
+                DemandPhase::Factory
+            },
+            argument_call: None,
+        }]);
+        fields.deferred_complete = true;
+        fields.attribute_hooks = Some(results.intern_deferred(Vec::new()));
+        results.make(fields)
+    }
+}

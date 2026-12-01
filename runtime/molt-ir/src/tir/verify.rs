@@ -5,6 +5,7 @@
 //! means the function is valid.
 
 use crate::deterministic_hash::{HashMap, HashSet};
+use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::native_callable_abi::{NATIVE_CALLABLE_ABI_CHOICES, parse_native_callable_abi};
 
@@ -12,9 +13,10 @@ use super::blocks::{BlockId, Terminator};
 use super::dominators::{self, ProgramPointDominance};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
-    TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
+    MethodLookupRule, TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
     opcode_canonical_kind_table, opcode_fixed_result_count_table,
-    opcode_is_late_compiled_function_reference_table, opcode_tir_verify_attr_rule_table,
+    opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
+    opcode_tir_verify_attr_rule_table,
 };
 use super::ops::{AttrValue, OpCode, TirOp};
 use super::types::TirType;
@@ -265,9 +267,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 Some(_) => Some(""),
                 None => None,
             };
-            if let Some(flag) = op
-                .attrs
-                .get(crate::class_identity::STABLE_INSTANCE_CLASS_ATTR)
+            if let Some(flag) = op.attrs.get(ProofKind::StableInstanceClass.attr())
                 && (!matches!(
                     op.opcode,
                     OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
@@ -864,10 +864,8 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
     let mut origins: [HashMap<ValueId, PairOrigin>; 2] = [HashMap::default(), HashMap::default()];
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if matches!(
-                op.opcode,
-                OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod
-            ) && let [callable, self_or_null] = op.results[..]
+            if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
+                && let [callable, self_or_null] = op.results[..]
             {
                 origins[0].insert(callable, PairOrigin::Load(*bid, op_idx));
                 origins[1].insert(self_or_null, PairOrigin::Load(*bid, op_idx));

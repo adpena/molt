@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
 from molt.cli.module_graph_cache import _decode_namespace_premise_cache_identity
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
@@ -179,6 +180,9 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
         binding_namespace_view=_decode_namespace_premise_cache_identity(
             payload.get("binding_namespace_view")
         ),
+        namespace_own_writes=PythonOwnNamespaceWrites.decode(
+            payload.get("namespace_own_writes")
+        ),
         enable_phi=enable_phi,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
@@ -308,6 +312,7 @@ def _module_frontend_generator(
     scoped_inputs: _ScopedLoweringInputView,
     scoped_known_classes: dict[ClassId, ClassModel],
     binding_namespace_view: PythonNamespacePremise | None = None,
+    namespace_own_writes: PythonOwnNamespaceWrites | None = None,
 ) -> SimpleTIRGenerator:
     return SimpleTIRGenerator(
         type_hint_policy=type_hint_policy,
@@ -318,6 +323,7 @@ def _module_frontend_generator(
         module_source_role=module_source_role,
         namespace_premise=namespace_premise,
         binding_namespace_view=binding_namespace_view,
+        namespace_own_writes=namespace_own_writes,
         enable_phi=enable_phi,
         known_modules=set(scoped_inputs.known_modules_set),
         direct_call_modules=set(scoped_inputs.direct_call_modules_set),
@@ -415,6 +421,9 @@ def _lower_module_serial_with_context(
             module_name, namespace_premise
         )
     )
+    namespace_own_writes = lowering_context.module_source_catalog.own_namespace_writes(
+        module_name
+    )
     context_digest: _ModuleLoweringContext | None = None
     if lowering_context.project_root is not None:
         context_digest = _module_lowering_context_digest_for_module(
@@ -450,6 +459,7 @@ def _lower_module_serial_with_context(
             target_python=lowering_context.target_python,
             target_sys_platform=lowering_context.target_sys_platform,
             binding_namespace_view=binding_namespace_view,
+            namespace_own_writes=namespace_own_writes,
         )
         if context_digest is not None:
             cached_payload = _read_persisted_module_lowering(
@@ -481,6 +491,7 @@ def _lower_module_serial_with_context(
         module_source_role=module_source_role,
         namespace_premise=namespace_premise,
         binding_namespace_view=binding_namespace_view,
+        namespace_own_writes=namespace_own_writes,
         type_hint_policy=lowering_context.type_hint_policy,
         enable_phi=lowering_context.enable_phi,
         stdlib_allowlist=lowering_context.stdlib_allowlist,
@@ -691,6 +702,7 @@ def _prepare_frontend_parallel_batch(
         binding_namespace_view = module_source_catalog.binding_namespace_view(
             module_name, namespace_premise
         )
+        namespace_own_writes = module_source_catalog.own_namespace_writes(module_name)
         is_package = metadata_view.is_package
         scoped_known_classes = execution_view.scoped_known_classes
         if project_root is not None:
@@ -728,6 +740,7 @@ def _prepare_frontend_parallel_batch(
                 target_python=target_python,
                 target_sys_platform=target_sys_platform,
                 binding_namespace_view=binding_namespace_view,
+                namespace_own_writes=namespace_own_writes,
             )
             if context_digest is not None:
                 context_digest_by_module[module_name] = context_digest
@@ -767,6 +780,7 @@ def _prepare_frontend_parallel_batch(
             target_python=target_python,
             target_sys_platform=target_sys_platform,
             binding_namespace_view=binding_namespace_view,
+            namespace_own_writes=namespace_own_writes,
         )
         if cached_result is not None:
             cached_result["source_sha256"] = source_lease.source_sha256
@@ -785,6 +799,7 @@ def _prepare_frontend_parallel_batch(
                     module_source_role=module_source_role,
                     namespace_premise=namespace_premise,
                     binding_namespace_view=binding_namespace_view,
+                    namespace_own_writes=namespace_own_writes,
                     type_facts=type_facts,
                     enable_phi=enable_phi,
                     known_modules=known_modules_sorted,

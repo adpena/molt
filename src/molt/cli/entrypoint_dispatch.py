@@ -4,6 +4,7 @@ from molt.compilation_target import TargetKind, is_wasm_target, target_name
 
 import argparse
 import contextlib
+from collections.abc import Generator
 import os
 import sys
 from pathlib import Path
@@ -32,6 +33,29 @@ if TYPE_CHECKING:
 
 
 from molt.cli.build_request_resolution import _configured_build_target
+
+
+@contextlib.contextmanager
+def recording_command(
+    args: argparse.Namespace, build_fn: Callable[[BuildRequest], int]
+) -> Generator[Callable[[BuildRequest], int]]:
+    """Begin the build's ledger before entrypoint resolves configuration."""
+    if args.command == "build":
+        from molt import build_record_handoff
+
+        handoff = build_record_handoff.current()
+        if isinstance(handoff, build_record_handoff.HandoffRejection):
+            if args.verbose:
+                print(f"Build record not used: {handoff.value}", file=sys.stderr)
+        elif handoff is not None:
+            from molt.build_record import report_python_startup
+            from molt.cli.build_command import recording_launcher_build
+
+            with recording_launcher_build(build_fn, handoff) as recorded_build:
+                report_python_startup()
+                yield recorded_build
+                return
+    yield build_fn
 
 
 def _dispatch_entrypoint_command(

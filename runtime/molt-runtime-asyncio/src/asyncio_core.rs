@@ -112,27 +112,40 @@ impl AsyncioCoreState {
 
 // ─── Future state ────────────────────────────────────────────────────────────
 
-struct FutureState {
-    /// Result bits (None if not set). Heap objects are inc_ref'd.
-    result_bits: u64,
-    /// Exception bits (None if not set). Heap objects are inc_ref'd.
-    exception_bits: u64,
-    /// Whether this future has completed (result, exception, or cancelled).
-    done: bool,
-    /// Whether this future was cancelled.
-    cancelled: bool,
-    /// Cancel message bits (None if no message). Heap objects are inc_ref'd.
-    cancel_msg_bits: u64,
+/// One asyncio Future's lifecycle: CPython's `_state` (`Lib/asyncio/futures.py`,
+/// `_PENDING`, `_CANCELLED`, `_FINISHED`) with the payload each state owns, so
+/// a result beside a cancellation, or a finished future with no outcome, is
+/// unrepresentable (HF-1032). Every payload word holds its own reference.
+enum FutureState {
+    Pending,
+    Finished(FutureOutcome),
+    /// The cancel message, None bits when the cancellation gave none.
+    Cancelled {
+        message_bits: u64,
+    },
+}
+
+/// What a finished Future holds: `_result` or `_exception`.
+enum FutureOutcome {
+    Result(u64),
+    Exception(u64),
 }
 
 impl FutureState {
-    fn new() -> Self {
-        Self {
-            result_bits: MoltObject::none().bits(),
-            exception_bits: MoltObject::none().bits(),
-            done: false,
-            cancelled: false,
-            cancel_msg_bits: MoltObject::none().bits(),
+    fn is_done(&self) -> bool {
+        !matches!(self, FutureState::Pending)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        matches!(self, FutureState::Cancelled { .. })
+    }
+
+    /// Drop the references the state holds.
+    fn release(self, _py: &PyToken) {
+        match self {
+            FutureState::Pending => {}
+            FutureState::Finished(FutureOutcome::Result(bits) | FutureOutcome::Exception(bits))
+            | FutureState::Cancelled { message_bits: bits } => dec_ref_bits(_py, bits),
         }
     }
 }
@@ -249,9 +262,7 @@ fn none_bits() -> u64 {
 }
 
 fn release_future_state(_py: &PyToken, state: FutureState) {
-    dec_ref_bits(_py, state.result_bits);
-    dec_ref_bits(_py, state.exception_bits);
-    dec_ref_bits(_py, state.cancel_msg_bits);
+    state.release(_py);
 }
 
 fn release_waiters(_py: &PyToken, waiters: Vec<u64>) {
@@ -273,7 +284,7 @@ pub fn molt_asyncio_future_new_attached_body(_py: &molt_runtime_core::PyToken) -
             .futures
             .lock()
             .unwrap()
-            .insert(handle, FutureState::new());
+            .insert(handle, FutureState::Pending);
         MoltObject::from_int(handle).bits()
     })
 }
@@ -301,17 +312,16 @@ pub fn molt_asyncio_future_result_attached_body(
             let map = registry.futures.lock().unwrap();
             match map.get(&handle) {
                 None => Outcome::Missing,
-                Some(state) if !state.done => Outcome::Pending,
-                Some(state) if !obj_from_bits(state.exception_bits).is_none() => {
-                    // A stored exception (including a cancellation's own
-                    // CancelledError) is raised as stored, as Future.result does.
-                    inc_ref_bits(_py, state.exception_bits);
-                    Outcome::Raise(state.exception_bits)
+                Some(FutureState::Pending) => Outcome::Pending,
+                Some(FutureState::Finished(FutureOutcome::Exception(bits))) => {
+                    // A stored exception is raised as stored, as Future.result does.
+                    inc_ref_bits(_py, *bits);
+                    Outcome::Raise(*bits)
                 }
-                Some(state) if state.cancelled => Outcome::Cancelled,
-                Some(state) => {
-                    inc_ref_bits(_py, state.result_bits);
-                    Outcome::Result(state.result_bits)
+                Some(FutureState::Cancelled { .. }) => Outcome::Cancelled,
+                Some(FutureState::Finished(FutureOutcome::Result(bits))) => {
+                    inc_ref_bits(_py, *bits);
+                    Outcome::Result(*bits)
                 }
             }
         };
@@ -354,24 +364,21 @@ pub fn molt_asyncio_future_exception_attached_body(
             );
         };
 
-        if !state.done {
-            return raise_exception::<u64>(
+        match state {
+            FutureState::Pending => raise_exception::<u64>(
                 _py,
                 ModuleExc::AsyncioInvalidStateError,
                 "Exception is not set.",
-            );
-        }
-
-        if state.cancelled {
-            if !obj_from_bits(state.exception_bits).is_none() {
-                return raise_exception::<u64>(_py, BuiltinExc::CancelledError, "");
+            ),
+            FutureState::Cancelled { .. } => {
+                raise_exception::<u64>(_py, BuiltinExc::CancelledError, "")
             }
-            return raise_exception::<u64>(_py, BuiltinExc::CancelledError, "");
+            FutureState::Finished(FutureOutcome::Exception(exc)) => {
+                inc_ref_bits(_py, *exc);
+                *exc
+            }
+            FutureState::Finished(FutureOutcome::Result(_)) => none_bits(),
         }
-
-        let exc = state.exception_bits;
-        inc_ref_bits(_py, exc);
-        exc
     })
 }
 
@@ -394,7 +401,7 @@ pub fn molt_asyncio_future_set_result_fast_attached_body(
             );
         };
 
-        if state.done {
+        if state.is_done() {
             return raise_exception::<u64>(
                 _py,
                 ModuleExc::AsyncioInvalidStateError,
@@ -402,10 +409,9 @@ pub fn molt_asyncio_future_set_result_fast_attached_body(
             );
         }
 
-        // Store the result, inc_ref for heap objects.
+        // The finished state owns a reference to its result.
         inc_ref_bits(_py, result_bits);
-        state.result_bits = result_bits;
-        state.done = true;
+        *state = FutureState::Finished(FutureOutcome::Result(result_bits));
 
         MoltObject::none().bits()
     })
@@ -431,7 +437,7 @@ pub fn molt_asyncio_future_set_exception_fast_attached_body(
             );
         };
 
-        if state.done {
+        if state.is_done() {
             return raise_exception::<u64>(
                 _py,
                 ModuleExc::AsyncioInvalidStateError,
@@ -439,10 +445,9 @@ pub fn molt_asyncio_future_set_exception_fast_attached_body(
             );
         }
 
-        // Store the exception, inc_ref for heap objects.
+        // The finished state owns a reference to its exception.
         inc_ref_bits(_py, exc_bits);
-        state.exception_bits = exc_bits;
-        state.done = true;
+        *state = FutureState::Finished(FutureOutcome::Exception(exc_bits));
 
         MoltObject::none().bits()
     })
@@ -465,28 +470,16 @@ pub fn molt_asyncio_future_cancel_fast_attached_body(
             return MoltObject::from_bool(false).bits();
         };
 
-        if state.done {
+        if state.is_done() {
             return MoltObject::from_bool(false).bits();
         }
 
-        state.cancelled = true;
-        state.done = true;
-
-        // Store cancel message if provided.
-        let msg_obj = obj_from_bits(msg_bits);
-        if !msg_obj.is_none() {
-            inc_ref_bits(_py, msg_bits);
-            state.cancel_msg_bits = msg_bits;
-        }
-
-        // Dec-ref any previously stored exception/result (should be None but
-        // be defensive).
-        let old_exc = state.exception_bits;
-        let old_res = state.result_bits;
-        state.exception_bits = none_bits();
-        state.result_bits = none_bits();
-        dec_ref_bits(_py, old_exc);
-        dec_ref_bits(_py, old_res);
+        // Only a pending Future cancels, so it holds no result or exception
+        // to release. The cancelled state owns a reference to its message.
+        inc_ref_bits(_py, msg_bits);
+        *state = FutureState::Cancelled {
+            message_bits: msg_bits,
+        };
 
         // Return True to signal cancellation succeeded; the Python layer
         // will call _invoke_callbacks itself.
@@ -507,7 +500,7 @@ pub fn molt_asyncio_future_done_attached_body(
         let Some(state) = map.get(&handle) else {
             return MoltObject::from_bool(false).bits();
         };
-        MoltObject::from_bool(state.done).bits()
+        MoltObject::from_bool(state.is_done()).bits()
     })
 }
 
@@ -523,7 +516,7 @@ pub fn molt_asyncio_future_cancelled_attached_body(
         let Some(state) = map.get(&handle) else {
             return MoltObject::from_bool(false).bits();
         };
-        MoltObject::from_bool(state.cancelled).bits()
+        MoltObject::from_bool(state.is_cancelled()).bits()
     })
 }
 
@@ -537,10 +530,7 @@ pub fn molt_asyncio_future_drop_attached_body(
         let registry = asyncio_core_state(_py);
         let removed = registry.futures.lock().unwrap().remove(&handle);
         if let Some(state) = removed {
-            // Dec-ref stored heap objects.
-            dec_ref_bits(_py, state.result_bits);
-            dec_ref_bits(_py, state.exception_bits);
-            dec_ref_bits(_py, state.cancel_msg_bits);
+            state.release(_py);
         }
         MoltObject::none().bits()
     })

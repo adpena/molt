@@ -52,6 +52,10 @@ OUT_PYTHON = ROOT / "src" / "molt" / "backend_protocol_generated.py"
 OUT_VERSION = ROOT / "src" / "molt" / "backend_daemon_protocol_version.txt"
 RECORD_SOURCE = ROOT / "runtime" / "build_record_schema.toml"
 OUT_RECORD_PYTHON = ROOT / "src" / "molt" / "build_record_schema_generated.py"
+OUT_PUBLICATION_NAMES = (
+    ROOT / "src" / "molt" / "artifact_publication_names_generated.py"
+)
+OUT_RECORD_RUST = ROOT / "runtime" / "molt-launcher" / "src" / "schema_generated.rs"
 
 type Encoding = Literal["json", "msgpack-array"]
 
@@ -115,11 +119,15 @@ class Enum:
     variants: tuple[str, ...]
 
 
+type ConstantType = Literal["u32", "i64", "str"]
+
+
 @dataclass(frozen=True, slots=True)
 class Constant:
     name: str
     doc: str
-    value: int
+    type: ConstantType
+    value: int | str
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,15 +204,23 @@ def load_schema(path: Path = SOURCE, *, encoding: Encoding = "json") -> Schema:
     for row in data.get("constant", []):
         name = _string(row.get("name"), "constant.name")
         value = row.get("value")
+        kind = row.get("type")
+        valid = {
+            "u32": type(value) is int and 0 <= value < 1 << 32,
+            "i64": type(value) is int and -(1 << 63) <= value < 1 << 63,
+            "str": isinstance(value, str) and value.isascii() and '"' not in value,
+        }
         if (
             encoding == "json"
             or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
-            or row.get("type") != "u32"
-            or type(value) is not int
-            or not 0 <= value < 1 << 32
+            or not valid.get(kind, False)
         ):
-            raise SchemaError(f"constant {name}: a MessagePack schema's u32 constant")
-        constants.append(Constant(name, _string(row.get("doc"), f"{name}.doc"), value))
+            raise SchemaError(
+                f"constant {name}: a MessagePack schema's u32, i64 or ASCII str constant"
+            )
+        constants.append(
+            Constant(name, _string(row.get("doc"), f"{name}.doc"), kind, value)
+        )
     names = [item.name for item in (*enums, *structs)]
     if len(set(names)) != len(names) or not all(_TYPE_NAME.fullmatch(n) for n in names):
         raise SchemaError("type names must be unique CamelCase names")
@@ -323,6 +339,22 @@ def _msgpack_python_type(type_: str) -> str:
     return _MSGPACK_SCALARS.get(type_, type_)
 
 
+def _python_constant(constant: Constant) -> str:
+    if constant.type == "str":
+        return f'"{constant.value}"'
+    if constant.type == "u32":
+        return f"0x{constant.value:X}"
+    return f"{constant.value:_}"
+
+
+def _rust_constant(constant: Constant) -> str:
+    if constant.type == "str":
+        return f'pub const {constant.name}: &str = "{constant.value}";'
+    if constant.type == "u32":
+        return f"pub const {constant.name}: u32 = 0x{constant.value:X};"
+    return f"pub const {constant.name}: i64 = {constant.value:_};"
+
+
 def render_record_python(schema: Schema) -> str:
     """Python types of a MessagePack schema: array-like structs, int enums."""
     lines = [
@@ -341,9 +373,10 @@ def render_record_python(schema: Schema) -> str:
         *(
             line
             for constant in schema.constants
+            if not constant.name.startswith("PUBLICATION_")
             for line in (
                 *_doc_lines(constant.doc, "#"),
-                f"{constant.name}: Final = 0x{constant.value:X}",
+                f"{constant.name}: Final = {_python_constant(constant)}",
             )
         ),
         "",
@@ -382,6 +415,147 @@ def render_record_python(schema: Schema) -> str:
     return "\n".join(lines)
 
 
+_MSGPACK_RUST = {
+    "bool": "bool",
+    "u8": "u8",
+    "u32": "u32",
+    "u64": "u64",
+    "i32": "i32",
+    "i64": "i64",
+    "str": "String",
+    "bytes": "serde_bytes::ByteBuf",
+    "bytes32": "serde_bytes::ByteArray<32>",
+}
+
+
+def _msgpack_rust_type(type_: str) -> str:
+    if type_.endswith("?"):
+        return f"Option<{_msgpack_rust_type(type_[:-1])}>"
+    if type_.startswith("[") and type_.endswith("]"):
+        return f"Vec<{_msgpack_rust_type(type_[1:-1])}>"
+    return _MSGPACK_RUST.get(type_, type_)
+
+
+def _bundle_admission_encoder(schema: Schema) -> list[str]:
+    """Project the admission row to stdlib JSON for the outer interpreter."""
+    structs = {struct.name: struct for struct in schema.structs}
+    admission = structs["BundleAdmission"]
+    constants = {constant.name: constant.value for constant in schema.constants}
+    width = constants["BUNDLE_ADMISSION_LENGTH_BYTES"]
+    limit = constants["MAX_BUNDLE_ADMISSION_BYTES"]
+
+    def project(type_: str, value: str) -> str:
+        if type_ == "str":
+            return value
+        if type_ == "bytes":
+            return f"list(os.fsencode({value}))"
+        if type_ == "[bytes]":
+            return f"[{project('bytes', 'argument')} for argument in {value}]"
+        if type_ == "[EnvEntry]":
+            fields = structs["EnvEntry"].fields
+            entries = ", ".join(project(field.type, field.name) for field in fields)
+            return f"[({entries}) for name, value in {value}.items()]"
+        raise SchemaError(f"unsupported bundle admission field type: {type_}")
+
+    parameters = ", ".join(
+        field.name for field in admission.fields if field.name != "schema_digest"
+    )
+    return [
+        "/// Stdlib-only encoder for the bootstrap's one admission response.",
+        'pub const BUNDLE_ADMISSION_ENCODER: &str = r#"',
+        "import json, os",
+        "",
+        f"def encode_bundle_admission({parameters}):",
+        "    payload = json.dumps((",
+        *(
+            "        "
+            + (
+                f'list(bytes.fromhex("{schema.digest}"))'
+                if field.name == "schema_digest" and field.type == "bytes32"
+                else project(field.type, field.name)
+            )
+            + ","
+            for field in admission.fields
+        ),
+        '    ), separators=(",", ":")).encode("ascii")',
+        f"    if len(payload) > {limit}:",
+        '        raise SystemExit("molt: bundle bootstrap admission exceeds its size bound")',
+        f'    return len(payload).to_bytes({width}, "big") + payload',
+        '"#;',
+        "",
+    ]
+
+
+def render_record_rust(schema: Schema) -> str:
+    """Rust types of a MessagePack schema. rmp-serde writes a struct as the
+    array of its fields; each enum (de)serializes as its variant index."""
+    digest = ", ".join(f"0x{byte:02x}" for byte in bytes.fromhex(schema.digest))
+    lines = [
+        f"// @generated by tools/gen_backend_protocol.py from {RECORD_SOURCE.relative_to(ROOT).as_posix()}. DO NOT EDIT.",
+        "//! The build-record schema types (one authority, HF-250).",
+        "",
+        "use serde::{Deserialize, Deserializer, Serialize, Serializer};",
+        "",
+        "/// The SHA-256 of the schema TOML; a record and its key bind it.",
+        f"pub const SCHEMA_DIGEST: [u8; 32] = [{digest}];",
+    ]
+    for constant in schema.constants:
+        lines += [*_doc_lines(constant.doc, "///"), _rust_constant(constant)]
+    lines += ["", *_bundle_admission_encoder(schema)]
+    for enum in schema.enums:
+        variants = [
+            (_camel(variant), index) for index, variant in enumerate(enum.variants)
+        ]
+        lines += [
+            *_doc_lines(enum.doc, "///"),
+            "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]",
+            "#[repr(u8)]",
+            f"pub enum {enum.name} {{",
+            *(f"    {name} = {index}," for name, index in variants),
+            "}",
+            "",
+            f"impl TryFrom<u8> for {enum.name} {{",
+            "    type Error = u8;",
+            "",
+            "    fn try_from(value: u8) -> Result<Self, u8> {",
+            "        match value {",
+            *(f"            {index} => Ok(Self::{name})," for name, index in variants),
+            "            other => Err(other),",
+            "        }",
+            "    }",
+            "}",
+            "",
+            f"impl Serialize for {enum.name} {{",
+            "    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {",
+            "        serializer.serialize_u8(*self as u8)",
+            "    }",
+            "}",
+            "",
+            f"impl<'de> Deserialize<'de> for {enum.name} {{",
+            "    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {",
+            "        let value = u8::deserialize(deserializer)?;",
+            "        Self::try_from(value).map_err(|other| {",
+            "            serde::de::Error::custom(format_args!(",
+            f'                "invalid {enum.name} index {{other}}"',
+            "            ))",
+            "        })",
+            "    }",
+            "}",
+            "",
+        ]
+    for struct in schema.structs:
+        lines += [
+            *_doc_lines(struct.doc, "///"),
+            "#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]",
+            f"pub struct {struct.name} {{",
+        ]
+        for field in struct.fields:
+            lines += _doc_lines(field.doc, "    ///")
+            lines.append(f"    pub {field.name}: {_msgpack_rust_type(field.type)},")
+        lines += ["}", ""]
+    return "\n".join(lines)
+
+
 def render_all(schema: Schema) -> dict[Path, str]:
     return {
         OUT_RUST: rustfmt_source(render_rust(schema), label="backend protocol Rust"),
@@ -390,10 +564,36 @@ def render_all(schema: Schema) -> dict[Path, str]:
     }
 
 
+def render_publication_names(schema: Schema) -> str:
+    """Publication naming shared with bare-CPython tools, without the codec."""
+    lines = [
+        f"# @generated by tools/gen_backend_protocol.py from {RECORD_SOURCE.relative_to(ROOT).as_posix()}. DO NOT EDIT.",
+        '"""Publication names shared with native build-record admission."""',
+        "",
+        "from typing import Final",
+        "",
+    ]
+    for constant in schema.constants:
+        if constant.name.startswith("PUBLICATION_"):
+            lines.extend(
+                [
+                    *_doc_lines(constant.doc, "#"),
+                    f"{constant.name}: Final = {_python_constant(constant)}",
+                ]
+            )
+    return "\n".join(lines) + "\n"
+
+
 def render_record(schema: Schema) -> dict[Path, str]:
     return {
+        OUT_PUBLICATION_NAMES: ruff_format_source(
+            render_publication_names(schema), path=OUT_PUBLICATION_NAMES
+        ),
         OUT_RECORD_PYTHON: ruff_format_source(
             render_record_python(schema), path=OUT_RECORD_PYTHON
+        ),
+        OUT_RECORD_RUST: rustfmt_source(
+            render_record_rust(schema), label="build record schema Rust"
         ),
     }
 

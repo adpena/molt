@@ -69,7 +69,8 @@ from molt.compiler_analysis.python_namespace_graph import (
     python_namespace_binding_policy,
 )
 from molt.compiler_analysis.python_namespace_writes import (
-    python_namespace_summary,
+    admitted_namespace_summary,
+    admitted_own_namespace_writes,
     PythonNamespaceSummary,
     refine_namespace_writes,
     python_package_name,
@@ -134,6 +135,7 @@ class SourceImportPurpose(Enum):
 
 def _source_binding_policy(
     *,
+    admission: _PythonAstDigestAdmission,
     target_sys_platform: str | None = None,
     target_python: TargetPythonVersion,
     module_name: str | None = None,
@@ -145,7 +147,10 @@ def _source_binding_policy(
         tuple[PythonSourceKey, PythonStringValue], ...
     ] = (),
 ) -> PythonBindingPolicy:
-    return python_namespace_binding_policy(
+    # Under a closed foreign write set the own writes travel on the policy,
+    # as lowering's do, so lowering reuses this scan's binding core for the
+    # same source and selection.
+    policy = python_namespace_binding_policy(
         PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
             molt_runtime_linked=True,
@@ -160,6 +165,14 @@ def _source_binding_policy(
             activation_argument_values=activation_argument_values,
         ),
         namespace_premise,
+    )
+    if policy.foreign_namespace_writes is None:
+        return policy
+    return replace(
+        policy,
+        own_namespace_writes=admitted_own_namespace_writes(
+            admission, target_python=target_python.feature_version
+        ),
     )
 
 
@@ -183,6 +196,7 @@ def source_body_argument_classes(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             module_name=module_name,
@@ -502,6 +516,7 @@ def _collect_static_source_execution_requests(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             module_name=module_name,
@@ -749,6 +764,7 @@ def _static_scan_nodes(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             namespace_premise=namespace_premise,
@@ -897,6 +913,7 @@ def _collect_imports(
             source_digest=admission.digest,
             ast_digest_admission=admission,
             policy=_source_binding_policy(
+                admission=admission,
                 target_sys_platform=target_sys_platform,
                 target_python=target_python,
                 module_name=module_name,
@@ -2756,11 +2773,10 @@ def _collect_imports_for_graph(
     runtime_import_protocol: list[bool] = []
     namespace_summaries = None
     if isinstance(tree, ast.Module):
-        raw_namespace = python_namespace_summary(
-            tree,
-            package=python_package_name(module_name or "", is_package=is_package),
+        raw_namespace = admitted_namespace_summary(
+            ast_digest_admission,
             target_python=target_python.feature_version,
-            ast_digest_admission=ast_digest_admission,
+            package=python_package_name(module_name or "", is_package=is_package),
         )
         if source_owner is None:
             namespace_summaries = [raw_namespace]
@@ -2886,6 +2902,7 @@ def _compute_static_module_all_exports(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             namespace_premise=namespace_premise,
