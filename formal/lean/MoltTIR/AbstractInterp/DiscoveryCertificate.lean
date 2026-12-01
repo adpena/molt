@@ -115,4 +115,46 @@ theorem rankedAdmittedReachabilityExact (roots : ModuleId → Prop)
   exact (rankedClosureExact _ (sourceRulesMonotone roots edge) kept rank closed
     rankedSupport target).trans (requiredIffAdmittedReachable roots edge target)
 
+/- In one generation the cursors of a value's candidate/demand row delimit
+   its previously joined prefixes. At each drain the two delta arms emit the
+   newly enabled product. A later resolver or source generation starts fresh. -/
+namespace Incidence
+
+variable {C D : Type}
+abbrev Pred (α : Type) := α → Prop
+
+def Joined (eligible : C → D → Prop) (candidates : Pred C) (demands : Pred D)
+    (c : C) (d : D) : Prop := candidates c ∧ demands d ∧ eligible c d
+
+/-- The old side and the newly admitted side use the same semantic identity. -/
+def Added {α : Type} (old arrivals : Pred α) (x : α) : Prop := arrivals x ∧ ¬old x
+
+def Present {α : Type} (old arrivals : Pred α) (x : α) : Prop := old x ∨ arrivals x
+
+/-- Old demands see new candidates. New demands see every present candidate. -/
+def Dispatch (c₀ newC : Pred C) (d₀ newD : Pred D) (c : C) (d : D) : Prop :=
+  (Added c₀ newC c ∧ d₀ d) ∨ (Present c₀ newC c ∧ Added d₀ newD d)
+
+theorem delta_exact (eligible : C → D → Prop) (c₀ newC : Pred C) (d₀ newD : Pred D)
+    (c : C) (d : D) [Decidable (d₀ d)] :
+    (Dispatch c₀ newC d₀ newD c d ∧ eligible c d) ↔
+      (Joined eligible (Present c₀ newC) (Present d₀ newD) c d ∧
+        ¬Joined eligible c₀ d₀ c d) := by
+  constructor
+  · rintro ⟨(⟨⟨arrived, absent⟩, oldD⟩ | ⟨present, ⟨arrived, absent⟩⟩), ok⟩
+    · exact ⟨⟨Or.inr arrived, Or.inl oldD, ok⟩, fun old => absent old.1⟩
+    · exact ⟨⟨present, Or.inr arrived, ok⟩, fun old => absent old.2.1⟩
+  · rintro ⟨⟨presentC, presentD, ok⟩, missing⟩
+    refine ⟨?_, ok⟩
+    by_cases oldD : d₀ d
+    · have absent : ¬c₀ c := fun oldC => missing ⟨oldC, oldD, ok⟩
+      exact Or.inl ⟨⟨presentC.resolve_left absent, absent⟩, oldD⟩
+    · exact Or.inr ⟨presentC, presentD.resolve_left oldD, oldD⟩
+
+theorem disjoint_arms (c₀ newC : Pred C) (d₀ newD : Pred D) (c : C) (d : D) :
+    (Added c₀ newC c ∧ d₀ d) → ¬(Present c₀ newC c ∧ Added d₀ newD d) :=
+  fun first second => second.2.2 first.2
+
+end Incidence
+
 end MoltTIR.AbstractInterp.DiscoveryCertificate

@@ -1,8 +1,8 @@
-//! A program-level projection of direct function origins from module
+//! A program-level projection of possible function origins from module
 //! initializer exits. The import closure supplies source candidates. A
 //! from-import still needs proof of the module and namespace it observes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -10,6 +10,7 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use super::{ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDiscovery};
 use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
 use crate::closed_world::cfg::NameId;
+use crate::closed_world::incidences::Incidences;
 use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::scan::UnitScan;
 use crate::closed_world::scope::{ScopeId, Storage};
@@ -17,7 +18,7 @@ use crate::closed_world::transfer::ModuleEvaluation;
 use crate::tree::SourceKey;
 
 /// A function declaration, identified in its own module's source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PublishedFunction {
     pub module: ModuleId,
     pub declaration: SourceKey,
@@ -46,6 +47,9 @@ pub enum PublicationObligation {
     StarImportWrite,
     /// PEP 562 can supply a value when the actual read finds no attribute.
     ModuleGetattr,
+    /// A candidate flows through another from-import. Resolving that
+    /// intermediate read requires its own provider, timing and writer facts.
+    ReexportBinding { module: ModuleId, alias: SourceKey },
 }
 
 /// Possible function origins for a from-import binding used by one or more
@@ -78,9 +82,14 @@ pub(super) enum InitializerPublication {
 #[derive(Debug)]
 pub(super) struct ExitBinding {
     declarations: Vec<SourceKey>,
+    reexports: Vec<FromImport>,
     may_be_absent: bool,
     star_clean: bool,
 }
+
+/// Index of a from-import in this module initializer's scanned bindings.
+#[derive(Clone, Copy, Debug)]
+struct FromImport(usize);
 
 /// Project module storage from the transfer's solved normal-exit SSA. The
 /// callable declaration supplies shape; reaching value provenance supplies
@@ -95,6 +104,18 @@ pub(super) fn normal_exit(
         return InitializerPublication::NoNormalExit;
     }
     let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
+    let aliases: HashMap<_, _> = scan
+        .bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, binding)| {
+            binding
+                .member
+                .as_deref()
+                .is_some_and(|member| member != "*")
+        })
+        .map(|(index, binding)| (binding.alias, FromImport(index)))
+        .collect();
     let mut names = Vec::with_capacity(module.table.names.len());
     names.resize_with(module.table.names.len(), || None);
     for &(var, value) in &ssa.exits {
@@ -116,6 +137,11 @@ pub(super) fn normal_exit(
         }
         names[var.name.index()] = Some(ExitBinding {
             declarations,
+            reexports: value
+                .origins
+                .iter()
+                .filter_map(|origin| aliases.get(origin).copied())
+                .collect(),
             may_be_absent: value.identities.is_empty()
                 || value.identities.intersects(UNBOUND_IDENTITY),
             star_clean: value.star_clean,
@@ -140,7 +166,8 @@ pub(super) fn project_calls(
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
 ) {
     let components = import_components(modules.len(), discovered);
-    for (&importer, module) in discovered {
+    let mut requests = VecDeque::new();
+    for (&importer, module) in discovered.iter_mut() {
         let sites = calls_by_alias(&module.initializer);
         if sites.is_empty() {
             continue;
@@ -167,7 +194,7 @@ pub(super) fn project_calls(
                 if let Some(&provider) = catalog.get(base.as_str())
                     && let Some(publication) = &publications[provider.0]
                 {
-                    qualify_provider(
+                    let member_name = qualify_provider(
                         &mut row,
                         provider,
                         &modules[provider.0],
@@ -176,11 +203,122 @@ pub(super) fn project_calls(
                         direct.contains(&provider)
                             && components[importer.0] == components[provider.0],
                     );
+                    if let Some(name) = member_name {
+                        requests.push_back((
+                            Member {
+                                module: provider,
+                                name,
+                            },
+                            CallBinding {
+                                importer,
+                                index: module.imported_functions.len(),
+                            },
+                        ));
+                    }
                 } else {
                     row.unresolved.push(PublicationObligation::NamespaceWrites);
                 }
                 module.imported_functions.push(row);
             }
+        }
+    }
+    propagate_origins(modules, catalog, publications, discovered, requests);
+}
+
+/// A binding is addressed in its provider's own interner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Member {
+    module: ModuleId,
+    name: NameId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CallBinding {
+    importer: ModuleId,
+    index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Origin {
+    Function(SourceKey),
+    Reexport(SourceKey),
+    Provider(Member),
+}
+
+fn propagate_origins(
+    modules: &[ProgramModule<'_>],
+    catalog: &HashMap<&str, ModuleId>,
+    publications: &[Option<InitializerPublication>],
+    discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
+    mut requests: VecDeque<(Member, CallBinding)>,
+) {
+    // An unresolved intermediate read stays visible even when its possible
+    // source lies outside the catalog or a cycle never reaches a declaration.
+    let mut incidences: HashMap<Member, Incidences<Origin, CallBinding>> = HashMap::new();
+    while let Some((member, consumer)) = requests.pop_front() {
+        let row = incidences.entry(member).or_insert_with(|| {
+            let mut row = Incidences::default();
+            if let Some(InitializerPublication::Normal { names, .. }) =
+                &publications[member.module.0]
+                && let Some(binding) = &names[member.name.index()]
+            {
+                for &declaration in &binding.declarations {
+                    row.publish(Origin::Function(declaration));
+                }
+                // Resolve the admitted source coordinates only when a call
+                // actually demands this exit. Every intermediate alias keeps
+                // its own unresolved read obligation.
+                let bindings = &discovered[&member.module].initializer.scan().bindings;
+                for &FromImport(index) in &binding.reexports {
+                    let alias = &bindings[index];
+                    row.publish(Origin::Reexport(alias.alias));
+                    let name: Box<str> =
+                        alias.member.as_deref().expect("from-import member").into();
+                    for base in &alias.bases {
+                        if let Some(&provider) = catalog.get(base.as_str())
+                            && let Some(name) = modules[provider.0].table.names.find(&name)
+                        {
+                            row.publish(Origin::Provider(Member {
+                                module: provider,
+                                name,
+                            }));
+                        }
+                    }
+                }
+            }
+            row
+        });
+        if row.demand(consumer) {
+            row.drain(|origin, consumer| {
+                let projection = &mut discovered
+                    .get_mut(&consumer.importer)
+                    .expect("reached importer")
+                    .imported_functions[consumer.index];
+                match *origin {
+                    Origin::Function(declaration) => {
+                        projection.functions.push(PublishedFunction {
+                            module: member.module,
+                            declaration,
+                        });
+                    }
+                    Origin::Reexport(alias) => {
+                        let obligation = PublicationObligation::ReexportBinding {
+                            module: member.module,
+                            alias,
+                        };
+                        if !projection.unresolved.contains(&obligation) {
+                            projection.unresolved.push(obligation);
+                        }
+                    }
+                    Origin::Provider(target) => requests.push_back((target, *consumer)),
+                }
+            });
+        }
+    }
+    for module in discovered.values_mut() {
+        for row in &mut module.imported_functions {
+            row.functions.sort_unstable();
+            row.functions.dedup();
         }
     }
 }
@@ -262,7 +400,7 @@ fn qualify_provider(
     publication: &InitializerPublication,
     member: &str,
     cyclic: bool,
-) {
+) -> Option<NameId> {
     row.provider = SourceAdmission::Admitted(provider);
     if cyclic {
         row.unresolved.push(PublicationObligation::ImportCycle);
@@ -280,7 +418,7 @@ fn qualify_provider(
     else {
         row.unresolved
             .push(PublicationObligation::NoNormalInitializerExit);
-        return;
+        return None;
     };
     let binding = name.and_then(|name| names[name.index()].as_ref());
     if binding.is_none_or(|binding| binding.may_be_absent) {
@@ -290,17 +428,7 @@ fn qualify_provider(
     if binding.map_or(*has_star_import, |binding| !binding.star_clean) {
         row.unresolved.push(PublicationObligation::StarImportWrite);
     }
-    if let Some(binding) = binding {
-        row.functions.extend(
-            binding
-                .declarations
-                .iter()
-                .map(|&declaration| PublishedFunction {
-                    module: provider,
-                    declaration,
-                }),
-        );
-    }
+    name
 }
 
 fn callback_may_write(premise: &CallbackWritable, name: Option<NameId>) -> bool {

@@ -301,3 +301,99 @@ fn imported_function_preserves_a_provider_star_write_obligation() {
             .contains(&PublicationObligation::StarImportWrite)
     );
 }
+
+#[test]
+fn reexports_reach_definitions_across_diamonds_and_withdrawn_support() {
+    let cases = [
+        (
+            "from impls import live as exposed\n",
+            "from impls import live as exposed\n",
+            vec![3],
+        ),
+        (
+            "from impls import live as exposed\n",
+            "from impls import alternate as exposed\n",
+            vec![3, 5],
+        ),
+        (
+            "from impls import live\nexposed = [live]\n",
+            "from impls import alternate as exposed\n",
+            vec![5],
+        ),
+        (
+            "from impls import live\nexposed = [live]\n",
+            "from impls import alternate as exposed\nexposed = 1\n",
+            vec![],
+        ),
+    ];
+    for (left, right, expected_lines) in cases {
+        let reached = run_program_fixture(&[
+            ("entry", "from facade import run\nrun()\n"),
+            ("facade", "if choice:\n    from left import exposed as run\nelse:\n    from right import exposed as run\n"),
+            ("left", left),
+            ("right", right),
+            ("impls", "def dormant():\n    pass\ndef live():\n    pass\ndef alternate():\n    pass\n"),
+        ], &[ModuleId(0)], &[]).unwrap();
+        let [row] = reached[&ModuleId(0)].imported_functions.as_slice() else {
+            panic!("one binding")
+        };
+        assert_eq!(
+            row.functions
+                .iter()
+                .map(|f| (f.module, f.declaration.line))
+                .collect::<Vec<_>>(),
+            expected_lines
+                .into_iter()
+                .map(|line| (ModuleId(4), line))
+                .collect::<Vec<_>>()
+        );
+        for binding in &reached[&ModuleId(1)].initializer.scan().bindings {
+            assert!(
+                row.unresolved
+                    .contains(&PublicationObligation::ReexportBinding {
+                        module: ModuleId(1),
+                        alias: binding.alias
+                    })
+            );
+        }
+        assert!(
+            row.unresolved
+                .contains(&PublicationObligation::ImportResolution)
+        );
+        assert!(reached[&ModuleId(4)].owners.is_empty());
+    }
+}
+
+#[test]
+fn cyclic_reexports_require_a_rooted_definition() {
+    for (source, count) in [
+        ("from facade import run\n", 0),
+        (
+            "if flag:\n    from facade import run\nelse:\n    def run():\n        pass\n",
+            1,
+        ),
+    ] {
+        let reached = run_program_fixture(
+            &[
+                ("entry", "from facade import run\nrun()\n"),
+                ("facade", "from impls import run\n"),
+                ("impls", source),
+            ],
+            &[ModuleId(0)],
+            &[],
+        )
+        .unwrap();
+        let [row] = reached[&ModuleId(0)].imported_functions.as_slice() else {
+            panic!("one binding")
+        };
+        assert_eq!(row.functions.len(), count);
+        assert!(
+            row.functions
+                .iter()
+                .all(|function| function.module == ModuleId(2))
+        );
+        for id in [ModuleId(1), ModuleId(2)] {
+            assert!(row.unresolved.iter().any(|reason| matches!(*reason, PublicationObligation::ReexportBinding { module, .. } if module == id)));
+        }
+    }
+}
