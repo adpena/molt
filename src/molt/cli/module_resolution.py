@@ -79,9 +79,9 @@ _ImportScanCacheKey = tuple[
     str,
     # A runtime-import owner's scan: it defers to the catalog, any generation.
     bool,
-    PythonNamespacePremise | None,
     SourceImportPurpose,
 ]
+_ImportScanCacheEntry = tuple[_ImportDiscoveryProjection, ScanPremiseReads]
 
 
 def _is_ascii_identifier_part(part: str) -> bool:
@@ -731,9 +731,10 @@ class _ModuleResolutionCache:
     ) = None
     module_name_context_cache: dict[Path, str] = field(default_factory=dict)
     stdlib_path_cache: dict[tuple[Path, Path], bool] = field(default_factory=dict)
-    # Each projection keeps the premise answers its scan read (HF-938 M1).
+    # Exact premises serve their projection directly. A revised premise may
+    # reuse it when the scan's reads still hold (HF-938 M1).
     graph_import_scan_cache: dict[
-        _ImportScanCacheKey, tuple[_ImportDiscoveryProjection, ScanPremiseReads]
+        _ImportScanCacheKey, dict[PythonNamespacePremise | None, _ImportScanCacheEntry]
     ] = field(default_factory=dict)
     path_stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
     path_stat_error_cache: dict[Path, OSError] = field(default_factory=dict)
@@ -1167,30 +1168,42 @@ class _ModuleResolutionCache:
             self.target_sys_platform,
             ast_digest_admission.digest,
             runtime_catalog_owner,
-            namespace_premise,
             purpose,
         )
-        cached = self.graph_import_scan_cache.get(cache_key)
+        entries = self.graph_import_scan_cache.setdefault(cache_key, {})
+        cached = entries.get(namespace_premise)
         if cached is None:
-            owner_kwargs = (
-                {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
+            # The discovery cutoff may have kept a scan under a refined
+            # premise. Use its read-set authority before re-running it here.
+            cached = next(
+                (
+                    entry
+                    for entry in entries.values()
+                    if entry[1].holds_under(namespace_premise)
+                ),
+                None,
             )
-            with collect_scan_premise_reads(namespace_premise) as freeze:
-                result = collector(
-                    tree,
-                    module_name,
-                    is_package,
-                    import_scan_mode=import_scan_mode,
-                    source_owner=source_owner,
-                    source_arguments=source_arguments,
-                    target_python=target_python,
-                    target_sys_platform=self.target_sys_platform,
-                    ast_digest_admission=ast_digest_admission,
-                    namespace_premise=namespace_premise,
-                    purpose=purpose,
-                    **owner_kwargs,
+            if cached is None:
+                owner_kwargs = (
+                    {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
                 )
-            cached = self.graph_import_scan_cache[cache_key] = (result, freeze())
+                with collect_scan_premise_reads(namespace_premise) as freeze:
+                    result = collector(
+                        tree,
+                        module_name,
+                        is_package,
+                        import_scan_mode=import_scan_mode,
+                        source_owner=source_owner,
+                        source_arguments=source_arguments,
+                        target_python=target_python,
+                        target_sys_platform=self.target_sys_platform,
+                        ast_digest_admission=ast_digest_admission,
+                        namespace_premise=namespace_premise,
+                        purpose=purpose,
+                        **owner_kwargs,
+                    )
+                cached = (result, freeze())
+            entries[namespace_premise] = cached
         # A served result still read these premise answers.
         replay_scan_premise_reads(cached[1])
         return cached[0]

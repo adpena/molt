@@ -5,6 +5,7 @@ from molt.compilation_target import admit_target
 from molt.compiler_analysis import python_import_scan as _source_import_scan
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ from molt.cli.models import (
 from molt.cli.module_import_scanner import _complete_import_scan
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
+    collect_scan_premise_reads,
+    ScanPremiseReads,
     _DynamicRelativeImportDiscovery,
     _collect_import_scan_requests,
     _collect_import_star_modules,
@@ -30,7 +33,10 @@ from molt.cli.module_resolution import _ModuleResolutionCache
 from tests.runtime_import_owner_test_support import scan_as_runtime_owner
 from tests.source_record_test_support import replace_source_record, source_records
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
-from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
+from molt.compiler_analysis.python_source_keys import (
+    _PythonAstDigestAdmission,
+    python_node_source_key,
+)
 
 # Runtime import custody compares a module's canonical digest (HF-888).
 from molt.python_canonical_ast import canonical_module_digest
@@ -42,6 +48,7 @@ from molt.compiler_analysis.python_imports import (
     StaticMetadataValue,
     UnresolvedStaticImportError,
     UNKNOWN_VALUE,
+    _ImportDiscoveryProjection,
     _ImportScanRequests,
 )
 
@@ -1734,6 +1741,67 @@ def test_local_package_parameter_never_borrows_module_metadata() -> None:
     assert "pkg.child" not in projection.imports
 
 
+def test_graph_cache_reuses_only_still_valid_premise_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "import os\n__all__ = ['VALUE']\nVALUE = 1\ndef helper():\n    return 2\n"
+    path = tmp_path / "mod.py"
+    path.write_text(source, encoding="utf-8")
+    tree = ast.parse(source)
+    admission = seeded_admission(source, tree, module_name="mod")
+    cache = _ModuleResolutionCache()
+    base = replace(WHOLE_PROGRAM, opaque_activation_sources=()).scan_view(
+        frozenset({"__all__", "VALUE", "helper", "os"})
+    )
+    exposed = replace(
+        base, opaque_activation_sources=(python_node_source_key(tree.body[-1]),)
+    )
+    writer = replace(exposed, foreign_writes=("__all__",))
+    checks = 0
+    original = ScanPremiseReads.holds_under
+
+    def holds_under(
+        self: ScanPremiseReads, premise: PythonNamespacePremise | None
+    ) -> bool:
+        nonlocal checks
+        checks += 1
+        return original(self, premise)
+
+    monkeypatch.setattr(
+        _source_import_scan.ScanPremiseReads, "holds_under", holds_under
+    )
+
+    def scan(premise: PythonNamespacePremise) -> _ImportDiscoveryProjection:
+        return cache.collect_graph_imports(
+            path,
+            tree,
+            collector=_collect_imports_for_graph,
+            module_name="mod",
+            import_scan_mode="module_init",
+            ast_digest_admission=admission,
+            namespace_premise=premise,
+        )
+
+    initial = scan(base)
+    assert initial.all_exports.status == "known"
+    assert scan(base) is initial
+    assert checks == 0
+    with collect_scan_premise_reads(exposed) as freeze:
+        assert scan(exposed) is initial
+        replay = freeze()
+    assert checks == 1
+    assert replay.bindings
+    assert replay.export_answers == frozenset({False})
+    assert scan(exposed) is initial
+    assert checks == 1
+
+    changed = scan(writer)
+    assert changed is not initial
+    assert changed.all_exports.status == "unknown"
+    assert scan(writer) is changed
+    assert scan(base) is initial
+
+
 def test_star_requests_share_one_cached_custodied_graph_pass(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1786,7 +1854,9 @@ def test_star_requests_share_one_cached_custodied_graph_pass(
         assert "bundle.child" in loaded.scan.imports
         assert "bundle.child" not in loaded.scan.dynamic_relative_import_candidates
     assert calls == 1
-    projection, _reads = next(iter(cache.graph_import_scan_cache.values()))
+    ((projection, _reads),) = next(
+        iter(cache.graph_import_scan_cache.values())
+    ).values()
     assert "bundle" in projection.star_modules
     assert projection.dynamic_star_modules == ()
 
