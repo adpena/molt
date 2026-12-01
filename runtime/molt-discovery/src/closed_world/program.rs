@@ -60,6 +60,11 @@ impl UnitDiscovery {
         &self.scan
     }
 
+    #[cfg(test)]
+    pub(super) fn admission_count(&self) -> usize {
+        self.admissions.len()
+    }
+
     /// The candidates in scan order. An admitted candidate schedules a
     /// source scan. The original sites retain runtime import obligations.
     pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {

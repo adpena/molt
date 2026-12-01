@@ -9,7 +9,7 @@
 //!   at event granularity) over the same graphs, which every SSA form must
 //!   agree with, run over every scope of Molt's standard-library sources.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use super::cfg::{self, BlockId, Cfg, Event, Names, Var};
@@ -36,7 +36,7 @@ pub(super) fn run_program_fixture(
     sources: &[(&str, &str)],
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
-) -> Result<std::collections::BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
+) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     use super::premise::CallbackWritable;
     run_program_fixture_with_callback(sources, roots, activation_arguments, &CallbackWritable::All)
 }
@@ -46,7 +46,7 @@ pub(super) fn run_program_fixture_with_callback(
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
     callback: &super::premise::CallbackWritable,
-) -> Result<std::collections::BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
+) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     use super::program::{ProgramModule, discover_program};
     use super::scan::ModuleContext;
     use super::transfer::{CodeRebinding, UnitPolicy};
@@ -88,7 +88,116 @@ pub(super) fn run_program_fixture_with_callback(
             opaque_activation_sources: None,
         })
         .collect();
-    discover_program(&modules, roots)
+    let discovered = discover_program(&modules, roots)?;
+    assert_eq!(check_catalog_closure(sources, roots, &discovered), Ok(()));
+    Ok(discovered)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ClosureDifference {
+    missing: BTreeSet<ModuleId>,
+    unsupported: BTreeSet<ModuleId>,
+}
+
+// Derive edges from the emitted scans and the fixture catalog. A catalog
+// target without a discovery row still has a node, so DFS can find omissions.
+fn check_catalog_closure(
+    sources: &[(&str, &str)],
+    roots: &[ModuleId],
+    discovered: &BTreeMap<ModuleId, ModuleDiscovery>,
+) -> Result<(), ClosureDifference> {
+    use petgraph::graph::DiGraph;
+    use petgraph::visit::Dfs;
+
+    let catalog: BTreeMap<_, _> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, &(name, _))| (name, ModuleId(index)))
+        .collect();
+    let mut graph = DiGraph::<ModuleId, ()>::new();
+    let nodes: Vec<_> = (0..sources.len())
+        .map(|index| graph.add_node(ModuleId(index)))
+        .collect();
+    for (&module_id, module) in discovered {
+        let units = std::iter::once(&module.initializer)
+            .chain(module.owners.values())
+            .chain(module.contextual_calls.values().map(|call| &call.unit));
+        for unit in units {
+            let imports = &unit.scan().imports;
+            assert_eq!(
+                unit.admission_count(),
+                imports.len(),
+                "{module_id:?}, {imports:?}"
+            );
+            let expected: Vec<_> = imports
+                .iter()
+                .map(|name| {
+                    let admission = match catalog.get(name.as_str()) {
+                        Some(&target) => {
+                            graph.add_edge(nodes[module_id.0], nodes[target.0], ());
+                            SourceAdmission::Admitted(target)
+                        }
+                        None => SourceAdmission::RequiresResolver,
+                    };
+                    (name.as_str(), admission)
+                })
+                .collect();
+            assert_eq!(
+                unit.candidates().collect::<Vec<_>>(),
+                expected,
+                "{module_id:?}"
+            );
+        }
+    }
+    let mut reachable = BTreeSet::new();
+    let mut dfs = Dfs::empty(&graph);
+    for &root in roots {
+        dfs.move_to(nodes[root.0]);
+        while let Some(node) = dfs.next(&graph) {
+            reachable.insert(graph[node]);
+        }
+    }
+    let retained: BTreeSet<_> = discovered.keys().copied().collect();
+    if reachable == retained {
+        return Ok(());
+    }
+    Err(ClosureDifference {
+        missing: reachable.difference(&retained).copied().collect(),
+        unsupported: retained.difference(&reachable).copied().collect(),
+    })
+}
+
+#[test]
+fn catalog_closure_oracle_rejects_omitted_targets_and_unsupported_cycles() {
+    let sources = [
+        ("entry", "import leaf\n"),
+        ("leaf", "pass\n"),
+        ("cycle_left", "import cycle_right\n"),
+        ("cycle_right", "import cycle_left\n"),
+    ];
+    let [entry, leaf, left, right] = [ModuleId(0), ModuleId(1), ModuleId(2), ModuleId(3)];
+    let roots = [entry];
+    // Obtain genuine scan rows for both sides of the cycle before removing
+    // its root, so the two rows continue to support each other.
+    let mut discovered = run_program_fixture(&sources, &[entry, left], &[]).unwrap();
+    assert_eq!(
+        check_catalog_closure(&sources, &roots, &discovered),
+        Err(ClosureDifference {
+            missing: BTreeSet::new(),
+            unsupported: BTreeSet::from([left, right]),
+        })
+    );
+
+    assert!(discovered.remove(&left).is_some());
+    assert!(discovered.remove(&right).is_some());
+    assert!(discovered.remove(&leaf).is_some());
+    assert_eq!(
+        check_catalog_closure(&sources, &roots, &discovered),
+        Err(ClosureDifference {
+            missing: BTreeSet::from([leaf]),
+            unsupported: BTreeSet::new(),
+        })
+    );
 }
 
 #[test]

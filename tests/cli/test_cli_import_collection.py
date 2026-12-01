@@ -15779,6 +15779,88 @@ def test_discover_module_graph_prunes_removed_dependency_with_warm_source_reques
     assert "pkg.old" not in graph
 
 
+def test_discover_module_graph_retracts_and_restores_mutually_recursive_bodies(
+    tmp_path: Path, isolated_molt_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.default_paths import syntax_facts_store_root
+
+    project = tmp_path.resolve() / "project"
+    project.mkdir()
+    stdlib = tmp_path / "empty-stdlib"
+    stdlib.mkdir()
+    entry = project / "entry.py"
+    (project / "a.py").write_text(
+        "import b\ndef run(n):\n    if n:\n        return b.run(n - 1)\n    return 0\n",
+        encoding="utf-8",
+    )
+    (project / "b.py").write_text(
+        "import a\ndef run(n):\n    if n:\n        return a.run(n - 1)\n"
+        "    import leaf\n    return leaf.VALUE\n",
+        encoding="utf-8",
+    )
+    (project / "leaf.py").write_text("VALUE = 7\n", encoding="utf-8")
+    (project / "untouched.py").write_text("VALUE = 0\n", encoding="utf-8")
+
+    binary = cli_syntax_facts._default_producer().binary
+
+    def discover(
+        cache: Path, *, warm: bool
+    ) -> cli_module_graph_discovery._DiscoveredModuleGraph:
+        with monkeypatch.context() as patch:
+            patch.setenv("MOLT_CACHE", str(cache))
+            producer = cli_syntax_facts.SyntaxFactsProducer(
+                binary, syntax_facts_store_root(cache)
+            )
+            patch.setattr(cli_syntax_facts, "_default_producer", lambda: producer)
+            diagnostics = cli_module_resolution._ImportScanDiagnostics()
+            resolver = cli_module_resolution._ModuleResolutionCache(
+                import_scan_diagnostics=diagnostics
+            )
+            result = cli_module_graph_discovery._discover_module_graph_from_paths(
+                (entry,),
+                [project],
+                [project],
+                stdlib,
+                project,
+                set(),
+                resolver_cache=resolver,
+                full_scan_roots=True,
+            )
+        rows = diagnostics.payload(resolver.import_query_closure())
+        persisted = cli_models.ImportScanAdmission.PERSISTED
+        for module in ("a", "b", "untouched"):
+            assert (persisted in rows[module]["loads"]) is warm
+        assert ("hit" in resolver.syntax_facts.stats.store_reads) is warm
+        return result
+
+    # Removing the direct call to b still reaches its leaf through a. The
+    # cycle alone cannot keep its deferred bodies reachable.
+    one_caller = "print(a.run(1))\n"
+    revisions = (
+        ("two", one_caller + "print(b.run(0))\n", {"leaf"}),
+        ("one", one_caller, {"leaf"}),
+        ("none", "print(untouched.VALUE)\n", set()),
+        ("restored", one_caller, {"leaf"}),
+    )
+    for revision, body, deferred_imports in revisions:
+        entry.write_text("import a, b, untouched\n" + body, encoding="utf-8")
+        reused = discover(isolated_molt_cache, warm=revision != "two")
+        fresh = discover(tmp_path / f"fresh-{revision}", warm=False)
+        imports = {"a", "b", "untouched"} | deferred_imports
+        expected_graph = {name: project / f"{name}.py" for name in imports | {"entry"}}
+        assert reused.graph == fresh.graph == expected_graph, revision
+        assert reused.explicit_imports == fresh.explicit_imports == imports, revision
+        for result in (reused, fresh):
+            active_modules = {
+                source.module_name
+                for source in result.scan_authority.sources
+                if source.deferred_owners
+            }
+            assert active_modules == ({"a", "b"} if deferred_imports else set()), (
+                revision
+            )
+
+
 def test_resolved_artifact_hash_key_is_cached(tmp_path: Path) -> None:
     artifact = tmp_path / "dist" / "output.o"
     ARTIFACT_STATE._resolved_artifact_hash_key.cache_clear()

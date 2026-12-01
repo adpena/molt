@@ -227,15 +227,25 @@ forward coverage argument for every realized request. Use the existing independe
 policy and TIR proof-kind registry when a TIR pass consumes such a fact.
 [Typed identity and independent checks](foundation/typed_identity_state_machines.md)
 
-Use Quint for schedules and publication. Bind semantic observations at edit, failure, retry
-and commit to implementation traces. Require the distinguishing transition to occur and a
-selected mutant to fail on that transition. A four-revision Python discovery experiment with
-two mutually recursive functions produced the same graph with fresh and reused caches at
-each edit. The optional leaf remained after one caller was removed, disappeared after the
-last caller was removed, and returned after a caller was restored. A research Quint trace
-check reproduced those observations and rejected the stale-union mutant. A Lean prototype
-established the ranked-closure implication for monotone positive rules. Connecting a checker
-to the production Rust solver and measuring its costs remain HF-938 work.
+The default Lean build proves ranked closure for positive rules and specializes it to a
+directed graph of roots and admitted candidates. The Rust fixture checker independently
+resolves names in initializer, owner and contextual-call scans against the supplied catalog
+and checks reachability with petgraph. It detects both an omitted reachable module and a
+retained cycle whose last external root disappeared. Both checks take the emitted candidate
+edges as input. Proving that every realized import produces an edge or runtime obligation
+remains HF-938 work.
+[Lean reachability theorem](../../formal/lean/MoltTIR/AbstractInterp/DiscoveryCertificate.lean) ·
+[Rust discovery checks](../../runtime/molt-discovery/src/closed_world/tests.rs)
+
+The product regression removes one, then both, external calls into mutually recursive
+functions and restores one call. It compares fresh and reused discovery, including
+deferred body demands, and observes persisted scan and Rust syntax-store hits. Quint models
+publication under concurrency. Its named runs finish old work after a source or dependency
+edit, finish unaffected work after a sibling edit, and publish identical work from two
+builders. The proof gate checks which schedules actually ran. Production correspondence for
+these overlapping schedules and the cost of a Rust incremental solver remain open.
+[Discovery regression](../../tests/cli/test_cli_import_collection.py) ·
+[Quint cache model](../../formal/quint/molt_cache_coherence.qnt)
 
 ## Phase 1 progress
 
