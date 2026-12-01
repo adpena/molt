@@ -151,20 +151,29 @@ def test_check_exports_the_same_guarded_annotations_regardless_of_validation(
     assert facts["tool"] == "molt-check"
 
 
-def test_failed_strict_check_never_publishes_facts_even_without_diagnostics(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("diagnostic", ["", "entry.py:1:8: error[invalid-assignment]"])
+def test_failed_strict_check_preserves_diagnostic_and_previous_facts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    diagnostic: str,
 ) -> None:
     source = tmp_path / "entry.py"
     source.write_text("value: int = 1\n", encoding="utf-8")
     output = tmp_path / "facts.json"
     output.write_text("previous artifact\n", encoding="utf-8")
-    monkeypatch.setattr(typecheck, "_run_ty_check", lambda _, **kwargs: (False, ""))
+    monkeypatch.setattr(
+        typecheck, "_run_ty_check", lambda _, **kwargs: (False, diagnostic)
+    )
     assert (
         typecheck.check(
             str(source), str(output), strict=True, deterministic=False, json_output=True
         )
         != 0
     )
+    error = json.loads(capsys.readouterr().out)["errors"]
+    expected = "ty check failed; refusing strict type facts."
+    assert error == [f"{expected}\n{diagnostic}" if diagnostic else expected]
     assert output.read_text(encoding="utf-8") == "previous artifact\n"
 
 

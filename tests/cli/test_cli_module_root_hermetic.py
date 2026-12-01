@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from molt.cli import build_inputs as cli_build_inputs
-from molt.cli import deps as cli_deps
+from molt.cli import env_paths, module_resolution
 
 
 def test_resolve_module_roots_omits_auto_site_packages_when_hermetic(
@@ -15,7 +15,7 @@ def test_resolve_module_roots_omits_auto_site_packages_when_hermetic(
     explicit_root = tmp_path / "cpython-lib"
     venv_site = project_root / ".venv" / "lib" / "python3.12" / "site-packages"
     molt_venv_site = (
-        project_root / cli_deps.MOLT_VENV_DIR / "lib" / "python3.12" / "site-packages"
+        project_root / env_paths.MOLT_VENV_DIR / "lib" / "python3.12" / "site-packages"
     )
     vendor_root = project_root / "vendor" / "packages"
 
@@ -32,12 +32,12 @@ def test_resolve_module_roots_omits_auto_site_packages_when_hermetic(
     monkeypatch.setenv("MOLT_HERMETIC_MODULE_ROOTS", "1")
     monkeypatch.setenv("MOLT_MODULE_ROOTS", str(explicit_root))
 
-    roots = cli_build_inputs._resolve_module_roots(
+    roots = module_resolution.resolve_module_roots(
         project_root,
         cwd_root,
         entry_search_root=cwd_root,
         respect_pythonpath=False,
-    )
+    ).roots
 
     assert explicit_root.resolve() in roots
     assert vendor_root.resolve() in roots
@@ -67,7 +67,7 @@ def test_missing_module_root_env_entries_fail_closed(
         os.pathsep.join([str(real_root), str(missing_root), posix_style]),
     )
 
-    resolution = cli_build_inputs._resolve_module_root_resolution(
+    resolution = module_resolution.resolve_module_roots(
         project_root,
         project_root,
         entry_search_root=project_root,

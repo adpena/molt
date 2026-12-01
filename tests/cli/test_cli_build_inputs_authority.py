@@ -37,8 +37,6 @@ _BUILD_INPUT_NAMES = (
     "_resolve_build_entry",
     "_resolve_build_entry_selector",
     "_resolve_entry_module",
-    "_resolve_module_root_resolution",
-    "_resolve_module_roots",
     "_resolve_wrapper_build_entry",
     "_configured_build_entry_selector",
     "_entry_value_looks_like_path",
@@ -341,7 +339,7 @@ def test_root_selection_retains_missing_root_candidates(
     tmp_path: Path, relative: str
 ) -> None:
     owner = PythonImportTopology()
-    before = build_inputs._resolve_module_root_resolution(
+    before = module_resolution.resolve_module_roots(
         tmp_path,
         tmp_path,
         entry_search_root=tmp_path,
@@ -352,7 +350,7 @@ def test_root_selection_retains_missing_root_candidates(
     added = tmp_path / relative
     assert added not in before.roots
     added.mkdir(parents=True)
-    after = build_inputs._resolve_module_root_resolution(
+    after = module_resolution.resolve_module_roots(
         tmp_path, tmp_path, entry_search_root=tmp_path, respect_pythonpath=False, env={}
     )
     assert added in after.roots
@@ -370,7 +368,7 @@ def test_relative_root_alias_uses_request_cwd_and_retains_selector(
     (vendor / "__init__.py").write_text("pass\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     owner = PythonImportTopology()
-    selected = build_inputs._resolve_module_root_resolution(
+    selected = module_resolution.resolve_module_roots(
         project,
         project,
         entry_search_root=project,
@@ -440,7 +438,7 @@ def test_venv_root_selection_custodies_version_and_site_misses(
     if existing_version:
         version.mkdir()
     owner = PythonImportTopology()
-    before = build_inputs._resolve_module_root_resolution(
+    before = module_resolution.resolve_module_roots(
         tmp_path,
         tmp_path,
         entry_search_root=tmp_path,
@@ -451,7 +449,7 @@ def test_venv_root_selection_custodies_version_and_site_misses(
     site = version / "site-packages"
     assert site not in before.roots
     site.mkdir(parents=True)
-    after = build_inputs._resolve_module_root_resolution(
+    after = module_resolution.resolve_module_roots(
         tmp_path, tmp_path, entry_search_root=tmp_path, respect_pythonpath=False, env={}
     )
     assert site in after.roots
