@@ -268,6 +268,11 @@ impl Results {
             }
             let element = child_results.map(|key| completed[&key]);
             let joined_items = positions.zip(element).and_then(|(positions, element)| {
+                // A positional projection earns an item vector only when it
+                // distinguishes a position from the common element summary.
+                if positions.iter().all(|key| completed[key] == element) {
+                    return None;
+                }
                 let summary = self.get(element);
                 let items: Option<Vec<_>> = positions
                     .iter()
@@ -301,6 +306,13 @@ impl Results {
             || current[1..]
                 .iter()
                 .all(|&id| self.get(id).items == Some(first_items))
+        {
+            return None;
+        }
+        // Without source origins there is no positional provenance to refine.
+        if current
+            .iter()
+            .all(|&id| self.keys(self.get(id).exposed_source_origins).is_empty())
         {
             return None;
         }

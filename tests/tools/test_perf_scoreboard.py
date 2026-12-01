@@ -2886,7 +2886,13 @@ def test_cli_admits_one_engine_before_cells_and_retains_checkpoints(
         return subprocess.CompletedProcess(command, 0, "24.1.0\n", "")
 
     monkeypatch.setattr(node_runtime, "resolve_executable", resolve)
-    monkeypatch.setattr(node_runtime.process_guard, "run_completed_command", probe)
+    install_module_view(
+        monkeypatch,
+        "process_guard",
+        node_runtime.process_guard,
+        node_runtime,
+        run_completed_command=probe,
+    )
     monkeypatch.setattr(cli, "_observe_cpython_runtime", lambda cmd: {})
     monkeypatch.setattr(cli, "capture_current_python_runtime", lambda: {})
     monkeypatch.setattr(ps, "_git_rev", lambda: "a" * 40)

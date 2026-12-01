@@ -3481,6 +3481,22 @@ fn function_facts_against_recorded_bindings() {
 }
 
 #[test]
+fn joining_literal_tuples_keeps_the_common_element_summary() {
+    let tree = tree_of("values = [(1, 2), (3, 4)]", 12);
+    let list = tree
+        .walk(Tree::ROOT)
+        .into_iter()
+        .find(|&node| matches!(tree.node(node), Node::List { .. }))
+        .expect("the list of tuple alternatives");
+    let mut results = crate::facts::result::Results::new();
+    let list_result = results.expression(&tree, list, None);
+    let tuple = results.get(list_result).element.expect("a tuple element");
+    let tuple = results.get(tuple);
+    assert!(tuple.items.is_none());
+    assert!(!tuple.recursively_stable);
+}
+
+#[test]
 fn tuple_alternatives_keep_positional_source_call_origins() {
     use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
