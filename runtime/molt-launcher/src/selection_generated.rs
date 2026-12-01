@@ -736,13 +736,38 @@ pub(crate) const COMPILE_CACHE_RELATIVE: &[&str] = &[
     ".molt_cache",
 ];
 
+/// DX's explicit artifact root selector.
+pub(crate) const ARTIFACT_ROOT_ENV: &str = "MOLT_EXT_ROOT";
 /// dx.artifact_root_binding_path's record name.
 pub(crate) const ARTIFACT_BINDING_NAME: &str = "artifact-root.v2.json";
+/// The legacy binding refused by DX pending explicit provisioning.
+pub(crate) const ARTIFACT_BINDING_LEGACY_NAME: &str = "artifact-root.json";
 /// dx._ARTIFACT_BINDING_SCHEMA.
 pub(crate) const ARTIFACT_BINDING_SCHEMA: &str = "molt.artifact-root-binding.v2";
 /// dx._ARTIFACT_BINDING_MAX_BYTES.
 pub(crate) const ARTIFACT_BINDING_MAX_BYTES: u64 = 16_384;
+/// DX's external artifact root capacity setting.
+pub(crate) const ARTIFACT_FREE_ENV: &str = "MOLT_EXTERNAL_MIN_FREE_GB";
+/// DX's default required external root capacity, in bytes.
+pub(crate) const ARTIFACT_FREE_DEFAULT_BYTES: u64 = 21_474_836_480;
+/// Bytes in one GiB, from the capacity authority.
+pub(crate) const GIB_BYTES: u64 = 1_073_741_824;
+/// The capacity authority's volume responsiveness deadline, in nanoseconds.
+pub(crate) const VOLUME_RESPONSE_DEADLINE_NS: u64 = 15_000_000_000;
 /// custody_layout._GIT_PATH_BYTES: a larger Git path record is refused.
 pub(crate) const GIT_PATH_BYTES: u64 = 65_536;
 /// checkout_state.USE_RESOLUTION_S in nanoseconds.
 pub(crate) const USE_RESOLUTION_NS: u64 = 3_600_000_000_000;
+
+/// The on-disk durable volume identity kinds.
+#[derive(Debug, serde::Deserialize, PartialEq, Eq)]
+pub(crate) enum VolumeKind {
+    #[serde(rename = "apple-uuid")]
+    AppleUuid,
+    #[serde(rename = "linux-uuid")]
+    LinuxUuid,
+    #[serde(rename = "windows-serial")]
+    WindowsSerial,
+    #[serde(rename = "boot-scoped")]
+    BootScoped,
+}

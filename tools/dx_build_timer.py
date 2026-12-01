@@ -473,7 +473,9 @@ def _is_native_launcher(path: Path) -> bool:
     """A native `molt`, not a console script (which starts with `#!`)."""
     try:
         with path.open("rb") as stream:
-            return path.is_file() and os.access(path, os.X_OK) and stream.read(2) != b"#!"
+            return (
+                path.is_file() and os.access(path, os.X_OK) and stream.read(2) != b"#!"
+            )
     except OSError:
         return False
 
@@ -509,7 +511,9 @@ def _molt_launcher(python: str, staging: Path, env: Mapping[str, str]) -> Path:
     ]
     proc, _ = _run_completed(cmd, build_env, REPO_ROOT, progress_label="molt launcher")
     if proc.returncode != 0:
-        raise RuntimeError(f"cannot build the molt launcher:\n{_output_text(proc.stderr)[-4000:]}")
+        raise RuntimeError(
+            f"cannot build the molt launcher:\n{_output_text(proc.stderr)[-4000:]}"
+        )
     built = next(
         (
             Path(message["executable"])

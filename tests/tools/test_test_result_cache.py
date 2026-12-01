@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tools import test_result_cache as cache
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -151,3 +153,16 @@ def test_a_stopped_session_records_nothing(tmp_path: Path) -> None:
         SimpleNamespace(shouldfail=False, shouldstop=False), 2
     )
     assert cache.recorded_pass("a" * 64, directory=tmp_path) is None
+
+
+def test_environment_identity_preserves_semantic_inputs_and_os_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_HOST_INPUT", "first")
+    first = cache.environment_key()
+    monkeypatch.setenv("CODEX_TOOL_CALL_ID", "another call")
+    assert cache.environment_key() == first
+    monkeypatch.setenv("TEST_HOST_INPUT", "second")
+    assert cache.environment_key() != first
+    monkeypatch.setenv("TEST_HOST_INPUT", "raw\udcff")
+    assert len(cache.environment_key()) == 64

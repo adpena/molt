@@ -6,13 +6,14 @@
 //! decides the miss, independent of thread timing (I5).
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
@@ -326,12 +327,21 @@ fn now_ns() -> i64 {
 
 /// The one build-record check (I1, I5, I6). Never panics.
 pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
+    check_before_close(record_path, key, cwd, || {})
+}
+
+fn check_before_close(
+    record_path: &Path,
+    key: &[u8; 32],
+    cwd: &Path,
+    before_close: impl FnOnce(),
+) -> Verdict {
     let record_file = match open_regular(record_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return miss(MissKind::NoRecord, None);
         }
-        Err(_) => return miss(MissKind::Unreadable, Some(record_path)),
+        _ => return miss(MissKind::Unreadable, Some(record_path)),
     };
     let limit = u64::from(MAX_BUILD_RECORD_BYTES);
     let Ok(metadata) = record_file.metadata() else {
@@ -341,12 +351,26 @@ pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
         return miss(MissKind::Unreadable, Some(record_path));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    if record_file.take(limit + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > limit {
+    if (&record_file)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > limit
+    {
         return miss(MissKind::Unreadable, Some(record_path));
     }
-    let record: BuildRecord = match rmp_serde::from_slice(&bytes) {
-        Ok(record) => record,
-        Err(_) => return miss(MissKind::Unreadable, Some(record_path)),
+    let unchanged = |current: Metadata| {
+        current.dev() == metadata.dev() && metadata_token(&current) == metadata_token(&metadata)
+    };
+    if !record_file.metadata().is_ok_and(&unchanged)
+        || !fs::metadata(record_path).is_ok_and(unchanged)
+    {
+        return miss(MissKind::Unreadable, Some(record_path));
+    }
+    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes));
+    let record = match BuildRecord::deserialize(&mut decoder) {
+        Ok(record) if decoder.position() == bytes.len() as u64 => record,
+        _ => return miss(MissKind::Unreadable, Some(record_path)),
     };
     if *record.schema_digest != SCHEMA_DIGEST {
         return miss(MissKind::SchemaMismatch, None);
@@ -372,7 +396,7 @@ pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
     {
         return miss(MissKind::Unreadable, Some(record_path));
     }
-    let mut parents: Vec<&Path> = Vec::new();
+    let mut parents: Vec<&Path> = output.parent().into_iter().collect();
     for row in &record.products {
         let Some(product) = path(row.path) else {
             return miss(MissKind::Unreadable, Some(record_path));
@@ -411,15 +435,29 @@ pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
     if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
         return miss(MissKind::MaintenanceDue, None);
     }
-    if let Ok(metadata) = fs::metadata(record_path)
-        && metadata
-            .modified()
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age > Duration::from_nanos(RECORD_REFRESH_INTERVAL_NS as u64))
-        && let Ok(file) = fs::OpenOptions::new().write(true).open(record_path)
+    before_close();
+    // A different build can publish a journal-free atomic replacement while
+    // input validation runs. Fence every published generation at the decision.
+    if stat_token(output).as_ref() != Some(&record.output_token) {
+        return miss(MissKind::OutputChanged, Some(output));
+    }
+    for row in &record.products {
+        let Some(product) = path(row.path) else {
+            return miss(MissKind::Unreadable, Some(record_path));
+        };
+        if stat_token(product).as_ref() != Some(&row.token) {
+            return miss(MissKind::ProductChanged, Some(product));
+        }
+    }
+    if metadata
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > Duration::from_nanos(RECORD_REFRESH_INTERVAL_NS as u64))
     {
-        let _ = file.set_modified(SystemTime::now());
+        // Keep the nonblocking admitted handle: reopening the pathname for
+        // writing could block on a FIFO substituted after the check.
+        let _ = record_file.set_modified(SystemTime::now());
     }
     Verdict::Hit(Hit {
         consumer: consumer.clone(),
@@ -441,19 +479,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "molt-launcher-record-{name}-{}-{}",
-                std::process::id(),
-                now_ns()
-            ));
-            fs::create_dir_all(&path).expect("scratch");
-            Self(fs::canonicalize(path).expect("canonical scratch"))
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            let artifacts = crate::cargo_test_artifacts::CargoTestArtifacts::new(&format!(
+                "molt-launcher-record-{name}"
+            ))
+            .expect("Cargo-owned scratch");
+            Self(artifacts.path().to_path_buf())
         }
     }
 
@@ -603,6 +633,54 @@ mod tests {
         record.maintained_at_ns = now_ns();
         record.files[0].path = NO_PATH;
         assert_eq!(reason(&record), MissKind::Unreadable);
+    }
+
+    #[test]
+    fn a_publisher_replacing_any_product_during_validation_refuses_replay() {
+        for additional in [false, true] {
+            let scratch = Scratch::new("replacement");
+            let source = scratch.0.join("app.py");
+            let output = scratch.0.join("app");
+            let product = scratch.0.join("linked");
+            let record_path = scratch.0.join("record.rec");
+            fs::write(&source, b"print(1)\n").expect("source");
+            fs::write(&output, b"binary").expect("output");
+            fs::write(&product, b"linked binary").expect("product");
+            fs::write(&record_path, b"").expect("record coordinate");
+            let key = [7u8; 32];
+            let mut record = record_for(&scratch.0, &output, &source, key);
+            if additional {
+                let index = record.paths.len() as u32;
+                record.paths.push(PathNode {
+                    parent: record.paths[record.output as usize].parent,
+                    name: ByteBuf::from(b"linked".to_vec()),
+                });
+                record.products.push(ProductRow {
+                    path: index,
+                    token: stat_token(&product).expect("product token"),
+                });
+            }
+            fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
+            let replaced = if additional { &product } else { &output };
+            let verdict = check_before_close(&record_path, &key, &scratch.0, || {
+                // A legal single-output publisher can atomically replace its
+                // destination without leaving a multi-product journal.
+                let stage = scratch.0.join("replacement");
+                fs::write(&stage, b"another build's binary").expect("stage");
+                fs::rename(stage, replaced).expect("publish");
+            });
+            let Verdict::Miss(reason) = verdict else {
+                panic!("replaced product replayed");
+            };
+            assert_eq!(
+                reason.kind,
+                if additional {
+                    MissKind::ProductChanged
+                } else {
+                    MissKind::OutputChanged
+                }
+            );
+        }
     }
 
     #[test]

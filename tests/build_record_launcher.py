@@ -131,7 +131,11 @@ def launcher_verdict(
         ],
         check=True,
     )
-    return json.loads(completed.stdout)
+    verdict = json.loads(completed.stdout)
+    for field in ("consumer", "use_stamp", "path"):
+        if verdict.get(field) is not None:
+            verdict[field] = os.fsdecode(bytes(verdict[field]))
+    return verdict
 
 
 def launcher_check(

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,23 +43,10 @@ def compiler_surface_digest(blobs: Mapping[str, str]) -> str:
 
 
 def environment_key() -> str:
-    """The request-key authority's identity of the environment and interpreter.
+    """Bind a test result to the host environment and interpreter."""
+    from tools.test_environment_identity import environment_identity
 
-    The checkout path is left out so a pass is reusable across landing
-    worktrees; a test whose outcome depends on it is found by postsubmit.
-    """
-    from molt.build_record import request_key
-
-    key = request_key(
-        {"schema": SCHEMA},
-        environment=os.environ,
-        cwd="<checkout>",
-        interpreter=sys.executable,
-        interpreter_version=sys.version,
-        host={"platform": sys.platform},
-    )
-    assert key is not None
-    return key
+    return environment_identity(cwd="<checkout>")
 
 
 def file_key(

@@ -27,6 +27,18 @@ value = 16_777_216
 doc = "Maximum encoded build-record size. Larger records take the full build path."
 
 [[constant]]
+name = "BUNDLE_ADMISSION_LENGTH_BYTES"
+type = "u32"
+value = 4
+doc = "Width of the unsigned big-endian JSON body length in the bootstrap frame."
+
+[[constant]]
+name = "MAX_BUNDLE_ADMISSION_BYTES"
+type = "u32"
+value = 16_777_216
+doc = "Maximum JSON payload returned by the admitted bundle bootstrap."
+
+[[constant]]
 name = "RECORD_REFRESH_INTERVAL_NS"
 type = "i64"
 value = 3_600_000_000_000
@@ -204,7 +216,7 @@ fields = [
   { name = "probes", type = "[ProbeRow]" },
   { name = "listings", type = "[ListingRow]" },
   { name = "use_stamp", type = "bytes?", doc = "The environment's checkout-state use stamp a hit renews, never creates." },
-  { name = "maintained_at_ns", type = "i64", doc = "When the writing process ran checkout-state and cache maintenance." },
+  { name = "maintained_at_ns", type = "i64", doc = "Successful record publication time; one-day expiry lets the ordinary build schedule maintenance." },
 ]
 
 [[struct]]
@@ -227,6 +239,19 @@ fields = [
 ]
 
 [[struct]]
+name = "BundleAdmission"
+doc = "State returned by the embedded bootstrap after live bundle and dependency admission."
+fields = [
+  { name = "schema_digest", type = "bytes32" },
+  { name = "bundle_generation", type = "str", doc = "The verified bootstrap inputs and outer CPython generation." },
+  { name = "interpreter", type = "bytes", doc = "The selected dependency environment interpreter." },
+  { name = "cwd", type = "bytes", doc = "The working directory after outer Python startup and bootstrap." },
+  { name = "argv", type = "[bytes]", doc = "The final interpreter's arguments after its executable." },
+  { name = "compiler_args", type = "[bytes]", doc = "The effective CLI arguments after outer Python startup, used for request identity." },
+  { name = "environment", type = "[EnvEntry]", doc = "The final interpreter's effective environment after bootstrap." },
+]
+
+[[struct]]
 name = "KeyMaterial"
 doc = "Everything a request's key covers; the key is the SHA-256 of this value's encoding."
 fields = [
@@ -235,6 +260,9 @@ fields = [
   { name = "cwd", type = "bytes" },
   { name = "environment", type = "[EnvEntry]", doc = "Sorted by name bytes, without session, output-neutral and handoff names." },
   { name = "mode", type = "LaunchMode" },
+  { name = "launcher", type = "bytes", doc = "The canonical executable selecting the compiler install." },
+  { name = "launcher_token", type = "StatToken", doc = "The selected launcher generation; replacement invalidates reuse." },
+  { name = "bundle_generation", type = "str?", doc = "Verified release bootstrap generation, present for admitted bundles." },
   { name = "interpreter", type = "bytes", doc = "The interpreter path as selected, before resolution." },
   { name = "host", type = "[bytes]", doc = "uname sysname, release, machine and the CPU identity." },
 ]

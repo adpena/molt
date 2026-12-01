@@ -2,7 +2,8 @@
 
 Each input authority reports what it reads through `molt.input_report` when it
 reads it; an audit hook observes the reads no authority reports. This module
-owns the ledger those facts reach, the request key and the record. A successful
+owns the ledger those facts reach and the record writer. The native launcher
+owns request identity and replay. A successful
 build whose ledger holds no refusal and no racy input records those facts with
 the token of the binary it published. The next build of the same request
 re-checks metadata inputs by stat and consumed source bytes by checksum: when
@@ -13,18 +14,15 @@ so a `touch` costs one hash. Anything unproven means a full build.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import stat
 import sys
 import threading
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import msgspec
 
@@ -51,38 +49,6 @@ _RECORD_SUFFIX = ".rec"
 _SEP = os.fsencode(os.sep)
 _U64_MASK = (1 << 64) - 1
 _ENCODER = msgspec.msgpack.Encoder()
-# Keys that name the terminal or login session. No build step reads them for
-# its artifact (`TERM` only styles progress output); they change between
-# shells and would defeat every hit. Everything else is keyed, `PWD` included:
-# compilers may take the debug-info directory from it.
-_SESSION_ENVIRONMENT_KEYS = frozenset(
-    {
-        "_",
-        # The agent's execution request id changes on every shell command.
-        "CODEX_TOOL_CALL_ID",
-        "COLORTERM",
-        "COLUMNS",
-        "ITERM_PROFILE",
-        "ITERM_SESSION_ID",
-        "LINES",
-        "OLDPWD",
-        # pytest's temporary root, which the memory guard rebinds to each
-        # guarded child's scratch lease; only pytest reads it.
-        "PYTEST_DEBUG_TEMPROOT",
-        "SECURITYSESSIONID",
-        "SHLVL",
-        "SSH_AGENT_PID",
-        "SSH_AUTH_SOCK",
-        "TERM",
-        "TERM_PROGRAM",
-        "TERM_PROGRAM_VERSION",
-        "TERM_SESSION_ID",
-        "TMUX",
-        "TMUX_PANE",
-        "__CFBundleIdentifier",
-        "__CF_USER_TEXT_ENCODING",
-    }
-)
 # Records unused this long are trimmed; a hit refreshes its record's mtime at
 # most once per interval, and trimming runs at most once per interval.
 _RECORD_UNUSED_LIMIT_NS = 7 * 24 * 3600 * 1_000_000_000
@@ -376,6 +342,15 @@ def report_python_startup() -> None:
         return
     import locale
     import site
+    from importlib.machinery import all_suffixes
+
+    from molt import __file__ as molt_package
+
+    installed_customization = (
+        None
+        if molt_package is None
+        else Path(molt_package).parent.parent / "sitecustomize.py"
+    )
 
     executable = Path(sys.executable)
     for parent in (executable.parent, executable.parent.parent):
@@ -391,8 +366,30 @@ def report_python_startup() -> None:
             continue
         if stat.S_ISDIR(observed[1]):
             input_report.report_directory(root)
+            # site logs ordinary customization import failures and continues,
+            # removing the failed module from sys.modules. Presence must be
+            # observed independently of whether its import completed.
+            for module in ("sitecustomize", "usercustomize"):
+                for suffix in all_suffixes():
+                    for candidate in (
+                        root / f"{module}{suffix}",
+                        root / module / f"__init__{suffix}",
+                    ):
+                        customization = input_report.report_probe(candidate)
+                        if customization is None or not customization[0]:
+                            continue
+                        input_report.report_file(candidate)
+                        if (
+                            installed_customization is None
+                            or Path(customization[0])
+                            != installed_customization.resolve()
+                        ):
+                            input_report.refuse(
+                                f"external Python startup customization: {candidate}"
+                            )
         elif stat.S_ISREG(observed[1]):
             input_report.report_file(root)
+            input_report.refuse(f"Python startup import archive: {root}")
 
     site_roots = site.getsitepackages()
     if site.ENABLE_USER_SITE:
@@ -432,20 +429,13 @@ def report_python_startup() -> None:
                 f"Python startup inputs under {root} could not be read: {error}"
             )
 
-    from molt import __file__ as molt_package
-
     customization = sys.modules.get("sitecustomize")
     if customization is not None:
-        installed = (
-            None
-            if molt_package is None
-            else Path(molt_package).parent.parent / "sitecustomize.py"
-        )
         origin = getattr(customization, "__file__", None)
         if (
-            installed is None
+            installed_customization is None
             or origin is None
-            or Path(origin).resolve() != installed.resolve()
+            or Path(origin).resolve() != installed_customization.resolve()
         ):
             input_report.refuse("external Python sitecustomize executed")
     if "usercustomize" in sys.modules:
@@ -499,60 +489,6 @@ def recording(
             input_report.remove_sink()
             tempfile.tempdir = previous_temporary
             input_report.merge_worker_logs(ledger, log_dir)
-
-
-def request_key(
-    arguments: Mapping[str, Any],
-    *,
-    environment: Mapping[str, str],
-    cwd: str,
-    interpreter: str,
-    interpreter_version: str,
-    host: Mapping[str, str],
-) -> str | None:
-    """Identity of one build request, or None when it is not plain data.
-
-    The environment is keyed whole except terminal-session names and the
-    registry's output-neutral names: a guarded build carries a fresh guard
-    token, marker and scratch lease, and memory budgets measured at launch.
-    """
-    from molt.dx import generated_session_id
-    from molt.environment_registry import load_registry
-
-    # The registry loads only when a MOLT_* name is set, as at CLI start.
-    registry = (
-        load_registry() if any(key.startswith("MOLT_") for key in environment) else None
-    )
-    excluded = _SESSION_ENVIRONMENT_KEYS
-    if generated_session_id(environment):
-        # DX gives each process a routing label while selecting the same
-        # unpinned Cargo target and user output layout.
-        excluded = excluded | {"MOLT_SESSION_ID"}
-    material = {
-        "schema": "molt-build-record-v10",
-        "arguments": dict(arguments),
-        "cwd": cwd,
-        "interpreter": interpreter,
-        "interpreter_version": interpreter_version,
-        "host": dict(host),
-        "environment": {
-            key: value
-            for key, value in environment.items()
-            if key not in excluded
-            and not (
-                registry is not None
-                and key.startswith("MOLT_")
-                and registry.is_output_neutral(key)
-            )
-        },
-    }
-    try:
-        encoded = json.dumps(
-            material, sort_keys=True, separators=(",", ":"), allow_nan=False
-        )
-    except (TypeError, ValueError):
-        return None
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def record_path(state_root: Path, key: str) -> Path:

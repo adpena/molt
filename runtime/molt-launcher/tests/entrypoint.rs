@@ -37,7 +37,10 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
     fs::create_dir_all(private_python.parent().expect("private interpreter parent"))
         .expect("private interpreter directory");
     fs::write(&private_python, b"not an interpreter").expect("broken interpreter binding");
-    let verify = |path: &std::path::Path, project_override: Option<&str>, override_python| {
+    let verify = |path: &std::path::Path,
+                  project_override: Option<&str>,
+                  override_python,
+                  search_path: Option<&std::ffi::OsStr>| {
         let mut command = artifacts.command(path).expect("launcher command");
         command
             .args([
@@ -58,6 +61,9 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         } else {
             command.env_remove("PYTHON");
         }
+        if let Some(search_path) = search_path {
+            command.env("PATH", search_path);
+        }
         if let Some(project) = project_override {
             command
                 .env("MOLT_PROJECT_ROOT", project)
@@ -77,8 +83,8 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         );
     };
     // An explicit interpreter overrides even a broken package-manager binding.
-    verify(&executable, None, true);
-    verify(&executable, Some("explicit project"), true);
+    verify(&executable, None, true, None);
+    verify(&executable, Some("explicit project"), true, None);
     let mut broken_command = artifacts.command(&executable).expect("launcher command");
     let broken = broken_command
         .current_dir(&unrelated)
@@ -91,15 +97,33 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         "{broken:?}"
     );
     fs::copy(python, &private_python).expect("install private interpreter binding");
-    verify(&executable, None, false);
+    verify(&executable, None, false, None);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let links = temporary.join("links");
         fs::create_dir(&links).expect("links");
         let link = links.join("molt");
         symlink(&executable, &link).expect("launcher symlink");
-        verify(&link, None, false);
+        verify(&link, None, false, None);
+
+        fs::remove_file(&private_python).expect("retire private interpreter fixture");
+        let denied = temporary.join("denied");
+        let allowed = temporary.join("allowed");
+        fs::create_dir(&denied).expect("earlier PATH entry");
+        fs::create_dir(&allowed).expect("later PATH entry");
+        let first = denied.join("python3");
+        fs::write(&first, b"unusable interpreter").expect("denied file");
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let mode = if unsafe { libc::geteuid() } == 0 {
+            0o600
+        } else {
+            0o611
+        };
+        fs::set_permissions(&first, fs::Permissions::from_mode(mode)).expect("deny owner execute");
+        symlink(python, allowed.join("python3")).expect("allowed interpreter");
+        let search_path = std::env::join_paths([denied, allowed]).expect("fixture PATH");
+        verify(&link, None, false, Some(&search_path));
     }
 }
 
@@ -234,4 +258,159 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
         Some("NoHandoff"),
         "only build checks a record, and an inherited handoff never passes"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn records_bind_the_selected_bundle_and_preserve_non_utf8_invocations() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-bundle-identity")
+        .expect("launcher fixture");
+    let temporary = artifacts.path();
+    let mut executables = Vec::new();
+    for name in ["bundle-a", "bundle-b"] {
+        let bundle = temporary.join(name);
+        fs::create_dir_all(bundle.join("bin")).expect("bin");
+        fs::create_dir_all(bundle.join("source")).expect("source");
+        fs::write(bundle.join("source/release-compiler-source.json"), b"{}").expect("manifest");
+        let executable = bundle.join("bin/molt");
+        fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+        executables.push(executable);
+    }
+    // APFS requires UTF-8 filenames. Linux filesystems also exercise raw cwd
+    // bytes; every POSIX host still exercises raw argv and environment bytes.
+    #[cfg(target_os = "linux")]
+    let (project, other_project) = (
+        temporary.join(OsString::from_vec(b"project-\xff".to_vec())),
+        temporary.join(OsString::from_vec(b"project-\xfe".to_vec())),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (project, other_project) = (temporary.join("project"), temporary.join("other-project"));
+    fs::create_dir_all(&project).expect("project");
+    fs::create_dir_all(&other_project).expect("other project");
+    let log = temporary.join("starts.log");
+    let refusal = temporary.join("reject admission");
+    let run = |executable: &std::path::Path,
+               cwd: &std::path::Path,
+               argument: u8,
+               environment: u8,
+               status: i32| {
+        let result = artifacts
+            .command(executable)
+            .expect("launcher command")
+            .arg("build")
+            .arg(OsString::from_vec(vec![b'a', argument]))
+            .current_dir(cwd)
+            .env("PYTHON", env!("CARGO_BIN_EXE_molt-launcher-python-probe"))
+            .env(
+                "PROBE_FINAL_INTERPRETER",
+                env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
+            )
+            .env("PROBE_ADMISSION_REFUSAL", &refusal)
+            .env("MOLT_CACHE", temporary.join("cache"))
+            .env(
+                OsString::from_vec(b"RAW_\xff".to_vec()),
+                OsString::from_vec(vec![environment]),
+            )
+            .env("PROBE_LOG", &log)
+            .env("PROBE_OUTPUT", temporary.join("app"))
+            .output()
+            .expect("launch");
+        assert_eq!(result.status.code(), Some(status), "{result:?}");
+    };
+    run(&executables[0], &project, 0xff, 0xff, 0);
+    run(&executables[0], &project, 0xff, 0xff, 0);
+    assert_eq!(fs::read_to_string(&log).expect("log"), "NoRecord\n");
+    fs::write(&refusal, []).expect("refuse after closing a valid receipt");
+    run(&executables[0], &project, 0xff, 0xff, 31);
+    assert_eq!(fs::read_to_string(&log).expect("log"), "NoRecord\n");
+    fs::remove_file(&refusal).expect("allow bootstrap again");
+    run(&executables[1], &project, 0xff, 0xff, 0);
+    assert_eq!(
+        fs::read_to_string(&log).expect("log"),
+        "NoRecord\nNoRecord\n",
+        "the old bundle and its source still exist, but a different selected bundle must compile"
+    );
+    run(&executables[1], &project, 0xff, 0xff, 0);
+    run(&executables[1], &project, 0xfe, 0xff, 0);
+    run(&executables[1], &project, 0xfe, 0xfe, 0);
+    run(&executables[1], &other_project, 0xfe, 0xfe, 0);
+    assert_eq!(
+        fs::read_to_string(&log).expect("log").lines().count(),
+        5,
+        "raw argument, environment and cwd bytes each select a distinct build"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-bundle-frame")
+        .expect("launcher fixture");
+    let root = artifacts.path();
+    fs::create_dir_all(root.join("bin")).expect("bin");
+    fs::create_dir_all(root.join("source")).expect("source");
+    fs::write(root.join("source/release-compiler-source.json"), b"{}").expect("manifest");
+    let launcher = root.join("bin/molt");
+    fs::copy(env!("CARGO_BIN_EXE_molt"), &launcher).expect("launcher");
+    let log = root.join("starts.log");
+
+    let run = |frame, code| {
+        let mut child = artifacts
+            .command(&launcher)
+            .expect("launcher command")
+            .args(["build", "app.py"])
+            .env("PYTHON", env!("CARGO_BIN_EXE_molt-launcher-python-probe"))
+            .env(
+                "PROBE_FINAL_INTERPRETER",
+                env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
+            )
+            .env("PROBE_ADMISSION_REFUSAL", root.join("allow"))
+            .env("PROBE_ADMISSION_FRAME", frame)
+            .env("PROBE_LOG", &log)
+            .env("PROBE_OUTPUT", root.join("app"))
+            .env("MOLT_CACHE", root.join("cache"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("launch bundle");
+        let release = child.stdin.take().expect("test hold channel");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let exited_before_release = loop {
+            if child.try_wait().expect("check launcher status").is_some() {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        // The inherited stdio streams are still held until release, regardless
+        // of whether the launcher correctly returned while its socket was held.
+        drop(release);
+        let result = child.wait_with_output().expect("collect bundle output");
+        assert!(
+            exited_before_release,
+            "launcher waited for unrelated inherited descriptors ({frame})"
+        );
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        String::from_utf8(result.stderr).expect("launcher diagnostics")
+    };
+
+    run("complete", 0);
+    assert!(run("complete", 0).contains("(inputs unchanged)"));
+    for frame in ["short-header", "short-body"] {
+        let stderr = run(frame, 1);
+        assert!(
+            stderr.contains("incomplete bundle bootstrap admission"),
+            "{stderr}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&log).expect("CLI starts"), "NoRecord\n");
 }

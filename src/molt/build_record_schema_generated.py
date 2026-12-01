@@ -10,12 +10,16 @@ import msgspec
 
 # The SHA-256 of the schema TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "21b376df1d0b2ef4a303c0c424d97a52486d32d51209afc44a61ea76296bbe30"
+    "e20a83c0da67a4a445a5c265725d54deca47c2eb383f5b38e7ce906d84e62115"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
 # Maximum encoded build-record size. Larger records take the full build path.
 MAX_BUILD_RECORD_BYTES: Final = 0x1000000
+# Width of the unsigned big-endian JSON body length in the bootstrap frame.
+BUNDLE_ADMISSION_LENGTH_BYTES: Final = 0x4
+# Maximum JSON payload returned by the admitted bundle bootstrap.
+MAX_BUNDLE_ADMISSION_BYTES: Final = 0x1000000
 # A hit renews its record's mtime at most this often; trimming runs at most this often.
 RECORD_REFRESH_INTERVAL_NS: Final = 3_600_000_000_000
 # A record whose writer last ran checkout-state and cache maintenance longer ago than this is a miss (`maintenance_due`), so maintenance never starves behind hits.
@@ -231,7 +235,7 @@ class BuildRecord(
     listings: tuple[ListingRow, ...]
     # The environment's checkout-state use stamp a hit renews, never creates.
     use_stamp: bytes | None
-    # When the writing process ran checkout-state and cache maintenance.
+    # Successful record publication time; one-day expiry lets the ordinary build schedule maintenance.
     maintained_at_ns: I64
 
 
@@ -266,6 +270,30 @@ class EnvEntry(
     value: bytes
 
 
+class BundleAdmission(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """State returned by the embedded bootstrap after live bundle and dependency admission."""
+
+    schema_digest: Bytes32
+    # The verified bootstrap inputs and outer CPython generation.
+    bundle_generation: str
+    # The selected dependency environment interpreter.
+    interpreter: bytes
+    # The working directory after outer Python startup and bootstrap.
+    cwd: bytes
+    # The final interpreter's arguments after its executable.
+    argv: tuple[bytes, ...]
+    # The effective CLI arguments after outer Python startup, used for request identity.
+    compiler_args: tuple[bytes, ...]
+    # The final interpreter's effective environment after bootstrap.
+    environment: tuple[EnvEntry, ...]
+
+
 class KeyMaterial(
     msgspec.Struct,
     frozen=True,
@@ -282,6 +310,12 @@ class KeyMaterial(
     # Sorted by name bytes, without session, output-neutral and handoff names.
     environment: tuple[EnvEntry, ...]
     mode: LaunchMode
+    # The canonical executable selecting the compiler install.
+    launcher: bytes
+    # The selected launcher generation; replacement invalidates reuse.
+    launcher_token: StatToken
+    # Verified release bootstrap generation, present for admitted bundles.
+    bundle_generation: str | None
     # The interpreter path as selected, before resolution.
     interpreter: bytes
     # uname sysname, release, machine and the CPU identity.

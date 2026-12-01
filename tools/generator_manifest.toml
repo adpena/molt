@@ -1112,7 +1112,7 @@ outputs = [
   "runtime/molt-host-process/src/host_process_environment_generated.rs",
   "runtime/molt-launcher/src/selection_generated.rs",
 ]
-source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/build_record.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + tools/generator_io.py"
+source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + src/molt/disk_capacity.py + src/molt/durable_file_identity.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_environment_registry.py --check"

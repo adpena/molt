@@ -12,9 +12,10 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
@@ -214,6 +215,7 @@ def test_hot_cache_ownership_keeps_source_probes_bindings_and_foreign_files(
     from molt.memory_guard_paths import STATE_ROOT_ENV
 
     project, hot = bound_cache_volume
+    observer_state_root = os.environ[STATE_ROOT_ENV]
     monkeypatch.setenv("MOLT_PROJECT_ROOT", str(project))
     monkeypatch.setenv("MOLT_CACHE", str(project / "host-cache"))
     monkeypatch.delenv(STATE_ROOT_ENV, raising=False)
@@ -262,6 +264,10 @@ def test_hot_cache_ownership_keeps_source_probes_bindings_and_foreign_files(
     output.write_bytes(b"published")
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None
+    # The subject deliberately clears this selector to test excluded-root
+    # discovery. Restore the observer's session custody before it launches
+    # the real Rust reader; its guard must not adopt the subject's tiny store.
+    monkeypatch.setenv(STATE_ROOT_ENV, observer_state_root)
     for product in products:
         product.write_bytes(b"changed cache")
     assert _current(record, output)
@@ -552,6 +558,148 @@ def test_a_retargeted_entry_link_moves_the_project_root(
     assert not _current(record, output), "a retargeted entry link moves the root"
 
 
+@pytest.mark.parametrize("selector", ["MOLT_PROJECT_ROOT", "MOLT_SOURCE_ROOT"])
+def test_a_retargeted_explicit_root_invalidates_the_launcher_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selector: str
+) -> None:
+    from molt.source_root import resolve_path_override
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / "selected"
+    link.symlink_to(first, target_is_directory=True)
+    ledger = _future_ledger()
+    with monkeypatch.context() as patch:
+        patch.setenv(selector, os.fspath(link))
+        patch.setattr(input_report, "_SINK", ledger)
+        assert resolve_path_override(selector) == first
+    output = tmp_path / "app"
+    output.write_bytes(b"binary")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None and _current(record, output)
+    link.unlink()
+    link.symlink_to(second, target_is_directory=True)
+    assert not _current(record, output), (
+        "unchanged spelling selects different source inputs"
+    )
+
+
+@pytest.mark.parametrize("module", ["sitecustomize", "usercustomize"])
+def test_failed_startup_customizations_cannot_publish_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    import site
+
+    customization = tmp_path / f"{module}.py"
+    customization.write_text("raise RuntimeError('startup failed')\n", encoding="utf-8")
+    # CPython removes a customization that raises from sys.modules. The
+    # recorder must see the file even in that state, independently of imports.
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.setattr(sys, "path", [os.fspath(tmp_path)])
+    monkeypatch.setattr(site, "getsitepackages", lambda: [])
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    ledger = _future_ledger()
+    with monkeypatch.context() as patch:
+        patch.setattr(input_report, "_SINK", ledger)
+        build_record.report_python_startup()
+    assert os.fspath(customization) in ledger.files
+    assert any(
+        "external Python startup customization" in reason for reason in ledger.refusals
+    )
+
+
+@pytest.mark.parametrize("module", ["sitecustomize", "usercustomize"])
+def test_failed_startup_customizations_in_zip_cannot_publish_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    import site
+    import zipfile
+
+    archive = tmp_path / "startup.zip"
+    marker = tmp_path / "executed"
+    with zipfile.ZipFile(archive, "w") as target:
+        target.writestr(
+            f"{module}.py",
+            f"open({str(marker)!r}, 'w').close()\nraise RuntimeError('failed ZIP startup')\n",
+        )
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.setattr(sys, "path", [str(archive)])
+    # A guard may recycle a scratch spelling within one pytest worker. Drop
+    # any importer which indexed a previous archive at that coordinate.
+    sys.path_importer_cache.pop(str(archive), None)
+    importlib.invalidate_caches()
+    monkeypatch.setattr(site, "getsitepackages", lambda: [])
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    if module == "sitecustomize":
+        site.execsitecustomize()
+    else:
+        site.execusercustomize()
+    assert marker.exists() and module not in sys.modules, (
+        site.__file__,
+        site.execusercustomize,
+        sys.path_hooks,
+        sys.meta_path,
+    )
+    ledger = _future_ledger()
+    with monkeypatch.context() as patch:
+        patch.setattr(input_report, "_SINK", ledger)
+        build_record.report_python_startup()
+    assert any("Python startup import archive" in reason for reason in ledger.refusals)
+
+
+@pytest.mark.parametrize("trailer", [b"\x00", b"garbage", b"\x90"])
+def test_record_with_trailing_wire_data_misses(tmp_path: Path, trailer: bytes) -> None:
+    _source, _tool, _output, record = _fixture(tmp_path)
+    assert not isinstance(launcher_check(record, KEY), str)
+    record.write_bytes(record.read_bytes() + trailer)
+    assert isinstance(launcher_check(record, KEY), str)
+
+
+def test_pre_recording_module_bytecode_remains_an_executed_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import marshal
+
+    from molt.cli import build_command
+    from tests.process_guard_common import install_module_view
+
+    source = tmp_path / "compiler.py"
+    source.write_text("VALUE = 'first'\n", encoding="utf-8")
+    cached = Path(
+        py_compile.compile(
+            str(source), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH
+        )
+    )
+
+    def load() -> ModuleType:
+        spec = importlib.util.spec_from_file_location("early_compiler", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    module = load()
+    assert module.VALUE == "first" and Path(module.__cached__) == cached
+    install_module_view(
+        monkeypatch, "sys", sys, build_command, modules={"early_compiler": module}
+    )
+    ledger = _future_ledger()
+    build_command._report_executed_code(ledger)
+    output = tmp_path / "app"
+    output.write_bytes(b"compiled")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None and _current(record, output)
+    cached.write_bytes(
+        cached.read_bytes()[:16]
+        + marshal.dumps(compile("VALUE = 'second'\n", str(source), "exec"))
+    )
+    assert load().VALUE == "second", (
+        "CPython executed changed code with unchanged source"
+    )
+    assert not _current(record, output)
+
+
 def test_captured_cargo_tool_bytes_and_resolution_are_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -679,6 +827,7 @@ import sys
 sys.path.insert(0, {str(root / "src")!r})
 import hashlib, os, time
 from pathlib import Path
+from types import ModuleType
 from molt import build_record, file_hashing, input_report
 assert 'ctypes.wintypes' not in sys.modules
 assert file_hashing._windows_file_api.cache_info().currsize == 0
@@ -822,6 +971,7 @@ import sys
 sys.path.insert(0, {str(root)!r})
 sys.path.insert(0, {str(root / "src")!r})
 from pathlib import Path
+from types import ModuleType
 import pytest
 from tests.test_build_record import _check_threaded_python_capture_dependencies
 assert sys.flags.dont_write_bytecode
@@ -1170,75 +1320,6 @@ def test_only_a_process_first_build_may_record() -> None:
     # eligible for a record.
     assert build_record.enter_build()
     assert not build_record.enter_build()
-
-
-def test_the_request_key_binds_arguments_environment_cwd_and_host() -> None:
-    base = {
-        "arguments": {"file_path": "/a.py", "profile": "dev", "output": "/o/app"},
-        "environment": {"MOLT_X": "1", "TERM_SESSION_ID": "s1"},
-        "cwd": "/w",
-        "interpreter": "/py",
-        "interpreter_version": "3.12",
-        "host": {"machine": "arm64", "cpu": "M3"},
-    }
-
-    def key(**changes):
-        material = {**base, **changes}
-        return build_record.request_key(
-            material["arguments"],
-            environment=material["environment"],
-            cwd=material["cwd"],
-            interpreter=material["interpreter"],
-            interpreter_version=material["interpreter_version"],
-            host=material["host"],
-        )
-
-    first = key()
-    assert first == key(environment={"MOLT_X": "1", "TERM_SESSION_ID": "s2"})
-    assert first == key(environment={"MOLT_X": "1", "CODEX_TOOL_CALL_ID": "call-a"})
-    assert first == key(environment={"MOLT_X": "1", "CODEX_TOOL_CALL_ID": "call-b"})
-    assert first != key(environment={"MOLT_X": "1", "CODEX_PRODUCT_MODE": "a"})
-    generated = {"MOLT_X": "1", "MOLT_SESSION_ID_GENERATED": "1"}
-    assert key(environment={**generated, "MOLT_SESSION_ID": "dev-7303"}) == key(
-        environment={**generated, "MOLT_SESSION_ID": "dev-8207"}
-    )
-    assert key(environment={"MOLT_X": "1", "MOLT_SESSION_ID": "left"}) != key(
-        environment={"MOLT_X": "1", "MOLT_SESSION_ID": "right"}
-    )
-    assert first != key(environment={"MOLT_X": "2", "TERM_SESSION_ID": "s1"})
-    assert first != key(
-        arguments={"file_path": "/a.py", "profile": "release", "output": "/o/app"}
-    )
-    assert first != key(
-        arguments={"file_path": "/a.py", "profile": "dev", "output": "/o/app2"}
-    ), "the linker signs the binary under its file name"
-    assert first != key(cwd="/v")
-    assert first != key(interpreter_version="3.13")
-    assert first != key(host={"machine": "arm64", "cpu": "M4"})
-    assert key(arguments={"request": object()}) is None, "not plain data"
-
-    # Each guarded build carries a fresh guard token and scratch lease and a
-    # memory budget measured at launch; none of them changes the binary.
-    guarded = {
-        "MOLT_X": "1",
-        "MOLT_MEMORY_GUARD_TOKEN": "a" * 32,
-        "MOLT_GUARD_SCRATCH_ROOT": "/s/pt-aaaaaaaa",
-        "MOLT_PYTEST_CURRENT_TEST_FILE": "/s/pt-aaaaaaaa/current-test.json",
-        "MOLT_BACKEND_MEMORY_AVAILABLE_GB": "32.35",
-        "MOLT_BUILD_TIMEOUT_SEC": "600",
-    }
-    assert first == key(environment=guarded)
-    assert first == key(
-        environment={
-            **guarded,
-            "MOLT_MEMORY_GUARD_TOKEN": "b" * 32,
-            "MOLT_GUARD_SCRATCH_ROOT": "/s/pt-bbbbbbbb",
-            "MOLT_PYTEST_CURRENT_TEST_FILE": "/s/pt-bbbbbbbb/current-test.json",
-            "MOLT_BACKEND_MEMORY_AVAILABLE_GB": "31.07",
-        }
-    )
-    # A name the registry does not mark output-neutral stays keyed.
-    assert first != key(environment={**guarded, "MOLT_BACKEND": "llvm"})
 
 
 @pytest.mark.parametrize("extended_side", ["neither", "observed", "products"])
@@ -2682,11 +2763,9 @@ def test_launcher_lookups_equal_cpython_strict_realpath(tmp_path: Path) -> None:
     ["cache", "relative-cache", "artifact-root", "xdg", "home", "home-tilde"],
 )
 def test_launcher_record_root_equals_the_compile_cache_selection(
-    tmp_path: Path, selection: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str
 ) -> None:
-    from molt.default_paths import _default_molt_cache
-    from tests.build_record_launcher import ROOT, record_check_binary
-    from tests.process_guard_common import run_guarded_test_process
+    from molt import default_paths
 
     cwd = tmp_path / "work"
     cwd.mkdir()
@@ -2707,14 +2786,190 @@ def test_launcher_record_root_equals_the_compile_cache_selection(
             "home-tilde": {"MOLT_CACHE": "~/tilde-cache"},
         }[selection]
     )
+    monkeypatch.setattr(default_paths, "_compiler_checkout", lambda: ())
+    launcher, refusal = _launcher_compile_cache(cwd, environment)
+    assert refusal is None
+    assert launcher == default_paths._default_molt_cache(environ=environment, cwd=cwd)
+
+
+def _launcher_compile_cache(
+    cwd: Path, environment: dict[str, str], compiler: Path | None = None
+) -> tuple[Path | None, str | None]:
+    from tests.build_record_launcher import ROOT, record_check_binary
+    from tests.process_guard_common import run_guarded_test_process
+
+    # The guard admits the test host's root. Deliver the deliberately changed
+    # selectors and cwd only to the real launcher check, under the same guard.
     completed = run_guarded_test_process(
-        [os.fspath(record_check_binary()), "--compile-cache", os.fspath(ROOT)],
-        cwd=cwd,
-        env=environment,
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import json, os, sys\n"
+            "os.chdir(sys.argv[1])\n"
+            "os.execve(sys.argv[2], sys.argv[2:], json.load(sys.stdin))\n",
+            os.fspath(cwd),
+            os.fspath(record_check_binary()),
+            "--compile-cache",
+            *(() if compiler is None else (os.fspath(compiler),)),
+        ],
+        cwd=ROOT,
+        input=json.dumps(environment),
         check=True,
     )
-    launcher = json.loads(completed.stdout)["compile_cache"]
-    assert launcher == os.fspath(_default_molt_cache(environ=environment, cwd=cwd))
+    reply = json.loads(completed.stdout)
+    path = reply["compile_cache"]
+    return (None if path is None else Path(os.fsdecode(bytes(path)))), reply["refusal"]
+
+
+def _binding_path(checkout: Path) -> Path:
+    from molt.dx import artifact_root_binding_path
+
+    control = checkout / ".git" / "molt"
+    control.mkdir(parents=True)
+    (control.parent / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    binding = artifact_root_binding_path(checkout)
+    assert binding is not None
+    return binding
+
+
+@pytest.fixture
+def launcher_binding_roots(tmp_path: Path) -> Iterator[Path]:
+    from molt.durable_file_identity import IdentityUnavailable, file_identity
+
+    # An overlay-backed Linux test directory may have no durable device UUID.
+    # The canonical Linux probe recognizes an independent tmpfs mount by its boot identity.
+    parent = Path("/dev/shm") if sys.platform.startswith("linux") else tmp_path
+    if not parent.is_dir():
+        pytest.skip("the host has no test volume for durable identity")
+    with tempfile.TemporaryDirectory(dir=parent) as scratch:
+        root = Path(scratch).resolve()
+        try:
+            file_identity(root)
+        except IdentityUnavailable as error:
+            pytest.skip(f"test volume has no durable identity: {error}")
+        yield root
+
+
+def test_launcher_family_binding_admission_matches_dx(
+    tmp_path: Path, launcher_binding_roots: Path
+) -> None:
+    from molt.custody_layout import storage_rule
+    from molt.default_paths import user_state_location
+    from molt.durable_file_identity import file_identity
+    from molt.dx import DxConfigError, configured_artifact_root
+    from molt.exact_json import write_exact
+
+    project = tmp_path / "project"
+    binding = _binding_path(project)
+    root = launcher_binding_roots / "store"
+    root.mkdir()
+    durable_identity = file_identity(root).payload()
+    payload = {
+        "schema": "molt.artifact-root-binding.v2",
+        "root": str(root),
+        "identity": durable_identity,
+    }
+    write_exact(binding, payload)
+    environment = {"HOME": str(tmp_path), "MOLT_EXTERNAL_MIN_FREE_GB": "0"}
+    expected = root.joinpath(*storage_rule("compile-cache").relative)
+    assert configured_artifact_root(environment, relative_to=project) == root
+    assert (
+        user_state_location("compile-cache", environ=environment, cwd=project).path
+        == expected
+    )
+    assert _launcher_compile_cache(project, environment) == (expected, None)
+
+    def assert_refused(env: dict[str, str]) -> None:
+        with pytest.raises(DxConfigError):
+            configured_artifact_root(env, relative_to=project)
+        path, reason = _launcher_compile_cache(project, env)
+        assert path is None and reason
+
+    wrong_identity = file_identity(launcher_binding_roots).payload()
+    write_exact(binding, {**payload, "identity": wrong_identity})
+    assert_refused(environment)
+    write_exact(binding, {**payload, "identity": tuple(durable_identity.values())})
+    assert_refused(environment)
+    write_exact(binding, payload)
+    text = binding.read_text(encoding="utf-8")
+    binding.write_text(
+        text.replace('"root":', f'"root": {json.dumps(str(root))}, "root":', 1),
+        encoding="utf-8",
+    )
+    assert_refused(environment)
+    write_exact(binding, payload)
+
+    insufficient = {**environment, "MOLT_EXTERNAL_MIN_FREE_GB": "100000000"}
+    assert_refused(insufficient)
+    with pytest.raises(DxConfigError):
+        user_state_location("compile-cache", environ=insufficient, cwd=project)
+    assert _launcher_compile_cache(project, environment) == (expected, None)
+    root.rename(root.with_name("original"))
+    root.mkdir()
+    assert_refused(environment)
+
+
+def test_launcher_prefers_live_project_binding_over_compiler_family(
+    tmp_path: Path, launcher_binding_roots: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import default_paths
+    from molt.dx import set_artifact_root_binding
+
+    project = tmp_path / "project"
+    compiler = tmp_path / "compiler"
+    project_binding = _binding_path(project)
+    _binding_path(compiler)
+    environment = {"HOME": str(tmp_path), "MOLT_EXTERNAL_MIN_FREE_GB": "0"}
+    compiler_root = launcher_binding_roots / "compiler-store"
+    project_root = launcher_binding_roots / "project-store"
+    compiler_root.mkdir()
+    project_root.mkdir()
+    set_artifact_root_binding(compiler, compiler_root, environment)
+    monkeypatch.setattr(default_paths, "_compiler_checkout", lambda: (compiler,))
+
+    def agree() -> Path:
+        # Each comparison represents a fresh CLI invocation.
+        default_paths._default_user_state_cached.cache_clear()
+        expected = default_paths._default_molt_cache(environ=environment, cwd=project)
+        assert _launcher_compile_cache(project, environment, compiler) == (
+            expected,
+            None,
+        )
+        return expected
+
+    assert agree().is_relative_to(compiler_root)
+    set_artifact_root_binding(project, project_root, environment)
+    assert agree().is_relative_to(project_root)
+    project_binding.unlink()
+    assert agree().is_relative_to(compiler_root)
+    project_binding.with_name("artifact-root.json").touch()
+    path, refusal = _launcher_compile_cache(project, environment, compiler)
+    assert path is None and refusal
+    environment["MOLT_CACHE"] = str(tmp_path / "explicit")
+    assert agree() == tmp_path / "explicit"
+
+
+def test_launcher_record_verdict_preserves_posix_path_bytes(tmp_path: Path) -> None:
+    from tests.build_record_launcher import launcher_verdict
+
+    if os.name != "posix":
+        pytest.skip("the test uses POSIX filesystem bytes")
+    output = tmp_path / os.fsdecode(b"app-\xff")
+    try:
+        output.write_bytes(b"compiled output")
+    except OSError as error:
+        if error.errno in {errno.EILSEQ, errno.EINVAL}:
+            pytest.skip("test filesystem refuses non-UTF-8 filenames")
+        raise
+    record, reason = _write(tmp_path, _future_ledger(), output)
+    assert reason is None
+    renamed = record.with_name(os.fsdecode(b"record-\xff.rec"))
+    record.rename(renamed)
+    assert launcher_verdict(renamed, KEY)["consumer"] == os.fspath(output)
+    output.unlink()
+    assert launcher_verdict(renamed, KEY)["path"] == os.fspath(output)
 
 
 def test_an_overdue_maintenance_record_misses(tmp_path: Path) -> None:

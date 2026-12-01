@@ -103,30 +103,23 @@ to those reads.
 
 ## Design
 
-**Key.** SHA-256 over the schema, every `build()` argument except `verbose`,
-the working directory, the interpreter and its version, the host (system,
-release, machine, and the CPU model for non-portable builds, which tune for
-the host CPU), and the full environment except terminal and session
-identifiers and registry entries declared output-neutral. DX's automatically
-generated session label selects the same unpinned Cargo target and user output
-layout on each invocation. An explicitly pinned session scopes the build and
-remains in the key. Guard custody and memory budgets supervise execution
-without selecting different optimizations.
-The record keeps the output the successful build selected: a request spelling
-alone does not determine the output of a directory or package-entry build.
-The output path and the output directory are keyed: building one
-program to two names, or under two output directories, produced binaries that
-differed in 49 and 48 bytes (the linker signs the binary under its file name;
-the debug map names object files under the output directory).
+**Request identity and authority.** The native launcher's generated
+`KeyMaterial` owns request identity; the [native replay section](#the-native-launcher-answers-an-unchanged-build-hf-250)
+owns its fields and launch coordinates. A record keeps the output selected by
+the successful build, including its named destination and product family.
+Configuration, source and lookup inputs bind that selection through the ledger.
+The output path matters: building one program to two names or output directories
+produced binaries that differed in 49 and 48 bytes (the linker signs under the
+file name, and its debug map names object files under the output directory).
 
-**Two modules.** `molt.input_report` is the reporting side: the token and
-probe primitives, the audit hook, worker logs and the `report_*` functions.
-Lowering code imports it; the frontend semantic fingerprint
-([frontend_semantic_fingerprint.md](frontend_semantic_fingerprint.md))
-classifies it as reporting, so it stays outside that key. It is a leaf that
-imports no other Molt module, and a test keeps it and the recorder out of the
-key. `molt.build_record` is the recorder: the ledger, the key, the record, the
-check and trimming. Only `molt build` imports it.
+**The reporting and replay boundary.** `molt.input_report` supplies the leaf
+reporting primitives, audit hook and worker observations. Lowering imports it;
+the frontend semantic fingerprint classifies it as reporting. The Python
+`molt.build_record` owns input collection, record publication and trimming.
+`molt-launcher` owns the request key and the one record reader. Tests drive that
+reader with the actual Python writer's records; no Python key or replay
+implementation remains. Their shared types come from
+`runtime/build_record_schema.toml`.
 
 **JSON requests are not recorded.** A `--json` build always runs the
 pipeline. The JSON record machinery (typed native and WASM results, root and
@@ -324,9 +317,8 @@ not cross-platform build-performance acceptance.
 and directory destinations, including `--out-dir`. The actual output layout
 reports its default name, project/out-dir context and selected coordinate through
 the existing input ledger. The request key and recorded entry, configuration and
-project/import topology bind that context. A hit reruns the same side-effect-free
-path selector and checks the resolved destination before checking the published
-binary. It does not resolve or parse the entry again, guess a script stem, or
+project/import topology bind that context. The writer verifies that side-effect-free path selection and records its
+lookup outcomes. A native hit validates those outcomes and the published binary. It does not resolve or parse the entry again, guess a script stem, or
 construct a second output-path policy. Package `__main__` naming stays with the
 existing entry authority.
 
@@ -361,9 +353,8 @@ The structured result preserves the compiler identity and original emission
 provenance of the raw module. When a required link selected the linked binary
 as primary, the result also retains that binary's identity. Artifact labels,
 consumer paths and split-bundle roots come from the verified publication.
-The same artifact projection serves fresh results and replay. Replay preserves
-the lock-check skip notices requested by the environment after validating the
-lockfile selections that produced them. Precompile, diagnostics and explicit
+The same artifact projection serves fresh results and replay. JSON builds retain lock-check skip notices through the ordinary pipeline;
+JSON result replay remains outside this native launcher slice. Precompile, diagnostics and explicit
 link-input capture still execute their pipelines. Deployment source files,
 tooling closure and admitted link inputs are reported on final-link reuse as
 well as fresh links. The compiler's
@@ -506,15 +497,15 @@ long before its build began; weakly observed inputs changed since it started
 refuse the record. Directory and negative-lookup protections remain intact.
 An `rsync -a` keeps an old mtime but cannot keep ctime.
 
-**Check.** Stat every recorded directory, probe and file, then the output.
-A consumed source row checks current bytes through the stable-file hash owner
-even when tokens match and after aging. A metadata row with a changed token and
-a recorded digest falls back to a digest comparison. A hit when the output still holds the binary the build published
-does nothing else: there is no artifact store and no copy. Malformed JSON,
-including valid JSON scalars and arrays, is a cache miss. The v9 record key
-requires explicit metadata/checksum modes and typed native result/claim fields;
-old epochs and malformed modes are misses. Captured tool, isolated-Python and actual bytecode inputs remain required.
-There is no compatibility reader for retired contracts.
+**Check.** The one Rust reader decodes exactly one v19 MessagePack value,
+checks its schema and key, and validates published output and product tokens.
+It refuses publication residue, then validates recorded directories, probes,
+listings and files. A consumed source row checks current bytes through the
+stable-file hash owner even when tokens match and after aging. A metadata row
+with a changed token and a recorded digest falls back to a digest comparison.
+A final output/product generation fence rejects replacements during input
+validation. Malformed records, trailing bytes and retired epochs are misses.
+There is no artifact copy or compatibility reader.
 
 **Trimming.** A hit refreshes its record's mtime at most once an hour; records
 unused for a week are deleted, at most once an hour.
@@ -678,49 +669,84 @@ an inode with the output could be corrupted in place. Each has a regression
 test. The review also showed the output name and directory change the binary,
 which removed the artifact store.
 
+The 2026-11-30 native migration review checked effective bundle arguments,
+failed archive startup hooks, product and Git-family closing fences, capacity
+selection, strict wire framing and nonblocking metadata reads. The source
+contract below incorporates those repairs.
+
 ## The native launcher answers an unchanged build (HF-250)
 
 `molt` is the native launcher `runtime/molt-launcher` in the checkout and in
 platform wheels (setuptools-rust builds it into the environment's scripts
-directory, in the Cargo target `molt.dx` selects). For `molt build` it checks
-the record before any Python starts:
+directory, in the Cargo target `molt.dx` selects). The environment launcher
+checks the record before Python starts. Release bundles check it after live
+bootstrap admission and before starting the final compiler:
 
 - The key is the SHA-256 of `KeyMaterial`: argv, the working directory, the
   environment sorted by name bytes (without terminal-session names, the
-  registry's output-neutral names and the handoff), the launch mode, the
-  interpreter path as selected, and uname with the CPU identity. Python never
-  computes it. Configuration files, the resolved interpreter and every other
-  input are recorded facts, not key material.
+  registry's output-neutral names and the handoff), the canonical launcher
+  path and file generation, the launch mode, the selected interpreter, the
+  admitted bundle generation where applicable, and uname with the CPU identity.
+  Python never computes it. Configuration and consumed source/tool facts are
+  recorded inputs. A different installation or a replaced launcher cannot reuse
+  another generation's result while its old input files remain present.
 - The record lives at `<compile cache>/build_records/v19/<xx>/<key>.rec`. The
   launcher projects `default_paths.user_state_location("compile-cache")`;
-  Python writes only where its own selection names the same path.
+  Python writes only where its own selection names the same path. A family
+  binding is admitted against its exact schema, durable volume/file identity,
+  current writability, configured capacity and directory responsiveness before
+  replay. Positive and negative Git selectors, binding observations and the selected root are
+  fenced again before a hit. Native checks that cannot prove admission decline
+  replay; the ordinary build retains DX's full diagnosis and capacity policy.
 - The Python writer and Rust reader share the generated types from
   `runtime/build_record_schema.toml`. Its digest is in every record and key.
   A record interns its paths and stores up to 16 MiB of products, files,
   directories, strict lookups and listings. Import listing rows come from the
   same directory read that validates the consumed import facts.
 - The check (`molt_launcher::record::check`) is the one reader. It verifies the
-  output and product tokens, refuses a publication journal beside a product,
-  then checks every row over up to eight threads; the lowest changed row
-  names the miss. A record whose writer ran checkout-state and cache
-  maintenance more than a day ago is a miss, so hits never starve maintenance.
-  A hit prints the success line, renews the environment's use stamp at most
-  hourly and starts no process.
-- A miss execs Python (`-P -m molt.cli`, or the bundle bootstrap) with
+  output and product tokens, refuses a publication journal beside the primary
+  output or any product,
+  then checks input rows over up to eight threads; the lowest changed row
+  names the miss, and later rows may be skipped on a miss. Output and product
+  generations are fenced again at the decision. A record published more than
+  a day ago is a miss, allowing the ordinary build to schedule maintenance.
+  An environment-launcher hit prints the success line when visible, renews the
+  environment use stamp at most hourly when present, and starts no process.
+  Record mtime renewal retains its admitted regular-file handle; use-stamp
+  renewal opens nonblocking without following a symlink and fences identity.
+  Replacing a pathname with a FIFO cannot block either renewal.
+- A POSIX bundle build runs the embedded bootstrap to verify its release
+  manifest and inputs, select the dependency environment, and complete
+  `uv sync --check`. The launcher reads one size-bounded, schema-bound frame
+  from its private channel and observes the bootstrap process. Replay requires
+  a complete frame and a successful bootstrap exit. A descendant retaining a
+  copy of the channel cannot extend admission or prevent an incomplete frame
+  from being refused.
+  The response carries the generation, final interpreter, arguments, working
+  directory, and effective environment. The same Rust record reader then
+  keys the effective compiler operands and coordinates, then checks the
+  recorded dependencies.
+- A keyed record miss execs the selected compiler Python with
   `MOLT_BUILD_RECORD_HANDOFF`: the key, the record path and the miss.
-  `molt.cli.__main__` takes it before anything can start a child; the
-  bundle bootstrap passes it to no other process. Python records the first
-  configuration lookup and the resulting build in the same scope, so edits
-  between request resolution and compilation cannot change the record's inputs.
+  `molt.cli.__main__` takes it before Molt starts a child. Python's own site
+  hooks run earlier; external executable startup customizations refuse recording,
+  including files whose imports raised and left no module in `sys.modules`. The
+  launcher supplies the handoff only to the final compiler process. Python
+  records the first configuration lookup and the resulting build in one ledger
+  which refuses conflicting observations.
   The scope binds Python's startup paths and declarative site files. Executable
-  startup extensions require a full build because they can read inputs before
-  recording begins. `--verbose` reports the reason for a miss or refusal.
+  startup extensions and import archives require a full build because they
+  can execute before recording begins. Admission refusals run the ordinary
+  compiler without a record handoff. `--verbose` reports the reason for a
+  miss or refusal.
 
 Routes without the launcher (`python -m molt.cli build`, the batch server,
 `wrapper_build`'s `--json` builds) run the full build. Windows takes the full
 build path while the stat-token and realpath ports remain open under HF-1040.
 
-On macOS arm64, 20 interleaved unchanged builds per side used `--verbose`,
+Before the 2026-11-30 admission repairs, 20 interleaved unchanged builds per side
+on macOS arm64 through editable-install
+venv launchers used `--verbose`,
 Cranelift dev, and CPython 3.12.16 as the baseline launcher interpreter. The
 five-import program (`os`, `sys`, `json`, `re`, `collections`) went from
 421.78 ms to 16.17 ms median wall time, from 728.54 ms to 24.74 ms p90, and
@@ -728,7 +754,8 @@ from 280.16 ms to 35.80 ms median CPU. The highest measured peak RSS fell from
 49.10 MB to 6.37 MB. Load averages were 49.7 to 49.2. A separate kernel
 process observation counted one exec in the baseline and zero in the
 candidate, with zero forks in both. The candidate median exceeded the 10 ms
-target by 6.17 ms under that load. An earlier 468,515-byte record had 4,047
+target by 6.17 ms under that load. These retained measurements do not qualify
+the repaired launcher or release-bundle latency. An earlier 468,515-byte record had 4,047
 runtime-source checks among 5,175 file checks and hashed 436,399 bytes in 44
 checks. The final reader avoids following each non-link again during listings
 and reuses its path buffer when walking a lookup's components.

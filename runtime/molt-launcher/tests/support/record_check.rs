@@ -6,10 +6,13 @@
 #[cfg(unix)]
 fn main() {
     use molt_launcher::record::{Verdict, check};
-    use std::path::PathBuf;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--compile-cache") {
+    let bytes = |path: &Path| path.as_os_str().as_bytes().to_vec();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--compile-cache") {
         // The launcher's record root for this process's environment and cwd,
         // with an optional compiler checkout: tests compare it with Python's.
         use molt_launcher::root::{RootInputs, compile_cache};
@@ -21,22 +24,29 @@ fn main() {
             cwd: &cwd,
             compiler_checkout: checkout.as_deref(),
         };
-        let selected = compile_cache(&inputs).map(|path| path.display().to_string());
-        println!("{}", serde_json::json!({ "compile_cache": selected }));
+        let reply = match compile_cache(&inputs).and_then(|selected| {
+            selected.verify_current()?;
+            Ok(bytes(selected.path()))
+        }) {
+            Ok(path) => serde_json::json!({ "compile_cache": path, "refusal": null }),
+            Err(error) => serde_json::json!({ "compile_cache": null, "refusal": error }),
+        };
+        println!("{reply}");
         return;
     }
     let [record, key, rest @ ..] = args.as_slice() else {
         eprintln!("usage: molt-launcher-record-check <record> <key-hex> [cwd]");
         std::process::exit(2);
     };
-    let decoded: Vec<u8> = (0..key.len())
-        .step_by(2)
-        .filter_map(|at| {
-            key.get(at..at + 2)
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        })
+    let key = key.as_bytes();
+    let decoded: Option<Vec<u8>> = key
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect();
-    let Ok(key) = <[u8; 32]>::try_from(decoded) else {
+    let Some(key) = decoded
+        .filter(|_| key.len() == 64)
+        .and_then(|bytes| bytes.try_into().ok())
+    else {
         eprintln!("the key must be 64 hex digits");
         std::process::exit(2);
     };
@@ -47,14 +57,14 @@ fn main() {
     let verdict = match check(&PathBuf::from(record), &key, &cwd) {
         Verdict::Hit(hit) => serde_json::json!({
             "hit": true,
-            "consumer": hit.consumer,
+            "consumer": bytes(&hit.consumer),
             "quiet": hit.quiet,
-            "use_stamp": hit.use_stamp,
+            "use_stamp": hit.use_stamp.as_deref().map(bytes),
         }),
         Verdict::Miss(miss) => serde_json::json!({
             "hit": false,
             "miss": format!("{:?}", miss.kind),
-            "path": miss.path,
+            "path": miss.path.as_deref().map(bytes),
         }),
     };
     println!("{verdict}");

@@ -26,6 +26,7 @@ def _launcher_beside_the_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda python, staging, env: Path(python).with_name("molt"),
     )
 
+
 # Cargo runs in this file are fakes; build capacity is not under test.
 pytestmark = pytest.mark.usefixtures("admitted_build_capacity")
 

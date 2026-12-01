@@ -796,20 +796,26 @@ def render_guard_stems(payload: dict[str, Any]) -> str:
 def render_launcher_selection(payload: dict[str, Any]) -> str:
     """The facts the native launcher's request key and record location read.
 
-    Each comes from its one Python authority: the build record's session
+    Each comes from its one Python authority: the environment registry's session
     names, the registry's expanded output-neutral names, DX's true values and
     family-binding record, the storage rule of the compile cache and the
     checkout-state use resolution (HF-250). Name lists are sorted for binary
     search.
     """
-    from molt import build_record, checkout_state, custody_layout, dx
+    from molt import checkout_state, custody_layout, disk_capacity, dx
+    from molt.environment_registry import SESSION_ENVIRONMENT_KEYS
     from molt.custody_layout import storage_rule
+    from molt.durable_file_identity import VolumeKind
 
     registry = registry_from_payload(payload)
     neutral = sorted(
-        {name for name in registry.registered_names() if registry.is_output_neutral(name)}
+        {
+            name
+            for name in registry.registered_names()
+            if registry.is_output_neutral(name)
+        }
     )
-    session = sorted(build_record._SESSION_ENVIRONMENT_KEYS)
+    session = sorted(SESSION_ENVIRONMENT_KEYS)
     true_values = sorted(dx.TRUE_VALUES)
     relative = storage_rule("compile-cache").relative
 
@@ -837,22 +843,51 @@ def render_launcher_selection(payload: dict[str, Any]) -> str:
                 "Every output-neutral registry name, expanded (environment_registry).",
                 neutral,
             ),
-            *strings("TRUE_VALUES", "dx.TRUE_VALUES, compared trimmed and lowercased.", true_values),
+            *strings(
+                "TRUE_VALUES",
+                "dx.TRUE_VALUES, compared trimmed and lowercased.",
+                true_values,
+            ),
             *strings(
                 "COMPILE_CACHE_RELATIVE",
                 'storage_rule("compile-cache").relative under an artifact root.',
                 relative,
             ),
+            "/// DX's explicit artifact root selector.",
+            f'pub(crate) const ARTIFACT_ROOT_ENV: &str = "{dx.ARTIFACT_ROOT_ENV}";',
             "/// dx.artifact_root_binding_path's record name.",
             f'pub(crate) const ARTIFACT_BINDING_NAME: &str = "{dx.ARTIFACT_BINDING_NAME}";',
+            "/// The legacy binding refused by DX pending explicit provisioning.",
+            f'pub(crate) const ARTIFACT_BINDING_LEGACY_NAME: &str = "{dx._ARTIFACT_BINDING_LEGACY_NAME}";',
             "/// dx._ARTIFACT_BINDING_SCHEMA.",
             f'pub(crate) const ARTIFACT_BINDING_SCHEMA: &str = "{dx._ARTIFACT_BINDING_SCHEMA}";',
             "/// dx._ARTIFACT_BINDING_MAX_BYTES.",
             f"pub(crate) const ARTIFACT_BINDING_MAX_BYTES: u64 = {dx._ARTIFACT_BINDING_MAX_BYTES:_};",
+            "/// DX's external artifact root capacity setting.",
+            f'pub(crate) const ARTIFACT_FREE_ENV: &str = "{dx._ARTIFACT_FREE_ENV}";',
+            "/// DX's default required external root capacity, in bytes.",
+            f"pub(crate) const ARTIFACT_FREE_DEFAULT_BYTES: u64 = {dx._external_artifact_required_bytes({}):_};",
+            "/// Bytes in one GiB, from the capacity authority.",
+            f"pub(crate) const GIB_BYTES: u64 = {disk_capacity.capacity_bytes_from_gib(1.0):_};",
+            "/// The capacity authority's volume responsiveness deadline, in nanoseconds.",
+            f"pub(crate) const VOLUME_RESPONSE_DEADLINE_NS: u64 = {int(disk_capacity.VOLUME_RESPONSE_DEADLINE_SECONDS * 1e9):_};",
             "/// custody_layout._GIT_PATH_BYTES: a larger Git path record is refused.",
             f"pub(crate) const GIT_PATH_BYTES: u64 = {custody_layout._GIT_PATH_BYTES:_};",
             "/// checkout_state.USE_RESOLUTION_S in nanoseconds.",
             f"pub(crate) const USE_RESOLUTION_NS: u64 = {int(checkout_state.USE_RESOLUTION_S * 1e9):_};",
+            "",
+            "/// The on-disk durable volume identity kinds.",
+            "#[derive(Debug, serde::Deserialize, PartialEq, Eq)]",
+            "pub(crate) enum VolumeKind {",
+            *(
+                row
+                for kind in VolumeKind
+                for row in (
+                    f'    #[serde(rename = "{kind.value}")]',
+                    f"    {kind.name.title().replace('_', '')},",
+                )
+            ),
+            "}",
             "",
         ]
     )

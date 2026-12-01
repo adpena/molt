@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import subprocess
 import sys
 from dataclasses import replace
 from typing import BinaryIO, Literal
@@ -659,6 +660,7 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         "print(json.dumps({'prefix':sys.prefix, 'args':sys.argv[1:], "
         "'isolated':sys.flags.isolated, 'ignore_environment':sys.flags.ignore_environment, "
         "'no_user_site':sys.flags.no_user_site, 'safe_path':sys.flags.safe_path, "
+        "'handoff':os.environ.get('MOLT_BUILD_RECORD_HANDOFF'), 'cwd':os.getcwd(), "
         "'hash_randomization':sys.flags.hash_randomization, 'cli':__file__, 'child_source':child, "
         "'home':os.environ.get('MOLT_HOME'), "
         "'runtime_store':os.environ.get('MOLT_INSTALLED_RUNTIME_STORE'), "
@@ -862,6 +864,175 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
             assert "differs from the release manifest" in result.stderr
         finally:
             path.write_bytes(original)
+
+    if os.name == "posix" and not explicit_home:
+        _assert_bundle_record_requires_admission(launcher, manifest, project, env)
+
+
+def _assert_bundle_record_requires_admission(
+    launcher: Path,
+    manifest: Path,
+    project: Path,
+    env: dict[str, str],
+) -> None:
+    import time
+
+    import msgspec
+
+    from molt import build_record_schema_generated as schema
+    from tests.build_record_launcher import stage_cli_launcher
+    from tools.command_execution import CommandExecutor
+
+    native, _ = stage_cli_launcher(project / "launcher fixture")
+    python_library = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
+    outer_site = native.parent.parent / python_library / "site-packages"
+    outer_site.mkdir(parents=True)
+    (outer_site / "sitecustomize.py").write_text(
+        "import os, sys\n"
+        "with open(os.environ['BUNDLE_TEST_CWD_FILE'], encoding='utf-8') as source:\n"
+        "    selected = source.read().split('\\n')\n"
+        "    os.chdir(selected[0])\n"
+        "    if len(selected) > 1:\n"
+        "        sys.argv[-2] = selected[1]\n",
+        encoding="utf-8",
+    )
+    effective_project = project / "startup working directory"
+    other_project = project / "changed working directory"
+    effective_project.mkdir()
+    other_project.mkdir()
+    cwd_file = project / "startup directory selection"
+    cwd_file.write_text(str(effective_project), encoding="utf-8")
+    shutil.copy2(native, launcher)
+    release = json.loads(manifest.read_bytes())
+    release["launcher"]["size"] = launcher.stat().st_size
+    release["launcher"]["sha256"] = hashlib.sha256(launcher.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(release), encoding="utf-8")
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
+    environment = dict(
+        env, PYTHON=str(native.with_name("python3")), BUNDLE_TEST_CWD_FILE=str(cwd_file)
+    )
+    arguments = ["build", "application λ.py", "--verbose"]
+
+    def invoke(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+        return commands.run(
+            [str(launcher), *arguments],
+            cwd=project,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            encoding="utf-8",
+        )
+
+    setup = invoke(["setup", "--install-cli-dependencies"])
+    assert setup.returncode == 0, setup.stderr
+    first = invoke(arguments)
+    assert first.returncode == 23, first.stderr
+    cli = json.loads(first.stdout)
+    assert cli["args"] == arguments and cli["isolated"] == 1
+    assert Path(cli["cwd"]).samefile(effective_project)
+    handoff = msgspec.msgpack.decode(bytes.fromhex(cli["handoff"]), type=schema.Handoff)
+    assert handoff.miss is schema.MissKind.NO_RECORD
+
+    # Seed a record without bundle input rows. Only live bootstrap admission
+    # can detect the changes below. The synthetic artifact avoids a build.
+    product = project / "already built"
+    product.write_bytes(b"compiled")
+    st = product.stat()
+    record_path = Path(os.fsdecode(handoff.record_path))
+    paths = tuple(
+        schema.PathNode(parent=index - 1 if index else schema.NO_PATH, name=name)
+        for index, name in enumerate(os.fsencode(product).split(b"/"))
+    )
+    record = schema.BuildRecord(
+        schema_digest=schema.SCHEMA_DIGEST,
+        key=handoff.key,
+        paths=paths,
+        output=len(paths) - 1,
+        output_token=schema.StatToken(
+            inode_hi=0,
+            inode_lo=st.st_ino,
+            mode=st.st_mode,
+            size=st.st_size,
+            mtime_ns=st.st_mtime_ns,
+            ctime_ns=st.st_ctime_ns,
+        ),
+        consumer=len(paths) - 1,
+        quiet=False,
+        products=(),
+        files=(),
+        directories=(),
+        probes=(),
+        listings=(),
+        use_stamp=None,
+        maintained_at_ns=time.time_ns(),
+    )
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_bytes(msgspec.msgpack.encode(record))
+
+    def assert_hit() -> None:
+        result = invoke(arguments)
+        assert result.returncode == 0 and result.stdout == "", result
+        assert "(inputs unchanged)" in result.stderr
+
+    assert_hit()
+    cwd_file.write_text(
+        str(effective_project) + "\nchanged source.py", encoding="utf-8"
+    )
+    changed_args = invoke(arguments)
+    assert changed_args.returncode == 23, changed_args.stderr
+    changed_cli = json.loads(changed_args.stdout)
+    assert changed_cli["args"] == ["build", "changed source.py", "--verbose"]
+    changed_handoff = msgspec.msgpack.decode(
+        bytes.fromhex(changed_cli["handoff"]), type=schema.Handoff
+    )
+    assert changed_handoff.key != handoff.key
+    cwd_file.write_text(str(effective_project), encoding="utf-8")
+    assert_hit()
+    cwd_file.write_text(str(other_project), encoding="utf-8")
+    changed = invoke(arguments)
+    assert changed.returncode == 23, changed.stderr
+    moved = json.loads(changed.stdout)
+    assert Path(moved["cwd"]).samefile(other_project)
+    moved_handoff = msgspec.msgpack.decode(
+        bytes.fromhex(moved["handoff"]), type=schema.Handoff
+    )
+    assert moved_handoff.miss is schema.MissKind.NO_RECORD
+    assert moved_handoff.key != handoff.key
+    cwd_file.write_text(str(effective_project), encoding="utf-8")
+    for path, error in (
+        (manifest, "invalid release bundle"),
+        (manifest.with_name("uv.lock"), "differs from the release manifest"),
+    ):
+        original = path.read_bytes()
+        path.write_bytes(original + b"corrupt")
+        try:
+            result = invoke(arguments)
+            assert result.returncode != 0 and result.stdout == "", result
+            assert error in result.stderr and "(inputs unchanged)" not in result.stderr
+        finally:
+            path.write_bytes(original)
+
+    extra = (
+        Path(cli["prefix"]) / python_library / "site-packages/unrequested-1.0.dist-info"
+    )
+    extra.mkdir()
+    try:
+        (extra / "METADATA").write_text(
+            "Metadata-Version: 2.4\nName: unrequested\nVersion: 1.0\n", encoding="utf-8"
+        )
+        (extra / "RECORD").write_text(
+            "unrequested-1.0.dist-info/METADATA,,\nunrequested-1.0.dist-info/RECORD,,\n",
+            encoding="utf-8",
+        )
+        result = invoke(arguments)
+        assert result.returncode != 0 and result.stdout == "", result
+        assert "No dependencies were changed" in result.stderr and extra.exists()
+        assert "(inputs unchanged)" not in result.stderr
+    finally:
+        shutil.rmtree(extra)
+    assert_hit()
 
 
 @pytest.mark.parametrize("same_file", [False, True])

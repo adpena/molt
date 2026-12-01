@@ -3,8 +3,8 @@
 //! In a release bundle it runs the bundle's single Python bootstrap. Installed
 //! into a Python environment (the developer checkout's editable install, a
 //! platform wheel) it runs that environment's interpreter on `molt.cli`. An
-//! unchanged `molt build` answers from its build record here, before any
-//! Python starts (HF-250; `molt_launcher::record`).
+//! unchanged `molt build` answers from its build record before launching the
+//! compiler. Release bundles first admit their dependency environment (HF-250).
 
 use std::env;
 use std::ffi::OsString;

@@ -1,7 +1,7 @@
 //! How `molt` reaches Python (design 5.1): a release bundle runs its embedded
 //! bootstrap; an environment runs the interpreter beside the launcher. A
-//! `build` checks its record first and starts no Python on a hit (5.6); a miss
-//! execs Python with the handoff (5.7).
+//! `build` checks its record before the final CLI starts. A release bundle
+//! admits its manifest, inputs and dependency environment before this check.
 
 use std::env;
 use std::ffi::OsString;
@@ -13,6 +13,8 @@ use std::process::Command;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
@@ -21,9 +23,9 @@ use std::time::{Duration, SystemTime};
 use serde_bytes::{ByteArray, ByteBuf};
 
 #[cfg(unix)]
-use crate::key::{host_identity, request_key};
+use crate::key::{LauncherIdentity, host_identity, request_key};
 #[cfg(unix)]
-use crate::record::{Verdict, check};
+use crate::record::{Verdict, check, stat_token};
 #[cfg(unix)]
 use crate::root::{RootInputs, compile_cache, record_path};
 use crate::schema_generated::LaunchMode;
@@ -31,6 +33,9 @@ use crate::schema_generated::LaunchMode;
 use crate::schema_generated::{Handoff, SCHEMA_DIGEST};
 #[cfg(unix)]
 use crate::selection_generated::USE_RESOLUTION_NS;
+
+#[cfg(unix)]
+mod bundle;
 
 /// The variable that carries the handoff to the final compiler process.
 pub const HANDOFF_VARIABLE: &str = "MOLT_BUILD_RECORD_HANDOFF";
@@ -110,15 +115,88 @@ pub struct Interpreter {
 }
 
 #[cfg(unix)]
+fn default_search_path() -> Option<OsString> {
+    // SAFETY: _CS_PATH accepts a null pointer to query the needed size.
+    let size = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
+    if size == 0 {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    // SAFETY: the pointer names a writable buffer of exactly size bytes.
+    let written = unsafe { libc::confstr(libc::_CS_PATH, bytes.as_mut_ptr().cast(), size) };
+    if written == 0 || written > size {
+        return None;
+    }
+    bytes.truncate(written - 1);
+    Some(OsString::from_vec(bytes))
+}
+
+#[cfg(unix)]
 fn search_path(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    env::split_paths(&env::var_os("PATH")?)
+    use std::ffi::CString;
+
+    let path = env::var_os("PATH").or_else(default_search_path)?;
+    env::split_paths(&path)
         .map(|directory| directory.join(name))
         .find(|candidate| {
-            fs::metadata(candidate).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
+            fs::metadata(candidate).is_ok_and(|metadata| metadata.is_file())
+                && CString::new(candidate.as_os_str().as_bytes()).is_ok_and(|candidate| {
+                    // SAFETY: candidate is a live, nul-terminated C path.
+                    unsafe {
+                        libc::faccessat(
+                            libc::AT_FDCWD,
+                            candidate.as_ptr(),
+                            libc::X_OK,
+                            libc::AT_EACCESS,
+                        ) == 0
+                    }
+                })
         })
+}
+
+#[cfg(windows)]
+fn search_path(name: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "SearchPathW"]
+        fn search_path_w(
+            path: *const u16,
+            filename: *const u16,
+            extension: *const u16,
+            length: u32,
+            buffer: *mut u16,
+            file_part: *mut *mut u16,
+        ) -> u32;
+    }
+    let filename: Vec<u16> = std::ffi::OsStr::new(name)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let extension: Vec<u16> = ".exe".encode_utf16().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: both inputs are terminated, and the buffer has the
+        // advertised capacity. A larger required size is retried before use.
+        let length = unsafe {
+            search_path_w(
+                std::ptr::null(),
+                filename.as_ptr(),
+                extension.as_ptr(),
+                buffer.len() as u32,
+                buffer.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        } as usize;
+        if length == 0 {
+            return None;
+        }
+        if length < buffer.len() {
+            return Some(PathBuf::from(OsString::from_wide(&buffer[..length])));
+        }
+        buffer.resize(length + 1, 0);
+    }
 }
 
 fn bundle_interpreter(root: &Path) -> io::Result<Interpreter> {
@@ -157,13 +235,19 @@ fn bundle_interpreter(root: &Path) -> io::Result<Interpreter> {
             })
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Python 3.12+ not found"))
     }
-    // Windows resolves `py` and `python` at spawn; `py -3` keys nothing.
+    // Preserve the normal launch contract on systems with python.exe but no
+    // Python launcher. Resolve the choice before starting either process.
     #[cfg(windows)]
     {
-        Ok(Interpreter {
-            program: OsString::from("py"),
-            py_launcher: true,
-        })
+        [("py", true), ("python", false)]
+            .into_iter()
+            .find_map(|(name, py_launcher)| {
+                search_path(name).map(|path| Interpreter {
+                    program: path.into_os_string(),
+                    py_launcher,
+                })
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Python 3.12+ not found"))
     }
 }
 
@@ -171,6 +255,9 @@ fn bundle_interpreter(root: &Path) -> io::Result<Interpreter> {
 /// The editable install's project, from its PEP 610 `direct_url.json`: the
 /// checkout the running compiler comes from (`default_paths._compiler_checkout`).
 fn compiler_checkout(python: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
     let prefix = python.parent()?.parent()?;
     for library in fs::read_dir(prefix.join("lib"))
         .ok()?
@@ -186,7 +273,21 @@ fn compiler_checkout(python: &Path) -> Option<PathBuf> {
             if !(name.starts_with(b"molt-") && name.ends_with(b".dist-info")) {
                 continue;
             }
-            let bytes = fs::read(entry.path().join("direct_url.json")).ok()?;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(entry.path().join("direct_url.json"))
+                .ok()?;
+            let metadata = file.metadata().ok()?;
+            const LIMIT: u64 = 64 * 1024;
+            if !metadata.is_file() || metadata.len() > LIMIT {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > LIMIT {
+                return None;
+            }
             let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             let editable = value.get("dir_info")?.get("editable")?.as_bool()?;
             let url = value.get("url")?.as_str()?.strip_prefix("file://")?;
@@ -205,15 +306,29 @@ fn hex(bytes: &[u8]) -> String {
 /// Renew the environment's use stamp as `_record_checkout_state_use` does:
 /// at most once per resolution, never creating it.
 fn touch_use_stamp(stamp: &Path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
     let Ok(metadata) = fs::metadata(stamp) else {
         return;
     };
+    if !metadata.is_file() {
+        return;
+    }
     let stale = metadata
         .modified()
         .ok()
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
         .is_some_and(|age| age >= Duration::from_nanos(USE_RESOLUTION_NS));
-    if stale && let Ok(file) = fs::OpenOptions::new().write(true).open(stamp) {
+    if stale
+        && let Ok(file) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(stamp)
+        && let Ok(current) = file.metadata()
+        && current.is_file()
+        && current.dev() == metadata.dev()
+        && current.ino() == metadata.ino()
+    {
         let _ = file.set_modified(SystemTime::now());
     }
 }
@@ -248,6 +363,9 @@ fn check_record(
     mode: LaunchMode,
     interpreter: &Interpreter,
     compiler: Option<&Path>,
+    environment: &[(OsString, OsString)],
+    bundle_generation: Option<&str>,
+    cwd_override: Option<&Path>,
 ) -> Result<i32, RecordMiss> {
     if args.first().is_none_or(|argument| argument != "build") {
         return Err(RecordMiss::Unrequested);
@@ -257,14 +375,33 @@ fn check_record(
             "the interpreter override is a command name; use its path to enable build records",
         ));
     }
-    let cwd = env::current_dir()
-        .map_err(|_| RecordMiss::Uncovered("the working directory could not be resolved"))?;
-    let environment: Vec<(OsString, OsString)> = env::vars_os().collect();
+    let process_cwd;
+    let cwd = match cwd_override {
+        Some(cwd) => cwd,
+        None => {
+            process_cwd = env::current_dir().map_err(|_| {
+                RecordMiss::Uncovered("the working directory could not be resolved")
+            })?;
+            &process_cwd
+        }
+    };
+    let launcher = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|_| RecordMiss::Uncovered("the launcher could not be resolved"))?;
+    let launcher_token = stat_token(&launcher).ok_or(RecordMiss::Uncovered(
+        "the launcher generation could not be read",
+    ))?;
+    let launcher = LauncherIdentity {
+        path: launcher,
+        token: launcher_token,
+        bundle_generation: bundle_generation.map(str::to_owned),
+    };
     let key = request_key(
         args,
-        &cwd,
-        &environment,
+        cwd,
+        environment,
         mode,
+        &launcher,
         &interpreter.program,
         host_identity(),
     )
@@ -272,23 +409,24 @@ fn check_record(
         "the invocation key could not be encoded",
     ))?;
     let inputs = RootInputs {
-        environment: &environment,
-        cwd: &cwd,
+        environment,
+        cwd,
         compiler_checkout: compiler,
     };
-    let cache = compile_cache(&inputs).ok_or(RecordMiss::Uncovered(
-        "the compile-cache path could not be resolved",
-    ))?;
-    let record = record_path(&cache, &key);
-    let miss = match check(&record, &key, &cwd) {
+    let cache = compile_cache(&inputs).map_err(RecordMiss::Uncovered)?;
+    let record = record_path(cache.path(), &key);
+    let miss = match check(&record, &key, cwd) {
         Verdict::Hit(hit) => {
+            cache.verify_current().map_err(RecordMiss::Uncovered)?;
             if !hit.quiet {
                 let mut stderr = io::stderr().lock();
-                let _ = writeln!(
-                    stderr,
-                    "Successfully built {} (inputs unchanged)",
-                    hit.consumer.display()
-                );
+                let message = [
+                    b"Successfully built ".as_slice(),
+                    hit.consumer.as_os_str().as_bytes(),
+                    b" (inputs unchanged)\n".as_slice(),
+                ]
+                .concat();
+                let _ = stderr.write_all(&message);
             }
             if let Some(stamp) = &hit.use_stamp {
                 touch_use_stamp(stamp);
@@ -320,6 +458,9 @@ fn check_record(
     _mode: LaunchMode,
     _interpreter: &Interpreter,
     _compiler: Option<&Path>,
+    _environment: &[(OsString, OsString)],
+    _bundle_generation: Option<&str>,
+    _cwd_override: Option<&Path>,
 ) -> Result<i32, RecordMiss> {
     if args.first().is_some_and(|argument| argument == "build") {
         Err(RecordMiss::Uncovered(
@@ -360,11 +501,15 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
                 .and_then(|_| compiler_checkout(&python));
             #[cfg(windows)]
             let compiler: Option<PathBuf> = None;
+            let environment: Vec<_> = env::vars_os().collect();
             let handoff = match check_record(
                 &args,
                 LaunchMode::Environment,
                 &interpreter,
                 compiler.as_deref(),
+                &environment,
+                None,
+                None,
             ) {
                 Ok(code) => return Ok(code),
                 Err(miss) => miss.into_handoff(&args),
@@ -382,10 +527,6 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
         }
         Layout::Bundle { root } => {
             let interpreter = bundle_interpreter(&root)?;
-            let handoff = match check_record(&args, LaunchMode::Bundle, &interpreter, None) {
-                Ok(code) => return Ok(code),
-                Err(miss) => miss.into_handoff(&args),
-            };
             let mut command = Command::new(&interpreter.program);
             #[cfg(windows)]
             command
@@ -398,13 +539,26 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
             if interpreter.py_launcher {
                 command.arg("-3");
             }
-            command
-                .arg("-I")
-                .arg("-B")
-                .arg("-c")
-                .arg(BOOTSTRAP)
-                .arg(&root)
-                .args(&args);
+            command.args(["-I", "-B", "-c"]);
+            #[cfg(unix)]
+            if args.first().is_some_and(|argument| argument == "build") {
+                return bundle::run_build(command, &root, &args);
+            }
+            #[cfg(windows)]
+            let handoff = check_record(
+                &args,
+                LaunchMode::Bundle,
+                &interpreter,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .err()
+            .and_then(|miss| miss.into_handoff(&args));
+            #[cfg(unix)]
+            let handoff = None;
+            command.arg(BOOTSTRAP).arg(&root).args(&args);
             exec(command, handoff).map_err(|error| {
                 io::Error::new(
                     error.kind(),

@@ -432,6 +432,56 @@ def _msgpack_rust_type(type_: str) -> str:
     return _MSGPACK_RUST.get(type_, type_)
 
 
+def _bundle_admission_encoder(schema: Schema) -> list[str]:
+    """Project the admission row to stdlib JSON for the outer interpreter."""
+    structs = {struct.name: struct for struct in schema.structs}
+    admission = structs["BundleAdmission"]
+    constants = {constant.name: constant.value for constant in schema.constants}
+    width = constants["BUNDLE_ADMISSION_LENGTH_BYTES"]
+    limit = constants["MAX_BUNDLE_ADMISSION_BYTES"]
+
+    def project(type_: str, value: str) -> str:
+        if type_ == "str":
+            return value
+        if type_ == "bytes":
+            return f"list(os.fsencode({value}))"
+        if type_ == "[bytes]":
+            return f"[{project('bytes', 'argument')} for argument in {value}]"
+        if type_ == "[EnvEntry]":
+            fields = structs["EnvEntry"].fields
+            entries = ", ".join(project(field.type, field.name) for field in fields)
+            return f"[({entries}) for name, value in {value}.items()]"
+        raise SchemaError(f"unsupported bundle admission field type: {type_}")
+
+    parameters = ", ".join(
+        field.name for field in admission.fields if field.name != "schema_digest"
+    )
+    return [
+        "/// Stdlib-only encoder for the bootstrap's one admission response.",
+        'pub const BUNDLE_ADMISSION_ENCODER: &str = r#"',
+        "import json, os",
+        "",
+        f"def encode_bundle_admission({parameters}):",
+        "    payload = json.dumps((",
+        *(
+            "        "
+            + (
+                f'list(bytes.fromhex("{schema.digest}"))'
+                if field.name == "schema_digest" and field.type == "bytes32"
+                else project(field.type, field.name)
+            )
+            + ","
+            for field in admission.fields
+        ),
+        '    ), separators=(",", ":")).encode("ascii")',
+        f"    if len(payload) > {limit}:",
+        '        raise SystemExit("molt: bundle bootstrap admission exceeds its size bound")',
+        f'    return len(payload).to_bytes({width}, "big") + payload',
+        '"#;',
+        "",
+    ]
+
+
 def render_record_rust(schema: Schema) -> str:
     """Rust types of a MessagePack schema. rmp-serde writes a struct as the
     array of its fields; each enum (de)serializes as its variant index."""
@@ -447,9 +497,11 @@ def render_record_rust(schema: Schema) -> str:
     ]
     for constant in schema.constants:
         lines += [*_doc_lines(constant.doc, "///"), _rust_constant(constant)]
-    lines.append("")
+    lines += ["", *_bundle_admission_encoder(schema)]
     for enum in schema.enums:
-        variants = [(_camel(variant), index) for index, variant in enumerate(enum.variants)]
+        variants = [
+            (_camel(variant), index) for index, variant in enumerate(enum.variants)
+        ]
         lines += [
             *_doc_lines(enum.doc, "///"),
             "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]",

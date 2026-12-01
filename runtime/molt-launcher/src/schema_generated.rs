@@ -5,13 +5,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The SHA-256 of the schema TOML; a record and its key bind it.
 pub const SCHEMA_DIGEST: [u8; 32] = [
-    0x21, 0xb3, 0x76, 0xdf, 0x1d, 0x0b, 0x2e, 0xf4, 0xa3, 0x03, 0xc0, 0xc4, 0x24, 0xd9, 0x7a, 0x52,
-    0x48, 0x6d, 0x32, 0xd5, 0x12, 0x09, 0xaf, 0xc4, 0x4a, 0x61, 0xea, 0x76, 0x29, 0x6b, 0xbe, 0x30,
+    0xe2, 0x0a, 0x83, 0xc0, 0xda, 0x67, 0xa4, 0xa4, 0x45, 0xa5, 0xc2, 0x65, 0x72, 0x5d, 0x54, 0xde,
+    0xca, 0x47, 0xc2, 0xeb, 0x38, 0x3f, 0x5b, 0x38, 0xe7, 0xce, 0x90, 0x6d, 0x84, 0xe6, 0x21, 0x15,
 ];
 /// The path field value that names no path.
 pub const NO_PATH: u32 = 0xFFFFFFFF;
 /// Maximum encoded build-record size. Larger records take the full build path.
 pub const MAX_BUILD_RECORD_BYTES: u32 = 0x1000000;
+/// Width of the unsigned big-endian JSON body length in the bootstrap frame.
+pub const BUNDLE_ADMISSION_LENGTH_BYTES: u32 = 0x4;
+/// Maximum JSON payload returned by the admitted bundle bootstrap.
+pub const MAX_BUNDLE_ADMISSION_BYTES: u32 = 0x1000000;
 /// A hit renews its record's mtime at most this often; trimming runs at most this often.
 pub const RECORD_REFRESH_INTERVAL_NS: i64 = 3_600_000_000_000;
 /// A record whose writer last ran checkout-state and cache maintenance longer ago than this is a miss (`maintenance_due`), so maintenance never starves behind hits.
@@ -26,6 +30,25 @@ pub const PUBLICATION_JOURNAL_SUFFIX: &str = ".json";
 pub const PUBLICATION_JOURNAL_STAGE: &str = ".stage-";
 /// A journal stage name's suffix after its nonce.
 pub const PUBLICATION_STAGE_SUFFIX: &str = ".tmp";
+
+/// Stdlib-only encoder for the bootstrap's one admission response.
+pub const BUNDLE_ADMISSION_ENCODER: &str = r#"
+import json, os
+
+def encode_bundle_admission(bundle_generation, interpreter, cwd, argv, compiler_args, environment):
+    payload = json.dumps((
+        list(bytes.fromhex("e20a83c0da67a4a445a5c265725d54deca47c2eb383f5b38e7ce906d84e62115")),
+        bundle_generation,
+        list(os.fsencode(interpreter)),
+        list(os.fsencode(cwd)),
+        [list(os.fsencode(argument)) for argument in argv],
+        [list(os.fsencode(argument)) for argument in compiler_args],
+        [(list(os.fsencode(name)), list(os.fsencode(value))) for name, value in environment.items()],
+    ), separators=(",", ":")).encode("ascii")
+    if len(payload) > 16777216:
+        raise SystemExit("molt: bundle bootstrap admission exceeds its size bound")
+    return len(payload).to_bytes(4, "big") + payload
+"#;
 
 /// How a recorded file is checked: its stat token, or its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -317,7 +340,7 @@ pub struct BuildRecord {
     pub listings: Vec<ListingRow>,
     /// The environment's checkout-state use stamp a hit renews, never creates.
     pub use_stamp: Option<serde_bytes::ByteBuf>,
-    /// When the writing process ran checkout-state and cache maintenance.
+    /// Successful record publication time; one-day expiry lets the ordinary build schedule maintenance.
     pub maintained_at_ns: i64,
 }
 
@@ -340,6 +363,24 @@ pub struct EnvEntry {
     pub value: serde_bytes::ByteBuf,
 }
 
+/// State returned by the embedded bootstrap after live bundle and dependency admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleAdmission {
+    pub schema_digest: serde_bytes::ByteArray<32>,
+    /// The verified bootstrap inputs and outer CPython generation.
+    pub bundle_generation: String,
+    /// The selected dependency environment interpreter.
+    pub interpreter: serde_bytes::ByteBuf,
+    /// The working directory after outer Python startup and bootstrap.
+    pub cwd: serde_bytes::ByteBuf,
+    /// The final interpreter's arguments after its executable.
+    pub argv: Vec<serde_bytes::ByteBuf>,
+    /// The effective CLI arguments after outer Python startup, used for request identity.
+    pub compiler_args: Vec<serde_bytes::ByteBuf>,
+    /// The final interpreter's effective environment after bootstrap.
+    pub environment: Vec<EnvEntry>,
+}
+
 /// Everything a request's key covers; the key is the SHA-256 of this value's encoding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyMaterial {
@@ -350,6 +391,12 @@ pub struct KeyMaterial {
     /// Sorted by name bytes, without session, output-neutral and handoff names.
     pub environment: Vec<EnvEntry>,
     pub mode: LaunchMode,
+    /// The canonical executable selecting the compiler install.
+    pub launcher: serde_bytes::ByteBuf,
+    /// The selected launcher generation; replacement invalidates reuse.
+    pub launcher_token: StatToken,
+    /// Verified release bootstrap generation, present for admitted bundles.
+    pub bundle_generation: Option<String>,
     /// The interpreter path as selected, before resolution.
     pub interpreter: serde_bytes::ByteBuf,
     /// uname sysname, release, machine and the CPU identity.

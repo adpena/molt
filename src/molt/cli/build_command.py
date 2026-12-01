@@ -126,6 +126,15 @@ def _report_executed_code(ledger: _build_record.InputLedger) -> None:
         filename = getattr(module, "__file__", None)
         if isinstance(filename, str):
             ledger.file(filename, _input_report.stat_token(filename), None)
+        cached = getattr(module, "__cached__", None)
+        if isinstance(cached, str) and cached != filename:
+            # Modules loaded before recording can have executed bytecode even
+            # though __file__ names the source. Keep both dependencies; cache
+            # validation does not prove equality of their executable code.
+            outcome = _input_report.resolved_probe(cached)
+            ledger.probe(cached, outcome)
+            if outcome is not None and outcome[0]:
+                ledger.file(cached, _input_report.stat_token(cached), None)
         locations = getattr(module, "__path__", ())
         package_roots.update(os.path.abspath(location) for location in locations)
     for root in sorted(package_roots):

@@ -7,6 +7,7 @@ locking and cache reuse. No shared hand-maintained venv or activation is needed.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
 import os
@@ -167,7 +168,14 @@ def _prepare_environment(
     return python
 
 
-def main() -> None:
+BundleEncoder = Callable[
+    [str, str, str, Sequence[str], Sequence[str], Mapping[str, str]], bytes
+]
+
+
+def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
+    if admission is not None:
+        os.set_inheritable(admission[0], False)
     if sys.implementation.name != "cpython" or sys.version_info < (3, 12):
         raise SystemExit("molt: CPython 3.12+ is required")
     uv = shutil.which("uv")
@@ -183,9 +191,8 @@ def main() -> None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"molt: invalid release bundle: {exc}") from exc
     env = os.environ.copy()
-    # The launcher's build-record handoff belongs to the final compiler process
-    # alone (HF-250): no uv probe or other child receives it.
-    handoff = env.pop("MOLT_BUILD_RECORD_HANDOFF", None)
+    # Only the native launcher can issue a handoff to the final compiler.
+    env.pop("MOLT_BUILD_RECORD_HANDOFF", None)
     # User project/resolver/install policy cannot alter the shipped dependency
     # closure. Keep only uv's operational cache/offline controls.
     for name in tuple(env):
@@ -223,8 +230,6 @@ def main() -> None:
     # Re-entering Python children (REPL, extension tooling) inherit the same
     # source authority, not a missing or ambient site-packages Molt copy.
     env["PYTHONPATH"] = str(root / "source" / "src")
-    if handoff is not None:
-        env["MOLT_BUILD_RECORD_HANDOFF"] = handoff
     # The bundled source is the only Molt import authority. The uv environment
     # contains dependencies only, never a second installed copy of Molt.
     args = [
@@ -237,6 +242,13 @@ def main() -> None:
         str(root / "source" / "src"),
         *sys.argv[1:],
     ]
+    if admission is not None:
+        descriptor, encode = admission
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(
+                encode(identity, str(python), os.getcwd(), args[1:], sys.argv[1:], env)
+            )
+        return
     if os.name == "nt":
         # Windows CRT exec overlays detach and report success before the child
         # exits. Keep custody and propagate the actual CLI status instead.
