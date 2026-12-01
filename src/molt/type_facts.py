@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import ast
 import json
-import os
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 
 TrustLevel = Literal["advisory", "guarded", "trusted"]
 TypeHintPolicy = Literal["ignore", "trust", "check"]
@@ -115,72 +113,6 @@ def write_type_facts(path: Path, facts: TypeFacts) -> None:
     atomic_write_bytes(path, payload.encode("utf-8"))
 
 
-def collect_type_facts_from_paths(
-    paths: Iterable[Path],
-    trust: TrustLevel,
-    *,
-    project_root: Path | None = None,
-    expected_sources: Mapping[Path, str] | None = None,
-) -> TypeFacts:
-    # Source discovery belongs to the producer. Loading an existing artifact in
-    # the frontend needs neither CLI imports nor filesystem discovery.
-    from molt.cli.build_inputs import _resolve_module_root_resolution
-    from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
-    from molt.cli.module_source import PythonSourceSnapshot
-    from molt.cli.project_roots import _find_project_root
-    from molt.cli.python_import_topology import PythonImportTopology
-
-    facts = TypeFacts(strict=(trust == "trusted"))
-    sources = tuple(dict.fromkeys(paths))
-    if not sources:
-        return facts
-    if project_root is None:
-        common = os.path.commonpath([p.absolute().parent for p in sources])
-        project_root = _find_project_root(Path(common))
-    topology = PythonImportTopology()
-    package = topology.regular_package_root(project_root)
-    import_root = package.parent if package is not None else project_root
-    selection = _resolve_module_root_resolution(
-        import_root,
-        Path.cwd(),
-        entry_search_root=import_root,
-        respect_pythonpath=False,
-        import_topology=topology,
-    )
-    if selection.missing_env_roots:
-        raise ValueError(
-            f"Missing module roots: {', '.join(selection.missing_env_roots)}"
-        )
-    cache = _ModuleResolutionCache(
-        import_topology=topology, module_root_aliases=selection.module_root_aliases
-    )
-    roots = list(selection.roots)
-    stdlib = _stdlib_root_path()
-    owners: dict[str, Path] = {}
-    for path in sources:
-        module_name = cache.module_name_from_path(path, roots, stdlib)
-        if module_name in owners:
-            if cache.resolved_path(path) == cache.resolved_path(owners[module_name]):
-                continue
-            raise ValueError(
-                f"Conflicting sources for type facts of {module_name!r}: "
-                f"{owners[module_name]} and {path}"
-            )
-        owners[module_name] = path
-        source = PythonSourceSnapshot.capture(path)
-        digest = source.sha256
-        if expected_sources is not None and expected_sources[path] != digest:
-            raise ValueError(f"Source for {module_name!r} changed during type checking")
-        module = facts.module(module_name)
-        module.source_sha256 = digest
-        # Lowering's canonical tree erases local annotations. Extract their
-        # declarations from the same original bytes that identify this export.
-        _collect_module_facts(
-            module, ast.parse(source.content, filename=str(path)), trust
-        )
-    return facts
-
-
 _NORMALIZED_NAMES = {"NoneType": "None", "object": "Any"}
 _TYPING_CONTAINERS = {
     "List": "list",
@@ -257,50 +189,3 @@ def _filter_hints(facts: dict[str, Fact], policy: TypeHintPolicy) -> dict[str, s
             if normalized is not None:
                 hints[name] = normalized
     return hints
-
-
-def _annotation_to_string(node: ast.expr) -> str | None:
-    try:
-        return ast.unparse(node)
-    except Exception:
-        return None
-
-
-def _collect_module_facts(
-    module: ModuleFacts, tree: ast.Module, trust: TrustLevel
-) -> None:
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            module.functions[stmt.name] = _collect_function_facts(stmt, trust)
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            hint = _annotation_to_string(stmt.annotation)
-            if hint:
-                module.globals[stmt.target.id] = Fact(hint, trust)
-
-
-def _collect_function_facts(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, trust: TrustLevel
-) -> FunctionFacts:
-    facts = FunctionFacts()
-    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-        if arg.annotation is None:
-            continue
-        hint = _annotation_to_string(arg.annotation)
-        if hint:
-            facts.params[arg.arg] = Fact(hint, trust)
-    if node.returns is not None:
-        hint = _annotation_to_string(node.returns)
-        if hint:
-            facts.returns = Fact(hint, trust)
-
-    stack: list[ast.AST] = list(node.body)
-    while stack:
-        inner = stack.pop()
-        if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(inner, ast.AnnAssign) and isinstance(inner.target, ast.Name):
-            hint = _annotation_to_string(inner.annotation)
-            if hint:
-                facts.locals[inner.target.id] = Fact(hint, trust)
-        stack.extend(ast.iter_child_nodes(inner))
-    return facts

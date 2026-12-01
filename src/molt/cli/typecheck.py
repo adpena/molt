@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from molt.type_facts import collect_type_facts_from_paths, write_type_facts
+from molt.type_facts import (
+    Fact,
+    FunctionFacts,
+    ModuleFacts,
+    TrustLevel,
+    TypeFacts,
+    write_type_facts,
+)
 
 from molt.cli.command_runtime import _run_completed_command
 from molt.cli.lockfiles import _check_lockfiles
@@ -25,6 +33,116 @@ def _collect_py_files(target: Path) -> list[Path]:
     if target.is_file():
         return [target]
     return sorted(path for path in target.rglob("*.py") if path.is_file())
+
+
+def _annotation_to_string(node: ast.expr) -> str | None:
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return None
+
+
+def _collect_module_facts(
+    module: ModuleFacts, tree: ast.Module, trust: TrustLevel
+) -> None:
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            module.functions[stmt.name] = _collect_function_facts(stmt, trust)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            hint = _annotation_to_string(stmt.annotation)
+            if hint:
+                module.globals[stmt.target.id] = Fact(hint, trust)
+
+
+def _collect_function_facts(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, trust: TrustLevel
+) -> FunctionFacts:
+    facts = FunctionFacts()
+    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+        if arg.annotation is None:
+            continue
+        hint = _annotation_to_string(arg.annotation)
+        if hint:
+            facts.params[arg.arg] = Fact(hint, trust)
+    if node.returns is not None:
+        hint = _annotation_to_string(node.returns)
+        if hint:
+            facts.returns = Fact(hint, trust)
+
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        inner = stack.pop()
+        if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(inner, ast.AnnAssign) and isinstance(inner.target, ast.Name):
+            hint = _annotation_to_string(inner.annotation)
+            if hint:
+                facts.locals[inner.target.id] = Fact(hint, trust)
+        stack.extend(ast.iter_child_nodes(inner))
+    return facts
+
+
+def collect_type_facts_from_paths(
+    paths: Iterable[Path],
+    trust: TrustLevel,
+    *,
+    project_root: Path | None = None,
+    expected_sources: Mapping[Path, str] | None = None,
+) -> TypeFacts:
+    from molt.cli.build_inputs import _resolve_module_root_resolution
+    from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
+    from molt.cli.module_source import PythonSourceSnapshot
+    from molt.cli.python_import_topology import PythonImportTopology
+
+    facts = TypeFacts(strict=(trust == "trusted"))
+    sources = tuple(dict.fromkeys(paths))
+    if not sources:
+        return facts
+    if project_root is None:
+        common = os.path.commonpath([p.absolute().parent for p in sources])
+        project_root = _find_project_root(Path(common))
+    topology = PythonImportTopology()
+    package = topology.regular_package_root(project_root)
+    import_root = package.parent if package is not None else project_root
+    selection = _resolve_module_root_resolution(
+        import_root,
+        Path.cwd(),
+        entry_search_root=import_root,
+        respect_pythonpath=False,
+        import_topology=topology,
+    )
+    if selection.missing_env_roots:
+        raise ValueError(
+            f"Missing module roots: {', '.join(selection.missing_env_roots)}"
+        )
+    cache = _ModuleResolutionCache(
+        import_topology=topology, module_root_aliases=selection.module_root_aliases
+    )
+    roots = list(selection.roots)
+    stdlib = _stdlib_root_path()
+    owners: dict[str, Path] = {}
+    for path in sources:
+        module_name = cache.module_name_from_path(path, roots, stdlib)
+        if module_name in owners:
+            if cache.resolved_path(path) == cache.resolved_path(owners[module_name]):
+                continue
+            raise ValueError(
+                f"Conflicting sources for type facts of {module_name!r}: "
+                f"{owners[module_name]} and {path}"
+            )
+        owners[module_name] = path
+        source = PythonSourceSnapshot.capture(path)
+        digest = source.sha256
+        if expected_sources is not None and expected_sources[path] != digest:
+            raise ValueError(f"Source for {module_name!r} changed during type checking")
+        module = facts.module(module_name)
+        module.source_sha256 = digest
+        # Lowering's canonical tree erases local annotations. Extract their
+        # declarations from the same original bytes that identify this export.
+        _collect_module_facts(
+            module, ast.parse(source.content, filename=str(path)), trust
+        )
+    return facts
 
 
 def _ty_check_timeout() -> float:

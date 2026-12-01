@@ -12,7 +12,7 @@ import pytest
 import molt.cli as cli
 from molt.cli import frontend_pipeline, module_resolution, module_source, typecheck
 from molt.cli.output import CliFailure
-from molt.type_facts import TypeHintPolicy, collect_type_facts_from_paths
+from molt.type_facts import TypeHintPolicy
 from tests.process_guard_common import install_module_view, run_custody_subject_process
 from tests.python_environment_test_support import create_test_venv
 
@@ -118,7 +118,9 @@ def test_type_fact_export_never_promotes_assignments_to_scope_wide_types(tmp_pat
         encoding="utf-8",
     )
     for trust in ("guarded", "trusted"):
-        module = collect_type_facts_from_paths([source], trust).modules["entry"]
+        module = typecheck.collect_type_facts_from_paths([source], trust).modules[
+            "entry"
+        ]
         assert set(module.globals) == {"annotated"}
         assert set(module.functions["f"].params) == {"declared"}
         assert set(module.functions["f"].locals) == {"annotated_local"}
@@ -299,7 +301,7 @@ def test_package_fact_names_match_lowering_across_shared_basenames(
             encoding="utf-8",
         )
 
-    facts = collect_type_facts_from_paths(
+    facts = typecheck.collect_type_facts_from_paths(
         src.rglob("*.py"), "trusted", project_root=tmp_path
     )
     artifact = tmp_path / "facts.json"
@@ -361,7 +363,9 @@ def test_lowering_verifies_export_against_the_admitted_module_source(
     source = tmp_path / "entry.py"
     source.write_text("number: int = 1\n", encoding="utf-8")
     artifact = tmp_path / "facts.json"
-    write_type_facts(artifact, collect_type_facts_from_paths([source], "trusted"))
+    write_type_facts(
+        artifact, typecheck.collect_type_facts_from_paths([source], "trusted")
+    )
     config, failure, _, _ = _prepare(source, policy="trust", facts_path=artifact)
     assert config is not None and failure is None
     source.write_text('number: str = "one"\n', encoding="utf-8")
