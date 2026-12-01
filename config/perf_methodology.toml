@@ -111,8 +111,9 @@ schema = "molt-perf-methodology-v1"
 # effect, and demand vocabularies (HF-938 C2). The product binding analysis
 # and the inputs it reads can affect measured build work.
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
-version = 187
-content_sha256 = "2e1072f41e7cb716b3d288382ce14bbd8448db113f78f7cda6f970a9eb30bae4"
+# v188: Empty effect-owner lookups skip iterator construction during binding.
+version = 188
+content_sha256 = "2c36a3a6f5e1ff1d324637c72b52553d1f56565a321900b793d27b4423ef0e4d"
 
 [[methodology]]
 path = "tools/safe_run.py"
