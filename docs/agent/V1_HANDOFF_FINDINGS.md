@@ -791,7 +791,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | J. Runtime boundary | engine | id/per_op, loop/per_op, itertools_tee/per_op | One execution context carried by compiled code, inline polls and checked runtime symbols | HF-198, HF-206, HF-200, HF-688, HF-814, HF-832, HF-870, HF-979 |
 | K. Runtime ownership and resources | semantics | - | Ownership, retention and charging contracts | V1-05, V1-14, V1-19, V1-20, V1-21, V1-27, V1-29, V1-34, HF-208, HF-06, HF-671, HF-699, HF-722, HF-819, HF-980, HF-992, HF-1010, HF-1011 |
 | L. C extension boundary: C-API, ABI and FFI | semantics | - | Upstream extensions reach Molt through the recompiled C-API (libmolt headers), its stable-ABI tier, the buffer protocol and FFI (ctypes and cffi). The C-API bridge keeps two error channels and two headers, FFI is partial and capability-gated, and no Tier 1 cell runs an unmodified upstream extension or FFI binding. | HF-209, HF-174, HF-175, HF-527, HF-283, HF-61, HF-57, HF-12, HF-612, HF-621, HF-690 |
-| M. Codec, text and IO state | semantics | - | Stateful codec and IO protocols | V1-18, V1-30, V1-33, HF-322, HF-329 |
+| M. Codec, text and IO state | semantics | - | Stateful codec and IO protocols | V1-18, V1-30, V1-33, HF-322, HF-329, HF-1041 |
 | N. OS, process and network boundary | semantics | - | Host-boundary semantics | HF-441, HF-455, HF-518, V1-10, V1-13, V1-36, HF-531, HF-177, HF-595, HF-636, HF-957, HF-990, HF-1003 |
 | O. Versioned target facts | semantics | - | Facts read from the build host instead of the declared version and target | V1-16, V1-22, V1-23, V1-35, HF-65, HF-122, HF-568, HF-554, HF-567, HF-628, HF-656, HF-822, HF-827, HF-933, HF-958, HF-967 |
 | P. Typed facts and specialization | engine | loop/per_op | Sound facts on typed SSA values, passes on all code including the stdlib, representation choice, inline fast paths and counted loops | HF-201, HF-204, HF-214, HF-555, HF-573, HF-678, HF-721, HF-732, HF-733, HF-739, HF-758, HF-773, HF-798, HF-825, HF-835, HF-847, HF-857, HF-894, HF-934, HF-963, HF-971, HF-1024, HF-1029 |
@@ -1316,6 +1316,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1028 | apparatus |
 | HF-1033 | release_blocking |
 | HF-1040 | release_blocking |
+| HF-1041 | release_blocking |
 
 | Row | v0.1 class |
 |---|---|
@@ -1676,6 +1677,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-994 | post_v0_1 |
 | HF-997 | post_v0_1 |
 | HF-998 | post_v0_1 |
+| HF-1000 | post_v0_1 |
 | HF-1001 | post_v0_1 |
 | HF-1002 | post_v0_1 |
 | HF-1003 | post_v0_1 |
@@ -1683,7 +1685,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1009 | post_v0_1 |
 | HF-1021 | post_v0_1 |
 | HF-1040 | post_v0_1 |
-| HF-1000 | post_v0_1 |
+| HF-1041 | v0_1_blocking |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
@@ -1940,6 +1942,7 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 
 | ID | Finding | Evidence | Next step |
 |----|---------|----------|-----------|
+| HF-1041 | The shared binary64 repr formatter rounds a shortest digit count independently of the binary64 rounding interval. Native repr(2**-24) prints 5.960464477539062e-08, whose nearest binary64 value is the preceding float. The same formatter supplies float str, JSON and CSV tokens and ABI projections. | Darwin arm64, native Cranelift release on 805407430d plus the HF-615 source: the guest struct oracle emitted the exact f64 bits 0x3e70000000000000. CPython 3.12.16 prints 5.960464477539063e-08. In a 1,298,708-pattern CPython comparison the deployed formatter differs 92 times and every differing decimal round-trips to the wrong bits. The Ryū candidate matches every string. Five paired cohorts of 250,000 seeded values give release formatter medians of 1,347.196 ns versus 64.854 ns per value. | Use the workspace-locked Ryū binary64 digit selection in the shared formatting authority. Keep the CPython fixed/scientific cutoff and exponent spelling, and verify ties, all binary powers with adjacent values, and generated native repr/JSON/CSV output. |
 | HF-1004 | A farm try run spends minutes on a test that takes seconds: in Q1's run 20261130T014349Z on molt-gate, `tests/test_python_loop_metadata.py` reported 1,003.4 s (gate 02:41:35 to 03:00:56 UTC). Alone on macOS arm64 the file runs 196 tests in 3.42 s (4.67 s wall, 123 MB). Since HF-938 Q1 the namespace summary comes from the Rust producer, so the first test that asks for syntax facts waits for the slot's cold `molt-backend` release build, which ran concurrently (`cargo build --profile release`, over 5 minutes in, beside `check_changed_clippy` over the same window). The gate's time is the build, not the test. | 2026-11-30 (rsolve): local A/B and the farm process list above. | Charge the shared backend build to the run, not to the first test gate that needs it: build it once before the pytest gates, or keep it warm in the persistent farm worker (integrator's warm-worker change), and report gate time without it. Owner: rsolve (binding-analysis lane) for the diagnosis; the build placement goes with the integrator's farm-worker change. |
 | HF-1040 | The Windows native launcher sends builds to Python with no build-record replay. HF-250 S3 stages the record check on POSIX. | The Windows launcher path emits an explicit `--verbose` diagnostic. Windows still runs the ordinary build and produces no launcher record. | Share the Windows stat identity and strict realpath implementations with the launcher. Prove them against supported CPython minors and qualify Windows unchanged builds with the native launcher. |
 | HF-1033 | At target 3.15, CPython test.support stops every regrtest module at import, and test_with stops at its own import. (1) Lib/test/support/__init__.py:2938 reads sys._jit.is_enabled(); CPython 3.14 added sys._jit (Python/sysmodule.c _jit_module) and Molt had no such attribute. (2) Lib/test/test_with.py:13 imports SelfInterruptingContextManager from _testinternalcapi. Its __enter__ (Modules/_testinternalcapi.c) stores KeyboardInterrupt in the thread state async_exc slot and sets the eval-breaker bit, so the exception rises before the with body and __exit__ must still run. Molt has no per-thread asynchronous exception slot, which the stable ABI PyThreadState_SetAsyncExc also needs. | 2026-11-30 stage7 and vobj2 lanes, native at 3.15.2: test_class, test_descr, test_dataclasses, test_dict, test_tuple, test_dictviews and more fail with "module sys has no attribute _jit" on main too; test_with fails with "No module named _testinternalcapi". (1) fixed in lane/sys-jit: src/molt/stdlib/sys.py publishes a sys._jit module for target minors 14 and up whose is_available, is_enabled and is_active return False, as on a CPython build without the JIT; tests/differential/stdlib/sys_jit_namespace.py. Their builtin_function_or_method identity is HF-1035. 2026-11-30 part 1 (8bb817c47f) reverted: its three attribute stores onto the new module object (`_jit.is_available = ...`, also with `vars(_jit).update`) made discovery refine the sys premise after sys's last scan, so tests/cli/test_cli_import_collection.py::test_shared_module_resolution_cache_reuses_graph_import_scans rescanned sys (17 scans, not 16) and main went red; bisected from last-green 3952c10d1. The deferred post-submit gate that runs that test never ran. | Part (2) needs the per-thread asynchronous exception slot (HF-1034) and the Native execution kind for C-module glue (HF-1035), without which a glue __enter__ observes its own exception. Then add _testinternalcapi.SelfInterruptingContextManager as C glue and PyThreadState_SetAsyncExc over the same slot. Rerun test_with, test_class, test_descr and test_dataclasses at 3.15 on native and wasm32. Re-land part 1 after the scan-custody defect it exposed is fixed: a discovery record must carry the premise of the scan it holds, or the refinement must rescan under it (row to open with the fix). |
