@@ -380,6 +380,7 @@ outputs = [
   "src/molt/backend_protocol_generated.py",
   "src/molt/backend_daemon_protocol_version.txt",
   "src/molt/build_record_schema_generated.py",
+  "src/molt/artifact_publication_names_generated.py",
   "runtime/molt-launcher/src/schema_generated.rs",
 ]
 source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + tools/generator_io.py"

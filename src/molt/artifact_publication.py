@@ -39,7 +39,7 @@ from molt.durable_file_identity import (
     upgrade_legacy,
     IdentityUnverifiable,
 )
-from molt import build_record_schema_generated as _record_schema
+from molt import artifact_publication_names_generated as _publication_names
 from molt.toolchain_identity import (
     StableRegularFileIdentity,
     open_stable_regular_file,
@@ -58,11 +58,11 @@ _PUBLICATION_JOURNAL_KEYS = frozenset(
 # The journal name family is the build-record schema's: the native launcher
 # reads a journal beside a recorded product as a publication in progress.
 _PUBLICATION_JOURNAL_PREFIX = (
-    _record_schema.PUBLICATION_JOURNAL_PREFIX
-    + _record_schema.PUBLICATION_JOURNAL_VERSION
+    _publication_names.PUBLICATION_JOURNAL_PREFIX
+    + _publication_names.PUBLICATION_JOURNAL_VERSION
 )
-_LEGACY_JOURNAL_PREFIX = _record_schema.PUBLICATION_JOURNAL_PREFIX
-_PUBLICATION_JOURNAL_SUFFIX = _record_schema.PUBLICATION_JOURNAL_SUFFIX
+_LEGACY_JOURNAL_PREFIX = _publication_names.PUBLICATION_JOURNAL_PREFIX
+_PUBLICATION_JOURNAL_SUFFIX = _publication_names.PUBLICATION_JOURNAL_SUFFIX
 _PUBLICATION_LOCK_NAME = ".molt-artifact-publication.lock"
 _PUBLICATION_RECEIPT_NAME_RE = re.compile(
     r"^\.molt-artifact-receipt-[0-9a-f]{64}\.json$"
@@ -70,16 +70,16 @@ _PUBLICATION_RECEIPT_NAME_RE = re.compile(
 _PUBLICATION_LOCK_TIMEOUT_SECONDS = 300.0
 _JOURNAL_NAME = (
     rf"^{re.escape(_LEGACY_JOURNAL_PREFIX)}"
-    rf"(?:{re.escape(_record_schema.PUBLICATION_JOURNAL_VERSION)})?"
+    rf"(?:{re.escape(_publication_names.PUBLICATION_JOURNAL_VERSION)})?"
     rf"(?P<transaction_id>[0-9a-f]{{32}})"
     rf"{re.escape(_PUBLICATION_JOURNAL_SUFFIX)}"
 )
 _PUBLICATION_JOURNAL_NAME_RE = re.compile(_JOURNAL_NAME + "$")
 _PUBLICATION_JOURNAL_STAGE_NAME_RE = re.compile(
     _JOURNAL_NAME
-    + rf"{re.escape(_record_schema.PUBLICATION_JOURNAL_STAGE)}"
+    + rf"{re.escape(_publication_names.PUBLICATION_JOURNAL_STAGE)}"
     + r"(?P<nonce>[0-9a-f]{32})"
-    + rf"{re.escape(_record_schema.PUBLICATION_STAGE_SUFFIX)}$"
+    + rf"{re.escape(_publication_names.PUBLICATION_STAGE_SUFFIX)}$"
 )
 
 

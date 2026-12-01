@@ -215,6 +215,8 @@
     "src/molt/durable_file_identity.py",
     "src/molt/toolchain_facts.py",
     "src/molt/input_report.py",
+    "src/molt/build_record_schema_generated.py",
+    "src/molt/artifact_publication_names_generated.py",
     "src/molt/rust_toolchain.py",
     "src/molt/llvm_linker_roles.py",
     "src/molt/file_hashing.py",

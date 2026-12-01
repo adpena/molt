@@ -3,9 +3,10 @@
 After a build-record miss the launcher (``runtime/molt-launcher``) execs Python
 with ``MOLT_BUILD_RECORD_HANDOFF``: the hex of a MessagePack
 ``build_record_schema_generated.Handoff`` naming the request's key, the record
-path and why the record missed. The first statement of ``molt.cli.__main__``
-consumes it through the CLI environment owner before any process can start, so no other
-process ever receives it (invariant I7); this module holds it for the build.
+path and why the record missed. After its stdlib-only host check,
+``molt.cli.__main__`` consumes it through the CLI environment owner before
+compiler imports or child creation, so no child receives it (invariant I7).
+This module holds the consumed value for the build.
 """
 
 from __future__ import annotations

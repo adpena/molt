@@ -24,16 +24,6 @@ MAX_BUNDLE_ADMISSION_BYTES: Final = 0x1000000
 RECORD_REFRESH_INTERVAL_NS: Final = 3_600_000_000_000
 # A record whose writer last ran checkout-state and cache maintenance longer ago than this is a miss (`maintenance_due`), so maintenance never starves behind hits.
 MAINTENANCE_INTERVAL_NS: Final = 86_400_000_000_000
-# Every publication journal name starts so.
-PUBLICATION_JOURNAL_PREFIX: Final = ".molt-artifact-publication-"
-# The optional version infix after the prefix.
-PUBLICATION_JOURNAL_VERSION: Final = "v3-"
-# The journal name's suffix after its transaction id.
-PUBLICATION_JOURNAL_SUFFIX: Final = ".json"
-# A journal stage appends this and a nonce to the journal name.
-PUBLICATION_JOURNAL_STAGE: Final = ".stage-"
-# A journal stage name's suffix after its nonce.
-PUBLICATION_STAGE_SUFFIX: Final = ".tmp"
 
 U8 = Annotated[int, msgspec.Meta(ge=0, le=0xFF)]
 U32 = Annotated[int, msgspec.Meta(ge=0, le=0xFFFF_FFFF)]

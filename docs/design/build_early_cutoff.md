@@ -700,6 +700,8 @@ bootstrap admission and before starting the final compiler:
   replay; the ordinary build retains DX's full diagnosis and capacity policy.
 - The Python writer and Rust reader share the generated types from
   `runtime/build_record_schema.toml`. Its digest is in every record and key.
+  The same generator projects publication names into a stdlib-only module,
+  so publication and bare-CPython tools do not import the record codec.
   A record interns its paths and stores up to 16 MiB of products, files,
   directories, strict lookups and listings. Import listing rows come from the
   same directory read that validates the consumed import facts.

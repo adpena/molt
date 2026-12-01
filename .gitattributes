@@ -362,6 +362,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/src/molt/_target_feature_manifest.py" merge=binary
 "/src/molt/_version.py" merge=binary
 "/src/molt/_wasm_abi_generated.py" merge=binary
+"/src/molt/artifact_publication_names_generated.py" merge=binary
 "/src/molt/backend_daemon_protocol_version.txt" merge=binary
 "/src/molt/backend_protocol_generated.py" merge=binary
 "/src/molt/build_record_schema_generated.py" merge=binary
