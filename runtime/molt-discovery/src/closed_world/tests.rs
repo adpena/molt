@@ -393,6 +393,7 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
             continue;
         };
         let mut state = start.clone();
+        let mut raising_effect = false;
         for (index, event) in cfg.blocks[block.index()].events.iter().enumerate() {
             let at = EventRef {
                 block,
@@ -409,6 +410,7 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
                     state.insert(*var, BTreeSet::from([Atom::Delete(at)]));
                 }
                 Event::Effect { .. } => {
+                    raising_effect = true;
                     for (var, atoms) in state.iter_mut() {
                         if var.is_memory() {
                             atoms.insert(Atom::Clobbered);
@@ -444,7 +446,11 @@ fn reaching(cfg: &Cfg) -> HashMap<EventRef, BTreeSet<Atom>> {
             flow(target, &state, &mut work);
         }
         if let Some(handler) = cfg.blocks[block.index()].exception {
-            flow(handler, &start, &mut work);
+            flow(
+                handler,
+                if raising_effect { &state } else { &start },
+                &mut work,
+            );
         }
     }
     reads
@@ -760,6 +766,15 @@ def f(g):
     assert_eq!(
         reaching_lines(source, Some("f"), "state"),
         lines(&[&["2", "4"]])
+    );
+}
+
+#[test]
+fn a_callback_can_rebind_a_global_before_raising() {
+    let source = "target = 'early'\ntry:\n    opaque()\nexcept:\n    observed = target\n";
+    assert_eq!(
+        reaching_lines(source, None, "target"),
+        lines(&[&["1", "callback"]])
     );
 }
 

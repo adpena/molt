@@ -8,10 +8,10 @@
 //!
 //! Exceptions: inside a `try` body every event ends its block, and each such
 //! block has an exceptional successor (the handler dispatch, or the
-//! `finally` entry). An exceptional edge carries the values at the start of
-//! its source block: an event that raises has not completed, so its own
-//! write has not happened. Outside every `try`, an exception leaves the scope
-//! (the raise exit), and no value flows along it.
+//! `finally` entry). An exceptional edge from a write or delete preserves
+//! the state before the binding update. An effect can change bindings or
+//! objects before it raises, so its exceptional edge carries its clobbers.
+//! Outside every `try`, an exception leaves the scope (the raise exit).
 //!
 //! `finally` bodies are built once. Every path that enters one (fallthrough,
 //! exception, `return`, `break`, `continue`) records its continuation, and the

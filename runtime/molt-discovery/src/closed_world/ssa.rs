@@ -18,9 +18,9 @@
 //!   contents when the point may write object state or run code
 //!   (`invalidate_mutable_contents`). Both are decided per point, so each
 //!   effect point after a definition gets its own clobber.
-//! - **Exceptional edges** carry the values at the start of their source
-//!   block (`cfg.rs`), so a handler's phi reads each such predecessor at its
-//!   entry, not at its exit.
+//! - **Exceptional edges** preserve the state before the throwing event's
+//!   own write or delete, and carry the clobber of an effect that can run
+//!   before it raises.
 
 use std::collections::HashMap;
 
@@ -461,6 +461,19 @@ impl Builder<'_> {
         value
     }
 
+    fn read_on_edge(&mut self, pred: BlockId, exceptional: bool, var: VarId) -> ValueId {
+        if exceptional
+            && !matches!(
+                self.cfg.blocks[pred.index()].events.as_slice(),
+                [Event::Effect { .. }]
+            )
+        {
+            self.read_at_entry(pred, var)
+        } else {
+            self.read_at_exit(pred, var)
+        }
+    }
+
     fn read_at_entry(&mut self, block: BlockId, var: VarId) -> ValueId {
         if let Some(&value) = self.entry_memo.get(&(block, var)) {
             return value;
@@ -471,44 +484,22 @@ impl Builder<'_> {
             return value;
         }
         let preds = self.preds[block.index()].clone();
-        let value = match preds.as_slice() {
-            [] => self.unreachable_value(),
-            [(pred, exceptional)] => {
-                // Memoize before recursing: a single-predecessor cycle (only
-                // possible through unreachable code) must still terminate.
-                let placeholder = self.new_value(ValueDef::Phi {
-                    block,
-                    operands: Vec::new(),
-                });
-                self.entry_memo.insert((block, var), placeholder);
-                let operand = if *exceptional {
-                    self.read_at_entry(*pred, var)
-                } else {
-                    self.read_at_exit(*pred, var)
-                };
-                self.values[placeholder.index()] = ValueDef::Phi {
-                    block,
-                    operands: vec![operand],
-                };
-                placeholder
-            }
-            _ => {
-                let phi = self.new_value(ValueDef::Phi {
-                    block,
-                    operands: Vec::new(),
-                });
-                self.entry_memo.insert((block, var), phi);
-                let mut operands = Vec::with_capacity(preds.len());
-                for (pred, exceptional) in preds {
-                    operands.push(if exceptional {
-                        self.read_at_entry(pred, var)
-                    } else {
-                        self.read_at_exit(pred, var)
-                    });
-                }
-                self.values[phi.index()] = ValueDef::Phi { block, operands };
-                phi
-            }
+        let value = if preds.is_empty() {
+            self.unreachable_value()
+        } else {
+            // Record the phi before following predecessors so back edges
+            // can refer to it, including in a single-predecessor cycle.
+            let phi = self.new_value(ValueDef::Phi {
+                block,
+                operands: Vec::new(),
+            });
+            self.entry_memo.insert((block, var), phi);
+            let operands = preds
+                .into_iter()
+                .map(|(pred, exceptional)| self.read_on_edge(pred, exceptional, var))
+                .collect();
+            self.values[phi.index()] = ValueDef::Phi { block, operands };
+            phi
         };
         self.entry_memo.insert((block, var), value);
         value

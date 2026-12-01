@@ -247,8 +247,8 @@ and is expensive to retrofit:
   then TIR consumers T1-T4. The recorded scan vectors (five-import 783, SQLGlot 10,673) stay the
   exact oracle.
 - C1, tables (HF-938 core, 2026-11-30): `src/closed_world/` builds the scope tree and each name's
-  storage, each scope's control-flow graph (effect points, exceptional edges carrying block-entry
-  values, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
+  storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
+  that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
   with memory variables clobbered at effect points). Crate-only; no product consumer. Every SSA form
   agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
   sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
