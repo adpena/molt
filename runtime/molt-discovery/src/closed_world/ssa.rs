@@ -22,9 +22,11 @@
 //!   own write or delete, and carry the clobber of an effect that can run
 //!   before it raises.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use crate::closed_world::cfg::{BlockId, Cfg, Event, Var};
+use crate::closed_world::cfg::{BlockId, Cfg, EffectKind, Event, Var, WriteSource};
+use crate::closed_world::scope::{ScopeId, Storage};
+use crate::tree::{Ctx, Node, NodeId, Tree};
 
 /// A dense index of one SSA value of a scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,6 +81,15 @@ pub enum ValueDef {
     Unreachable,
 }
 
+/// A module initializer's bare, operand-free call with an exact reaching
+/// definition write. Captures are the globals read just before its callee.
+#[derive(Clone, Debug)]
+pub struct InitializerCall {
+    pub definition: NodeId,
+    pub callee: EventRef,
+    pub captures: Vec<(VarId, ValueId)>,
+}
+
 /// The SSA form of one scope.
 #[derive(Clone, Debug)]
 pub struct Ssa {
@@ -101,6 +112,8 @@ pub struct Ssa {
     /// (a block a back edge enters): the value a later iteration starts
     /// from, joining the bindings made before the loop.
     pub loop_entries: Vec<(BlockId, VarId, ValueId)>,
+    /// Sparse rows sorted by call node.
+    initializer_calls: Vec<(NodeId, InitializerCall)>,
 }
 
 impl Ssa {
@@ -120,6 +133,18 @@ impl Ssa {
     pub fn value(&self, id: ValueId) -> &ValueDef {
         &self.values[id.index()]
     }
+
+    pub fn initializer_call(&self, call: NodeId) -> Option<&InitializerCall> {
+        self.initializer_calls
+            .binary_search_by_key(&call, |&(site, _)| site)
+            .ok()
+            .map(|index| &self.initializer_calls[index].1)
+    }
+}
+
+struct CallEvents {
+    function: NodeId,
+    read: Option<(EventRef, ValueId)>,
 }
 
 struct Builder<'c> {
@@ -144,7 +169,7 @@ struct Builder<'c> {
 /// Requires: `cfg` is complete (every block terminated). Ensures: each read
 /// event maps to the value that reaches it; a phi has one operand per
 /// predecessor edge; no trivial phi remains.
-pub fn build(cfg: &Cfg) -> Ssa {
+pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     let mut builder = Builder {
         cfg,
         preds: cfg.predecessors(),
@@ -180,27 +205,10 @@ pub fn build(cfg: &Cfg) -> Ssa {
             list.push((at, value));
         }
     }
-    // The variables a definition captures: reads at a defined node.
-    let defined: std::collections::HashSet<_> = cfg
-        .blocks
-        .iter()
-        .flat_map(|block| &block.events)
-        .filter_map(|event| match event {
-            Event::Define { node } => Some(*node),
-            _ => None,
-        })
-        .collect();
-    let mut captured: Vec<VarId> = Vec::new();
-    for event in cfg.blocks.iter().flat_map(|block| &block.events) {
-        if let Event::Read { var, node } = event
-            && defined.contains(node)
-        {
-            let id = builder.var_id(var);
-            if !captured.contains(&id) {
-                captured.push(id);
-            }
-        }
-    }
+    let definition_captures = builder.definition_captures(&reads);
+    let mut captured: Vec<_> = definition_captures.values().flatten().copied().collect();
+    captured.sort_unstable();
+    captured.dedup();
     let mut loop_entries = Vec::new();
     if !captured.is_empty() {
         let rank = block_ranks(cfg);
@@ -225,6 +233,16 @@ pub fn build(cfg: &Cfg) -> Ssa {
         }
     }
     builder.remove_trivial_phis();
+    let value_count = builder.values.len();
+    let mut initializer_calls = builder.initializer_calls(tree, &reads, &definition_captures);
+    if builder.values.len() != value_count {
+        builder.remove_trivial_phis();
+    }
+    for (_, call) in &mut initializer_calls {
+        for (_, value) in &mut call.captures {
+            *value = builder.find(*value);
+        }
+    }
     let resolve = |list: Vec<(EventRef, ValueId)>| -> Vec<(EventRef, ValueId)> {
         list.into_iter()
             .map(|(at, value)| (at, builder.find(value)))
@@ -261,6 +279,7 @@ pub fn build(cfg: &Cfg) -> Ssa {
         exits,
         order,
         loop_entries,
+        initializer_calls,
     }
 }
 
@@ -324,6 +343,131 @@ fn block_ranks(cfg: &Cfg) -> Vec<usize> {
 }
 
 impl Builder<'_> {
+    fn event(&self, at: EventRef) -> &Event {
+        &self.cfg.blocks[at.block.index()].events[at.index as usize]
+    }
+
+    /// Captures are the reads a scope's graph places at a definition node.
+    fn definition_captures(&self, reads: &[(EventRef, ValueId)]) -> HashMap<NodeId, Vec<VarId>> {
+        let mut captures: HashMap<_, Vec<_>> = self
+            .cfg
+            .blocks
+            .iter()
+            .flat_map(|block| &block.events)
+            .filter_map(|event| match event {
+                Event::Define { node } => Some((*node, Vec::new())),
+                _ => None,
+            })
+            .collect();
+        for &(at, _) in reads {
+            if let Event::Read { var, node } = self.event(at)
+                && let Some(vars) = captures.get_mut(node)
+            {
+                vars.push(self.var_ids[var]);
+            }
+        }
+        for vars in captures.values_mut() {
+            vars.sort_unstable();
+            vars.dedup();
+        }
+        captures
+    }
+
+    /// Query the call-time SSA values only after the callee's reaching value
+    /// has been simplified to an exact definition write.
+    fn initializer_calls(
+        &mut self,
+        tree: &Tree,
+        reads: &[(EventRef, ValueId)],
+        definition_captures: &HashMap<NodeId, Vec<VarId>>,
+    ) -> Vec<(NodeId, InitializerCall)> {
+        if self.cfg.scope != ScopeId::MODULE {
+            return Vec::new();
+        }
+        let mut sites = BTreeMap::new();
+        for event in self.cfg.blocks.iter().flat_map(|block| &block.events) {
+            if let Event::Effect {
+                node,
+                kind: EffectKind::Operation,
+            } = event
+                && let Node::Call {
+                    func,
+                    args,
+                    keywords,
+                } = tree.node(*node)
+                && args.is_empty()
+                && keywords.is_empty()
+                && matches!(tree.node(*func), Node::Name { ctx: Ctx::Load, .. })
+            {
+                sites
+                    .entry(*node)
+                    .and_modify(|site| *site = None)
+                    .or_insert(Some(CallEvents {
+                        function: *func,
+                        read: None,
+                    }));
+            }
+        }
+        if sites.is_empty() {
+            return Vec::new();
+        }
+        for &(at, value) in reads {
+            if let Event::Read { node, .. } = self.event(at)
+                && let Some(call) = tree.parent(*node)
+                && let Some(site) = sites.get_mut(&call)
+                && let Some(events) = site
+                && events.function == *node
+                && events.read.replace((at, value)).is_some()
+            {
+                *site = None;
+            }
+        }
+        sites
+            .into_iter()
+            .filter_map(|(call, events)| {
+                let (callee, value) = events?.read?;
+                let ValueDef::Write(write) = *self.value_rep(value) else {
+                    return None;
+                };
+                let Event::Write {
+                    source: WriteSource::Definition(definition),
+                    ..
+                } = *self.event(write)
+                else {
+                    return None;
+                };
+                let vars = definition_captures.get(&definition)?;
+                if vars
+                    .iter()
+                    .any(|var| self.vars[var.index()].storage != Storage::Global)
+                {
+                    return None;
+                }
+                let captures = vars
+                    .iter()
+                    .map(|&var| {
+                        (
+                            var,
+                            self.read_before(callee.block, callee.index as usize, var),
+                        )
+                    })
+                    .collect();
+                Some((
+                    call,
+                    InitializerCall {
+                        definition,
+                        callee,
+                        captures,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    fn value_rep(&self, value: ValueId) -> &ValueDef {
+        &self.values[self.find(value).index()]
+    }
+
     fn var_id(&mut self, var: &Var) -> VarId {
         if let Some(&id) = self.var_ids.get(var) {
             return id;
@@ -552,9 +696,28 @@ impl Builder<'_> {
 #[cfg(test)]
 mod tests {
     use super::{ValueDef, build};
-    use crate::closed_world::cfg::{self, Event, Names};
-    use crate::closed_world::scope::{ScopeId, ScopeTree};
+    use crate::closed_world::cfg::{self, Cfg, EffectKind, Event, Names};
+    use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
+    use crate::tree::{Node, NodeId, Tree};
     use crate::{TargetMinor, canonical, lexical, lower, parse_module};
+
+    fn module_graph(source: &str) -> (Tree, Cfg, Names) {
+        let target = TargetMinor::from_minor(12).expect("3.12");
+        let parsed = parse_module(source, target).expect("the source parses");
+        let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
+        canonical::canonicalize(&mut tree);
+        let scopes = ScopeTree::build(&tree, lexical::module_annotation_execution(&tree, target));
+        let mut names = Names::default();
+        let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
+        (tree, graph, names)
+    }
+
+    fn call_at(tree: &Tree, line: u32) -> NodeId {
+        tree.walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| tree.line(node) == line && matches!(tree.node(node), Node::Call { .. }))
+            .expect("call on the requested line")
+    }
 
     /// Each effect point after a definition keeps its own clobber, so the
     /// solve can find an active point behind an inert one: after
@@ -564,14 +727,8 @@ mod tests {
     #[test]
     fn every_effect_point_after_a_definition_keeps_its_clobber() {
         let source = "import marshal\nimport sys\n__import__('x')\n";
-        let target = TargetMinor::from_minor(12).expect("3.12");
-        let parsed = parse_module(source, target).expect("the source parses");
-        let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
-        canonical::canonicalize(&mut tree);
-        let scopes = ScopeTree::build(&tree, lexical::module_annotation_execution(&tree, target));
-        let mut names = Names::default();
-        let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
-        let form = build(&graph);
+        let (tree, graph, mut names) = module_graph(source);
+        let form = build(&tree, &graph);
         let wanted = names.intern("__import__".into());
         let (_, value) = form
             .reads
@@ -594,5 +751,131 @@ mod tests {
             "one clobber per import point: {effects:?}"
         );
         assert!(matches!(form.value(current), ValueDef::Entry(_)));
+    }
+
+    #[test]
+    fn initializer_call_captures_only_its_definition_globals_at_the_call() {
+        let (tree, graph, mut names) = module_graph(concat!(
+            "if flag: activate()\n",
+            "target = 'early'\n",
+            "def activate(): return target + target\n",
+            "def unrelated(): return other\n",
+            "target = 'actual'\n",
+            "activate()\n",
+            "target = 'late'\n",
+        ));
+        let form = build(&tree, &graph);
+        assert!(form.initializer_call(call_at(&tree, 1)).is_none());
+        let site = call_at(&tree, 6);
+        let row = form.initializer_call(site).expect("exact definition write");
+        assert_eq!(tree.line(row.definition), 3);
+        let Node::Call { func, .. } = tree.node(site) else {
+            unreachable!()
+        };
+        assert!(matches!(
+            graph.blocks[row.callee.block.index()].events[row.callee.index as usize],
+            Event::Read { node, .. } if node == *func
+        ));
+        let &[(var, value)] = row.captures.as_slice() else {
+            panic!("expected only the target capture, got {:?}", row.captures);
+        };
+        let target = names.intern("target".into());
+        assert_eq!(form.var(var).storage, Storage::Global);
+        assert_eq!(form.var(var).name, target);
+        let ValueDef::Write(at) = form.value(value) else {
+            panic!(
+                "expected the call-time target write, got {:?}",
+                form.value(value)
+            );
+        };
+        assert!(matches!(
+            graph.blocks[at.block.index()].events[at.index as usize],
+            Event::Write { node, .. } if tree.line(node) == 5
+        ));
+    }
+
+    #[test]
+    fn initializer_call_accepts_trivial_callee_phi_and_keeps_capture_phi() {
+        let (tree, graph, _) = module_graph(concat!(
+            "def captured(): return target\n",
+            "if flag:\n",
+            "    target = 'first'\n",
+            "else:\n",
+            "    target = 'second'\n",
+            "captured()\n",
+            "def capture_free(): pass\n",
+            "try:\n",
+            "    capture_free()\n",
+            "except:\n",
+            "    pass\n",
+        ));
+        let form = build(&tree, &graph);
+        let captured = form
+            .initializer_call(call_at(&tree, 6))
+            .expect("trivial callee phi");
+        let &[(_, value)] = captured.captures.as_slice() else {
+            panic!("expected one capture, got {:?}", captured.captures);
+        };
+        let ValueDef::Phi { operands, .. } = form.value(value) else {
+            panic!("expected joined target writes, got {:?}", form.value(value));
+        };
+        let mut lines = operands
+            .iter()
+            .map(|&operand| match form.value(operand) {
+                ValueDef::Write(at) => {
+                    match graph.blocks[at.block.index()].events[at.index as usize] {
+                        Event::Write { node, .. } => tree.line(node),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => panic!(
+                    "expected canonical write operand, got {:?}",
+                    form.value(operand)
+                ),
+            })
+            .collect::<Vec<_>>();
+        lines.sort_unstable();
+        assert_eq!(lines, [3, 5]);
+        let capture_free = form
+            .initializer_call(call_at(&tree, 9))
+            .expect("capture-free row");
+        assert!(capture_free.captures.is_empty());
+    }
+
+    #[test]
+    fn initializer_call_requires_a_direct_definition_write() {
+        let (tree, graph, _) = module_graph(concat!(
+            "if flag:\n",
+            "    def joined(): pass\n",
+            "else:\n",
+            "    def joined(): pass\n",
+            "joined()\n",
+            "def clobbered(): pass\n",
+            "opaque()\n",
+            "clobbered()\n",
+        ));
+        let form = build(&tree, &graph);
+        assert!(form.initializer_call(call_at(&tree, 5)).is_none());
+        assert!(form.initializer_call(call_at(&tree, 8)).is_none());
+    }
+
+    #[test]
+    fn initializer_call_rejects_duplicate_callee_or_effect_events() {
+        let (tree, graph, _) = module_graph("def activate(): pass\nactivate()\n");
+        let form = build(&tree, &graph);
+        let site = call_at(&tree, 2);
+        let row = form.initializer_call(site).expect("single call event pair");
+        let block = row.callee.block.index();
+        let effect = graph.blocks[block]
+            .events
+            .iter()
+            .position(|event| matches!(event, Event::Effect { node, kind: EffectKind::Operation } if *node == site))
+            .expect("call effect");
+        for duplicate in [row.callee.index as usize, effect] {
+            let mut graph = graph.clone();
+            let events = &mut graph.blocks[block].events;
+            events.insert(duplicate, events[duplicate].clone());
+            assert!(build(&tree, &graph).initializer_call(site).is_none());
+        }
     }
 }

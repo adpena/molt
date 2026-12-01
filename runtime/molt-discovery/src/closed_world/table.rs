@@ -92,7 +92,7 @@ pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
             let cfg = cfg::build(tree, &scopes, ScopeId(index as u32), &mut names);
-            let ssa = ssa::build(&cfg);
+            let ssa = ssa::build(tree, &cfg);
             ScopeTable { cfg, ssa }
         })
         .collect();

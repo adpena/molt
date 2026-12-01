@@ -1652,36 +1652,31 @@ impl<'a> ModuleEvaluation<'a> {
     /// Recover the exact initializer definition read by an operand-free
     /// call. An intervening clobber or join needs a separate proof.
     pub(super) fn initializer_function_definition(&mut self, call: NodeId) -> Option<NodeId> {
-        let Node::Call {
-            func,
-            args,
-            keywords,
-        } = self.tree.node(call)
+        if self.table.owner(call) != ScopeId::MODULE {
+            return None;
+        }
+        let ssa = &self.table.graphs[ScopeId::MODULE.index()].ssa;
+        let input = ssa.initializer_call(call)?;
+        let Event::Read { node: func, .. } = event(self.table, ScopeId::MODULE, input.callee)
         else {
             return None;
         };
-        if self.table.owner(call) != ScopeId::MODULE
-            || !args.is_empty()
-            || !keywords.is_empty()
-            || !matches!(self.tree.node(*func), Node::Name { .. })
-        {
-            return None;
-        }
         let evaluator = self.evaluators.get_mut(&ScopeId::MODULE)?;
-        if !matches!(evaluator.policy.code_rebinding, CodeRebinding::Closed) {
+        if !matches!(evaluator.policy.code_rebinding, CodeRebinding::Closed)
+            || evaluator.reads.get(func)?.0 != input.callee
+        {
             return None;
         }
         let callee = evaluator.expression(&mut self.results, *func);
         let value = evaluator.source_function_read(&mut self.results, *func, callee)?;
-        let ValueDef::Write(at) = self.table.graphs[ScopeId::MODULE.index()].ssa.value(value)
-        else {
+        let ValueDef::Write(at) = ssa.value(value) else {
             return None;
         };
         match event(self.table, ScopeId::MODULE, *at) {
             Event::Write {
                 source: WriteSource::Definition(definition),
                 ..
-            } => Some(*definition),
+            } if *definition == input.definition => Some(*definition),
             _ => None,
         }
     }

@@ -666,11 +666,8 @@ impl Builder<'_> {
                     let matched = self.new_block();
                     let next = self.new_block();
                     self.pattern(pattern);
-                    self.terminate(Terminator::Branch {
-                        test: pattern,
-                        then: matched,
-                        orelse: next,
-                    });
+                    // Matching has two possible outcomes until the transfer proves a match.
+                    self.terminate(Terminator::Dispatch(vec![matched, next]));
                     self.start(matched);
                     if let Some(guard) = guard {
                         let body_block = self.new_block();
@@ -1042,11 +1039,8 @@ impl Builder<'_> {
                 match type_ {
                     Some(type_) => {
                         self.expression(type_);
-                        self.terminate(Terminator::Branch {
-                            test: type_,
-                            then: matched,
-                            orelse: next,
-                        });
+                        // Matching has two possible outcomes until the transfer proves a match.
+                        self.terminate(Terminator::Dispatch(vec![matched, next]));
                     }
                     None => self.goto(matched),
                 }
@@ -1455,25 +1449,22 @@ impl Builder<'_> {
                 self.expression(value);
                 self.target(target, Some(WriteSource::Value(value)));
             }
-            Node::BoolOp { .. } => {
-                // Value-producing short circuit: each operand may end it.
+            Node::BoolOp { op, values } => {
+                // Each non-final operand can determine the result. Evaluate
+                // the final operand for its value without testing its truth.
                 let after = self.new_block();
-                if let Node::BoolOp { values, .. } = tree.node(node) {
-                    let values = values.clone();
-                    let last = values.len() - 1;
-                    for (index, value) in values.into_iter().enumerate() {
-                        self.expression(value);
-                        if index < last {
-                            let next = self.new_block();
-                            self.terminate(Terminator::Branch {
-                                test: value,
-                                then: next,
-                                orelse: after,
-                            });
-                            self.start(next);
-                        }
+                let (&last, prefix) = values
+                    .split_last()
+                    .expect("a boolean operation has operands");
+                for &value in prefix {
+                    let next = self.new_block();
+                    match op {
+                        ruff_python_ast::BoolOp::And => self.condition(value, next, after),
+                        ruff_python_ast::BoolOp::Or => self.condition(value, after, next),
                     }
+                    self.start(next);
                 }
+                self.expression(last);
                 self.goto(after);
                 self.start(after);
             }

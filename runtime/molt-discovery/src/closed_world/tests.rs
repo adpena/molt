@@ -183,6 +183,27 @@ fn initializer_call_evidence_excludes_uncertain_or_deferred_bodies() {
 }
 
 #[test]
+fn value_producing_boolean_operations_short_circuit_owner_activation() {
+    for (expression, live) in [
+        ("False or load()", true),
+        ("True or load()", false),
+        ("True and load()", true),
+        ("False and load()", false),
+        ("(True and False) or load()", true),
+        ("False and (False or load())", false),
+    ] {
+        let source = format!("def load():\n    import leaf\nresult = {expression}\n");
+        let reached = run_program_fixture(
+            &[("entry", &source), ("leaf", "pass\n")],
+            &[ModuleId(0)],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(reached.contains_key(&ModuleId(1)), live, "{expression}");
+    }
+}
+
+#[test]
 fn program_source_closure_scans_the_proven_capture_free_owner() {
     let sources = [
         (
@@ -464,7 +485,7 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
     for index in 0..scopes.scopes.len() {
         let mut names = Names::default();
         let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
-        let form = ssa::build(&graph);
+        let form = ssa::build(&tree, &graph);
         let oracle = reaching(&graph);
         for (at, value) in &form.reads {
             let mut atoms = BTreeSet::new();
@@ -500,7 +521,7 @@ fn reaching_lines(source: &str, scope_name: Option<&str>, name: &str) -> Vec<Vec
     };
     let mut names = Names::default();
     let graph = cfg::build(&tree, &scopes, scope, &mut names);
-    let form = ssa::build(&graph);
+    let form = ssa::build(&tree, &graph);
     let wanted = names.intern(name.into());
     let mut out = Vec::new();
     let mut ordered: Vec<(crate::tree::SourceKey, &EventRef, &ValueId)> = form
@@ -2633,7 +2654,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
-    let cases: [(&str, CallbackWritable, &[&str]); 10] = [
+    let cases: [(&str, CallbackWritable, &[&str]); 11] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
             CallbackWritable::All,
@@ -2676,6 +2697,12 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             "def f():\n    __import__(\"z\")\n",
             CallbackWritable::All,
             &[],
+        ),
+        // A nonempty tuple of exception types can still fail to match.
+        (
+            "try:\n    opaque()\nexcept (KeyError, IndexError):\n    import first\nexcept ValueError:\n    import second\n",
+            CallbackWritable::All,
+            &["first", "second"],
         ),
         // Before any callback the loader's `__package__` holds.
         ("from . import x\n", CallbackWritable::All, &["p", "p.x"]),

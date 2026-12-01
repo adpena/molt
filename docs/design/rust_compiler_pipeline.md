@@ -135,8 +135,9 @@ Work on translating code into Rust with language models, and on Python analyzers
 - **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
   equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
   (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
-  oracle. The Rust phase must reproduce every recorded vector, extended by generated inputs, before
-  the Python phase is deleted.
+  oracle. Before removing a Python phase, account for every recorded and generated vector. Where
+  the old producer is wrong, keep the old observation alongside a CPython witness, the corrected
+  expectation, and the affected product test.
 - **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
   94.8% compile errors when repository context is missing. Port leaf types first and the solver
   last, with each unit's callers and callees in view and the compiler in the loop.
@@ -160,6 +161,23 @@ defect is corrected to CPython's behavior, not reproduced.
 | No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
 
 ## Building for the far road
+
+HF-285, HF-926 and HF-938 require two different checks on incremental discovery. Within one
+revision, propagate new member and activation facts to a fixed point. Across edits, removing a
+writer or import can retract facts, including facts that a cycle appears to support by itself.
+Compare each edited solve with a fresh solve after inserting, removing and restoring a member.
+Include a cycle with one external support and another with two. An unchanged published answer
+can stop propagation to its readers. Measure the affected computation and retained state before
+choosing finer-grained maintenance over recomputing an affected component.
+[Szabó et al., OOPSLA 2018](https://real.mtak.hu/113768/1/3276509.pdf) ·
+[Szabó et al., PLDI 2021](https://www.pl.informatik.uni-mainz.de/files/2021/04/inca-whole-program.pdf) ·
+[Salsa revision algorithm](https://github.com/salsa-rs/salsa/blob/master/book/src/reference/algorithm.md)
+
+A provider's normal exit describes its completed namespace. A circular import can bind a
+different object earlier through a module getter. Check the intermediate binding and the final
+binding in one executable trace before consuming an exit fact at a cross-module call. Include
+failed initialization and retry in import-order qualification.
+[CPython import initialization](https://github.com/python/cpython/blob/v3.12.0/Lib/importlib/_bootstrap.py)
 
 The Rust compiler is written for uses that do not exist yet. Each constraint below costs little now
 and is expensive to retrofit:
