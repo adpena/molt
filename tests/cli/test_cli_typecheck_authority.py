@@ -325,6 +325,25 @@ def test_package_fact_names_match_lowering_across_shared_basenames(
         }
 
 
+@pytest.mark.parametrize("module_name", ["café", "s\udcff"])
+def test_type_fact_export_preserves_json_names_and_sorted_fields(
+    tmp_path: Path, module_name: str
+) -> None:
+    from molt.type_facts import Fact, TypeFacts, write_type_facts
+
+    facts = TypeFacts()
+    module = facts.module(module_name)
+    module.globals["z"] = Fact("str")
+    module.globals["a"] = Fact("int")
+    artifact = tmp_path / "facts.json"
+    write_type_facts(artifact, facts)
+    data = artifact.read_bytes()
+    assert data.endswith(b"\n")
+    value = json.loads(data)
+    assert value == facts.to_dict()
+    assert list(value["modules"][module_name]["globals"]) == ["a", "z"]
+
+
 def test_type_fact_decoder_preserves_v1_defaults_and_rejects_unknown_schema(
     tmp_path: Path,
 ) -> None:
