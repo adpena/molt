@@ -125,3 +125,46 @@ Future support can be considered only behind a capability-gated, opt-in path aft
 5. Explicit user approval before implementation begins.
 
 Until these gates are satisfied, dynamic execution and unrestricted reflection remain policy-deferred.
+
+### Research candidates and developer diagnostics
+
+Review dynamic calls at the call site. A method reached through a descriptor
+can compile to a direct call when the compiler proves the receiver, descriptor
+behavior and selected implementation, including any mutation during argument
+evaluation. A finite set of receivers can share one implementation. Where an
+assumption can change, a guarded specialization needs an already-correct
+compiled path for a guard miss. Calls inside the language contract retain
+their Python behavior when specialization is unavailable.
+
+A candidate for opt-in compatibility is a finite set of source bodies known
+at build time. Parse and lower each body with the existing frontend for the
+selected Python minor. At the original invocation, proof must cover the
+actual callable, source, globals, locals, builtins and any closure. Preserve
+namespace writes, argument effects, catchable errors and their timing, and
+observable code identity and traceback locations. An alias or a literal
+alone establishes none of those other facts. Python's separate globals and
+locals and its versioned default-locals semantics provide regression cases.
+[Python 3.12 execution semantics](https://docs.python.org/3.12/library/functions.html#exec) ·
+[PEP 667](https://peps.python.org/pep-0667/)
+
+The sealed HTML5 workload exercises this distinction. During import,
+`six` obtains `exec_` through a descriptor and uses a literal to define
+`raise_from`. An ordinary definition can express the function body. Admitting
+the original call also requires preserving the descriptor lookup, its
+effects and the bindings in which the definition is created. Keep the original
+dependency as the acceptance case for any proposed expansion.
+
+For a known unsupported invocation, identify the operation, the source location
+and the restriction. Give a concrete migration when available, such as shipping
+generated functions in an importable module. If the callee or reachability is
+uncertain, a build diagnostic can describe that condition. Unreached branches
+must stay dormant, shadowed names must resolve normally, and handlers must be
+able to catch the exception at the call. An unconditional build error requires
+evidence justifying rejection of the program. At runtime, keep the traceback.
+
+Price each proposed tier on native and Wasm. Exercise a program that never
+uses the feature, a call that takes its specialized path, and a call that
+needs compatibility behavior. Compare executed calls, runtime, artifact
+size and cold and edited build time. On Wasm also inspect added imports and
+the retained runtime in the linked module. A useful compatibility path can be
+slower when used; a fully proven call can be as cheap as ordinary compiled code.
