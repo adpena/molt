@@ -30,7 +30,14 @@ SCHEMA = "molt.test-result-cache.v1"
 # through a child process. A change here reruns every cached file.
 COMPILER_SURFACE_PREFIXES = ("src/", "runtime/", "vendor/rust/", "config/")
 COMPILER_SURFACE_FILES = frozenset(
-    {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".python-version", "uv.lock"}
+    {
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".python-version",
+        "uv.lock",
+        "packaging/bootstrap.py",  # Embedded into the native launcher.
+    }
 )
 
 

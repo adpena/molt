@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from types import FunctionType
 from typing import BinaryIO, Literal
 
 import pytest
@@ -21,12 +23,77 @@ from molt.toolchain_identity import StableRegularFileIdentity
 from molt.verified_subset import current_host_coordinate
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from tests.release_lane_fixtures import stage_stdlib_source_summaries_fixture
+from tests.process_guard_common import ModuleView
 
 # The bootstrap's own declaration selects the source modules a test bundle
 # ships. Isolated execution, not this projection, proves the closure complete.
 BOOTSTRAP_SOURCE_MODULES: tuple[str, ...] = runpy.run_path(
     str(Path(__file__).resolve().parents[2] / "packaging/bootstrap.py")
 )["RELEASE_SOURCE_MODULES"]
+
+
+@pytest.mark.parametrize("mutation_stage", ["release", "environment", "encoding"])
+def test_bootstrap_snapshots_execution_and_record_operands_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation_stage: str
+) -> None:
+    main = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "packaging/bootstrap.py")
+    )["main"]
+    assert isinstance(main, FunctionType)
+    root = tmp_path.resolve()
+    compiler_args = ("build", "original.py", "--emit", "native")
+    argv = ["molt", str(root), *compiler_args]
+
+    def mutate() -> None:
+        argv[:] = ["molt", "setup", "--install-cli-dependencies"]
+
+    def release_inputs(actual_root: Path) -> tuple[Path, str]:
+        assert actual_root == root
+        if mutation_stage == "release":
+            mutate()
+        return root / "home", "release-identity"
+
+    def prepare_environment(
+        uv: str,
+        actual_root: Path,
+        environment: Path,
+        env: Mapping[str, str],
+        *,
+        install: bool,
+    ) -> Path:
+        assert not install
+        if mutation_stage == "environment":
+            mutate()
+        return root / "python"
+
+    def cwd() -> str:
+        if mutation_stage == "encoding":
+            mutate()
+        return str(root)
+
+    def encode(
+        identity: str,
+        python: str,
+        directory: str,
+        interpreter_args: Sequence[str],
+        recorded_args: Sequence[str],
+        env: Mapping[str, str],
+    ) -> bytes:
+        assert tuple(interpreter_args[-len(compiler_args) :]) == compiler_args
+        assert tuple(recorded_args) == compiler_args
+        assert directory == str(root)
+        return b"admitted"
+
+    namespace = main.__globals__
+    monkeypatch.setitem(namespace, "sys", ModuleView(sys, argv=argv))
+    monkeypatch.setitem(namespace, "os", ModuleView(os, getcwd=cwd))
+    monkeypatch.setitem(namespace, "shutil", ModuleView(shutil, which=lambda _: "uv"))
+    monkeypatch.setitem(namespace, "_release_inputs", release_inputs)
+    monkeypatch.setitem(namespace, "_prepare_environment", prepare_environment)
+    with (tmp_path / "admission").open("w+b") as stream:
+        main((os.dup(stream.fileno()), encode))
+        stream.seek(0)
+        assert stream.read() == b"admitted"
 
 
 @pytest.fixture

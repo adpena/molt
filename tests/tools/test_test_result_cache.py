@@ -69,12 +69,16 @@ def test_the_compiler_surface_ignores_tools_and_docs() -> None:
         "runtime/x.rs": "2",
         "tools/t.py": "3",
         "docs/d.md": "4",
+        "packaging/bootstrap.py": "5",
     }
     base = cache.compiler_surface_digest(blobs)
     assert cache.compiler_surface_digest({**blobs, "tools/t.py": "9"}) == base
     assert cache.compiler_surface_digest({**blobs, "docs/d.md": "9"}) == base
     assert cache.compiler_surface_digest({**blobs, "runtime/x.rs": "9"}) != base
     assert cache.compiler_surface_digest({**blobs, "Cargo.lock": "1"}) != base
+    assert (
+        cache.compiler_surface_digest({**blobs, "packaging/bootstrap.py": "9"}) != base
+    )
 
 
 def test_only_a_recorded_unchanged_whole_file_is_reused(tmp_path: Path) -> None:

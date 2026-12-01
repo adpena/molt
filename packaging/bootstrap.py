@@ -183,10 +183,12 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
         raise SystemExit(
             "molt: uv is required; install it from https://docs.astral.sh/uv/"
         )
-    if len(sys.argv) < 2:
+    arguments = tuple(sys.argv[1:])
+    if not arguments:
         raise SystemExit("molt: native launcher must supply the bundle root")
+    compiler_args = arguments[1:]
     try:
-        root = Path(sys.argv.pop(1)).resolve(strict=True)
+        root = Path(arguments[0]).resolve(strict=True)
         home, identity = _release_inputs(root)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"molt: invalid release bundle: {exc}") from exc
@@ -214,7 +216,7 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
         for event in (signal.SIGINT, signal.SIGBREAK):
             signal.signal(event, lambda _signum, _frame: None)
     try:
-        install = sys.argv[1:] == ["setup", "--install-cli-dependencies"]
+        install = compiler_args == ("setup", "--install-cli-dependencies")
         python = _prepare_environment(
             uv, root, home / "environments" / identity, env, install=install
         )
@@ -240,13 +242,13 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
         "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
         "runpy.run_module('molt.cli',run_name='__main__',alter_sys=True)",
         str(root / "source" / "src"),
-        *sys.argv[1:],
+        *compiler_args,
     ]
     if admission is not None:
         descriptor, encode = admission
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(
-                encode(identity, str(python), os.getcwd(), args[1:], sys.argv[1:], env)
+                encode(identity, str(python), os.getcwd(), args[1:], compiler_args, env)
             )
         return
     if os.name == "nt":
