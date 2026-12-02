@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.CellStore
 import MoltPython.Spec.StatementExit
 
 namespace MoltPython.Spec
@@ -530,4 +531,65 @@ end NestedDelete
 
 def nestedDeleteOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM NestedDelete.probe
+end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace HandlerTarget
+
+inductive Exit where
+  | fallthrough | returnValue | breakLoop | continueLoop | freshRaise | reraise
+  deriving DecidableEq
+
+/-- CPython clears the named cell on exiting the handler, not a restoration
+    of the overwritten value, even if the body rebound the alias. -/
+def clearNamed (store : CellStore String) (location : Nat) : Option (CellStore String) :=
+  store.publish location none
+
+theorem named_cleanup_unbinds (store : CellStore String) (location : Nat)
+    (old : Option String) (existsAt : store.read location = some old) :
+    (clearNamed store location).bind (·.read location) = some none :=
+  CellStore.write_visible_at_shared_location store location old none existsAt
+
+private def closedLabel (value : Option String) : String :=
+  match readCell .free value with
+  | .ok s => s
+  | .error _ => "closure-unbound"
+
+def observe (controlled : Exit) (replace : Bool) : Json :=
+  let body := if replace then "replacement" else "caught"
+  let state : CellStore String := [some body]
+  let cleared := (clearNamed state 0).bind (·.read 0)
+  let cell := cleared.join
+  let after := closedLabel cell
+  let trace := [["entry", "caught"], ["body", body]] ++
+    (if controlled == .fallthrough then [["after-handler", after]] else []) ++
+    [["cleanup", after]]
+  let trace := trace ++ if [.fallthrough, .breakLoop, .continueLoop].contains controlled then
+      match readCell .owner cell with
+      | .error .unboundLocalError => [["owner-unbound"]]
+      | _ => []
+    else []
+  let result : Json := match controlled with
+    | .freshRaise => .arr #[toJson "raise", toJson true, toJson false, toJson true]
+    | .reraise => .arr #[toJson "raise", toJson false, toJson true, toJson false]
+    | _ => toJson ["return", after]
+  .arr #[toJson trace, result]
+
+private def probe (row : Json) : Except String Json := do
+  let controlled : Exit ← match ← row.getObjValAs? String "mode" with
+    | "fallthrough" => pure .fallthrough
+    | "return" => pure .returnValue
+    | "break" => pure .breakLoop
+    | "continue" => pure .continueLoop
+    | "raise" => pure .freshRaise
+    | "reraise" => pure .reraise
+    | _ => throw "unknown exception handler exit"
+  return observe controlled (← row.getObjValAs? Bool "replace")
+
+end HandlerTarget
+
+def handlerTargetOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM HandlerTarget.probe
 end MoltPython.Spec

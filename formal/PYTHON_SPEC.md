@@ -1589,3 +1589,13 @@ previous deletions or changes already made by the failing hook. The
 bounded oracle retains the original exception and records which targets
 remain live. See [Python's del statement](https://docs.python.org/3/reference/simple_stmts.html#the-del-statement).
 This is reference and frontend-order evidence, not a guest execution claim.
+
+`control.handler_target` uses the existing cell authority to model the
+cleanup of `except ... as name` in a function. The binding is cleared
+rather than restored, including if the handler changed it. The enclosing
+`finally` or returned closure sees the empty cell. The checker distinguishes
+an owner's `UnboundLocalError` from a free variable's `NameError`, preserves
+the outgoing exception identity and context, and covers normal exit,
+return, break, continue, explicit raise and bare raise. It does not yet
+cover suspension or module-level binding by this operation.
+See [Python's exception clause rules](https://docs.python.org/3/reference/compound_stmts.html#except-clause).

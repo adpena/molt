@@ -63,6 +63,7 @@ def main() -> None:
                          "check_python_augmented_target.py",
                          "check_python_nested_assignment.py",
                          "check_python_nested_delete.py",
+                         "check_python_handler_target.py",
                          "check_field_receipt.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",
