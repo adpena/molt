@@ -115,7 +115,16 @@ def publish_frame_locations(
             if op["kind"] != WireKinds.CODE_SLOT_SET:
                 continue
             code = definitions[op["args"][0]]
-            if code["kind"] != WireKinds.CODE_NEW:
+            if code["kind"] == WireKinds.CODE_NEW:
+                linetable_index = 3
+                first_line = definitions[code["args"][2]].get("value", 0)
+            elif (
+                code["kind"] == WireKinds.FUNCTION_INIT_COMPILED
+                and code["s_value"] == op["s_value"]
+            ):
+                linetable_index = 5
+                first_line = code.pop("value")
+            else:
                 raise ValueError("compiled code slot must publish its code constructor")
             # Constants are shared by frontend CSE. In particular this None
             # also supplies varargs/defaults and must never become table bytes.
@@ -125,9 +134,8 @@ def publish_frame_locations(
             reserved.add(table_name)
             table: dict[str, Any] = {"kind": WireKinds.CONST_BYTES, "out": table_name}
             code["args"] = list(code["args"])
-            code["args"][3] = table_name
+            code["args"][linetable_index] = table_name
             tables[id(code)] = table
-            first_line = definitions[code["args"][2]].get("value", 0)
             declarations[op["s_value"]] = (table, first_line)
         function["ops"] = [
             inserted

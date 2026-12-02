@@ -99,6 +99,7 @@ def _frontend_tooling_source_paths_cached(project_root_str: str) -> tuple[Path, 
     return (
         molt_root / "cli",
         molt_root / "frontend",
+        molt_root / "_compiled_declaration_generated.py",
         molt_root / "builtin_callables.py",
         molt_root / "backend_environment.py",
         molt_root / "backend_environment.json",
@@ -207,6 +208,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/function_records.py": _P,
         "cli/function_references.py": _P,
         # Generated tables and semantic helpers that lowering reads.
+        "_compiled_declaration_generated.py": _P,
         "_intrinsic_symbols.py": _P,
         "_public_objects_generated.py": _P,
         "_wasm_abi_generated.py": _P,

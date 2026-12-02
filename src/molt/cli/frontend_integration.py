@@ -72,7 +72,7 @@ def _plan_module_code_slots(
                 raise ValueError(
                     f"Module {module_name} cannot initialize program code slots"
                 )
-            if kind in {"code_slot_set", "trace_enter_slot"}:
+            if kind in {"code_slot_set", "function_init_compiled", "trace_enter_slot"}:
                 symbol = op.get("s_value")
                 value = op.get("value")
                 # A frame entry may carry its synchronous frame's home count

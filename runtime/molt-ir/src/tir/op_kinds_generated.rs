@@ -489,6 +489,8 @@ pub enum OpKind {
     FunctionClosureBits,
     #[serde(rename = "function_defaults_version")]
     FunctionDefaultsVersion,
+    #[serde(rename = "function_init_compiled")]
+    FunctionInitCompiled,
     #[serde(rename = "ge")]
     Ge,
     #[serde(rename = "gen_close")]
@@ -1275,6 +1277,7 @@ impl OpKind {
         Self::FuncNewClosure,
         Self::FunctionClosureBits,
         Self::FunctionDefaultsVersion,
+        Self::FunctionInitCompiled,
         Self::Ge,
         Self::GenClose,
         Self::GenSend,
@@ -1788,6 +1791,7 @@ impl OpKind {
             Self::FuncNewClosure => "func_new_closure",
             Self::FunctionClosureBits => "function_closure_bits",
             Self::FunctionDefaultsVersion => "function_defaults_version",
+            Self::FunctionInitCompiled => "function_init_compiled",
             Self::Ge => "ge",
             Self::GenClose => "gen_close",
             Self::GenSend => "gen_send",
@@ -2312,6 +2316,7 @@ impl std::str::FromStr for OpKind {
             "func_new_closure" => Ok(Self::FuncNewClosure),
             "function_closure_bits" => Ok(Self::FunctionClosureBits),
             "function_defaults_version" => Ok(Self::FunctionDefaultsVersion),
+            "function_init_compiled" => Ok(Self::FunctionInitCompiled),
             "ge" => Ok(Self::Ge),
             "gen_close" => Ok(Self::GenClose),
             "gen_send" => Ok(Self::GenSend),
@@ -2848,6 +2853,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -3452,6 +3458,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -3975,6 +3982,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -4493,6 +4501,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -5010,6 +5019,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -5526,6 +5536,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -6046,6 +6057,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -6563,6 +6575,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -7082,6 +7095,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -7599,6 +7613,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -8117,6 +8132,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -8631,6 +8647,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -9152,6 +9169,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -9670,6 +9688,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -10184,6 +10203,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -10704,6 +10724,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -11226,6 +11247,7 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -11747,6 +11769,7 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -12260,6 +12283,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -12778,6 +12802,7 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -13304,6 +13329,7 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -13817,6 +13843,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -14339,6 +14366,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -14731,6 +14759,12 @@ pub const SIMPLEIR_OP_SHAPES: &[SimpleIrOpShape] = &[
         kind: OpKind::CodeSlotSet,
         family: "code_metadata",
         operands: 2,
+        value_rule: SimpleIrOpValueRule::Unconstrained,
+    },
+    SimpleIrOpShape {
+        kind: OpKind::FunctionInitCompiled,
+        family: "code_metadata",
+        operands: 6,
         value_rule: SimpleIrOpValueRule::Unconstrained,
     },
     SimpleIrOpShape {
@@ -15275,14 +15309,14 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::Yield
         | OpKind::YieldFrom
         | OpKind::Zip => None,
-        OpKind::Box => Some(&SIMPLEIR_OP_SHAPES[22]),
-        OpKind::BoxFromRawInt => Some(&SIMPLEIR_OP_SHAPES[23]),
-        OpKind::BytearrayFillRange => Some(&SIMPLEIR_OP_SHAPES[21]),
+        OpKind::Box => Some(&SIMPLEIR_OP_SHAPES[23]),
+        OpKind::BoxFromRawInt => Some(&SIMPLEIR_OP_SHAPES[24]),
+        OpKind::BytearrayFillRange => Some(&SIMPLEIR_OP_SHAPES[22]),
         OpKind::CallargsPushMethodReceiver => Some(&SIMPLEIR_OP_SHAPES[0]),
-        OpKind::ClassSetDefinition => Some(&SIMPLEIR_OP_SHAPES[18]),
+        OpKind::ClassSetDefinition => Some(&SIMPLEIR_OP_SHAPES[19]),
         OpKind::CodeNew => Some(&SIMPLEIR_OP_SHAPES[15]),
         OpKind::CodeSlotSet => Some(&SIMPLEIR_OP_SHAPES[16]),
-        OpKind::CodeSlotsInit => Some(&SIMPLEIR_OP_SHAPES[19]),
+        OpKind::CodeSlotsInit => Some(&SIMPLEIR_OP_SHAPES[20]),
         OpKind::FrameContextSet => Some(&SIMPLEIR_OP_SHAPES[5]),
         OpKind::FrameHomeCell => Some(&SIMPLEIR_OP_SHAPES[8]),
         OpKind::FrameHomeClear => Some(&SIMPLEIR_OP_SHAPES[12]),
@@ -15291,15 +15325,16 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         OpKind::FrameHomeStore => Some(&SIMPLEIR_OP_SHAPES[7]),
         OpKind::FrameHomeTake => Some(&SIMPLEIR_OP_SHAPES[11]),
         OpKind::FrameSetLocation => Some(&SIMPLEIR_OP_SHAPES[6]),
-        OpKind::GuardLayout => Some(&SIMPLEIR_OP_SHAPES[17]),
+        OpKind::FunctionInitCompiled => Some(&SIMPLEIR_OP_SHAPES[17]),
+        OpKind::GuardLayout => Some(&SIMPLEIR_OP_SHAPES[18]),
         OpKind::ModuleSlot => Some(&SIMPLEIR_OP_SHAPES[13]),
         OpKind::Pos => Some(&SIMPLEIR_OP_SHAPES[1]),
         OpKind::StateTransition => Some(&SIMPLEIR_OP_SHAPES[4]),
         OpKind::StaticCellBase => Some(&SIMPLEIR_OP_SHAPES[14]),
-        OpKind::TraceEnterSlot => Some(&SIMPLEIR_OP_SHAPES[20]),
+        OpKind::TraceEnterSlot => Some(&SIMPLEIR_OP_SHAPES[21]),
         OpKind::UnaryPos => Some(&SIMPLEIR_OP_SHAPES[2]),
-        OpKind::Unbox => Some(&SIMPLEIR_OP_SHAPES[24]),
-        OpKind::UnboxToRawInt => Some(&SIMPLEIR_OP_SHAPES[25]),
+        OpKind::Unbox => Some(&SIMPLEIR_OP_SHAPES[25]),
+        OpKind::UnboxToRawInt => Some(&SIMPLEIR_OP_SHAPES[26]),
         OpKind::WarnStderr => Some(&SIMPLEIR_OP_SHAPES[3]),
     }
 }
@@ -15556,6 +15591,7 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -16337,6 +16373,7 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::FrozensetNew
         | OpKind::FuncNew
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::GetAttr
         | OpKind::GetAttrGenericObj
         | OpKind::GetAttrGenericPtr
@@ -16883,6 +16920,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -17408,6 +17446,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -17929,6 +17968,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -18446,6 +18486,7 @@ impl OpKind {
             | OpKind::FrozensetNew
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -18965,6 +19006,7 @@ impl OpKind {
             | OpKind::FrozensetNew
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -19428,6 +19470,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::FuncNew
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
+        | OpKind::FunctionInitCompiled
         | OpKind::GenClose
         | OpKind::GenSend
         | OpKind::GenThrow
@@ -20308,6 +20351,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -20999,6 +21043,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::FrozensetNew
         | OpKind::FuncNew
         | OpKind::FuncNewClosure
+        | OpKind::FunctionInitCompiled
         | OpKind::GenClose
         | OpKind::GenSend
         | OpKind::GenThrow
@@ -21351,6 +21396,7 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -21862,6 +21908,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -22382,6 +22429,7 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -22890,6 +22938,7 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::FuncNew
         | OpKind::FuncNewClosure
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -23410,6 +23459,7 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -23923,6 +23973,7 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -24440,6 +24491,7 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -25808,6 +25860,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -26322,6 +26375,7 @@ pub const fn copy_kind_is_nothrow_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -26839,6 +26893,7 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -27345,6 +27400,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -27871,6 +27927,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -28389,6 +28446,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -28905,6 +28963,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -29422,6 +29481,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -29939,6 +29999,7 @@ impl OpKind {
             | OpKind::FuncNewClosure
             | OpKind::FunctionClosureBits
             | OpKind::FunctionDefaultsVersion
+            | OpKind::FunctionInitCompiled
             | OpKind::Ge
             | OpKind::GenClose
             | OpKind::GenSend
@@ -44145,6 +44206,7 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -44653,6 +44715,7 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -45170,6 +45233,7 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -45693,6 +45757,7 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -46382,6 +46447,7 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -46897,6 +46963,7 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend
@@ -47418,6 +47485,7 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
         | OpKind::Ge
         | OpKind::GenClose
         | OpKind::GenSend

@@ -484,7 +484,9 @@ _Reference = tuple[str, int, int | None, str]
 # or only after it completes (the op publishes the function's object).
 _Entry = tuple[tuple[str, int], bool]
 # Ops that name a function's code without running it.
-_INERT_REFERENCES = frozenset({"code_slot_set", "trace_enter_slot"})
+_INERT_REFERENCES = frozenset(
+    {"code_slot_set", "function_init_compiled", "trace_enter_slot"}
+)
 # Ops that name a function and also hold its object as an operand: a guarded
 # or keyword call (the callee word) and a generator frame allocation (the
 # function).
@@ -530,7 +532,9 @@ def _maker_entries(
     for index, op in enumerate(ops):
         args = op.get("args") or ()
         kind = op.get("kind")
-        if kind == "call" and op.get("s_value") == _FUNCTION_METADATA:
+        if kind == "function_init_compiled" or (
+            kind == "call" and op.get("s_value") == _FUNCTION_METADATA
+        ):
             continue
         for arg in args:
             if not isinstance(arg, str) or (entries := uses.get(arg)) is None:

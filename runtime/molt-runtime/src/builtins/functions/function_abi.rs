@@ -12,6 +12,9 @@ use crate::object::object_init_class_edge_unpublished;
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_codegen_abi::is_runtime_callable_key;
 
+mod compiled_declaration;
+mod declaration_wire_generated;
+
 /// A runtime callable's key, as stored in a function object's identity word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RuntimeCallableKey(u64);
@@ -1277,6 +1280,35 @@ fn function_metadata_target(py: &PyToken<'_>, func_bits: u64) -> Option<*mut u8>
     None
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the function's Python-visible attributes"
+)]
+fn set_function_declaration_attributes(
+    py: &PyToken<'_>,
+    func: *mut u8,
+    name: u64,
+    qualname: u64,
+    module: u64,
+    defaults: u64,
+    keyword_defaults: u64,
+    doc: u64,
+) -> bool {
+    use crate::NameId;
+    [
+        (NameId::DunderName, name),
+        (NameId::DunderQualname, qualname),
+        (NameId::DunderModule, module),
+        (NameId::DunderDefaults, defaults),
+        (NameId::DunderKwdefaults, keyword_defaults),
+        (NameId::DunderDoc, doc),
+    ]
+    .into_iter()
+    .all(|(name, value)| unsafe {
+        crate::call::class_init::function_set_attr_name(py, func, name, value)
+    })
+}
+
 fn initialize_function_metadata(
     _py: &PyToken<'_>,
     func_ptr: *mut u8,
@@ -1367,13 +1399,16 @@ fn initialize_function_metadata(
         return MoltObject::none().bits();
     }
 
-    if !set_attr(crate::NameId::DunderName, name_bits)
-        || !set_attr(crate::NameId::DunderQualname, qualname_bits)
-        || !set_attr(crate::NameId::DunderModule, module_bits)
-        || !set_attr(crate::NameId::DunderDefaults, defaults_bits)
-        || !set_attr(crate::NameId::DunderKwdefaults, kwdefaults_bits)
-        || !set_attr(crate::NameId::DunderDoc, doc_bits)
-    {
+    if !set_function_declaration_attributes(
+        _py,
+        func_ptr,
+        name_bits,
+        qualname_bits,
+        module_bits,
+        defaults_bits,
+        kwdefaults_bits,
+        doc_bits,
+    ) {
         return MoltObject::none().bits();
     }
     if code_ptr.is_none()
@@ -1510,18 +1545,16 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
             );
         }
 
-        let execution_kind = match obj_from_bits(metadata[11]).as_int() {
-            Some(0) => crate::object::layout::CodeExecutionKind::Direct,
-            Some(1) => crate::object::layout::CodeExecutionKind::Generator,
-            Some(2) => crate::object::layout::CodeExecutionKind::Coroutine,
-            Some(3) => crate::object::layout::CodeExecutionKind::AsyncGenerator,
-            _ => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "metadata execution kind must be an int in range 0..=3",
-                );
-            }
+        let Some(execution_kind) = obj_from_bits(metadata[11])
+            .as_int()
+            .and_then(|value| u64::try_from(value).ok())
+            .and_then(declaration_wire_generated::execution_kind)
+        else {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "metadata execution kind must be an int in range 0..=3",
+            );
         };
 
         initialize_function_metadata(
@@ -1545,6 +1578,29 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
             bind_kind_bits,
         )
     })
+}
+
+#[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
+pub(crate) fn molt_function_init_compiled_attached_body(
+    py: &PyToken<'_>,
+    code_id: u64,
+    function: u64,
+    module: u64,
+    defaults: u64,
+    keyword_defaults: u64,
+    declaration: u64,
+    locations: u64,
+) -> u64 {
+    compiled_declaration::initialize(
+        py,
+        code_id,
+        function,
+        module,
+        defaults,
+        keyword_defaults,
+        declaration,
+        locations,
+    )
 }
 
 unsafe fn function_set_globals_from_module_name(

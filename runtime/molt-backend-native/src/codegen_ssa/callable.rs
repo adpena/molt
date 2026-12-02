@@ -49,6 +49,40 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 "asyncgen_new",
             ),
             OpKind::FunctionClosureBits | OpKind::AsyncgenNew => return false,
+            OpKind::FunctionInitCompiled => {
+                let Some(AttrValue::Str(owner)) = op.attrs.get("s_value") else {
+                    panic!("admitted program-slot owner");
+                };
+                let slot = b.program_slot(ProgramSlotKind::Code, owner);
+                let slot = b.word_value(slot);
+                let [
+                    function,
+                    module,
+                    defaults,
+                    keyword_defaults,
+                    declaration,
+                    locations,
+                ] = op.operands.as_slice()
+                else {
+                    panic!("admitted function declaration operands");
+                };
+                self.borrowed_call(
+                    b,
+                    op,
+                    RuntimeFn::FunctionInitCompiled,
+                    &[
+                        RuntimeArg::Word(slot),
+                        RuntimeArg::Operand(*function),
+                        RuntimeArg::Operand(*module),
+                        RuntimeArg::Operand(*defaults),
+                        RuntimeArg::Operand(*keyword_defaults),
+                        RuntimeArg::Operand(*declaration),
+                        RuntimeArg::Operand(*locations),
+                    ],
+                    ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
+                    "function_init_compiled",
+                );
+            }
             OpKind::CodeSlotSet => {
                 // The slot id is a raw ABI word; the code object and the
                 // globals are borrowed. Only the exception state reports
@@ -129,6 +163,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         match kind {
             OpKind::FunctionClosureBits
             | OpKind::AsyncgenNew
+            | OpKind::FunctionInitCompiled
             | OpKind::CodeSlotSet
             | OpKind::CodeSlotsInit
             | OpKind::CallargsNew

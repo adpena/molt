@@ -825,6 +825,17 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                     "out": op.result.name,
                 }
             )
+        elif op.kind == FrontendKinds.FUNCTION_INIT_COMPILED:
+            metadata = op.metadata or {}
+            ctx.json_ops.append(
+                {
+                    "kind": "function_init_compiled",
+                    "s_value": ctx.code_owner_symbol(metadata["code_symbol"]),
+                    "args": [arg.name for arg in op.args],
+                    "out": op.result.name,
+                    "value": metadata["code_first_line"],
+                }
+            )
         elif op.kind == FrontendKinds.CODE_SLOT_SET:
             code_symbol = (op.metadata or {})["code_symbol"]
             code_val, globals_dict = op.args

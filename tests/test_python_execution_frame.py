@@ -11,6 +11,7 @@ from molt.frontend._types import (
     CodeSlotDeclaration,
 )
 from molt.frontend.lowering.function_lifecycle import FunctionLifecycleMixin
+from tests.compiled_declaration_support import compiled_declaration
 from tools.check_ir_structure import verify_frontend_tir
 
 
@@ -92,7 +93,10 @@ def test_multiline_frame_reads_publish_the_expression_position():
         if op["kind"] == "code_slot_set" and op["s_value"] == function["name"]
     )
     code = definitions[constructor["args"][0]]
-    table = bytes(definitions[code["args"][3]]["bytes"])
+    assert code["kind"] == "function_init_compiled"
+    locations = definitions[code["args"][5]]
+    assert locations["kind"] == "const_bytes"
+    table = bytes(locations["bytes"])
     positions = list(
         compile("pass", "<position-oracle>", "exec")
         .replace(co_firstlineno=1, co_linetable=table)
@@ -139,20 +143,20 @@ def test_location_tables_do_not_replace_shared_none_metadata():
     _, ir = compile_source(
         "def sample(value: int) -> tuple:\n    return (value,)\n", (3, 12)
     )
+    checked = 0
     for function in ir["functions"]:
         definitions = {op["out"]: op for op in function["ops"] if op.get("out")}
         for op in function["ops"]:
-            if (
-                op["kind"] != "call"
-                or op.get("s_value") != "molt_function_init_metadata_packed"
-            ):
+            if op["kind"] != "function_init_compiled":
                 continue
-            metadata = definitions[op["args"][1]]
-            # These fields accept None, never the immutable location byte table.
-            for index in (6, 7, 8, 9, 10):
-                assert definitions[metadata["args"][index]]["kind"] == "const_none"
-            code = definitions[op["args"][2]]
-            assert definitions[code["args"][3]]["kind"] == "const_bytes"
+            # Defaults are runtime operands independent of both static tables.
+            for index in (2, 3):
+                assert definitions[op["args"][index]]["kind"] == "const_none"
+            assert op["args"][4] != op["args"][5]
+            for index in (4, 5):
+                assert definitions[op["args"][index]]["kind"] == "const_bytes"
+            checked += 1
+    assert checked > 0
 
 
 def test_counted_range_loop_index_machinery_emits_no_exception_check():
@@ -377,10 +381,10 @@ def code_argcount(generator: SimpleTIRGenerator, symbol: str) -> int:
         for op in ops:
             if op.kind == "CODE_SLOT_SET" and op.metadata == {"code_symbol": symbol}:
                 code = definitions[op.args[0].name]
-                assert code.kind == "CODE_NEW"
-                count = definitions[code.args[6].name]
-                assert count.kind == "CONST"
-                return count.args[0]
+                assert code.kind == "FUNCTION_INIT_COMPILED"
+                declaration = definitions[code.args[4].name]
+                assert declaration.kind == "CONST_BYTES"
+                return compiled_declaration(declaration.args[0]).positional_count
     raise AssertionError(f"no code object published for {symbol}")
 
 
@@ -1174,9 +1178,8 @@ def test_compiled_code_slot_publishes_complete_function_metadata(source, target)
             metadata = [
                 index
                 for index, candidate in enumerate(ops)
-                if candidate.kind == "CALL"
-                and candidate.args[0] == "molt_function_init_metadata_packed"
-                and candidate.args[3] == op.args[0]
+                if candidate.kind == "FUNCTION_INIT_COMPILED"
+                and candidate.result == op.args[0]
             ]
             if metadata:
                 assert len(metadata) == 1

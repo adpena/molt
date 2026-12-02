@@ -164,6 +164,33 @@ pub unsafe extern "C" fn molt_function_init_metadata_packed(
         bind_kind_bits,
     )
 }
+#[unsafe(export_name = "molt_function_init_compiled__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_function_init_compiled(
+    __context: u64,
+    code_id: u64,
+    function: u64,
+    module: u64,
+    defaults: u64,
+    keyword_defaults: u64,
+    declaration: u64,
+    locations: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_function_init_compiled,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_function_init_compiled_attached_body(
+        _py,
+        code_id,
+        function,
+        module,
+        defaults,
+        keyword_defaults,
+        declaration,
+        locations,
+    )
+}
 #[unsafe(export_name = "molt_function_set_defaults__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_function_set_defaults(

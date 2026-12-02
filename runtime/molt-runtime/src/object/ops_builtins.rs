@@ -123,23 +123,16 @@ pub(crate) fn molt_code_slot_set_attached_body(
         if idx >= slots.len() {
             return raise_exception::<_>(_py, BuiltinExc::IndexError, "code slot out of range");
         }
-        if let Some(ptr) = obj_from_bits(code_bits).as_ptr() {
-            unsafe {
-                if object_type_id(ptr) != TYPE_ID_CODE {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "code slot expects code object",
-                    );
-                }
-            }
-        } else {
+        let Some(code_ptr) = obj_from_bits(code_bits)
+            .as_ptr()
+            .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_CODE })
+        else {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
                 "code slot expects code object",
             );
-        }
+        };
         let globals =
             match crate::builtins::frames::globals_namespace_storage_bits(_py, globals_bits) {
                 Ok(storage) => storage,
@@ -164,6 +157,11 @@ pub(crate) fn molt_code_slot_set_attached_body(
                 "code object cannot move between compiled slots",
             );
         }
+        if slots[idx].holds(code_bits, globals_bits)
+            && unsafe { crate::object::layout::code_declaration_is_published(code_ptr) }
+        {
+            return MoltObject::none().bits();
+        }
         // Every synchronous activation of this body takes the frame plan its
         // code object implies on this target; derive it once, here.
         let plan = match crate::builtins::frames::FramePlan::for_code(_py, code_bits) {
@@ -171,10 +169,7 @@ pub(crate) fn molt_code_slot_set_attached_body(
             Err(message) => return raise_exception::<_>(_py, BuiltinExc::SystemError, message),
         };
         unsafe {
-            crate::object::layout::code_set_frame_slot_id(
-                obj_from_bits(code_bits).as_ptr().unwrap(),
-                code_id,
-            );
+            crate::object::layout::code_set_frame_slot_id(code_ptr, code_id);
         }
         slots[idx].replace(
             _py,

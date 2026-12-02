@@ -2070,6 +2070,7 @@ def _validate_rust_variant(section: str, idx: int, value: object) -> str:
 # only for revalidation and are discarded/recomputed from their source sections.
 MANIFEST_FIELDS = frozenset(
     {
+        "compiled_declaration",
         "const_op_policy",
         "container_runtime_selector",
         "external_native_link_import",
@@ -2364,10 +2365,12 @@ def validate_loaded_manifest(
     *,
     reject_manual_runtime_cfgs: bool = False,
 ) -> dict:
+    from tools.wasm_abi_gen.compiled_declaration import declaration_schema
     from tools.wasm_abi_gen.execution_context import context_schema
 
     try:
         context_schema(data)
+        declaration_schema(data)
     except ValueError as error:
         raise WasmAbiManifestError(str(error)) from error
     unknown_fields = data.keys() - MANIFEST_FIELDS - DERIVED_MANIFEST_FIELDS

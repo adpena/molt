@@ -19,10 +19,15 @@ from molt.builtin_callables import BUILTIN_FUNC_SPECS
 from molt.compiler_analysis.python_imports import normalize_stdlib_module_name
 from molt.compiler_analysis.python_call_arguments import call_form
 
+from molt._compiled_declaration_generated import (
+    encode as encode_compiled_declaration,
+    execution_kind_word,
+)
+
 import ast
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence, TypeVar
+from typing import Any, Callable, Protocol, Sequence, TypeVar
 
 from molt.frontend._mixin_base import GeneratorMixinBase
 from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
@@ -61,10 +66,6 @@ _MARK_SOURCE_CALL_KINDS_2: frozenset[FrontendOpKind] = frozenset(
         "CALL_BIND",
     }
 )
-
-
-if TYPE_CHECKING:
-    from molt.frontend._protocol import _GeneratorProtocol
 
 
 _MetadataValue = TypeVar("_MetadataValue")
@@ -242,12 +243,7 @@ def emit_materialized_function_metadata(
             ]
         )
 
-    execution_kind = {
-        FunctionKind.SYNC: 0,
-        FunctionKind.GENERATOR: 1,
-        FunctionKind.ASYNC: 2,
-        FunctionKind.ASYNC_GENERATOR: 3,
-    }[metadata.execution_kind]
+    execution_kind = execution_kind_word(metadata.execution_kind)
     metadata_tuple = emitter.tuple_new(
         list(
             ordered_function_metadata_values(
@@ -273,57 +269,6 @@ def emit_materialized_function_metadata(
         # Slot publication freezes the runtime frame plan. Signature, lexical
         # slots and execution flags must be complete before it is derived.
         emitter.code_slot_set(metadata.code_symbol, code)
-
-
-class _FrontendFunctionMetadataEmitter(FunctionMetadataEmitter[MoltValue]):
-    def __init__(self, owner: _GeneratorProtocol) -> None:
-        self._owner = owner
-
-    def _result(
-        self, kind: FrontendOpKind, *, type_hint: str, args: list[Any]
-    ) -> MoltValue:
-        value = MoltValue(self._owner.next_var(), type_hint=type_hint)
-        self._owner.emit(MoltOp(kind=kind, args=args, result=value))
-        return value
-
-    def const_str(self, value: str) -> MoltValue:
-        return self._result("CONST_STR", type_hint="str", args=[value])
-
-    def const_int(self, value: int) -> MoltValue:
-        return self._result("CONST", type_hint="int", args=[value])
-
-    def const_none(self) -> MoltValue:
-        return self._result("CONST_NONE", type_hint="None", args=[])
-
-    def tuple_new(self, values: list[MoltValue]) -> MoltValue:
-        return self._result("TUPLE_NEW", type_hint="tuple", args=list(values))
-
-    def code_new(self, values: list[MoltValue]) -> MoltValue:
-        return self._result("CODE_NEW", type_hint="code", args=list(values))
-
-    def code_slot_set(self, code_symbol: str, code: MoltValue) -> None:
-        self._owner._register_code_symbol(code_symbol)
-        self._owner.emit(
-            MoltOp(
-                kind="CODE_SLOT_SET",
-                args=[code, self._owner._emit_globals_dict()],
-                result=MoltValue("none"),
-                metadata={"code_symbol": code_symbol},
-            )
-        )
-
-    def init_metadata(
-        self,
-        function: MoltValue,
-        metadata: MoltValue,
-        code: MoltValue,
-        bind_kind: MoltValue,
-    ) -> None:
-        self._owner._emit_runtime_call(
-            "molt_function_init_metadata_packed",
-            [function, metadata, code, bind_kind],
-            type_hint="None",
-        )
 
 
 class FunctionMetadataMixin(GeneratorMixinBase):
@@ -456,7 +401,7 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         self,
         func_val: MoltValue,
         *,
-        code_symbol: str | None,
+        code_symbol: str,
         name: str,
         qualname: str,
         trace_filename: str | None = None,
@@ -470,15 +415,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         docstring: str | None,
         module_override: str | None = None,
         execution_kind: FunctionKind = FunctionKind.SYNC,
-        bind_kind: int | None = None,
         varnames: list[str] | None = None,
         code_names: list[str] | None = None,
         freevars: Sequence[str] = (),
         cellvars: Sequence[str] = (),
-    ) -> CodeSlotDeclaration | None:
-        """Emit the function object's metadata and, for compiled code, its
-        code object. Returns that code object's slot declaration (None
-        without one): the layout of its synchronous frames' homes."""
+    ) -> CodeSlotDeclaration:
+        """Attach the compiled declaration and return its frame-home layout."""
         parameters = self._varnames_from_params(
             posonly_params=posonly_params,
             pos_or_kw_params=pos_or_kw_params,
@@ -487,37 +429,57 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             varkw=varkw,
         )
         varnames_list = parameters if varnames is None else varnames
-        emit_materialized_function_metadata(
-            _FrontendFunctionMetadataEmitter(self),
-            function=func_val,
-            materialize_defaults=lambda function: (
-                function,
-                defaults.positional,
-                defaults.keyword,
-            ),
-            metadata=MaterializedFunctionMetadata(
+        if varnames_list[: len(parameters)] != parameters:
+            raise ValueError(
+                f"invalid compiled function declaration for {code_symbol!r}"
+            )
+        first_line = int(trace_lineno or 0)
+        module = self._emit_const_value(module_override or self.module_name)
+        declaration = self._emit_const_value(
+            encode_compiled_declaration(
+                first_line=first_line,
+                posonly=len(posonly_params),
+                positional=len(posonly_params) + len(pos_or_kw_params),
+                keyword_only=len(kwonly_params),
+                execution=execution_kind,
+                vararg=vararg is not None,
+                varkw=varkw is not None,
                 name=name,
                 qualname=qualname,
-                module=module_override or self.module_name,
-                posonly_params=tuple(posonly_params),
-                pos_or_kw_params=tuple(pos_or_kw_params),
-                kwonly_params=tuple(kwonly_params),
-                vararg=vararg,
-                varkw=varkw,
-                docstring=docstring,
-                execution_kind=execution_kind,
-                bind_kind=bind_kind,
-                code_symbol=code_symbol,
-                trace_filename=trace_filename or self.source_path or "<unknown>",
-                trace_lineno=int(trace_lineno or 0),
+                filename=trace_filename or self.source_path or "<unknown>",
+                doc=docstring,
                 varnames=tuple(varnames_list),
                 code_names=tuple(code_names or ()),
                 freevars=tuple(freevars),
                 cellvars=tuple(cellvars),
-            ),
+            )
         )
-        if code_symbol is None:
-            return None
+        linetable = self._emit_const_value(None)
+        code = MoltValue(self.next_var(), type_hint="code")
+        self.emit(
+            MoltOp(
+                kind="FUNCTION_INIT_COMPILED",
+                args=[
+                    func_val,
+                    module,
+                    defaults.positional,
+                    defaults.keyword,
+                    declaration,
+                    linetable,
+                ],
+                result=code,
+                metadata={"code_symbol": code_symbol, "code_first_line": first_line},
+            )
+        )
+        self._register_code_symbol(code_symbol)
+        self.emit(
+            MoltOp(
+                kind="CODE_SLOT_SET",
+                args=[code, self._emit_globals_dict()],
+                result=MoltValue("none"),
+                metadata={"code_symbol": code_symbol},
+            )
+        )
         self.callable_declarations[code_symbol] = CallableDeclaration(
             execution_kind=execution_kind.value,
             positional_only=list(posonly_params),

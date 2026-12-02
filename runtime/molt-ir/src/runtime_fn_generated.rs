@@ -1149,6 +1149,7 @@ pub enum RuntimeFn {
     FunctionDefaultKind,
     FunctionDefaultsVersion,
     FunctionDirectCallEligible,
+    FunctionInitCompiled,
     FunctionInitMetadataPacked,
     FunctionIsCoroutine,
     FunctionIsGenerator,
@@ -4003,6 +4004,7 @@ impl RuntimeFn {
         Self::FunctionDefaultKind,
         Self::FunctionDefaultsVersion,
         Self::FunctionDirectCallEligible,
+        Self::FunctionInitCompiled,
         Self::FunctionInitMetadataPacked,
         Self::FunctionIsCoroutine,
         Self::FunctionIsGenerator,
@@ -5837,7 +5839,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2850;
+    pub const COUNT: usize = 2851;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -21761,6 +21763,19 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result: RuntimeReturnContract::RawBits,
         form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::NothrowRead,
+        release_observer: None,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_function_init_compiled",
+        linker_symbol: "molt_function_init_compiled__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 7,
+        param_types: PARAMS_WWWWWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Helper,
+        effects: RuntimeEffects::Impure,
         release_observer: None,
     },
     RuntimeFnAbi {
@@ -50776,6 +50791,7 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::FuncNewClosure => Some(RuntimeFn::FuncNewClosure),
         crate::OpKind::FunctionClosureBits => Some(RuntimeFn::FunctionClosureBits),
         crate::OpKind::FunctionDefaultsVersion => Some(RuntimeFn::FunctionDefaultsVersion),
+        crate::OpKind::FunctionInitCompiled => Some(RuntimeFn::FunctionInitCompiled),
         crate::OpKind::Ge => Some(RuntimeFn::Ge),
         crate::OpKind::GetAttrName => Some(RuntimeFn::GetAttrName),
         crate::OpKind::GetAttrNameDefault => Some(RuntimeFn::GetAttrNameDefault),

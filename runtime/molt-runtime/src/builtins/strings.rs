@@ -1271,7 +1271,7 @@ fn memchr_simd128(_needle: u8, _hay: &[u8]) -> (bool, Option<usize>) {
     (false, None)
 }
 
-fn is_wtf8(bytes: &[u8]) -> bool {
+pub(crate) fn is_wtf8(bytes: &[u8]) -> bool {
     let mut idx = 0usize;
     while idx < bytes.len() {
         let first = bytes[idx];

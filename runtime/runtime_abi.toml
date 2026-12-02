@@ -1173,6 +1173,37 @@ runtime_name = "molt_function_init_metadata_packed"
 callable_arity = 4
 
 [[import]]
+name = "function_init_compiled"
+type = 9
+return_contract = "owned_object"
+
+[compiled_declaration]
+encoding = "little-endian-u32-length-v1"
+absent_string = 0xffffffff
+fields = [
+  { name = "first_line", kind = "u32" },
+  { name = "posonly", kind = "u32" },
+  { name = "positional", kind = "u32" },
+  { name = "keyword_only", kind = "u32" },
+  { name = "execution", kind = "execution_kind" },
+  { name = "variadic", kind = "flags", bits = { vararg = 0, varkw = 1 } },
+  { name = "name", kind = "string" },
+  { name = "qualname", kind = "string" },
+  { name = "filename", kind = "string" },
+  { name = "doc", kind = "optional_string" },
+  { name = "varnames", kind = "names" },
+  { name = "code_names", kind = "names" },
+  { name = "freevars", kind = "names" },
+  { name = "cellvars", kind = "names" },
+]
+execution_kinds = [
+  { python = "SYNC", rust = "Direct", value = 0 },
+  { python = "GENERATOR", rust = "Generator", value = 1 },
+  { python = "ASYNC", rust = "Coroutine", value = 2 },
+  { python = "ASYNC_GENERATOR", rust = "AsyncGenerator", value = 3 },
+]
+
+[[import]]
 name = "function_new_unreachable"
 type = 2
 runtime_name = "molt_function_new_unreachable"

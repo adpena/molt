@@ -18828,6 +18828,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_function_get_globals__molt_context_66fa900595616b00",
         },
+        "molt_function_init_compiled" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_function_init_compiled__molt_context_66fa900595616b00",
+        },
         "molt_function_init_metadata" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_function_init_metadata__molt_context_66fa900595616b00",

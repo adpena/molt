@@ -950,7 +950,6 @@ class TypeAnnotationMixin(GeneratorMixinBase):
         # CPython renames the ordinary evaluator's first slot for reflection.
         # Lower the frame with the hidden identity so a source comprehension
         # binding named format gets its own home, even with two public names.
-        assert code_slots is not None
         code_slots = replace(
             code_slots,
             parameters=(format_slot,) if has_format_argument else (),
