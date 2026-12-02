@@ -1,5 +1,7 @@
 use super::*;
 use crate::stdlib_modules::{is_user_owned_function, partition_user_owned_functions};
+#[cfg(feature = "native-backend")]
+use crate::tir::drop_phase::ArchiveTerminalLeaf;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::ir::FunctionIrContractDigest;
 #[cfg(feature = "native-backend")]
@@ -128,10 +130,20 @@ pub(in crate::native_backend::simple_backend) struct NativeFinalFunctions {
 /// after that transition and for each independent object consuming the row.
 #[cfg(feature = "native-backend")]
 struct NativeFinalRow {
-    body: Option<NativeFinalFunction>,
+    body: Option<NativeFinalBody>,
     local_linkage: std::sync::OnceLock<NativeFunctionLinkageAbi>,
     /// Set exclusively by the optimizer's typed specialization result.
     private_origin: Option<String>,
+}
+
+#[cfg(feature = "native-backend")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "materialized bodies already occupy the row inline and must not acquire a per-function allocation"
+)]
+pub(super) enum NativeFinalBody {
+    Materialized(NativeFinalFunction),
+    CachedLeaf(ArchiveTerminalLeaf),
 }
 
 #[cfg(feature = "native-backend")]
@@ -151,11 +163,32 @@ impl NativeFinalFunction {
 
 #[cfg(feature = "native-backend")]
 impl NativeFinalRow {
+    fn materialized(&self) -> Option<&NativeFinalFunction> {
+        match self.body.as_ref()? {
+            NativeFinalBody::Materialized(body) => Some(body),
+            NativeFinalBody::CachedLeaf(_) => None,
+        }
+    }
+
+    fn materialized_mut(&mut self) -> Option<&mut NativeFinalFunction> {
+        match self.body.as_mut()? {
+            NativeFinalBody::Materialized(body) => Some(body),
+            NativeFinalBody::CachedLeaf(_) => None,
+        }
+    }
+
+    fn into_materialized(self) -> Option<NativeFinalFunction> {
+        match self.body? {
+            NativeFinalBody::Materialized(body) => Some(body),
+            NativeFinalBody::CachedLeaf(_) => panic!("archive wire needs its archive consumer"),
+        }
+    }
+
     fn local_linkage(&self, source: &FunctionIR) -> Option<&NativeFunctionLinkageAbi> {
         if let Some(abi) = self.local_linkage.get() {
             return Some(abi);
         }
-        let body = self.body.as_ref()?;
+        let body = self.materialized()?;
         Some(self.local_linkage.get_or_init(|| {
             body.carriers().linkage_abi(
                 &body.tir,
@@ -166,6 +199,10 @@ impl NativeFinalRow {
     }
 
     fn externalize(&mut self, source: &mut FunctionIR) {
+        assert!(
+            !matches!(self.body, Some(NativeFinalBody::CachedLeaf(_))),
+            "archive leaf has a frozen object owner"
+        );
         // The body goes away, so keep its local ABI for clients without a
         // frozen provider row. Ordinary archive planning never needs it.
         let _ = self.local_linkage(source);
@@ -204,11 +241,10 @@ impl NativeFinalFunctions {
         checked_private_returns(
             self.rows
                 .iter()
-                .map(|row| row.body.as_ref().map(|body| &body.tir)),
+                .map(|row| row.materialized().map(|body| &body.tir)),
             |row| {
                 self.rows[row]
-                    .body
-                    .as_ref()
+                    .materialized()
                     .expect("carrier analysis requires a body")
                     .carriers()
             },
@@ -220,8 +256,7 @@ impl NativeFinalFunctions {
         self.rows
             .iter()
             .filter(|row| {
-                row.body
-                    .as_ref()
+                row.materialized()
                     .is_some_and(|body| body.carriers.get().is_some())
             })
             .count()
@@ -300,15 +335,24 @@ impl NativeFinalFunctions {
     }
 
     pub(in crate::native_backend::simple_backend) fn from_final_tir(
+        ir: SimpleIR,
+        typed: Vec<(bool, crate::tir::TirFunction)>,
+    ) -> Self {
+        Self::from_final_tir_with_archive_leaves(ir, typed, BTreeMap::new())
+    }
+
+    pub(super) fn from_final_tir_with_archive_leaves(
         mut ir: SimpleIR,
         typed: Vec<(bool, crate::tir::TirFunction)>,
+        mut archive_leaves: BTreeMap<molt_ir::FunctionId, ArchiveTerminalLeaf>,
     ) -> Self {
         assert_eq!(ir.functions.len(), typed.len(), "final document row count");
         let rows = ir
             .functions
             .iter_mut()
             .zip(typed)
-            .map(|(source, (external, body))| {
+            .enumerate()
+            .map(|(index, (source, (external, body)))| {
                 assert_eq!(
                     source.name, body.name,
                     "terminal body is in the wrong document row"
@@ -336,22 +380,34 @@ impl NativeFinalFunctions {
                 let source_signature = source
                     .function_signature()
                     .expect("admitted source signature");
-                NativeFinalRow {
-                    body: Some(NativeFinalFunction {
+                let body = match archive_leaves.remove(&molt_ir::FunctionId::from_index(index)) {
+                    Some(leaf) => NativeFinalBody::CachedLeaf(leaf),
+                    None => NativeFinalBody::Materialized(NativeFinalFunction {
                         tir: body,
                         source_signature,
                         carriers: Default::default(),
                     }),
+                };
+                NativeFinalRow {
+                    body: Some(body),
                     private_origin: None,
                     local_linkage: Default::default(),
                 }
             })
             .collect();
+        assert!(
+            archive_leaves.is_empty(),
+            "an archive leaf must occupy a local row"
+        );
         Self { ir, rows }
     }
 
     fn remap_bodies(&mut self, map: &[Option<molt_ir::FunctionId>]) {
-        for body in self.rows.iter_mut().filter_map(|row| row.body.as_mut()) {
+        for body in self
+            .rows
+            .iter_mut()
+            .filter_map(NativeFinalRow::materialized_mut)
+        {
             for op in body
                 .tir
                 .blocks
@@ -373,7 +429,7 @@ impl NativeFinalFunctions {
             return Ok(());
         }
         let mut seen = BTreeSet::new();
-        for body in self.rows.iter().filter_map(|row| row.body.as_ref()) {
+        for body in self.rows.iter().filter_map(NativeFinalRow::materialized) {
             for op in body.tir.blocks.values().flat_map(|block| &block.ops) {
                 let Some(id) = op.callee else { continue };
                 let Some((_, abi)) = bindings.get(&id) else {
@@ -394,7 +450,7 @@ impl NativeFinalFunctions {
         for (&id, (symbol, abi)) in bindings {
             let row = &mut self.rows[id.index()];
             if let Some(mut local) = row.local_linkage(&self.ir.functions[id.index()]).cloned() {
-                let body = row.body.as_mut().ok_or("missing private definition")?;
+                let body = row.materialized_mut().ok_or("missing private definition")?;
                 let ty = body
                     .carriers()
                     .checked_return_type(&body.tir)
@@ -440,7 +496,7 @@ impl NativeFinalFunctions {
     pub(super) fn bodies(&self) -> impl Iterator<Item = &crate::tir::TirFunction> {
         self.rows
             .iter()
-            .filter_map(|row| row.body.as_ref().map(|body| &body.tir))
+            .filter_map(|row| row.materialized().map(|body| &body.tir))
     }
 
     pub(in crate::native_backend::simple_backend) fn ir(&self) -> &SimpleIR {
@@ -453,7 +509,7 @@ impl NativeFinalFunctions {
     ) {
         let reachable =
             molt_tir::passes::reachable_with_callees(&self.ir.functions, roots, |id, visit| {
-                if let Some(body) = self.rows[id.index()].body.as_ref() {
+                if let Some(body) = self.rows[id.index()].materialized() {
                     for callee in body
                         .tir
                         .blocks
@@ -554,7 +610,7 @@ impl NativeFinalFunctions {
             .rows
             .into_iter()
             .map(|row| {
-                row.body
+                row.into_materialized()
                     .map(|body| molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table))
                     .transpose()
             })
@@ -631,6 +687,25 @@ impl NativeFinalFunctions {
     pub(in crate::native_backend::simple_backend) fn into_local_functions(
         self,
     ) -> impl Iterator<Item = (molt_ir::FunctionId, NativeFinalFunction)> {
+        self.rows
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                row.into_materialized()
+                    .map(|body| (molt_ir::FunctionId::from_index(index), body))
+            })
+    }
+
+    pub(super) fn archive_leaf_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row.body, Some(NativeFinalBody::CachedLeaf(_))))
+            .count()
+    }
+
+    pub(super) fn into_archive_functions(
+        self,
+    ) -> impl Iterator<Item = (molt_ir::FunctionId, NativeFinalBody)> {
         self.rows
             .into_iter()
             .enumerate()

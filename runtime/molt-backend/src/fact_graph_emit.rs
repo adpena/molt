@@ -34,6 +34,7 @@ pub(crate) fn emit_fact_graph_for_ir(
             target_info: request.target_info.clone(),
             cache_flavor: molt_backend::tir::pipeline_cache::TirPipelineCacheFlavor::FactGraph,
             cache: molt_backend::tir::pipeline_cache::TirCacheLocation::ProcessRoot,
+            retain_archive_local_inputs: false,
             process_externs: false,
             tir_dump: false,
             tir_stats: false,

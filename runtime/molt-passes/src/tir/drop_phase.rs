@@ -65,9 +65,12 @@ use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, linkage_abi::FunctionSignatures};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 const FINAL_TIR_CACHE_MAGIC: &[u8] = b"MOLT:FINAL-TIR:v3\0";
+const ARCHIVE_LEAF_CACHE_MAGIC: &[u8] = b"MOLT:ARCHIVE-TERMINAL-LEAF:v1\0";
+const ARCHIVE_LEAF_HEADER_BYTES: usize = ARCHIVE_LEAF_CACHE_MAGIC.len() + 10;
 
 struct StaticCallFacts {
     shape: Option<(usize, bool)>,
@@ -189,25 +192,141 @@ impl FinalizationCalls {
 pub struct FinalizationCache<'a> {
     store: &'a mut super::cache::CompilationCache,
     key_prefix: CompilationCacheKey,
+    // Names have frozen archive linkage. A module writer revokes only the
+    // local digest, since the freshly encoded body can still qualify the hit.
+    archive_inputs: Option<BTreeMap<String, Option<LocalTirAnswerDigest>>>,
+    archive_wire_budget: usize,
+    archive_leaves: BTreeMap<FunctionId, ArchiveTerminalLeaf>,
+}
+
+/// Verified terminal wire with no function references. An application archive
+/// with frozen source linkage can consume it without reconstructing the CFG.
+#[derive(Debug)]
+pub struct ArchiveTerminalLeaf {
+    record: Arc<[u8]>,
+    operations: usize,
+    callback_free: bool,
+}
+
+impl ArchiveTerminalLeaf {
+    pub fn operations(&self) -> usize {
+        self.operations
+    }
+
+    pub fn wire(&self) -> &[u8] {
+        &self.record[ARCHIVE_LEAF_HEADER_BYTES..]
+    }
+
+    fn read(record: &Arc<[u8]>) -> Option<(bool, Self)> {
+        let payload = record.strip_prefix(ARCHIVE_LEAF_CACHE_MAGIC)?;
+        let (&changed, payload) = payload.split_first()?;
+        let (&callback_free, payload) = payload.split_first()?;
+        let (operations, wire) = payload.split_first_chunk::<8>()?;
+        if changed > 1 || callback_free > 1 || wire.is_empty() {
+            return None;
+        }
+        let operations = usize::try_from(u64::from_be_bytes(*operations)).ok()?;
+        if operations == 0 || operations > wire.len() {
+            return None;
+        }
+        Some((
+            changed != 0,
+            Self {
+                record: Arc::clone(record),
+                operations,
+                callback_free: callback_free != 0,
+            },
+        ))
+    }
+}
+
+/// Identity of an admitted canonical local-TIR wire body. The archive may
+/// carry it into the terminal key only while no intervening writer changes
+/// that row's portable body.
+#[derive(Clone, Copy)]
+pub struct LocalTirAnswerDigest([u8; 32]);
+
+impl LocalTirAnswerDigest {
+    pub fn of_wire(wire: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        Self(Sha256::digest(wire).into())
+    }
 }
 
 impl<'a> FinalizationCache<'a> {
     pub fn new(store: &'a mut super::cache::CompilationCache, target_contract: &str) -> Self {
-        let mut key_prefix = CompilationCacheKey::new(b"molt-terminal-tir-v3");
+        Self::with_inputs(store, target_contract, None)
+    }
+
+    pub fn with_inputs(
+        store: &'a mut super::cache::CompilationCache,
+        target_contract: &str,
+        archive_inputs: Option<BTreeMap<String, LocalTirAnswerDigest>>,
+    ) -> Self {
+        let mut key_prefix = CompilationCacheKey::new(if archive_inputs.is_some() {
+            b"molt-terminal-tir-archive-v2"
+        } else {
+            b"molt-terminal-tir-v3"
+        });
         key_prefix.field(b"target-contract", target_contract.as_bytes());
         // One body's finalization reads codegen settings, never the reuse entry
         // a whole artifact embeds; a compiler refresh renames that entry.
         let codegen_environment = backend_env::current_codegen_environment()
             .expect("terminal TIR cache requires valid backend settings");
         key_prefix.field(b"codegen-environment", codegen_environment.as_bytes());
-        Self { store, key_prefix }
+        let archive_wire_budget = if archive_inputs.is_some() {
+            store.stats().max_resident_bytes
+        } else {
+            0
+        };
+        Self {
+            store,
+            key_prefix,
+            archive_inputs: archive_inputs.map(|inputs| {
+                inputs
+                    .into_iter()
+                    .map(|(name, digest)| (name, Some(digest)))
+                    .collect()
+            }),
+            archive_wire_budget,
+            archive_leaves: BTreeMap::new(),
+        }
+    }
+
+    pub fn record_preterminal_writes<'name>(
+        &mut self,
+        written: impl IntoIterator<Item = &'name str>,
+    ) {
+        if let Some(inputs) = self.archive_inputs.as_mut() {
+            for name in written {
+                if let Some(digest) = inputs.get_mut(name) {
+                    *digest = None;
+                }
+            }
+        }
+    }
+
+    pub fn take_archive_leaves(&mut self) -> BTreeMap<FunctionId, ArchiveTerminalLeaf> {
+        std::mem::take(&mut self.archive_leaves)
     }
 
     fn key(&self, func: &TirFunction, table: &FunctionTable, calls: &FinalizationCalls) -> String {
         let mut key = self.key_prefix.clone();
-        let body = super::serialize::serialize_tir_function(func, table)
-            .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"));
-        key.field(b"preterminal-body", &body);
+        let encode = || {
+            super::serialize::serialize_tir_function(func, table)
+                .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"))
+        };
+        if let Some(inputs) = self.archive_inputs.as_ref() {
+            let digest = if let Some(digest) = inputs.get(&func.name).copied().flatten() {
+                debug_assert_eq!(digest.0, LocalTirAnswerDigest::of_wire(&encode()).0);
+                digest
+            } else {
+                LocalTirAnswerDigest::of_wire(&encode())
+            };
+            key.precomputed_digest_field(b"preterminal-body", &digest.0);
+        } else {
+            key.field(b"preterminal-body", &encode());
+        }
         calls.write_key(&mut key, table);
         key.finish_hex()
     }
@@ -223,36 +342,80 @@ impl<'a> FinalizationCache<'a> {
     ) -> bool {
         assert_before_terminal_drops(func);
         let key = self.key(func, table, calls);
-        if let Some(bytes) = self.store.get(&key)
-            && let Some(payload) = bytes.strip_prefix(FINAL_TIR_CACHE_MAGIC)
-            && let Some((&effect, body)) = payload.split_first()
-            && effect <= 1
-            && let Some(restored) = super::serialize::deserialize_tir_function(body, &|symbol| {
-                symbol_ids.get(symbol).copied()
-            })
-        {
-            assert_eq!(
-                restored.name, func.name,
-                "final TIR cache function identity"
-            );
-            assert_eq!(
-                restored.return_abi, func.return_abi,
-                "final TIR cache return ABI"
-            );
-            assert_eq!(
-                restored.param_names, func.param_names,
-                "final TIR cache parameters"
-            );
-            assert_eq!(
-                restored.execution_context, func.execution_context,
-                "final TIR cache context"
-            );
-            *func = restored;
-            return effect != 0;
+        if let Some(bytes) = self.store.get(&key) {
+            let mut archived = ArchiveTerminalLeaf::read(&bytes);
+            let may_keep_wire = bytes.len() <= self.archive_wire_budget
+                && self
+                    .archive_inputs
+                    .as_ref()
+                    .is_some_and(|inputs| inputs.contains_key(&func.name));
+            let restore = |body: &[u8]| {
+                let restored = super::serialize::deserialize_tir_function(body, &|symbol| {
+                    symbol_ids.get(symbol).copied()
+                })?;
+                assert_eq!(
+                    restored.name, func.name,
+                    "final TIR cache function identity"
+                );
+                assert_eq!(
+                    restored.return_abi, func.return_abi,
+                    "final TIR cache return ABI"
+                );
+                assert_eq!(
+                    restored.param_names, func.param_names,
+                    "final TIR cache parameters"
+                );
+                assert_eq!(
+                    restored.execution_context, func.execution_context,
+                    "final TIR cache context"
+                );
+                Some(restored)
+            };
+            if may_keep_wire && let Some((changed, leaf)) = archived.take() {
+                #[cfg(debug_assertions)]
+                {
+                    let verified =
+                        restore(leaf.wire()).expect("cache leaf has canonical terminal wire");
+                    debug_assert!(!has_function_references(&verified));
+                    debug_assert_eq!(verified.operation_count(), leaf.operations());
+                    debug_assert_eq!(callback_free_leaf(&verified), leaf.callback_free);
+                }
+                self.archive_wire_budget -= bytes.len();
+                self.archive_leaves.insert(owner, leaf);
+                return changed;
+            }
+            let terminal = if let Some((changed, leaf)) = &archived {
+                Some((*changed, leaf.wire()))
+            } else {
+                bytes
+                    .strip_prefix(FINAL_TIR_CACHE_MAGIC)
+                    .and_then(<[u8]>::split_first)
+                    .and_then(|(&effect, body)| (effect <= 1).then_some((effect != 0, body)))
+            };
+            if let Some((changed, body)) = terminal
+                && let Some(restored) = restore(body)
+            {
+                *func = restored;
+                return changed;
+            }
         }
         let changed = calls.finalize(func, owner, tti);
-        let mut bytes = Vec::from(FINAL_TIR_CACHE_MAGIC);
-        bytes.push(u8::from(changed));
+        // The stored format depends only on the terminal answer, independent
+        // of an archive row's eligibility or this request's retention budget.
+        let mut bytes = if self.archive_inputs.is_some()
+            && !has_function_references(func)
+            && super::verify::verify_function(func).is_ok()
+        {
+            let mut bytes = Vec::from(ARCHIVE_LEAF_CACHE_MAGIC);
+            bytes.push(u8::from(changed));
+            bytes.push(u8::from(callback_free_leaf(func)));
+            bytes.extend((func.operation_count() as u64).to_be_bytes());
+            bytes
+        } else {
+            let mut bytes = Vec::from(FINAL_TIR_CACHE_MAGIC);
+            bytes.push(u8::from(changed));
+            bytes
+        };
         bytes.extend(
             super::serialize::serialize_tir_function(func, table)
                 .unwrap_or_else(|error| panic!("final TIR output serialization: {error}")),
@@ -275,6 +438,20 @@ impl<'a> FinalizationCache<'a> {
         }
         changed
     }
+}
+
+fn has_function_references(func: &TirFunction) -> bool {
+    func.blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .any(|op| op.callee.is_some())
+}
+
+fn callback_free_leaf(func: &TirFunction) -> bool {
+    matches!(
+        func.attrs.get(DROP_INSERTED_ATTR),
+        Some(AttrValue::Bool(true))
+    ) && !super::call_sites::may_call_python(func)
 }
 
 fn assert_before_terminal_drops(func: &TirFunction) {
@@ -950,11 +1127,10 @@ pub fn finalize_document_drops<'a>(
             };
             if !*caller
                 && targets.contains(*id)
-                && matches!(
-                    func.attrs.get(DROP_INSERTED_ATTR),
-                    Some(AttrValue::Bool(true))
-                )
-                && !super::call_sites::may_call_python(func)
+                && cache
+                    .as_deref()
+                    .and_then(|cache| cache.archive_leaves.get(id))
+                    .map_or_else(|| callback_free_leaf(func), |leaf| leaf.callback_free)
             {
                 leaves.insert(*id);
             }
@@ -1059,6 +1235,37 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn archive_key_agrees_with_reencoding_until_a_writer_changes_the_row() {
+        let root =
+            std::env::temp_dir().join(format!("molt-archive-final-key-{}", std::process::id()));
+        let mut store = super::super::cache::CompilationCache::open(root);
+        let source = FunctionIR {
+            name: "leaf".into(),
+            return_abi: molt_ir::FunctionReturnAbi::Void,
+            ops: vec![OpIR::new(molt_ir::OpKind::RetVoid)],
+            ..Default::default()
+        };
+        let mut body = super::super::lower_from_simple::lower_to_tir(&source);
+        let table = FunctionTable::of(std::slice::from_ref(&source));
+        let wire = super::super::serialize::serialize_tir_function(&body, &table).unwrap();
+        let digest = LocalTirAnswerDigest::of_wire(&wire);
+        let calls = FinalizationCalls::default();
+        let mut cache = FinalizationCache::with_inputs(
+            &mut store,
+            "archive-target",
+            Some(BTreeMap::from([(body.name.clone(), digest)])),
+        );
+        let from_digest = cache.key(&body, &table, &calls);
+        cache.record_preterminal_writes(["other"]);
+        assert_eq!(cache.key(&body, &table, &calls), from_digest);
+        cache.record_preterminal_writes(["leaf"]);
+        assert_eq!(cache.key(&body, &table, &calls), from_digest);
+
+        body.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+        assert_ne!(cache.key(&body, &table, &calls), from_digest);
     }
 
     #[test]
@@ -1281,11 +1488,13 @@ mod tests {
     #[test]
     fn final_cache_recharges_an_unchanged_caller_when_its_target_can_finalize() {
         for mode in [None, Some(true), Some(false)] {
-            check_caller_admission_cache(mode);
+            for archive in [false, true] {
+                check_caller_admission_cache(mode, archive);
+            }
         }
     }
 
-    fn check_caller_admission_cache(guarded: Option<bool>) {
+    fn check_caller_admission_cache(guarded: Option<bool>, archive: bool) {
         use crate::tir::blocks::Terminator;
         use crate::tir::ops::{OpCode, TirOp};
         use crate::tir::types::TirType;
@@ -1300,7 +1509,6 @@ mod tests {
                 .as_nanos(),
         ));
         let mut store = super::super::cache::CompilationCache::open(root.clone());
-        let mut cache = FinalizationCache::new(&mut store, "test-target");
         let target = TargetInfo::native_release_fast();
         let mut callee = TirFunction::new(
             "callee".into(),
@@ -1346,6 +1554,23 @@ mod tests {
         };
         let signatures = vec![signature(2), signature(1)];
         let source = vec![caller, callee];
+        let archive_inputs = archive.then(|| {
+            let table = FunctionTable::from_rows(source.iter().map(|body| {
+                (
+                    body.name.as_str(),
+                    molt_ir::function_table::FunctionRowKind::Body,
+                )
+            }));
+            source
+                .iter()
+                .map(|body| {
+                    let wire =
+                        super::super::serialize::serialize_tir_function(body, &table).unwrap();
+                    (body.name.clone(), LocalTirAnswerDigest::of_wire(&wire))
+                })
+                .collect()
+        });
+        let mut cache = FinalizationCache::with_inputs(&mut store, "test-target", archive_inputs);
         let finish = |functions: Vec<TirFunction>, cache: Option<&mut FinalizationCache<'_>>| {
             let mut module = TirModule::with_own_table("leaf-cache", functions);
             finalize_module_drops(&mut module, &target, Some(&signatures), cache);
@@ -1371,6 +1596,23 @@ mod tests {
                 .is_some()),
             guarded == Some(false),
         );
+        if archive {
+            let warm = finish(source.clone(), Some(&mut cache));
+            assert!(
+                !charged(&warm),
+                "the retained terminal leaf still certifies its caller"
+            );
+            let leaves = cache.take_archive_leaves();
+            assert_eq!(leaves.len(), 1);
+            let leaf = &leaves[&FunctionId(1)];
+            assert_eq!(leaf.operations(), first.functions[1].operation_count());
+            assert_eq!(
+                leaf.wire(),
+                super::super::serialize::serialize_tir_function(&first.functions[1], &first.table)
+                    .unwrap()
+            );
+            cache.record_preterminal_writes(["callee"]);
+        }
         let mut releasing = source.clone();
         // A DynBox release can call a Python finalizer, even without a direct
         // compiled call. Early ABI metadata cannot certify this target a leaf.

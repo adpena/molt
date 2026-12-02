@@ -1,7 +1,9 @@
 //! Target-bound terminal function rows for independently emitted application objects.
 use super::backend_selection::NativeCodegenBackend;
 use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
+use super::module_metadata::NativeFinalBody;
 use super::*;
+use crate::tir::drop_phase::ArchiveTerminalLeaf;
 use molt_ir::FunctionId;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::linkage_abi::{NativeFunctionLinkageAbi, ReturnAvailability};
@@ -56,7 +58,28 @@ pub struct TerminalObjectRow {
 struct TerminalBody {
     references: BTreeSet<FunctionId>,
     literal_cell_providers: Vec<FunctionId>,
-    wire: Vec<u8>,
+    wire: TerminalWire,
+}
+
+enum TerminalWire {
+    Encoded(Vec<u8>),
+    Cached(ArchiveTerminalLeaf),
+}
+
+impl TerminalWire {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Encoded(bytes) => bytes,
+            Self::Cached(leaf) => leaf.wire(),
+        }
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Encoded(bytes) => bytes,
+            Self::Cached(leaf) => leaf.wire().to_vec(),
+        }
+    }
 }
 
 pub struct NativeTerminalArchive {
@@ -191,7 +214,7 @@ impl NativeTerminalArchive {
             let body = self.bodies[row.id.index()]
                 .take()
                 .expect("validated terminal body");
-            bodies.push(Some(body.wire.into()));
+            bodies.push(Some(body.wire.into_bytes().into()));
         }
         bodies.resize_with(declarations.len(), || None);
         Ok(NativeTerminalObject {
@@ -260,23 +283,58 @@ impl SimpleBackend {
             }
         }
         if backend_timing_enabled() {
+            let archived_leaves = functions.archive_leaf_count();
             eprintln!(
-                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies",
+                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {archived_leaves} terminal leaf wires retained",
                 functions.analyzed_carrier_count(),
-                functions.bodies().count(),
+                functions.bodies().count() + archived_leaves,
             );
         }
         let mut definitions = Vec::new();
         let mut checked = BTreeMap::new();
         let mut bodies: Vec<_> = (0..table.len()).map(|_| None).collect();
-        for (id, body) in functions.into_local_functions() {
-            let wire = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)?;
+        for (id, body) in functions.into_archive_functions() {
+            let (wire, operations, references, literal_cell_providers) = match body {
+                NativeFinalBody::Materialized(body) => {
+                    let bytes = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)?;
+                    let mut references = BTreeSet::new();
+                    let mut literal_cell_providers = BTreeSet::new();
+                    for op in body.tir.blocks.values().flat_map(|block| &block.ops) {
+                        if let Some(callee) = op.callee {
+                            references.insert(callee);
+                            if op.opcode == OpCode::StringLiteralCellReady && table.defines(callee)
+                            {
+                                literal_cell_providers.insert(callee);
+                            }
+                        }
+                    }
+                    (
+                        TerminalWire::Encoded(bytes),
+                        body.tir.operation_count(),
+                        references,
+                        literal_cell_providers.into_iter().collect(),
+                    )
+                }
+                NativeFinalBody::CachedLeaf(leaf) => {
+                    assert!(
+                        !origins.contains_key(&id),
+                        "private providers require terminal carriers"
+                    );
+                    let operations = leaf.operations();
+                    (
+                        TerminalWire::Cached(leaf),
+                        operations,
+                        BTreeSet::new(),
+                        Vec::new(),
+                    )
+                }
+            };
             if let Some(origin) = origins.remove(&id) {
                 let clone = table.symbol(id);
                 let abi = linkage
                     .function_linkage_abi(clone)
                     .expect("private clone linkage");
-                let body_digest = CheckedProvider::body_digest(&wire);
+                let body_digest = CheckedProvider::body_digest(wire.bytes());
                 let entry =
                     CheckedProvider::entry_digest(&target, &origin, clone, &body_digest, abi);
                 let provider = CheckedProvider {
@@ -291,25 +349,15 @@ impl SimpleBackend {
             }
             let mut declaration = externs[id.index()].clone();
             declaration.is_extern = false;
-            let mut references = BTreeSet::new();
-            let mut literal_cell_providers = BTreeSet::new();
-            for op in body.tir.blocks.values().flat_map(|block| &block.ops) {
-                if let Some(callee) = op.callee {
-                    references.insert(callee);
-                    if op.opcode == OpCode::StringLiteralCellReady && table.defines(callee) {
-                        literal_cell_providers.insert(callee);
-                    }
-                }
-            }
             bodies[id.index()] = Some(TerminalBody {
                 references,
-                literal_cell_providers: literal_cell_providers.into_iter().collect(),
+                literal_cell_providers,
                 wire,
             });
             definitions.push(TerminalObjectRow {
                 id,
                 declaration,
-                operations: body.tir.operation_count(),
+                operations,
             });
         }
         Ok(NativeTerminalArchive {
@@ -434,6 +482,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_leaf_edit_reuses_only_unchanged_worker_wire_and_matches_fresh() {
+        let root =
+            std::env::temp_dir().join(format!("molt-terminal-leaf-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fixture = |value: i64| -> SimpleIR {
+            serde_json::from_value(serde_json::json!({"functions": [
+                {"name": "edited", "params": [], "return_abi": "value", "ops": [
+                    {"kind": "const", "out": "value", "value": value},
+                    {"kind": "ret", "args": ["value"]},
+                ]},
+                {"name": "preserved", "params": [], "return_abi": "value", "ops": [
+                    {"kind": "const", "out": "value", "value": 17},
+                    {"kind": "ret", "args": ["value"]},
+                ]},
+            ]}))
+            .unwrap()
+        };
+        let prepare = |value, directory: &std::path::Path, frozen_linkage: bool| {
+            let mut ir = fixture(value);
+            let linkage = if frozen_linkage {
+                SimpleBackend::prepare_module_context(&mut ir.functions)
+            } else {
+                NativeBackendModuleContext::default()
+            };
+            let mut backend = SimpleBackend::new();
+            backend.program_scope = NativeProgramScope::ApplicationArchive;
+            backend.skip_shared_stdlib_partition = true;
+            backend.tir_cache =
+                crate::tir::pipeline_cache::TirCacheLocation::Directory(directory.to_path_buf());
+            let mut archive = backend.prepare_terminal_archive(ir, linkage, None).unwrap();
+            let retained = archive
+                .bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, body)| {
+                    matches!(
+                        body.as_ref().map(|body| &body.wire),
+                        Some(TerminalWire::Cached(_))
+                    )
+                })
+                .map(|(index, _)| archive.externs[index].name.clone())
+                .collect::<Vec<_>>();
+            let definitions = std::mem::take(&mut archive.definitions);
+            let object = archive.project(definitions).unwrap();
+            (retained, rmp_serde::to_vec_named(&object).unwrap())
+        };
+        let (retained, cold) = prepare(3, &root, true);
+        assert!(retained.is_empty());
+        let (retained, warm) = prepare(3, &root, true);
+        assert_eq!(retained, ["edited", "preserved"]);
+        assert_eq!(cold, warm);
+        let (retained, unbound) = prepare(3, &root, false);
+        assert!(retained.is_empty());
+        assert_eq!(cold, unbound);
+        let (retained, edited) = prepare(5, &root, true);
+        assert_eq!(retained, ["preserved"]);
+        let (retained, fresh) = prepare(5, &root.join("fresh"), true);
+        assert!(retained.is_empty());
+        assert_ne!(cold, edited);
+        assert_eq!(edited, fresh);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn literal_cell_affinity_keeps_transitive_providers_with_their_guard() {
         let externs: Vec<_> = ["caller", "wrapper", "leaf", "ordinary"]
             .into_iter()
@@ -464,7 +576,7 @@ mod tests {
             Some(TerminalBody {
                 references: reference.into_iter().collect(),
                 literal_cell_providers: literal.into_iter().collect(),
-                wire: Vec::new(),
+                wire: TerminalWire::Encoded(Vec::new()),
             })
         })
         .collect();

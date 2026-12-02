@@ -19,6 +19,7 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::FunctionIrContractDigest;
 
 use super::cache::{CompilationCache, CompilationCacheWriteError};
+use super::drop_phase::{ArchiveTerminalLeaf, LocalTirAnswerDigest};
 use super::function::{TirFunction, TirModule};
 use super::target_info::TargetInfo;
 
@@ -68,6 +69,7 @@ pub struct CachedTirCustody {
     target_info: TargetInfo,
     target_contract: String,
     optimized_tir_by_name: BTreeMap<String, TirFunction>,
+    archive_local_inputs: Option<BTreeMap<String, LocalTirAnswerDigest>>,
     finalization_cache: Option<CompilationCache>,
 }
 
@@ -89,11 +91,24 @@ impl CachedTirCustody {
             target_info,
             target_contract,
             optimized_tir_by_name: BTreeMap::new(),
+            archive_local_inputs: None,
             finalization_cache: None,
         }
     }
 
-    fn insert(&mut self, name: String, tir_func: TirFunction) {
+    fn insert(
+        &mut self,
+        name: String,
+        tir_func: TirFunction,
+        local_answer: Option<LocalTirAnswerDigest>,
+    ) {
+        if let Some(inputs) = self.archive_local_inputs.as_mut() {
+            if let Some(answer) = local_answer {
+                inputs.insert(name.clone(), answer);
+            } else {
+                inputs.remove(&name);
+            }
+        }
         self.optimized_tir_by_name.insert(name, tir_func);
     }
 
@@ -105,6 +120,14 @@ impl CachedTirCustody {
 
     pub fn contains_function(&self, name: &str) -> bool {
         self.optimized_tir_by_name.contains_key(name)
+    }
+
+    /// Only rows with frozen native linkage may keep terminal wire through
+    /// archive planning. Other rows must expose their materialized carriers.
+    pub fn retain_archive_local_inputs(&mut self, mut frozen: impl FnMut(&str) -> bool) {
+        if let Some(inputs) = self.archive_local_inputs.as_mut() {
+            inputs.retain(|name, _| frozen(name));
+        }
     }
 }
 
@@ -136,6 +159,9 @@ pub struct TirPipelineRunOptions<'a> {
     pub target_info: TargetInfo,
     pub cache_flavor: TirPipelineCacheFlavor,
     pub cache: TirCacheLocation,
+    /// Retain the canonical local wire digest for an application archive's
+    /// later preterminal body equality check.
+    pub retain_archive_local_inputs: bool,
     pub process_externs: bool,
     pub tir_dump: bool,
     pub tir_stats: bool,
@@ -618,6 +644,9 @@ where
         }
         TirCacheLocation::Directory(directory) => Some(CompilationCache::open(directory.clone())),
     };
+    let retain_local_inputs =
+        options.retain_archive_local_inputs && cache_reuse_allowed && tir_cache.is_some();
+    cached_tir_custody.archive_local_inputs = retain_local_inputs.then(BTreeMap::new);
     // The document table: digests and cached bodies name callees by symbol,
     // and restore relocates them to this document's ids (I5).
     let table = molt_ir::FunctionTable::of(functions);
@@ -698,6 +727,11 @@ where
                             super::serialize::deserialize_tir_function(payload, &|symbol| {
                                 symbol_ids.get(symbol).copied()
                             })
+                            .map(|body| {
+                                let answer = retain_local_inputs
+                                    .then(|| LocalTirAnswerDigest::of_wire(payload));
+                                (body, answer)
+                            })
                         },
                         |indices, read| {
                             if indices.len() <= 1 {
@@ -718,14 +752,14 @@ where
             let mut misses = Vec::new();
             for prepared in inputs {
                 let index = prepared.index;
-                if let Some(cached_tir_func) = cached_bodies.next().flatten() {
+                if let Some((cached_tir_func, local_answer)) = cached_bodies.next().flatten() {
                     let func_ir = &functions[index];
                     assert_eq!(
                         func_ir.return_abi, cached_tir_func.return_abi,
                         "cached TIR must preserve the authored function return ABI"
                     );
                     let name = func_ir.name.clone();
-                    cached_tir_custody.insert(name, cached_tir_func);
+                    cached_tir_custody.insert(name, cached_tir_func, local_answer);
                 } else {
                     misses.push(prepared);
                 }
@@ -799,7 +833,9 @@ where
                         }
                     }
                 }
-                cached_tir_custody.insert(name, output.tir_func);
+                let local_answer =
+                    retain_local_inputs.then(|| LocalTirAnswerDigest::of_wire(&bytes));
+                cached_tir_custody.insert(name, output.tir_func, local_answer);
             }
         }
 
@@ -893,7 +929,7 @@ pub fn partition_cached_functions_before_drops(
             super::type_refine::refine_types(&mut tir);
             super::passes::run_pipeline(&mut tir, target_info);
             super::type_refine::refine_types(&mut tir);
-            cached_tir.insert(function.name.clone(), tir);
+            cached_tir.insert(function.name.clone(), tir, None);
         }
         function.ops = Vec::new();
     }
@@ -906,6 +942,9 @@ pub fn partition_cached_functions_before_drops(
 pub struct TirOwnedModule {
     pub functions: Vec<(bool, TirFunction)>,
     pub clones: Vec<super::passes::type_flow::SpecializedClone>,
+    /// A row here owns its terminal body. Its parallel `functions` entry
+    /// supplies the admitted header only and must not be lowered.
+    pub archive_leaves: BTreeMap<molt_ir::FunctionId, ArchiveTerminalLeaf>,
 }
 
 impl TirOwnedModule {
@@ -943,14 +982,26 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         cached_tir,
         options.missing_tir_context,
     );
-    super::passes::call_binding::bind_captured_calls(&mut tir_functions);
+    let captured_writes = super::passes::call_binding::bind_captured_calls(&mut tir_functions);
+    let archive_inputs = cached_tir.archive_local_inputs.take();
+    assert!(archive_inputs.is_none() || options.mode == TirOwnedModulePipelineMode::ModulePhase);
     let target_info = &cached_tir.target_info;
     // Finalization consumes this custody. Retire the resident cache before
     // LLVM/Cranelift codegen starts retaining its own module-sized products.
     let mut finalization_store = cached_tir.finalization_cache.take();
-    let mut finalization_cache = finalization_store
-        .as_mut()
-        .map(|store| super::drop_phase::FinalizationCache::new(store, &cached_tir.target_contract));
+    let mut finalization_cache = finalization_store.as_mut().map(|store| {
+        let mut cache = super::drop_phase::FinalizationCache::with_inputs(
+            store,
+            &cached_tir.target_contract,
+            archive_inputs,
+        );
+        cache.record_preterminal_writes(
+            captured_writes
+                .iter()
+                .map(|id| tir_functions[id.index()].1.name.as_str()),
+        );
+        cache
+    });
     let table = molt_ir::FunctionTable::from_rows(tir_functions.iter().map(|(is_extern, func)| {
         let kind = if *is_extern {
             molt_ir::function_table::FunctionRowKind::Extern
@@ -1006,6 +1057,9 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     TirOwnedModule {
         functions: tir_functions,
         clones,
+        archive_leaves: finalization_cache
+            .as_mut()
+            .map_or_else(BTreeMap::new, |cache| cache.take_archive_leaves()),
     }
 }
 
@@ -1132,6 +1186,7 @@ mod tests {
             target_info: TargetInfo::native_release_fast(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
             cache: TirCacheLocation::Directory(cache_dir.to_path_buf()),
+            retain_archive_local_inputs: false,
             process_externs: false,
             tir_dump: false,
             tir_stats: false,
@@ -1212,6 +1267,7 @@ mod tests {
                 cache.insert(
                     caller.name.clone(),
                     super::super::lower_from_simple::lower_to_tir(&caller),
+                    None,
                 );
                 let functions = vec![external.clone(), caller];
                 let linkage = molt_ir::linkage_abi::document_signatures(&functions);
@@ -1270,6 +1326,71 @@ mod tests {
         assert_eq!(fresh.uncached_count, 2);
         assert_eq!(edited_bytes, cached_body_bytes(&fresh));
         let _ = std::fs::remove_dir_all(cache_dir);
+    }
+
+    #[test]
+    fn archive_local_answers_match_fresh_terminal_bodies_after_a_leaf_edit() {
+        let root = std::env::temp_dir().join(format!("molt-archive-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut source = projection_fixture();
+        let finish = |source: &[FunctionIR], archive| {
+            let mut options = projection_test_options(&root);
+            options.retain_archive_local_inputs = archive;
+            options.cache_flavor = TirPipelineCacheFlavor::Native;
+            // A diagnostic request executes the passes instead of restoring
+            // local or terminal entries, providing a fresh-body comparison.
+            options.tir_stats = !archive;
+            let mut run = run_cached_tir_pipeline(source, options, |_| {});
+            let retained = run
+                .cached_tir
+                .archive_local_inputs
+                .as_ref()
+                .map_or(0, BTreeMap::len);
+            assert_eq!(retained, if archive { 2 } else { 0 });
+            let mut typed = run_owned_module_pipeline_from_cached_tir(
+                source,
+                &mut run.cached_tir,
+                TirOwnedModulePipelineOptions {
+                    cell_registry: None,
+                    module_name: "archive-local-answer",
+                    non_inlinable: &HashSet::default(),
+                    missing_tir_context: "archive local answer test",
+                    mode: TirOwnedModulePipelineMode::ModulePhase,
+                    linkage: None,
+                },
+            );
+            assert!(run.cached_tir.archive_local_inputs.is_none());
+            let table = molt_ir::FunctionTable::of(source);
+            let reused = typed.archive_leaves.len();
+            let bodies = typed
+                .functions
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (external, _))| !external)
+                .map(|(index, (_, body))| {
+                    let id = molt_ir::FunctionId::from_index(index);
+                    if let Some(leaf) = typed.archive_leaves.remove(&id) {
+                        leaf.wire().to_vec()
+                    } else {
+                        super::super::serialize::serialize_tir_function(&body, &table).unwrap()
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert!(typed.archive_leaves.is_empty());
+            (run.uncached_count, reused, bodies)
+        };
+        let (cold_misses, cold_reused, cold) = finish(&source, true);
+        assert_eq!(cold_misses, 2);
+        assert_eq!(cold_reused, 0);
+        assert_eq!(finish(&source, true), (0, 2, cold.clone()));
+        source[0].ops[0].value = Some(43);
+        let (edit_misses, edit_reused, edit) = finish(&source, true);
+        assert_eq!(edit_misses, 1);
+        assert_eq!(edit_reused, 1);
+        assert_ne!(edit[0], cold[0]);
+        assert_eq!(edit[1], cold[1]);
+        assert_eq!(finish(&source, false), (2, 0, edit));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1450,6 +1571,7 @@ mod tests {
                 cache.insert(
                     f.name.clone(),
                     super::super::lower_from_simple::lower_to_tir(f),
+                    None,
                 );
             }
             cache
@@ -1582,6 +1704,7 @@ mod tests {
                 cache.insert(
                     function.name.clone(),
                     super::super::lower_from_simple::lower_to_tir_for_target(function, &target),
+                    None,
                 );
             }
             let unchanged_params = cache.optimized_tir_by_name["unchanged"]
@@ -1690,7 +1813,7 @@ mod tests {
         assert!(has_final_tir_operations(&body));
         let before = body.operation_count();
         let mut cache = CachedTirCustody::new(target);
-        cache.insert("guarded_megafunction".into(), body);
+        cache.insert("guarded_megafunction".into(), body, None);
         let sources = partition_cached_functions_before_drops(&mut ir, &mut cache, 1);
         assert!(
             sources.is_empty(),
@@ -2049,6 +2172,7 @@ mod tests {
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
             cache: TirCacheLocation::Directory(cache_dir.to_path_buf()),
+            retain_archive_local_inputs: false,
             process_externs: false,
             tir_dump: false,
             tir_stats: false,
@@ -2185,6 +2309,7 @@ mod tests {
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
             cache: TirCacheLocation::Directory(cache_dir.to_path_buf()),
+            retain_archive_local_inputs: false,
             process_externs: false,
             tir_dump: false,
             tir_stats: false,
@@ -2284,6 +2409,7 @@ mod tests {
                 target_info: target_info.clone(),
                 cache_flavor: TirPipelineCacheFlavor::FactGraph,
                 cache: TirCacheLocation::Directory(cache_dir.clone()),
+                retain_archive_local_inputs: false,
                 process_externs: false,
                 tir_dump: false,
                 tir_stats: false,

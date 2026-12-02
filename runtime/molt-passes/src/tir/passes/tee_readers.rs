@@ -96,8 +96,17 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
 }
 
 /// [`mark_function`] over every body of `module`.
-pub fn mark(module: &mut TirModule) -> usize {
-    module.functions.iter_mut().map(mark_function).sum()
+pub fn mark(module: &mut TirModule) -> (usize, molt_ir::FunctionSet) {
+    let mut marked = 0;
+    let mut written = molt_ir::FunctionSet::default();
+    for (&id, func) in module.ids.iter().zip(&mut module.functions) {
+        let count = mark_function(func);
+        marked += count;
+        if count > 0 {
+            written.insert(id);
+        }
+    }
+    (marked, written)
 }
 
 #[cfg(test)]
@@ -127,7 +136,7 @@ mod tests {
 
     #[test]
     fn next_of_an_unpacked_tee_reader_steps_inline() {
-        let mut func = function(json!([
+        let func = function(json!([
             {"kind":"const", "value":2, "out":"n"},
             {"kind":"call", "s_value":RuntimeFn::ItertoolsTee.symbol(), "args":["it","n"], "out":"pair"},
             {"kind":"unpack_sequence", "args":["pair","a","b"], "value":2},
@@ -136,8 +145,16 @@ mod tests {
             {"kind":"call", "s_value":RuntimeFn::NextBuiltin.symbol(), "args":["b","m"], "out":"y"},
             {"kind":"ret", "args":["x"]}
         ]));
-        assert_eq!(mark_function(&mut func), 2);
-        assert_eq!(marked(&func), 2);
+        let mut untouched = function(json!([{"kind":"ret", "args":["it"]}]));
+        untouched.name = "untouched".into();
+        let mut module = TirModule::with_own_table("tee provenance", vec![untouched, func]);
+        let (steps, written) = mark(&mut module);
+        assert_eq!(steps, 2);
+        assert_eq!(written.iter().collect::<Vec<_>>(), [module.ids[1]]);
+        assert_eq!(marked(&module.functions[1]), 2);
+        let (steps, written) = mark(&mut module);
+        assert_eq!(steps, 0);
+        assert!(written.is_empty());
     }
 
     /// A reader over a `range_new` result yields exact ints; a reader over

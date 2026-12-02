@@ -134,7 +134,7 @@ pub fn run_module_pipeline(
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
-    finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+    mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
 ) -> ModulePhaseOutcome {
     let audit_start = Instant::now();
     emit_module_stage_audit("start", module, None, audit_start.elapsed().as_millis());
@@ -213,7 +213,7 @@ pub fn run_module_pipeline(
     }
     // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
     // "Tee readers"); the proof reads the whole program's static cells.
-    let tee_steps = super::passes::tee_readers::mark(module);
+    let (tee_steps, tee_written) = super::passes::tee_readers::mark(module);
     if report_type_flow && tee_steps > 0 {
         eprintln!(
             "[tee_readers] module '{}': {tee_steps} next site(s) step inline",
@@ -409,6 +409,19 @@ pub fn run_module_pipeline(
     );
     if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
         changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
+    }
+    if let Some(cache) = finalization_cache.as_deref_mut() {
+        let proof_writes = release
+            .written
+            .iter()
+            .chain(tee_written.iter())
+            .map(|id| module.table.symbol(id));
+        cache.record_preterminal_writes(
+            changed_functions
+                .iter()
+                .map(String::as_str)
+                .chain(proof_writes),
+        );
     }
     let drop_changed =
         super::drop_phase::finalize_module_drops(module, tti, linkage, finalization_cache);
