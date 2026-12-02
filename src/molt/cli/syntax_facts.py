@@ -43,6 +43,14 @@ from molt.backend_protocol_generated import (
     ModuleNamesFacts,
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
+    ProgramProjectionGroup,
+    ProgramSourceLayout,
+    ProgramProjections,
+    ProgramSplice,
+    ProgramSpliceInput,
+    ProgramSpliceInputs,
+    ProgramRevisionRequest,
+    ProgramRevisionResponse,
     SourceKey,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
@@ -84,6 +92,7 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     error: str | None = None
     syntax_facts: SyntaxFactsResponse | None = None
     owner_scans: OwnerScansResponse | None = None
+    program_revision: ProgramRevisionResponse | None = None
 
 
 _ENCODER = msgspec.json.Encoder()
@@ -98,6 +107,7 @@ class _StdioHost:
     def __init__(self, binary: Path) -> None:
         # A file, not a pipe: the child's diagnostics can never fill a buffer
         # this process is not reading.
+        self.program_head: tuple[int, int] | None = None
         self._stderr = tempfile.TemporaryFile()
         self._process = subprocess.Popen(
             [str(binary), "--stdio"],
@@ -118,8 +128,24 @@ class _StdioHost:
             raise SyntaxFactsError("the producer omitted its owner scans")
         return response.owner_scans, sent, received
 
+    def program(
+        self, request: ProgramRevisionRequest
+    ) -> tuple[ProgramRevisionResponse, int, int]:
+        response, sent, received = self._exchange("program_revision", request)
+        if (
+            response.program_revision is None
+            or response.program_revision.revision != request.revision
+        ):
+            raise SyntaxFactsError(
+                "the compiler omitted the requested program revision"
+            )
+        self.program_head = request.operation, request.revision
+        return response.program_revision, sent, received
+
     def _exchange(
-        self, operation: str, request: SyntaxFactsRequest | OwnerScansRequest
+        self,
+        operation: str,
+        request: SyntaxFactsRequest | OwnerScansRequest | ProgramRevisionRequest,
     ) -> tuple[_Response, int, int]:
         process = self._process
         assert process.stdin is not None and process.stdout is not None
@@ -145,6 +171,12 @@ class _StdioHost:
             raise SyntaxFactsError(
                 f"the syntax facts producer refused the wave: {response.error}"
             )
+        if (
+            self.program_head is not None
+            and request.operation is not None
+            and request.operation != self.program_head[0]
+        ):
+            self.program_head = None
         return response, len(line) + 1, len(raw)
 
     def close(self) -> None:
@@ -249,12 +281,26 @@ class SyntaxFactsStats:
     owner_request_bytes: int = 0
     owner_round_trip_s: float = 0.0
     owner_response_bytes: int = 0
+    program_waves: int = 0
+    program_request_bytes: int = 0
+    program_response_bytes: int = 0
+    projection_queries: int = 0
+    projection_hits: int = 0
+    projection_installs: int = 0
+    projection_layout_hits: int = 0
     owner_source_parses: int = 0
     owner_initializer_solves: int = 0
 
     def payload(self) -> dict[str, object]:
         return {
             "waves": self.waves,
+            "program_waves": self.program_waves,
+            "program_request_bytes": self.program_request_bytes,
+            "program_response_bytes": self.program_response_bytes,
+            "projection_queries": self.projection_queries,
+            "projection_hits": self.projection_hits,
+            "projection_installs": self.projection_installs,
+            "projection_layout_hits": self.projection_layout_hits,
             "owner_waves": self.owner_waves,
             "owner_queries": self.owner_queries,
             "owner_transfers": self.owner_transfers,
@@ -372,6 +418,7 @@ class SyntaxFactsTable:
     def __init__(self, producer: Callable[[], SyntaxFactsProducer]) -> None:
         self._producer = producer
         self._operation = next(_OPERATIONS)
+        self._program_operations: dict[tuple[int, str | None], int] = {}
         self.resident_owners = ResidentOwnerScans()
         self._owner_candidates: dict[_TextSlot, frozenset[PythonSourceKey]] = {}
         self._resolved: SyntaxFactsProducer | None = None
@@ -680,6 +727,100 @@ class SyntaxFactsTable:
         self.stats.owner_response_bytes += received
         self.stats.owner_round_trip_s += time.perf_counter() - started
         return response
+
+    def _program_step(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        *,
+        projections: ProgramProjections | None = None,
+        splices: ProgramSpliceInputs | None = None,
+    ) -> ProgramRevisionResponse:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        policy = target.feature_version[1], platform
+        if policy not in self._program_operations:
+            self._program_operations[policy] = (
+                next(_OPERATIONS) if self._program_operations else self._operation
+            )
+        operation = self._program_operations[policy]
+        with _producer_host(self._resolved) as host:
+            # Tables share one child. Another table or a host restart can retire
+            # its last revision between waves. Persistent segments survive both.
+            head = host.program_head
+            previous = head[1] if head is not None and head[0] == operation else None
+            request = ProgramRevisionRequest(
+                operation=operation,
+                previous=previous,
+                revision=previous or 1,
+                target_minor=policy[0],
+                target_sys_platform=platform,
+                changed=(),
+                withdrawn=(),
+                entries=(),
+                projections=projections,
+                splices=splices,
+            )
+            response, sent, received = host.program(request)
+        self.stats.program_waves += 1
+        self.stats.program_request_bytes += sent
+        self.stats.program_response_bytes += received
+        return response
+
+    def source_splices(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        files: tuple[ProgramSpliceInput, ...],
+    ) -> dict[tuple[str, str], ProgramSplice]:
+        if not files:
+            return {}
+        results = self._program_step(
+            target, platform, splices=ProgramSpliceInputs(files=files)
+        ).splices
+        return {(s.prior, s.source): s for s in results}
+
+    def source_projections(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        producer: str,
+        groups: tuple[ProgramProjectionGroup, ...],
+    ) -> tuple[dict[tuple[str, str], str], dict[str, ProgramSourceLayout]]:
+        if not groups:
+            return {}, {}
+        if self._resolved is None:
+            self._resolved = self._producer()
+        store = self._resolved.store
+        response = self._program_step(
+            target,
+            platform,
+            projections=ProgramProjections(
+                producer=producer,
+                store=None if store is None else str(store),
+                groups=groups,
+            ),
+        )
+        hits: dict[tuple[str, str], str] = {}
+        for hit in response.projection_hits:
+            if not 0 <= hit.group < len(groups):
+                raise SyntaxFactsError("invalid projection group in program response")
+            group = groups[hit.group]
+            if group.digests or not 0 <= hit.row < len(group.records):
+                raise SyntaxFactsError("invalid projection row in program response")
+            hits[group.source, group.records[hit.row]] = hit.digest
+        layouts: dict[str, ProgramSourceLayout] = {}
+        for hit in response.layout_hits:
+            if not 0 <= hit.group < len(groups) or groups[hit.group].layout is not None:
+                raise SyntaxFactsError("invalid source layout in program response")
+            layouts[groups[hit.group].source] = hit.locations
+        self.stats.projection_layout_hits += len(layouts)
+        self.stats.projection_queries += sum(
+            len(g.records) for g in groups if not g.digests
+        )
+        self.stats.projection_hits += len(hits)
+        self.stats.projection_installs += sum(len(g.digests) for g in groups)
+        return hits, layouts
 
     def start(self) -> None:
         """Resolve the producer and start (or share) its child now.

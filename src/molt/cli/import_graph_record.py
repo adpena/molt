@@ -5,13 +5,18 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Sequence, TypeVar, cast
 
+from molt.backend_protocol_generated import (
+    ProgramProjectionGroup,
+    ProgramSourceLayout,
+    ProgramSpliceInput,
+)
 from molt.compilation_target import Target, target_name
 from molt.cli import module_graph_cache as codec
 from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
@@ -19,6 +24,7 @@ from molt.cli.cache_fingerprints import (
     _frontend_semantic_tooling_fingerprint,
 )
 from molt.cli.frontend_record_files import (
+    FrontendRecord,
     frontend_record_files,
     is_record_digest,
     record_digest,
@@ -461,6 +467,9 @@ class ImportResultDigests:
         query: ImportScanQuery,
         result: _CompleteImportScan,
         locations: PythonSourceLocations = PythonSourceLocations(),
+        *,
+        record: str | None = None,
+        projections: dict[tuple[str, str], str] | None = None,
     ) -> str:
         """Digest every graph-facing output independently of the input generation."""
         lease = query.source_lease
@@ -491,25 +500,35 @@ class ImportResultDigests:
         key = (id(requests), coordinate, locations)
         source = self._sources.get(key)
         if source is None:
-            payload = codec._import_scan_payload(
-                module_name=coordinate.module_name,
-                is_package=coordinate.is_package,
-                import_scan_mode=coordinate.mode,
-                source_owner=coordinate.owner,
-                source_arguments=coordinate.arguments,
-                native_support_function_roots=coordinate.body_roots,
-                scan=requests,
-                source_sha256=lease.source_sha256,
-                source_size=lease.source_size,
-                target_python=coordinate.target_python,
-                target_sys_platform=coordinate.target_sys_platform,
-                runtime_catalog_owner=requests.runtime_catalog is not None,
-                purpose=coordinate.purpose,
-                locations=locations,
+            record_key = (lease.source_sha256, record) if record is not None else None
+            canonical = (
+                projections.get(record_key)
+                if record_key is not None and projections is not None
+                else None
             )
-            payload.pop("source_sha256")
-            payload.pop("size")
-            source = (requests, hashlib.sha256(_bytes(payload)).hexdigest())
+            if canonical is None:
+                payload = codec._import_scan_payload(
+                    module_name=coordinate.module_name,
+                    is_package=coordinate.is_package,
+                    import_scan_mode=coordinate.mode,
+                    source_owner=coordinate.owner,
+                    source_arguments=coordinate.arguments,
+                    native_support_function_roots=coordinate.body_roots,
+                    scan=requests,
+                    source_sha256=lease.source_sha256,
+                    source_size=lease.source_size,
+                    target_python=coordinate.target_python,
+                    target_sys_platform=coordinate.target_sys_platform,
+                    runtime_catalog_owner=requests.runtime_catalog is not None,
+                    purpose=coordinate.purpose,
+                    locations=locations,
+                )
+                payload.pop("source_sha256")
+                payload.pop("size")
+                canonical = hashlib.sha256(_bytes(payload)).hexdigest()
+                if record_key is not None and projections is not None:
+                    projections[record_key] = canonical
+            source = (requests, canonical)
             self._sources[key] = source
         resolved = {
             "source_digest": source[1],
@@ -573,6 +592,7 @@ def _publish_import_graph(
     source_lines: dict[str, PythonAstLineIdentity | None] | None = None,
     *,
     retained_publications: Sequence[list[str]] = (),
+    retained_layouts: Mapping[str, object] | None = None,
 ) -> None:
     if plan.native_artifact_plan.artifacts:
         return
@@ -582,10 +602,12 @@ def _publish_import_graph(
         graph.scan_authority, plan.import_query_closure.observations
     ):
         return
-    rows: list[object] = []
+    rows: list[tuple[object, ...]] = []
     sources = _RecordingTable[_RecordedQuerySource]()
     if source_lines is None:
         source_lines = {}
+    if retained_layouts is None:
+        retained_layouts = {}
     recorded_lines: dict[str, object] = {}
     result_locations: dict[str, PythonSourceLocations] = {}
     contexts: list[object] = []
@@ -595,7 +617,19 @@ def _publish_import_graph(
     premises = _RecordingTable[PythonNamespacePremise | None]()
     result_digests = _RecordingTable[str]()
     digests = ImportResultDigests()
-    for observation in plan.import_query_closure.observations:
+    producer = record_digest(
+        _bytes(
+            (
+                _frontend_semantic_tooling_fingerprint(),
+                sys.implementation.name,
+                sys.version,
+            )
+        )
+    )
+    records_by_source: dict[str, dict[str, None]] = {}
+    source_generations: dict[str, _RecordedQuerySource] = {}
+    observations = plan.import_query_closure.observations
+    for observation in observations:
         query = observation.query
         lease = query.source_lease
         if (
@@ -645,34 +679,7 @@ def _publish_import_graph(
             query.is_package,
             query.body_selection,
         )
-        if source.sha256 not in recorded_lines:
-            if source.sha256 not in source_lines:
-                snapshot = PythonSourceSnapshot.capture(source.path)
-                if snapshot.sha256 != source.sha256:
-                    raise PythonSourceChangedError(
-                        f"source changed before graph publication: {source.path}"
-                    )
-                lines = None
-                if (
-                    resolver.is_stdlib_path(snapshot.path, context.stdlib_root)
-                    and (summary := resolver.installed_stdlib_source_summaries)
-                    is not None
-                ):
-                    lines = summary.line_identity(
-                        snapshot,
-                        package=python_package_name(
-                            source.module, is_package=source.package
-                        ),
-                        target=context.target_python,
-                    )
-                source_lines[source.sha256] = lines or _source_line_identity(
-                    snapshot, context.target_python
-                )
-            lines = source_lines[source.sha256]
-            recorded_lines[source.sha256] = None if lines is None else lines.record()
-            result_locations[source.sha256] = (
-                PythonSourceLocations() if lines is None else lines.locations()
-            )
+        source_generations.setdefault(source.sha256, source)
         source_index = sources.index(source)
         rows.append(
             (
@@ -683,14 +690,134 @@ def _publish_import_graph(
                 query.source_arguments,
                 premise_index,
                 index,
-                result_digests.index(
-                    observation.result_digest
-                    if isinstance(observation, PersistedImportScanObservation)
-                    else digests.digest(
-                        query, observation.result, result_locations[source.sha256]
-                    )
-                ),
             )
+        )
+        if (
+            not isinstance(observation, PersistedImportScanObservation)
+            and observation.source_record_digest is not None
+            and query.runtime_custody is None
+        ):
+            records_by_source.setdefault(source.sha256, {})[
+                observation.source_record_digest
+            ] = None
+
+    def group(
+        source: str,
+        records: tuple[str, ...],
+        digests: tuple[str, ...] = (),
+        locations: ProgramSourceLayout | None = None,
+    ) -> ProgramProjectionGroup:
+        shape = None
+        if source in source_lines:
+            identity = source_lines[source]
+            shape = identity.position_shape if identity else "physical"
+        return ProgramProjectionGroup(
+            source=source,
+            layout=shape,
+            records=records,
+            digests=digests,
+            locations=locations,
+        )
+
+    table = context.syntax_facts
+    if table is None:
+        projections, cached_layouts = {}, {}
+    else:
+        projections, cached_layouts = table.source_projections(
+            context.target_python,
+            context.target_sys_platform,
+            producer,
+            tuple(
+                group(sha, tuple(records_by_source.get(sha, ())))
+                for sha in source_generations
+                if sha in records_by_source or sha not in source_lines
+            ),
+        )
+    new_layouts: dict[str, ProgramSourceLayout] = {}
+    for sha, source in source_generations.items():
+        # Replay already admitted these immutable encoded layouts. Reuse the
+        # existing bytes when publishing the changed observation rows.
+        packed = retained_layouts.get(sha)
+        if sha not in source_lines:
+            snapshot = PythonSourceSnapshot.capture(source.path)
+            if snapshot.sha256 != sha:
+                raise PythonSourceChangedError(
+                    f"source changed before graph publication: {source.path}"
+                )
+            lines = None
+            if (cached := cached_layouts.get(sha)) is not None:
+                packed = (cached.digest, cached.shape, cached.packed)
+                try:
+                    lines = PythonAstLineIdentity.from_record(list(packed))
+                except ValueError:
+                    packed = None
+                    for record in records_by_source.get(sha, ()):
+                        projections.pop((sha, record), None)
+            if (
+                lines is None
+                and resolver.is_stdlib_path(snapshot.path, context.stdlib_root)
+                and (summary := resolver.installed_stdlib_source_summaries) is not None
+            ):
+                lines = summary.line_identity(
+                    snapshot,
+                    package=python_package_name(
+                        source.module, is_package=source.package
+                    ),
+                    target=context.target_python,
+                )
+            source_lines[sha] = lines or _source_line_identity(
+                snapshot, context.target_python
+            )
+        lines = source_lines[sha]
+        if lines is not None and packed is None:
+            packed = lines.record()
+            if sha not in cached_layouts:
+                new_layouts[sha] = ProgramSourceLayout(
+                    digest=packed[0], shape=packed[1], packed=packed[2]
+                )
+        recorded_lines[sha] = packed
+        result_locations[sha] = (
+            PythonSourceLocations() if lines is None else lines.locations()
+        )
+    prior = set(projections)
+    for i, observation in enumerate(observations):
+        if isinstance(observation, PersistedImportScanObservation):
+            result_digest = observation.result_digest
+        else:
+            query = observation.query
+            lease = query.source_lease
+            assert lease is not None
+            result_digest = digests.digest(
+                query,
+                observation.result,
+                result_locations[lease.source_sha256],
+                record=observation.source_record_digest
+                if query.runtime_custody is None
+                else None,
+                projections=projections,
+            )
+        rows[i] += (result_digests.index(result_digest),)
+    if table is not None:
+        updates: dict[str, dict[str, str]] = {}
+        for key, digest in projections.items():
+            if key not in prior:
+                source, record = key
+                updates.setdefault(source, {})[record] = digest
+        for source in new_layouts:
+            updates.setdefault(source, {})
+        table.source_projections(
+            context.target_python,
+            context.target_sys_platform,
+            producer,
+            tuple(
+                group(
+                    source,
+                    tuple(records),
+                    tuple(records.values()),
+                    new_layouts.get(source),
+                )
+                for source, records in updates.items()
+            ),
         )
     authority = graph.scan_authority.payload()
     older_foreign_writes: dict[str, list[str]] = {}
@@ -769,47 +896,97 @@ def _publish_import_graph(
         "declared": sorted(graph.declared_root_modules),
         "allowlist": sorted(graph.stdlib_allowlist),
     }
-    _store_import_graph(record_digest(_bytes(coordinate)), plan, payload)
+    key = record_digest(_bytes(coordinate))
+    manifest = _source_generation_key(
+        key, ((source.path, source.sha256) for source in sources.rows)
+    )
+    entry = next(
+        (
+            src.sha256
+            for src in sources.rows
+            if src.path == context.entry.source_path
+            and src.module == context.entry.entry_module
+        ),
+        None,
+    )
+    _store_import_graph(key, plan, payload, manifest, entry)
+
+
+def _source_generation_key(
+    context_key: str, generations: Iterable[tuple[Path, str]]
+) -> str:
+    # The lookup is speculative. Every admitted source, resolver topology and
+    # output of a historical revision is still validated by the ordinary replay.
+    return record_digest(
+        _bytes(
+            (
+                "graph-source-generations-v1",
+                context_key,
+                sorted({(str(path), digest) for path, digest in generations}),
+            )
+        )
+    )
+
+
+def _entry_generation_key(context_key: str, entry: str) -> str:
+    return record_digest(_bytes(("graph-entry-generation-v1", context_key, entry)))
+
+
+_REPLAY_REFUSALS = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    SyntaxError,
+    RecursionError,
+)
 
 
 def replay_import_graph(context: ImportGraphContext) -> _ImportPlan | None:
     try:
         with context.measure("replay"):
             return _replay(context)
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        SyntaxError,
-        RecursionError,
-    ):
+    except _REPLAY_REFUSALS:
         # A cache candidate grants no source or diagnostic authority on refusal.
         return None
 
 
 def _store_import_graph(
-    key: str, plan: _ImportPlan, payload: Mapping[str, object]
+    key: str,
+    plan: _ImportPlan,
+    payload: Mapping[str, object],
+    manifest: str,
+    entry: str | None,
 ) -> None:
     encoded = _bytes(payload)
     if len(encoded) <= _MAX_BYTES:
         plan.import_query_closure.validate(plan.scan_authority)
         records = frontend_record_files()
         if records.put(_KIND, key, encoded):
+            records.link(_KIND, manifest, key)
+            if entry is not None:
+                records.link(_KIND, _entry_generation_key(key, entry), key)
             # The checked graph is a complete stage product. Commit its index
             # before lowering or codegen can fail or interrupt the operation.
             records.save()
 
 
-def _replay(context: ImportGraphContext) -> _ImportPlan | None:
+def _replay(
+    context: ImportGraphContext,
+    *,
+    record: FrontendRecord | None = None,
+    snapshots: dict[Path, PythonSourceSnapshot] | None = None,
+) -> _ImportPlan | None:
     from molt.cli.module_graph import _assemble_import_plan
     from molt.cli.module_graph_discovery import _load_module_import_scan
     from molt.cli.external_native import _resolve_external_package_native_artifact_plan
 
     coordinate = _bytes(context.payload())
     key = record_digest(coordinate)
-    record = frontend_record_files().get(_KIND, key, max_bytes=_MAX_BYTES)
+    latest = record is None
+    if record is None:
+        record = frontend_record_files().get(_KIND, key, max_bytes=_MAX_BYTES)
     if record is None:
         return None
     value = _map(decode_frontend_payload(record.payload))
@@ -884,6 +1061,46 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
     query_sources = tuple(
         _RecordedQuerySource.decode(raw) for raw in _list(value["query_sources"])
     )
+    if snapshots is None:
+        snapshots = {}
+
+    def historical(candidate: str) -> _ImportPlan | None:
+        prior = frontend_record_files().get(_KIND, candidate, max_bytes=_MAX_BYTES)
+        if prior is None or prior.digest == record.digest:
+            return None
+        try:
+            return _replay(context, record=prior, snapshots=snapshots)
+        except _REPLAY_REFUSALS:
+            return None
+
+    for source in query_sources:
+        if (
+            latest
+            and source.path == context.entry.source_path
+            and source.module == context.entry.entry_module
+        ):
+            entry_snapshot = PythonSourceSnapshot.capture(source.path)
+            snapshots[source.path] = entry_snapshot
+            if source.sha256 != entry_snapshot.sha256:
+                recovered = historical(
+                    _entry_generation_key(key, entry_snapshot.sha256)
+                )
+                if recovered is not None:
+                    return recovered
+            break
+    for source in query_sources:
+        if source.path not in snapshots:
+            snapshots[source.path] = PythonSourceSnapshot.capture(source.path)
+    if latest and any(
+        snapshots[source.path].sha256 != source.sha256 for source in query_sources
+    ):
+        manifest = _source_generation_key(
+            key,
+            ((source.path, snapshots[source.path].sha256) for source in query_sources),
+        )
+        recovered = historical(manifest)
+        if recovered is not None:
+            return recovered
     recorded_lines = _map(value["source_lines"])
     source_lines = dict(
         zip(
@@ -894,16 +1111,36 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
     )
     if source_lines.keys() != {source.sha256 for source in query_sources}:
         return None
-    snapshots: dict[Path, PythonSourceSnapshot] = {}
     source_changed = False
     locations = _ReplayLocations()
     relocated: set[tuple[str, Path]] = set()
     corresponding: set[tuple[str, Path]] = set()
+    files: dict[tuple[str, str], ProgramSpliceInput] = {}
     for source in query_sources:
-        snapshot = snapshots.get(source.path)
-        if snapshot is None:
-            snapshot = PythonSourceSnapshot.capture(source.path)
-            snapshots[source.path] = snapshot
+        snapshot = snapshots[source.path]
+        if (
+            snapshot.utf8_file
+            and len(snapshot.content) > source.size
+            and source.sha256 != snapshot.sha256
+        ):
+            files[source.sha256, snapshot.sha256] = ProgramSpliceInput(
+                path=str(source.path),
+                source=snapshot.sha256,
+                prior=source.sha256,
+                prior_size=source.size,
+            )
+    table = context.syntax_facts
+    splices = (
+        {}
+        if table is None
+        else table.source_splices(
+            context.target_python, context.target_sys_platform, tuple(files.values())
+        )
+    )
+    comparison_locations: dict[tuple[str, str], PythonSourceLocations] = {}
+    added_release_sites: dict[tuple[str, str], frozenset[PythonSourceKey]] = {}
+    for source in query_sources:
+        snapshot = snapshots[source.path]
         if snapshot.sha256 == source.sha256:
             if len(snapshot.content) != source.size:
                 return None
@@ -917,11 +1154,34 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
         if old is None or new is None:
             continue
         same_ast = old.digest == new.digest
-        if not same_ast and old.lines != new.lines:
-            continue
-        translation = old.relocation_to(new)
+        translation = (
+            old.relocation_to(new) if same_ast or old.lines == new.lines else None
+        )
         if translation is None:
-            continue
+            pair = (source.sha256, snapshot.sha256)
+            splice = splices.get(pair)
+            if splice is None:
+                continue
+            shift = splice.current_suffix - splice.prior_suffix
+            mapped = {
+                line: line + shift if line >= splice.prior_suffix else line
+                for line in old.lines
+            }
+            # Both generations' retained parser nodes matched in Rust. The
+            # comparison maps current physical positions to the prior logical
+            # slots. New coordinates have no slot and reject any producer.
+            translation = PythonSourceLocations(mapped)
+            comparison_locations[pair] = PythonSourceLocations(
+                {mapped[line]: i for i, line in enumerate(old.lines, 1)},
+                {
+                    mapped[line]: cols
+                    for line, cols in zip(old.lines, old.columns, strict=True)
+                },
+            )
+            added_release_sites[pair] = frozenset(
+                (k.line, k.col, k.end_line, k.end_col, k.kind)
+                for k in splice.release_sites
+            )
         prior = locations.by_module.setdefault(source.module, translation)
         if (
             prior.slots != translation.slots
@@ -975,7 +1235,15 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
             retained_publications.append([path_text, source_sha, digest])
             continue
         facts = python_module_publications(snapshot.tree)
-        if _publication_digest(facts, result_locations[snapshot.sha256]) != digest:
+        if (
+            _publication_digest(
+                facts,
+                comparison_locations.get(
+                    (source_sha, snapshot.sha256), result_locations[snapshot.sha256]
+                ),
+            )
+            != digest
+        ):
             return None
         resolver.import_publications[path, snapshot.sha256] = facts
     for module, raw in _map(value["older_foreign_writes"]).items():
@@ -1182,8 +1450,36 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
                 if (source.module, path) in corresponding
                 else source.sha256
             )
+            pair = (source.sha256, snapshot.sha256)
+            compared = loaded.scan
+            if leaves := added_release_sites.get(pair):
+                # Every observed unit in this source is freshly compared. Any
+                # value/callee/operand/writer at an inserted coordinate fails
+                # its location encoding. A lone, unconditional release of an
+                # otherwise unproduced Call joins zero candidates in the
+                # demand solver. Preserve the original result for publication.
+                requests = compared.source_requests
+                demands = tuple(
+                    d
+                    for d in requests.source_demands
+                    if not (
+                        d.source in leaves
+                        and d.phase == "release"
+                        and d.owner is None
+                        and d.argument_call is None
+                        and d.argument_count is None
+                    )
+                )
+                if len(demands) != len(requests.source_demands):
+                    compared = compared._replace(
+                        source_requests=requests._replace(source_demands=demands)
+                    )
             if (
-                digests.digest(query, loaded.scan, result_locations[layout])
+                digests.digest(
+                    query,
+                    compared,
+                    comparison_locations.get(pair, result_locations[layout]),
+                )
                 != result_digest
             ):
                 return None
@@ -1296,6 +1592,7 @@ def _replay(context: ImportGraphContext) -> _ImportPlan | None:
                     context,
                     source_lines,
                     retained_publications=retained_publications,
+                    retained_layouts=recorded_lines,
                 )
         except OSError:
             # The admitted plan remains usable when a cache write fails.

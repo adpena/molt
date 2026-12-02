@@ -47,7 +47,11 @@ from itertools import pairwise
 from threading import Lock
 from typing import Any, NamedTuple, cast, get_args
 
-from molt.cli.frontend_record_files import FrontendRecord, frontend_record_files
+from molt.cli.frontend_record_files import (
+    FrontendRecord,
+    frontend_record_files,
+    record_digest,
+)
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 from molt.cli.owner_scans import (
     ResidentTransfer,
@@ -1306,6 +1310,7 @@ def _read_persisted_import_scan_record(
     runtime_catalog_owner: bool = False,
     purpose: SourceImportPurpose = SourceImportPurpose.EXECUTION,
     installed_initializer: Callable[[str], bytes | None] | None = None,
+    admitted_record: Callable[[str], None] | None = None,
 ) -> _ImportScanRequests | None:
     if snapshot is None:
         try:
@@ -1351,8 +1356,11 @@ def _read_persisted_import_scan_record(
         purpose,
     )
     scan = _operation_import_scan_decoder()(raw, admission)
-    if scan is not None and record is not None:
-        record.refresh()
+    if scan is not None:
+        if record is not None:
+            record.refresh()
+        if admitted_record is not None:
+            admitted_record(record.digest if record is not None else record_digest(raw))
     return scan
 
 
@@ -2247,7 +2255,7 @@ def _write_persisted_import_scan(
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
     runtime_catalog_owner: bool = False,
     purpose: SourceImportPurpose = SourceImportPurpose.EXECUTION,
-) -> None:
+) -> str | None:
     if snapshot.path != path:
         raise ValueError("source scan snapshot path mismatch")
     identity = {"size": len(snapshot.content), "source_sha256": snapshot.sha256}
@@ -2305,4 +2313,4 @@ def _write_persisted_import_scan(
         runtime_catalog_owner=runtime_catalog_owner,
         purpose=purpose,
     )
-    frontend_record_files().put("import-scan", record_key, payload)
+    return frontend_record_files().put_with_digest("import-scan", record_key, payload)

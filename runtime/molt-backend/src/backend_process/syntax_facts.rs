@@ -171,7 +171,11 @@ fn record_path(store: &Path, source: &SyntaxFactsSource) -> PathBuf {
 }
 
 pub(super) fn text_key(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    content_digest(text.as_bytes())
+}
+
+pub(super) fn content_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -425,9 +429,13 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
 
 /// Publish one record atomically: a reader sees the whole record or none.
 fn write_record(path: &Path, facts: &ModuleSyntaxFacts) -> io::Result<()> {
+    let bytes = serde_json::to_vec(facts).map_err(io::Error::other)?;
+    write_record_bytes(path, &bytes)
+}
+
+pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().expect("records live in a shard directory");
     fs::create_dir_all(parent)?;
-    let bytes = serde_json::to_vec(facts).map_err(io::Error::other)?;
     static WRITES: AtomicUsize = AtomicUsize::new(0);
     let temporary = parent.join(format!(
         ".{}.{}.{}.tmp",
@@ -438,7 +446,7 @@ fn write_record(path: &Path, facts: &ModuleSyntaxFacts) -> io::Result<()> {
         WRITES.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = fs::File::create(&temporary)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     drop(file);
     fs::rename(&temporary, path)
 }

@@ -136,6 +136,12 @@ impl DaemonResponse {
                 serde_json::to_value(facts).expect("generated protocol types serialize"),
             );
         }
+        if let Some(batch) = &self.program_revision {
+            obj.insert(
+                "program_revision".into(),
+                serde_json::to_value(batch).expect("generated protocol types serialize"),
+            );
+        }
         if let Some(batch) = &self.owner_scans {
             obj.insert(
                 "owner_scans".into(),

@@ -27,7 +27,7 @@ from molt.cli import wrapper_build as cli_wrapper_build
 from molt.cli.cache_keys import FunctionDigests
 from molt.cli import function_records
 from molt.cli.config_resolution import resolve_include_modules
-from molt.cli.models import _ExternalPackageNativeArtifactPlan
+from molt.cli.models import _ExternalPackageNativeArtifactPlan, _ImportPlan
 from molt.cli.external_native import _ExternalPackageNativeArtifact
 from molt.cli.source_extension_link_requirements import (
     SourceExtensionLinkRequirements,
@@ -416,6 +416,82 @@ def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
         tmp_path, entry, "app", image_scope=resolved.image_scope
     )
     assert shadowed.module_graph["peer"] == provider
+
+
+@pytest.mark.parametrize("change", ["expression", "rebound", "new_import"])
+def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from molt.cli import import_graph_record, module_stdlib_policy
+    from molt.cli.frontend_record_files import FrontendRecordFiles
+    from molt.cli.models import _ImportAdmissionPolicy, RuntimeImportMachinery
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    entry = tmp_path / "app.py"
+    (tmp_path / "provider.py").write_text(
+        "def result():\n    return 42\n"
+        "def hook(name):\n    print(__import__(name).value)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "late.py").write_text("value = 'LATE'\n", encoding="utf-8")
+    original = (
+        "from provider import result\n"
+        + ("from provider import hook as observe\n" if change == "rebound" else "")
+        + "def main():\n    print(result())\n"
+        + "if __name__ == '__main__':\n    main()\n"
+    )
+    inserted = {
+        "expression": "print('marker')",
+        "rebound": "observe('late')",
+        "new_import": "import late\nprint(late.value)",
+    }[change]
+    entry.write_text(original, encoding="utf-8")
+    resolved, error = _resolve_entry(tmp_path, file_path=str(entry))
+    assert error is None and resolved is not None
+    context = import_graph_record.ImportGraphContext(
+        resolved,
+        _ImportAdmissionPolicy(),
+        admit_target("native"),
+        _DEFAULT_TARGET_PYTHON_VERSION,
+        None,
+        cli_module_resolution._stdlib_root_path(),
+        "standard",
+        (),
+        RuntimeImportMachinery.PYTHON,
+        frozenset(module_stdlib_policy._stdlib_allowlist()),
+        0,
+        syntax_facts=default_syntax_facts_table(),
+    )
+    files = FrontendRecordFiles(tmp_path / "graph-cache")
+    monkeypatch.setattr(import_graph_record, "frontend_record_files", lambda: files)
+
+    def fresh() -> _ImportPlan:
+        return _materialize_plan(
+            tmp_path, entry, "app", image_scope=resolved.image_scope
+        )
+
+    initial = fresh()
+    assert "late" not in initial.module_graph
+    import_graph_record.publish_import_graph(initial, context)
+    entry.write_text(
+        original.replace("if __name__", inserted + "\n\nif __name__"), encoding="utf-8"
+    )
+    replayed = import_graph_record.replay_import_graph(context)
+    current = fresh()
+    if change == "expression":
+        assert replayed is not None
+        assert replayed.scan_authority == current.scan_authority
+        assert replayed.closure_payload() == current.closure_payload()
+    else:
+        assert replayed is None
+        assert "late" in current.module_graph
+        import_graph_record.publish_import_graph(current, context)
+
+    entry.write_text(original, encoding="utf-8")
+    restored = import_graph_record.replay_import_graph(context)
+    assert restored is not None
+    assert restored.scan_authority == initial.scan_authority
+    assert restored.closure_payload() == initial.closure_payload()
 
 
 def test_project_config_entry_file_defines_binary_image_scope(tmp_path: Path) -> None:

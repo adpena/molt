@@ -377,6 +377,7 @@ class _LoadedModuleImportScan(NamedTuple):
     # (``record_premise_reads``).
     premise_reads: "_ScanCutoff | None" = None
     query: ImportScanQuery | None = None
+    source_record_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2066,7 +2067,10 @@ def _discovery_pass(
                 assert previous_load.query is not None
                 query = replace(previous_load.query, namespace_premise=receipt[0])
                 resolution_cache.observe_import_scan(
-                    query, previous_load.scan, ImportScanAdmission.PREMISE_REUSE
+                    query,
+                    previous_load.scan,
+                    ImportScanAdmission.PREMISE_REUSE,
+                    previous_load.source_record_digest,
                 )
                 loaded = previous_load._replace(query=query)
                 if previous_load.premise_reads.publish is not None:
@@ -2628,7 +2632,9 @@ def _load_module_import_scan(
             module_root_aliases=resolution_cache.module_root_aliases or (),
             runtime_custody=runtime_import_custody,
         )
-        resolution_cache.observe_import_scan(query, loaded.scan, admission)
+        resolution_cache.observe_import_scan(
+            query, loaded.scan, admission, loaded.source_record_digest
+        )
         if scan_diagnostics is not None:
             scan_diagnostics.record(
                 module_name,
@@ -2768,6 +2774,12 @@ def _load_module_import_scan(
         and stdlib_root is not None
         and resolution_cache.is_stdlib_path(path, stdlib_root)
     )
+    source_record_digest: str | None = None
+
+    def retain_source_record(digest: str) -> None:
+        nonlocal source_record_digest
+        source_record_digest = digest
+
     if persist_scan:
         persisted = _module_graph_cache._read_persisted_import_scan_record(
             path,
@@ -2783,6 +2795,9 @@ def _load_module_import_scan(
             native_support_function_roots=native_support_function_roots,
             runtime_catalog_owner=runtime_catalog_owner,
             target_sys_platform=resolution_cache.target_sys_platform,
+            admitted_record=retain_source_record
+            if runtime_import_custody is None
+            else None,
             installed_initializer=(
                 resolution_cache.installed_stdlib_initializer
                 if shipped_stdlib and not runtime_catalog_owner
@@ -2792,7 +2807,13 @@ def _load_module_import_scan(
         if persisted is not None:
             return admitted(
                 _LoadedModuleImportScan(
-                    complete(persisted), True, False, source, None, snapshot
+                    complete(persisted),
+                    True,
+                    False,
+                    source,
+                    None,
+                    snapshot,
+                    source_record_digest=source_record_digest,
                 ),
                 ImportScanAdmission.PERSISTED,
             )
@@ -2902,7 +2923,7 @@ def _load_module_import_scan(
     premise_reads = freeze_reads() if record_premise_reads else None
     if persist_scan and snapshot is not None:
         with contextlib.suppress(OSError):
-            _module_graph_cache._write_persisted_import_scan(
+            source_record_digest = _module_graph_cache._write_persisted_import_scan(
                 path,
                 module_name=module_name,
                 is_package=is_package,
@@ -2966,6 +2987,9 @@ def _load_module_import_scan(
             snapshot,
             source_pruned,
             cutoff,
+            source_record_digest=source_record_digest
+            if runtime_import_custody is None
+            else None,
         ),
         ImportScanAdmission.SOURCE,
     )

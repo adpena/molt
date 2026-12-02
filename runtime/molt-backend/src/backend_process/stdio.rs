@@ -26,6 +26,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         health: None,
         syntax_facts: None,
         owner_scans: None,
+        program_revision: None,
     }
 }
 
@@ -82,6 +83,18 @@ fn handle_answer(
     }
     if request.ping.unwrap_or(false) {
         return (response(None, true), None);
+    }
+    if let Some(batch) = &request.program_revision {
+        return (
+            match owners.settle_program(batch) {
+                Ok(batch) => DaemonResponse {
+                    program_revision: Some(batch),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
     }
     if let Some(batch) = &request.owner_scans {
         return (

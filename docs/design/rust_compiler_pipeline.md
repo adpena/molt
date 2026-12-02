@@ -557,6 +557,38 @@ executable digest. On its cold pair the transfer eliminated 141 Python
 binding analyses and 141 full scan payload constructions. Opposite-order cold
 pairs gave different wall-time winners.
 
+### Resident graph replay and source withdrawal
+
+The compiler process batches immutable source projections and position layouts
+for graph publication. An admitted scan digest binds the source, target,
+module, body selection, arguments and producer. Resolution, runtime custody,
+star exports and filesystem observations remain inputs to publication.
+Evicted projection segments can be recomputed. Persisted graph generations
+share the frontend record store's byte and age limits.
+
+For an insertion between complete module statements, Rust authenticates the
+previous bytes against the recorded digest and checks the retained syntax
+nodes' nesting, order, kinds and translated ranges. Replay evaluates the
+changed source under the recorded premises. It rejects newly reached import
+dependencies, including those reached through a rebound call. A withdrawal can
+recover a historical graph after the current sources, resolver topology and
+query premises validate.
+
+An archived macOS arm64 SQLGlot application run used the same compiler
+fingerprint for the original, edited and withdrawn sources. The dev Cranelift
+executables matched CPython 3.15 in all three cases. The 29-byte entry edit
+took 58.88 s, with 1.22 s in graph replay, 0.48 s in publication and a peak
+process-tree RSS of 3.78 GB. Withdrawal took 12.10 s, with 1.09 s in graph
+replay and 2.07 GB peak RSS. Both operations avoided the general discovery
+solve. The original build took 749.27 s, including 207.15 s of discovery.
+These measurements follow one application cache through successive revisions.
+
+The native demand solver propagates admitted callable origins, argument
+bindings and finite strings to reachable owners. Its archived SQLGlot
+comparison recovered 161 of 181 module keys and 4,653 of 5,713
+argument-qualified owner keys. Complete cold discovery still requires the
+general solver for unresolved calls, class effects and runtime reflection.
+
 ## Phase 3 progress
 
 - S1 installs the native `molt` executable and S2 makes v19 MessagePack the build-record format.
