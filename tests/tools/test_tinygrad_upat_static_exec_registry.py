@@ -131,8 +131,8 @@ def test_cli_fails_closed_when_capture_produces_no_records(
 def test_capture_prioritizes_pinned_suite_after_tools_are_bound(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(sys, "dont_write_bytecode", False)
     original_path = sys.path[:]
+    original_dont_write_bytecode = sys.dont_write_bytecode
 
     def fail_import() -> None:
         assert Path(sys.path[0]) == tmp_path.resolve()
@@ -148,4 +148,4 @@ def test_capture_prioritizes_pinned_suite_after_tools_are_bound(
             iterations=1,
         )
     assert sys.path == original_path
-    assert not sys.dont_write_bytecode
+    assert sys.dont_write_bytecode == original_dont_write_bytecode
