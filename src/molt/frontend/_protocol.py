@@ -1070,7 +1070,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self,
         func_val: MoltValue,
         *,
-        code_symbol: str | None,
+        code_symbol: str,
         name: str,
         qualname: str,
         trace_filename: str | None = ...,
@@ -1084,12 +1084,11 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         docstring: str | None,
         module_override: str | None = ...,
         execution_kind: FunctionKind = ...,
-        bind_kind: int | None = ...,
         varnames: list[str] | None = ...,
         code_names: list[str] | None = ...,
         freevars: Sequence[str] = ...,
         cellvars: Sequence[str] = ...,
-    ) -> CodeSlotDeclaration | None: ...
+    ) -> CodeSlotDeclaration: ...
 
     def _emit_fused_branches(
         self,
