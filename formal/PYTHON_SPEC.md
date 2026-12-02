@@ -1772,3 +1772,23 @@ new value or the receiver ends dispatch, and a raising or noncallable
 hook does not fall back. The model does not cover built-in sequence
 mutation or attribute/store side effects. See
 [CPython's Numeric In-Place Dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+
+### Callable sentinel iterators
+
+`builtin.callable_iterator` separates construction from advancement and
+producer termination from comparison errors. The same object as sentinel
+ends iteration without calling equality; distinct objects use sentinel-first
+rich equality and truth conversion. Producer StopIteration (including a
+subclass) retires the iterator. StopIteration from equality is visible to
+`next` but does not by itself retire the iterator. Recursive exhaustion
+during the producer prevents comparison; recursive exhaustion during a
+comparison that returns false still allows the already-produced outer
+value. The Lean transition proves sticky retirement and the reference
+checker exercises actual CPython iterators. It does not model pickling,
+destructor timing, or all comparison dispatch; neither the existing simple
+guest fixture nor the source model establishes compiled parity for these
+callbacks.
+
+Authority: CPython `Objects/iterobject.c` (`calliter_iternext`) and
+`Objects/object.c` (`PyObject_RichCompareBool`); Molt's corresponding
+transition is `call_iter_next` in the shared runtime.

@@ -2,6 +2,7 @@ import Lean.Data.Json
 import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.RangeProtocol
+import MoltPython.Spec.CallableIterator
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
@@ -54,6 +55,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_zip" => args.getObjValAs? (List Json) "inputs" >>= parallelZipOutputs
     | "builtin.parallel_map" => args.getObjValAs? (List Json) "inputs" >>= parallelMapOutputs
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
+    | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs

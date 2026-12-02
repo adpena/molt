@@ -801,17 +801,13 @@ checker = "formal/tests/check_python_range_protocol.py"
 reference_operation = "builtin.range"
 next = "Execute the exact native and Wasm witnesses; keep counted lowering and host length width separately attributable."
 
-[[fixtures]]
-path = "tests/differential/overflow_scalar/range_bound_operator_index_bigint.py"
-sha256 = "6c90270bad78fa09e80b46b30f56ea41f0797105e286c7a6c90775c32cad8969"
-
 [[fixtures.observations]]
 id = "range.exact-big-bound"
 description = "Retain exact large integers after index conversion and across iteration."
 model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_range_protocol.py"
 reference_operation = "builtin.range"
-next = "Execute the exact native and Wasm witnesses; keep counted lowering and host length width separately attributable."
+next = "Execute the large exact bounds in native and Wasm; separately run tests/differential/overflow_scalar/range_bound_operator_index_bigint.py for custom index conversion."
 
 [[fixtures]]
 path = "tests/differential/basic/range_ops.py"
@@ -880,3 +876,15 @@ model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
 checker = "formal/tests/check_python_inplace_dispatch.py"
 reference_operation = "object.inplace_dispatch"
 next = "Execute the addition case and reflective fallback in native and Wasm; do not infer other operators."
+
+[[fixtures]]
+path = "tests/differential/basic/iter_callable_sentinel.py"
+sha256 = "fed50b7218edc9b9c842cd5182121c26e6cbe07c6e73b83932b07ef27b4c9cc0"
+
+[[fixtures.observations]]
+id = "iterator.callable-sentinel-advancement"
+description = "Call a producer on advancement, compare sentinel first, and separate producer retirement from comparison failure."
+model = "formal/lean/MoltPython/Spec/CallableIterator.lean"
+checker = "formal/tests/check_python_callable_iterator.py"
+reference_operation = "builtin.callable_iterator"
+next = "Execute the existing simple fixture and extend actual guest evidence to repeated next, callback errors, and recursive advancement."
