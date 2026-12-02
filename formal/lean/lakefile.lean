@@ -85,6 +85,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.AsyncGenerator,
              `MoltPython.Spec.ExceptionGroup,
              `MoltPython.Spec.ContextProtocol,
+             `MoltPython.Spec.TaskCancellation,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
 @[default_target]

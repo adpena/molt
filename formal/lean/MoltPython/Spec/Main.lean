@@ -15,6 +15,7 @@ import MoltPython.Spec.Delegation
 import MoltPython.Spec.AsyncGenerator
 import MoltPython.Spec.ExceptionGroup
 import MoltPython.Spec.ContextProtocol
+import MoltPython.Spec.TaskCancellation
 
 open Lean
 open MoltPython.Spec
@@ -54,6 +55,7 @@ private def response (args : Json) : Except String Json := do
     | "context.manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= contextProtocolOutputs
     | "context.async_manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= asyncContextOutputs
     | "context.async_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextCancelOutputs
+    | "asyncio.cancelled_observers" => args.getObjValAs? (List Json) "inputs" >>= cancelledObserverOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs

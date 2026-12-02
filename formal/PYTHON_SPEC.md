@@ -751,3 +751,16 @@ proves that cancelled entry or exit does not consult the exit result.
 The oracle drives a real CPython coroutine with `throw` on the desired
 suspension. This is not a scheduler, repeated cancellation, or
 `asyncio.Task.cancel` conformance claim.
+
+`asyncio.cancelled_observers` covers sequential observations of a completed
+cancelled Task or Future from outside any exception handler. A Task
+hands the original propagated cancellation to its first observer
+(`await`, `result()`, or `exception()`) exactly once. After that it
+creates a new exception without a message on each observation. A cancelled
+plain Future creates fresh exceptions on every read, retaining its original
+message, including false-valued messages that are not None. Lean proves
+that transfer clears the stored error and no observer can recover it
+from the fallback state. The reference uses the real CPython event loop
+and all four-observer orders. It does not cover simultaneous observers,
+repeated requests, uncancel, or cancellation during normal task return.
+See [CPython cancellation ownership](https://github.com/python/cpython/blob/v3.15.2/Modules/_asynciomodule.c#L672-L689).
