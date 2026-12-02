@@ -151,20 +151,29 @@ def test_check_exports_the_same_guarded_annotations_regardless_of_validation(
     assert facts["tool"] == "molt-check"
 
 
-def test_failed_strict_check_never_publishes_facts_even_without_diagnostics(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("diagnostic", ["", "entry.py:1:8: error[invalid-assignment]"])
+def test_failed_strict_check_preserves_diagnostic_and_previous_facts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    diagnostic: str,
 ) -> None:
     source = tmp_path / "entry.py"
     source.write_text("value: int = 1\n", encoding="utf-8")
     output = tmp_path / "facts.json"
     output.write_text("previous artifact\n", encoding="utf-8")
-    monkeypatch.setattr(typecheck, "_run_ty_check", lambda _, **kwargs: (False, ""))
+    monkeypatch.setattr(
+        typecheck, "_run_ty_check", lambda _, **kwargs: (False, diagnostic)
+    )
     assert (
         typecheck.check(
             str(source), str(output), strict=True, deterministic=False, json_output=True
         )
         != 0
     )
+    error = json.loads(capsys.readouterr().out)["errors"]
+    expected = "ty check failed; refusing strict type facts."
+    assert error == [f"{expected}\n{diagnostic}" if diagnostic else expected]
     assert output.read_text(encoding="utf-8") == "previous artifact\n"
 
 
@@ -314,6 +323,25 @@ def test_package_fact_names_match_lowering_across_shared_basenames(
             "value": hint,
             "fallback": hint,
         }
+
+
+@pytest.mark.parametrize("module_name", ["café", "s\udcff"])
+def test_type_fact_export_preserves_json_names_and_sorted_fields(
+    tmp_path: Path, module_name: str
+) -> None:
+    from molt.type_facts import Fact, TypeFacts, write_type_facts
+
+    facts = TypeFacts()
+    module = facts.module(module_name)
+    module.globals["z"] = Fact("str")
+    module.globals["a"] = Fact("int")
+    artifact = tmp_path / "facts.json"
+    write_type_facts(artifact, facts)
+    data = artifact.read_bytes()
+    assert data.endswith(b"\n")
+    value = json.loads(data)
+    assert value == facts.to_dict()
+    assert list(value["modules"][module_name]["globals"]) == ["a", "z"]
 
 
 def test_type_fact_decoder_preserves_v1_defaults_and_rejects_unknown_schema(

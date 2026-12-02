@@ -12,6 +12,7 @@ mod native_artifact;
 mod native_batch;
 #[cfg(feature = "native-backend")]
 pub(crate) mod origin;
+mod owner_scans;
 #[cfg(feature = "native-backend")]
 pub(crate) mod prepare_jit;
 pub(crate) mod protocol;
@@ -41,4 +42,5 @@ pub(crate) use native_artifact::{NativeArtifactKind, shared_stdlib_archive_path_
 pub(crate) use native_batch::*;
 #[cfg(all(feature = "native-backend", test))]
 pub(crate) use shared_stdlib_cache::*;
-pub(crate) use stdio::{run_stdio, serve_protocol_syntax_facts};
+pub(crate) use stdio::run_stdio;
+use stdio::serve_protocol_syntax_facts;

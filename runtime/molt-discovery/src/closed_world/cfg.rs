@@ -333,6 +333,11 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names)
             exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
             builder.terminate(Terminator::Return);
         }
+        ScopeKind::Annotation => {
+            builder.expression(info.node);
+            exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
+            builder.terminate(Terminator::Return);
+        }
         ScopeKind::Comprehension => {
             builder.comprehension_body(info.node, true);
             exit = (builder.block().terminator == Terminator::Open).then_some(builder.current);
@@ -594,6 +599,7 @@ impl Builder<'_> {
                         self.effect(statement, EffectKind::Operation);
                     }
                 }
+                self.deferred_annotation(annotation);
             }
             Node::For {
                 target,
@@ -792,12 +798,28 @@ impl Builder<'_> {
         }
     }
 
+    fn deferred_annotation(&mut self, expression: NodeId) {
+        let Some(scope) = self.scopes.defined_annotation(self.scope, expression) else {
+            return;
+        };
+        for var in self.outer_captures(scope) {
+            self.event(Event::Read {
+                var,
+                node: expression,
+            });
+        }
+        self.event(Event::Define { node: expression });
+    }
+
     fn definition(&mut self, node: NodeId) {
         if let Some(scope) = self.scopes.scope_of(node)
             && let Some(regions) = &self.scopes.scope(scope).regions
         {
             for expression in regions.enclosing.clone() {
                 self.expression(expression);
+            }
+            for expression in regions.annotations.clone() {
+                self.deferred_annotation(expression);
             }
         }
         if let Some(scope) = self.scopes.scope_of(node)
@@ -921,27 +943,19 @@ impl Builder<'_> {
     /// scope stores it). A class root's own names are read where it is
     /// defined, so only its nested scopes count.
     fn outer_captures(&mut self, root: ScopeId) -> Vec<Var> {
-        let inside = |scopes: &ScopeTree, mut scope: ScopeId| loop {
-            if scope == root {
-                return true;
-            }
-            match scopes.scope(scope).parent {
-                Some(parent) => scope = parent,
-                None => return false,
-            }
-        };
+        let subtree = self.scopes.subtree(root);
         let class_root = self.scopes.scope(root).kind == ScopeKind::Class;
         let mut vars = Vec::new();
-        for index in 0..self.scopes.scopes.len() {
+        for index in subtree.clone() {
             let scope = ScopeId(index as u32);
-            if (scope == root && class_root) || !inside(self.scopes, scope) {
+            if scope == root && class_root {
                 continue;
             }
             for name in self.scopes.names_used(self.tree, scope) {
                 let storage = self.scopes.storage(scope, &name);
                 let outside = match storage {
                     Storage::Global => true,
-                    Storage::Cell(owner) => !inside(self.scopes, owner),
+                    Storage::Cell(owner) => !subtree.contains(&owner.index()),
                     Storage::Fast | Storage::ClassNamespace => false,
                 };
                 if outside {

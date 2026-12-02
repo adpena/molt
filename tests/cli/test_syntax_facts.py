@@ -13,6 +13,7 @@ producer child per process however many tables a process builds.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -26,6 +27,11 @@ from molt.cli.syntax_facts import (
     text_key,
 )
 from molt.target_python import TargetPythonVersion
+
+if TYPE_CHECKING:
+    from molt.cli.owner_scans import ResidentTransfer
+    from molt.compiler_analysis.python_source_keys import PythonSourceKey
+
 
 PY312 = TargetPythonVersion(3, 12, 0)
 PY315 = TargetPythonVersion(3, 15, 0)
@@ -289,3 +295,234 @@ def test_every_table_shares_one_producer_child(tmp_path: Path) -> None:
         assert len(_live_producer_children()) == 1
     close_producer_host()
     assert _live_producer_children() == []
+
+
+def test_deferred_owner_wave_uses_only_the_queued_revision(tmp_path: Path) -> None:
+    from molt.compiler_analysis.python_import_scan import (
+        collect_scan_premise_reads,
+        record_resident_scan_premise,
+        ResidentPremiseRead,
+    )
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+
+    table = _table(None)
+    path = tmp_path / "producer.py"
+    original = (
+        "def first(value):\n    return value\n"
+        "def second(value):\n    return value.member\n"
+        "def importing():\n    return __import__('active')\n"
+    )
+    path.write_text(original, encoding="utf-8")
+    table.expect(original, PY312, path, utf8_file=True, package="")
+    table.flush()
+    candidates = sorted(table.candidate_owners(original, PY312))
+    assert [k[0] for k in candidates] == [1, 3, 5]
+    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
+    # Simulate an editor winning the race with the child's first path read.
+    changed = original.replace("return value.member", "return value.other")
+    path.write_text(changed, encoding="utf-8")
+
+    def query(
+        text: str,
+        owner: PythonSourceKey,
+        pending: tuple[PythonSourceKey, ...] = (),
+        *,
+        policy: PythonNamespacePremise = premise,
+    ) -> ResidentTransfer | None:
+        return table.resident_owners.query(
+            table,
+            text,
+            path,
+            PY312,
+            "darwin",
+            "producer",
+            False,
+            policy,
+            owner,
+            (),
+            pending,
+        )
+
+    first, second, runtime_import = candidates
+    answer = query(original, first, (second,))
+    assert answer is not None and answer.requests.source_values.functions[0].returned
+    assert table.stats.owner_queries == 2 and table.stats.owner_waves == 1
+    answer = query(original, second)
+    assert answer is not None
+    assert [name for _, name, _ in answer.requests.source_values.attributes] == [
+        "member"
+    ]
+    assert table.stats.owner_waves == 1
+
+    table.expect(changed, PY312, path, utf8_file=True, package="")
+    table.flush()
+    revised = sorted(table.candidate_owners(changed, PY312))[1]
+    answer = query(changed, revised)
+    assert answer is not None
+    assert [name for _, name, _ in answer.requests.source_values.attributes] == [
+        "other"
+    ]
+    assert table.stats.owner_waves == 2
+    assert query(changed, second) is None
+
+    assert query(original, runtime_import) is None
+
+    path.write_text(original, encoding="utf-8")
+    restored = query(original, second)
+    assert restored is not None
+    assert [name for _, name, _ in restored.requests.source_values.attributes] == [
+        "member"
+    ]
+    changed_premise = PythonNamespacePremise(("__all__",), 0, 0, ())
+    with collect_scan_premise_reads(premise) as freeze:
+        record_resident_scan_premise(
+            ResidentPremiseRead(
+                premise, restored.foreign_slots, restored.answer.read_opaque
+            )
+        )
+    certificate = freeze()
+    assert certificate.holds_under(premise)
+    assert not certificate.holds_under(changed_premise)
+    assert not certificate.holds_under(None)
+    assert certificate.holds_under(PythonNamespacePremise(("unrelated",), 0, 0, ()))
+
+
+def test_resident_call_preserves_runtime_plans_and_file_loader_custody(
+    tmp_path: Path,
+) -> None:
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+
+    table = _table(None)
+    path = tmp_path / "application.py"
+    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
+
+    def scan(
+        source: str, minor: TargetPythonVersion = PY315
+    ) -> ResidentTransfer | None:
+        path.write_text(source, encoding="utf-8")
+        table.expect(source, minor, path, utf8_file=True, package="")
+        table.flush()
+        (site,) = table.candidate_owners(source, minor)
+        return table.resident_owners.query(
+            table,
+            source,
+            path,
+            minor,
+            "darwin",
+            "application",
+            False,
+            premise,
+            site,
+            (),
+            (),
+        )
+
+    forwarder = "def forward(callable, value):\n    return callable(value)\n"
+    first = scan(forwarder)
+    assert first is not None
+    values = first.requests.source_values
+    (call,) = values.calls
+    assert call.owner[-1] == "Call" and call.arguments[0][0] == 0
+    assert values.functions[0].returned == {call.owner}
+    assert values.call_imports
+    assert all(
+        row.site.plan.requires_runtime_execution and row.site.request is None
+        for row in values.call_imports
+    )
+    # Both independent generations must decline file execution through an alias.
+    uses_loader = "from runpy import run_path as run\ndef forward():\n    return run('plugin.py')\n"
+    assert scan(uses_loader) is None
+    assert scan(uses_loader, PY312) is None
+    restored = scan(forwarder)
+    assert restored is not None and restored.requests == first.requests
+
+
+def test_compact_owner_record_checks_coordinate_and_transfer(tmp_path: Path) -> None:
+    import msgspec
+
+    from molt.backend_protocol_generated import DeferredOwnerQuery, OwnerScanPremise
+    from molt.cli import module_graph_cache as records
+    from molt.cli.owner_scans import encode_owner_record
+    from molt.compiler_analysis.native_support_slice import ModuleBodySelection
+    from molt.compiler_analysis.python_import_scan import SourceImportPurpose
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+
+    table = _table(None)
+    source = "def forward(callable, value):\n    return callable(value)\n"
+    path = tmp_path / "module.py"
+    path.write_text(source, encoding="utf-8")
+    table.expect(source, PY315, path, utf8_file=True, package="")
+    table.flush()
+    (owner,) = table.candidate_owners(source, PY315)
+    premise = PythonNamespacePremise((), 0, 0, (), opaque_activation_sources=())
+    resident = table.resident_owners.query(
+        table,
+        source,
+        path,
+        PY315,
+        "darwin",
+        "module",
+        False,
+        premise,
+        owner,
+        (),
+        (),
+    )
+    assert resident is not None
+    lease = records._ImportScanAdmission(
+        text_key(source),
+        len(source.encode()),
+        "producer",
+        "module",
+        False,
+        "module_init",
+        owner,
+        (),
+        ModuleBodySelection.from_requested_roots(()),
+        "darwin",
+        PY315,
+        False,
+        SourceImportPurpose.EXECUTION,
+    )
+    identity = records._owner_record_identity(lease)
+    row = resident.answer
+    raw = encode_owner_record(identity, row)
+    assert records._decode_import_scan_payload(raw, lease) == resident.requests
+    for other in (
+        lease._replace(target_python=PY312),
+        lease._replace(module_name="other"),
+    ):
+        assert records._decode_import_scan_payload(raw, other) is None
+    assert row.transfer is not None and row.transfer.result is not None
+    bad_result = msgspec.structs.replace(row.transfer.result, owner=len(row.keys))
+    corrupted = msgspec.structs.replace(row.transfer, result=bad_result)
+    assert (
+        records._decode_import_scan_payload(
+            encode_owner_record(
+                identity, msgspec.structs.replace(row, transfer=corrupted)
+            ),
+            lease,
+        )
+        is None
+    )
+    # The wire producer itself declines unrestricted writes and code rebinding.
+    policy = OwnerScanPremise(
+        foreign_writes=None,
+        foreign_universe=None,
+        noncanonical_imports=(),
+        member_writes=(0, 0, 0),
+        entry_member_writes=(0, 0, 0),
+        code_rebinding=False,
+        opaque_activation_sources=(),
+    )
+    request = (
+        DeferredOwnerQuery(owner=row.keys[row.transfer.result.owner], arguments=()),
+    )
+    for open_policy in (
+        policy,
+        msgspec.structs.replace(policy, foreign_writes=(), code_rebinding=True),
+    ):
+        reply = table.scan_owners(
+            source, path, PY315, "darwin", "module", False, "", open_policy, request
+        )
+        assert reply.answers[0].transfer is None

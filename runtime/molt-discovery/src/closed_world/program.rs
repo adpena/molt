@@ -5,14 +5,19 @@
 //! need to settle import resolution and callable activation.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{CallbackReadLog, CallbackReads};
 use crate::closed_world::scan::{ModuleContext, ScanUnit, UnitScan, scan_unit};
 use crate::closed_world::scope::ScopeId;
-use crate::closed_world::table::ModuleTable;
+use crate::closed_world::table::{ModuleTable, module_table};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
 use crate::tree::{NodeId, SourceKey, Tree};
+use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
+
+mod owners;
+pub(crate) use owners::owner_transfer_kind;
+pub use owners::{OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind};
 
 mod publication;
 pub use publication::{
@@ -23,13 +28,97 @@ pub use publication::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleId(pub usize);
 
-/// The inputs of one admitted module. Its tree and table must describe the
-/// same canonical source and target. Its policy is for the initializer.
+/// A single target's admitted source revision. Node and name IDs used by the
+/// program query are valid only in this tree and its own tables.
+pub struct ProgramSource {
+    target: TargetMinor,
+    tree: Tree,
+    table: OnceLock<ModuleTable>,
+    owners: OnceLock<owners::OwnerIndex>,
+}
+
+/// Source admission distinguishes the parser and symbol table failures
+/// returned by the public syntax facts operation.
+#[derive(Debug)]
+pub enum ProgramSourceRefusal {
+    Parse(ParseRefusal),
+    SymbolTable(symtable::SymtableError),
+}
+
+/// One lowered source, together with its target's symbol table. Declarations
+/// read the original spelling before the source moves into canonical form.
+pub struct ProgramSyntax {
+    target: TargetMinor,
+    tree: Tree,
+    symbols: Result<symtable::SymbolTable, symtable::SymtableError>,
+}
+
+impl ProgramSyntax {
+    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
+        let parsed = parse_module(text, target)?;
+        let tree = lower::lower_module(parsed.parsed.syntax(), text);
+        let symbols = symtable::build(&tree, target);
+        Ok(Self {
+            target,
+            tree,
+            symbols,
+        })
+    }
+
+    pub fn declarations(&self) -> Option<crate::ModuleNames> {
+        self.symbols
+            .as_ref()
+            .ok()
+            .map(|symbols| crate::module_names::from_symbols(&self.tree, symbols))
+    }
+
+    pub fn into_program(mut self) -> Result<ProgramSource, Box<(Tree, symtable::SymtableError)>> {
+        canonical::canonicalize(&mut self.tree);
+        match self.symbols {
+            Ok(_) => Ok(ProgramSource {
+                target: self.target,
+                tree: self.tree,
+                table: OnceLock::new(),
+                owners: OnceLock::new(),
+            }),
+            Err(error) => Err(Box::new((self.tree, error))),
+        }
+    }
+}
+
+impl ProgramSource {
+    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
+        ProgramSyntax::parse(text, target)
+            .map_err(ProgramSourceRefusal::Parse)?
+            .into_program()
+            .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// A support slice owns its pruned tree; a complete source stays resident.
+    pub fn into_tree(self) -> Tree {
+        self.tree
+    }
+
+    pub fn table(&self) -> &ModuleTable {
+        self.table
+            .get_or_init(|| module_table(&self.tree, self.target))
+    }
+
+    fn owner_index(&self) -> &owners::OwnerIndex {
+        self.owners
+            .get_or_init(|| owners::OwnerIndex::new(&self.tree, self.table()))
+    }
+}
+
+/// The inputs of one admitted module. Its policy is for the initializer.
 pub struct ProgramModule<'source, 'policy> {
     /// Canonical name in the source catalog, including for script entries.
     pub name: &'source str,
-    pub tree: &'source Tree,
-    pub table: &'source ModuleTable,
+    pub source: &'source Arc<ProgramSource>,
     pub context: ModuleContext<'source>,
     pub policy: &'policy UnitPolicy<'policy>,
     pub opaque_activation_sources: Option<&'policy [SourceKey]>,
@@ -39,8 +128,16 @@ pub struct ProgramModule<'source, 'policy> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgramInputError {
     EmptyModuleName(ModuleId),
-    DuplicateModuleName { first: ModuleId, second: ModuleId },
+    DuplicateModuleName {
+        first: ModuleId,
+        second: ModuleId,
+    },
     ContextualModulePolicy(ModuleId),
+    TargetMismatch {
+        module: ModuleId,
+        source: TargetMinor,
+        policy_minor: u8,
+    },
     UnknownRoot(ModuleId),
 }
 
@@ -114,12 +211,16 @@ struct LocalScans {
 
 impl LocalScans {
     fn evaluate(module: &ProgramModule<'_, '_>, reads: Option<&CallbackReadLog>) -> Self {
-        let mut evaluation =
-            ModuleEvaluation::observing(module.tree, module.table, module.policy, reads);
+        let mut evaluation = ModuleEvaluation::observing(
+            module.source.tree(),
+            module.source.table(),
+            module.policy,
+            reads,
+        );
         let scan = |evaluation: &mut ModuleEvaluation<'_>, unit| {
             scan_unit(
-                module.tree,
-                module.table,
+                module.source.tree(),
+                module.source.table(),
                 evaluation,
                 &module.context,
                 unit,
@@ -132,7 +233,7 @@ impl LocalScans {
         let mut activations = Vec::new();
         let mut owners = HashSet::new();
         let mut sites = HashSet::new();
-        let ssa = module.table.graphs[ScopeId::MODULE.index()].ssa();
+        let ssa = module.source.table().graphs[ScopeId::MODULE.index()].ssa();
         for call in &initializer.local_calls {
             let Some(row) = ssa.initializer_call(call.site) else {
                 continue;
@@ -171,10 +272,10 @@ impl LocalScans {
     }
 }
 
-struct CachedLocalScans<'source> {
-    tree: &'source Tree,
-    table: &'source ModuleTable,
-    context: ModuleContext<'source>,
+struct CachedLocalScans {
+    source: Weak<ProgramSource>,
+    context_name: Option<Box<str>>,
+    is_package: bool,
     inputs: UnitPolicyInputs,
     opaque_activation_sources: Option<Vec<SourceKey>>,
     reads: CallbackReads,
@@ -185,27 +286,35 @@ struct CachedLocalScans<'source> {
 /// Each module keeps only its latest evaluation. Catalog admission and
 /// cross-module publication run for every solve under the supplied policies.
 #[derive(Default)]
-pub struct ProgramScanCache<'source> {
-    modules: HashMap<&'source str, CachedLocalScans<'source>>,
+pub struct ProgramScanCache {
+    modules: HashMap<Box<str>, CachedLocalScans>,
     #[cfg(test)]
     evaluations: usize,
 }
 
-impl<'source> ProgramScanCache<'source> {
+impl ProgramScanCache {
     pub fn discover(
         &mut self,
-        modules: &[ProgramModule<'source, '_>],
+        modules: &[ProgramModule<'_, '_>],
         roots: &[ModuleId],
     ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-        discover_with(modules, roots, |module| self.evaluate(module))
+        let discovered = discover_with(modules, roots, |module| self.evaluate(module))?;
+        // Every reached module just used or inserted its entry. Equal sizes
+        // prove there is nothing to withdraw on an unchanged request.
+        if self.modules.len() > discovered.len() {
+            let reached: HashSet<_> = discovered.keys().map(|id| modules[id.0].name).collect();
+            self.modules
+                .retain(|name, _| reached.contains(name.as_ref()));
+        }
+        Ok(discovered)
     }
 
-    fn evaluate(&mut self, module: &ProgramModule<'source, '_>) -> LocalScans {
+    fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
         let inputs = UnitPolicyInputs::from(module.policy);
         if let Some(prior) = self.modules.get(module.name)
-            && std::ptr::eq(prior.tree, module.tree)
-            && std::ptr::eq(prior.table, module.table)
-            && prior.context == module.context
+            && std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(module.source))
+            && prior.context_name.as_deref() == module.context.module_name
+            && prior.is_package == module.context.is_package
             && prior.inputs == inputs
             && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
             && prior.reads.holds_under(module.policy.callback)
@@ -220,11 +329,11 @@ impl<'source> ProgramScanCache<'source> {
         let log = CallbackReadLog::default();
         let scans = LocalScans::evaluate(module, Some(&log));
         self.modules.insert(
-            module.name,
+            module.name.into(),
             CachedLocalScans {
-                tree: module.tree,
-                table: module.table,
-                context: module.context.clone(),
+                source: Arc::downgrade(module.source),
+                context_name: module.context.module_name.map(Into::into),
+                is_package: module.context.is_package,
                 inputs,
                 opaque_activation_sources: module
                     .opaque_activation_sources
@@ -263,6 +372,13 @@ fn discover_with<'source>(
         }
         if !module.policy.activation_arguments.is_empty() {
             return Err(ProgramInputError::ContextualModulePolicy(id));
+        }
+        if module.source.target.minor() != module.policy.target_minor {
+            return Err(ProgramInputError::TargetMismatch {
+                module: id,
+                source: module.source.target,
+                policy_minor: module.policy.target_minor,
+            });
         }
     }
 
@@ -373,8 +489,7 @@ mod tests {
             "def dispatch():\n    pass\n",
         ];
         let target = TargetMinor::from_minor(12).unwrap();
-        let trees = sources.map(|source| tree_of(source, 12));
-        let tables = trees.each_ref().map(|tree| module_table(tree, target));
+        let revisions = sources.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
         let callback = closed_callback();
         let policy = premise_policy(&callback);
         let mut cache = ProgramScanCache::default();
@@ -386,8 +501,7 @@ mod tests {
             ]
             .map(|(name, version)| ProgramModule {
                 name,
-                tree: &trees[version],
-                table: &tables[version],
+                source: &revisions[version],
                 context: ModuleContext {
                     module_name: Some(name),
                     is_package: false,
@@ -411,6 +525,151 @@ mod tests {
     }
 
     #[test]
+    fn deferred_batch_uses_each_owners_arguments_and_checks_shape_and_revision() {
+        let text = concat!(
+            "def pick(*, dialect):\n",
+            "    return __import__(dialect)\n",
+            "class Group:\n",
+            "    import class_dependency\n",
+            "def fixed():\n",
+            "    import fixed_dependency\n",
+        );
+        let revision = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
+        let owners: Vec<_> = revision
+            .table()
+            .scopes
+            .scopes
+            .iter()
+            .skip(1)
+            .map(|scope| revision.tree.source_key(scope.node))
+            .collect();
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let module = ProgramModule {
+            name: "entry",
+            source: &revision,
+            context: ModuleContext {
+                module_name: None,
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        };
+        let query = |owner, arguments| OwnerQuery {
+            owner,
+            arguments,
+            opaque_activation_sources: None,
+        };
+        let spark = [(0, Box::from("spark"))];
+        let duck = [(0, Box::from("duckdb"))];
+        let results = module
+            .scan_owners(&[
+                query(owners[0], &spark),
+                query(owners[0], &[]),
+                query(owners[2], &[]),
+                query(owners[0], &duck),
+                query(owners[2], &[]),
+                query(owners[0], &[]),
+            ])
+            .unwrap();
+        assert_eq!(results[0].imports, ["spark"]);
+        assert!(results[1].imports.is_empty());
+        assert_eq!(results[2].imports, ["fixed_dependency"]);
+        assert_eq!(results[3].imports, ["duckdb"]);
+        assert_eq!(results[4].imports, ["fixed_dependency"]);
+        assert_eq!(results[1], results[5]);
+        let invalid = [(1, Box::from("bad"))];
+        assert_eq!(
+            module.scan_owners(&[query(owners[0], &invalid)]),
+            Err(OwnerQueryError::InvalidArgumentSlot {
+                owner: owners[0],
+                slot: 1
+            })
+        );
+        assert_eq!(
+            module.scan_owners(&[query(owners[1], &spark)]),
+            Err(OwnerQueryError::UnsupportedOwner(owners[1]))
+        );
+        let stale = SourceKey {
+            line: 100,
+            ..owners[0]
+        };
+        assert_eq!(
+            module.scan_owners(&[query(stale, &[])]),
+            Err(OwnerQueryError::UnknownOwner(stale))
+        );
+        assert!(matches!(
+            ProgramSource::parse("def f():\n    nonlocal missing\n", TargetMinor::Py312),
+            Err(ProgramSourceRefusal::SymbolTable(_))
+        ));
+    }
+
+    #[test]
+    fn resident_queries_release_withdrawn_revisions_and_refuse_a_mismatched_target() {
+        let callback = closed_callback();
+        let mut policy = premise_policy(&callback);
+        let mut cache = ProgramScanCache::default();
+        let revision =
+            Arc::new(ProgramSource::parse("import old_provider\n", TargetMinor::Py312).unwrap());
+        let observer = Arc::downgrade(&revision);
+        let run = |cache: &mut ProgramScanCache,
+                   revision: &Arc<ProgramSource>,
+                   policy: &UnitPolicy<'_>| {
+            let name = String::from("entry");
+            let modules = [ProgramModule {
+                name: &name,
+                source: revision,
+                context: ModuleContext {
+                    module_name: Some(&name),
+                    is_package: false,
+                },
+                policy,
+                opaque_activation_sources: None,
+            }];
+            cache.discover(&modules, &[ENTRY])
+        };
+        assert_eq!(
+            run(&mut cache, &revision, &policy).unwrap()[&ENTRY]
+                .initializer
+                .scan()
+                .imports,
+            ["old_provider"]
+        );
+        assert_eq!(
+            run(&mut cache, &revision, &policy).unwrap()[&ENTRY]
+                .initializer
+                .scan()
+                .imports,
+            ["old_provider"]
+        );
+        assert_eq!(cache.evaluations, 1);
+        drop(revision);
+        assert!(observer.upgrade().is_none());
+
+        let replacement =
+            Arc::new(ProgramSource::parse("import new_provider\n", TargetMinor::Py314).unwrap());
+        assert_eq!(
+            run(&mut cache, &replacement, &policy).unwrap_err(),
+            ProgramInputError::TargetMismatch {
+                module: ENTRY,
+                source: TargetMinor::Py314,
+                policy_minor: 12
+            },
+        );
+        assert_eq!(cache.evaluations, 1);
+        policy.target_minor = 14;
+        assert_eq!(
+            run(&mut cache, &replacement, &policy).unwrap()[&ENTRY]
+                .initializer
+                .scan()
+                .imports,
+            ["new_provider"]
+        );
+        assert!(cache.discover(&[], &[]).unwrap().is_empty());
+        assert!(cache.modules.is_empty());
+    }
+
+    #[test]
     fn cached_locals_requalify_uninterned_provider_members() {
         use crate::closed_world::cfg::NameId;
 
@@ -419,10 +678,16 @@ mod tests {
             ("provider", "pass\n"),
         ];
         let target = TargetMinor::from_minor(12).unwrap();
-        let trees = source.map(|(_, text)| tree_of(text, 12));
-        let tables = trees.each_ref().map(|tree| module_table(tree, target));
-        assert!(tables[1].names.find("missing").is_none());
-        let names: Vec<_> = (0..tables[1].names.len())
+        let revisions =
+            source.map(|(_, text)| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        assert!(
+            revisions[1]
+                .table()
+                .names
+                .find(&Box::<str>::from("missing"))
+                .is_none()
+        );
+        let names: Vec<_> = (0..revisions[1].table().names.len())
             .map(|index| NameId::from_index(u32::try_from(index).unwrap()))
             .collect();
         let whole = closed_callback();
@@ -433,14 +698,13 @@ mod tests {
                 .all(|&name| whole.admits(name) == view.admits(name))
         );
 
-        let replacement_provider_table = module_table(&trees[1], target);
+        let replacement = Arc::new(ProgramSource::parse(source[1].1, target).unwrap());
         let mut cache = ProgramScanCache::default();
         for (callback, may_write) in [(&whole, false), (&view, true), (&whole, false)] {
             let policies = [premise_policy(&whole), premise_policy(callback)];
             let modules = [0, 1].map(|index| ProgramModule {
                 name: source[index].0,
-                tree: &trees[index],
-                table: &tables[index],
+                source: &revisions[index],
                 context: ModuleContext {
                     module_name: Some(source[index].0),
                     is_package: false,
@@ -467,11 +731,10 @@ mod tests {
         // Same admitted sources, new catalog indices: never cache an
         // admission or a ModuleId with the unit's source-owned facts.
         let policy = premise_policy(&whole);
-        for (provider_table, evaluations) in [(&tables[1], 2), (&replacement_provider_table, 3)] {
+        for (provider, evaluations) in [(&revisions[1], 2), (&replacement, 3)] {
             let mut modules = [1, 0].map(|index| ProgramModule {
                 name: source[index].0,
-                tree: &trees[index],
-                table: &tables[index],
+                source: &revisions[index],
                 context: ModuleContext {
                     module_name: Some(source[index].0),
                     is_package: false,
@@ -479,7 +742,7 @@ mod tests {
                 policy: &policy,
                 opaque_activation_sources: None,
             });
-            modules[0].table = provider_table;
+            modules[0].source = provider;
             let entry = ModuleId(1);
             let cached = cache.discover(&modules, &[entry]).unwrap();
             assert_eq!(cached, discover_program(&modules, &[entry]).unwrap());
@@ -493,8 +756,14 @@ mod tests {
 
     #[test]
     fn cached_scans_reject_changed_consumed_callback_reads() {
-        let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
-        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let revision = Arc::new(
+            ProgramSource::parse(
+                "__spec__\ncallback()\nfrom . import x\n",
+                TargetMinor::Py312,
+            )
+            .unwrap(),
+        );
+        let table = revision.table();
         let spec = table.names.find("__spec__").unwrap();
         let whole = closed_callback();
         let changed = CallbackWritable::from_premise(Some(&[spec]), None, Some(&[]));
@@ -508,8 +777,7 @@ mod tests {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
                 name: "p.m",
-                tree: &tree,
-                table: &table,
+                source: &revision,
                 context: ModuleContext {
                     module_name: Some("p.m"),
                     is_package: false,
@@ -533,8 +801,8 @@ mod tests {
 
         let source =
             "def change():\n    global __all__\n    __all__ = ['other']\n__all__ = ['entry']\n";
-        let tree = tree_of(source, 12);
-        let table = module_table(&tree, TargetMinor::from_minor(12).unwrap());
+        let revision = Arc::new(ProgramSource::parse(source, TargetMinor::Py312).unwrap());
+        let table = revision.table();
         let export = table.names.find("__all__").unwrap();
         let own = CallbackWritable::from_premise(Some(&[]), None, Some(&[export]));
         let foreign = CallbackWritable::from_premise(Some(&[export]), None, Some(&[export]));
@@ -553,8 +821,7 @@ mod tests {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
                 name: "provider",
-                tree: &tree,
-                table: &table,
+                source: &revision,
                 context: ModuleContext {
                     module_name: Some("provider"),
                     is_package: false,

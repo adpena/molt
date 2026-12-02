@@ -87,7 +87,7 @@ impl<'a> Evaluator<'a> {
             let key = self.tree.source_key(node);
             fact.result = with_origin(results, fact.result, key);
             publish_attribute(
-                &mut self.attributes,
+                &mut self.solved.attributes,
                 key,
                 id,
                 &self.table.star_import_origins,

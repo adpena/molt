@@ -25,6 +25,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from molt import process_guard as _process_guard
 from molt.cli.project_roots import _find_project_root, _require_project_root
 from molt.cli.atomic_io import _atomic_copy_file
+from molt.cli.env_paths import _molt_venv_path
 from molt.cli.lockfiles import _check_lockfiles
 from molt.cli.atomic_io import _atomic_write_bytes, _atomic_write_json
 from molt.cli.command_runtime import _run_completed_command
@@ -34,12 +35,7 @@ from molt.cli.output import json_payload as _json_payload
 from molt.default_paths import _default_molt_cache
 from molt.uv_environment import python_path as environment_python_path
 
-MOLT_VENV_DIR = ".molt-venv"
 _CLI_MEMORY_GUARD_PREFIX = _process_guard.CLI_MEMORY_GUARD_PREFIX
-
-
-def _molt_venv_path(project_root: Path) -> Path:
-    return project_root / MOLT_VENV_DIR
 
 
 def _replace_directory_tree_from_source(*args: Any, **kwargs: Any) -> Any:

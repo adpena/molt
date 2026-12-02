@@ -71,6 +71,8 @@ from molt.compiler_analysis.python_imports import (
 from molt.compiler_analysis.python_import_scan import (
     ScanPremiseReads,
     collect_scan_premise_reads,
+    ResidentPremiseRead,
+    record_resident_scan_premise,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     PythonNamespacePremise,
@@ -238,6 +240,7 @@ class _ModuleGraphDiscovery:
         ] = {}
         self.queue: list[_SourceEntryJob | _SourceScanJob] = []
         self.queued_scans: set[_SourceScanJob] = set()
+        self.queued_owners: dict[str, dict[PythonSourceKey, None]] = {}
         self.scan_revisions: set[_SourceScanJob] = set()
         self.namespace_index = PythonGraphNamespaceIndex(
             normal_none_intrinsics=resolver_cache.normal_none_intrinsics
@@ -1138,6 +1141,11 @@ def _discovery_pass(
         queued_entries[key] = job
         queue.append(job)
 
+    def enqueue_scan(job: _SourceScanJob) -> None:
+        queued_scans.add(job)
+        if job.source is not None and not job.arguments and job not in scan_receipts:
+            state.queued_owners.setdefault(job.module_name, {})[job.source] = None
+
     def queue_scan(module, owner=None, arguments=()):
         job = _SourceScanJob(module, owner, arguments)
         if job in deferred_bodies.get(module, ()):
@@ -1150,7 +1158,7 @@ def _discovery_pass(
                 # that work drains, using the entire latest premise once.
                 scan_revisions.add(job)
             else:
-                queued_scans.add(job)
+                enqueue_scan(job)
                 queue.append(job)
 
     def release_deferred_bodies(module: str, *, forced: bool = False) -> None:
@@ -1167,7 +1175,7 @@ def _discovery_pass(
         ):
             scan_revisions.discard(job)
             if job not in queued_scans:
-                queued_scans.add(job)
+                enqueue_scan(job)
                 queue.append(job)
 
     def resolve_candidate(candidate, source_context):
@@ -1927,7 +1935,8 @@ def _discovery_pass(
                 ),
             )
             queue.extend(reversed(revisions))
-            queued_scans.update(ready_revisions)
+            for revision in revisions:
+                enqueue_scan(revision)
             scan_revisions.difference_update(ready_revisions)
         job = queue.pop()
         if (
@@ -1938,6 +1947,10 @@ def _discovery_pass(
             describe_wave(job)
         if isinstance(job, _SourceScanJob):
             queued_scans.discard(job)
+            if job.source is not None and not job.arguments:
+                pending_owners = state.queued_owners.get(job.module_name)
+                if pending_owners is not None:
+                    pending_owners.pop(job.source, None)
             module_name = job.module_name
             path = graph[module_name]
             before_activation = _written_names(
@@ -2070,6 +2083,7 @@ def _discovery_pass(
                 ),
                 source_owner=job.source,
                 source_arguments=job.arguments,
+                queued_owners=state.queued_owners.get(module_name, ()),
                 source_snapshot=source_generations.get(module_name, (None, None))[1]
                 or prefetched.get(path),
                 resolution_cache=resolution_cache,
@@ -2527,6 +2541,7 @@ def _load_module_import_scan(
     purpose: _source_import_scan.SourceImportPurpose,
     source_owner: PythonSourceKey | None = None,
     source_arguments: SourceStringArguments = (),
+    queued_owners: Collection[PythonSourceKey] = (),
     resolution_cache: _module_resolution._ModuleResolutionCache,
     project_root: Path | None,
     tree: ast.AST | None = None,
@@ -2783,64 +2798,107 @@ def _load_module_import_scan(
             )
 
     source_parsed = False
-    if tree is None:
-        assert source is not None
-        previous_parse_count = resolution_cache.source_parse_count
-        parsed = resolution_cache.parse_module_ast(
-            path,
-            source,
-            filename=str(path) if source_filename is None else source_filename,
-            retain=retain_tree or bool(native_support_function_roots),
-            target_python=target_python,
-        )
-        tree = parsed.tree
-        ast_digest_admission = parsed.admission
-        source_parsed = resolution_cache.source_parse_count != previous_parse_count
-    else:
-        ast_digest_admission = _PythonAstDigestAdmission(tree)
-    assert tree is not None
     source_pruned = False
-    if native_support_function_roots:
-        if not isinstance(tree, ast.Module):
-            raise ValueError("native support selection requires a module source")
-        selected, source_pruned = resolution_cache.native_support_view(
-            path,
-            tree,
-            ModuleBodySelection.from_requested_roots(native_support_function_roots),
-            ast_digest_admission=ast_digest_admission,
-            target_python=target_python,
-        )
-        tree, ast_digest_admission = selected.tree, selected.admission
-    if isinstance(tree, ast.Module):
-        # The scan reads the source's raw namespace summary from the Rust
-        # producer (HF-938 Q1), for the selection it scans.
-        if source is None:
-            raise ValueError("a source scan needs its text for the namespace summary")
-        resolution_cache.syntax_facts.seed_namespace_summary(
-            ast_digest_admission,
-            snapshot.text if snapshot is not None else source,
-            target_python,
-            snapshot.path if snapshot is not None else None,
-            utf8_file=snapshot is not None and snapshot.utf8_file,
-            package=python_package_name(module_name, is_package=is_package),
-            support_roots=native_support_function_roots,
-        )
+    resident = None
     with collect_scan_premise_reads(namespace_premise) as freeze_reads:
-        import_projection, requests = _collect_module_import_scan(
-            path,
-            tree,
-            module_name=module_name,
-            is_package=is_package,
-            import_scan_mode=import_scan_mode,
-            source_owner=source_owner,
-            source_arguments=source_arguments,
-            runtime_import_custody=runtime_import_custody,
-            ast_digest_admission=ast_digest_admission,
-            namespace_premise=namespace_premise,
-            purpose=purpose,
-            resolution_cache=resolution_cache,
-            target_python=target_python,
-        )
+        if (
+            tree is None
+            and source is not None
+            and source_owner is not None
+            and import_scan_mode == "module_init"
+            and not native_support_function_roots
+            and purpose is _source_import_scan.SourceImportPurpose.EXECUTION
+            and runtime_import_custody is None
+        ):
+            facts = resolution_cache.syntax_facts
+            resident = facts.resident_owners.query(
+                facts,
+                source,
+                path,
+                target_python,
+                resolution_cache.target_sys_platform,
+                module_name,
+                is_package,
+                namespace_premise,
+                source_owner,
+                source_arguments,
+                queued_owners,
+            )
+        if resident is not None:
+            requests = resident.requests
+            assert namespace_premise is not None
+            record_resident_scan_premise(
+                ResidentPremiseRead(
+                    namespace_premise,
+                    resident.foreign_slots,
+                    resident.answer.read_opaque,
+                )
+            )
+        else:
+            if tree is None:
+                assert source is not None
+                previous_parse_count = resolution_cache.source_parse_count
+                parsed = resolution_cache.parse_module_ast(
+                    path,
+                    source,
+                    filename=str(path) if source_filename is None else source_filename,
+                    retain=retain_tree or bool(native_support_function_roots),
+                    target_python=target_python,
+                )
+                tree = parsed.tree
+                ast_digest_admission = parsed.admission
+                source_parsed = (
+                    resolution_cache.source_parse_count != previous_parse_count
+                )
+            else:
+                ast_digest_admission = _PythonAstDigestAdmission(tree)
+            assert tree is not None
+            if native_support_function_roots:
+                if not isinstance(tree, ast.Module):
+                    raise ValueError(
+                        "native support selection requires a module source"
+                    )
+                selected, source_pruned = resolution_cache.native_support_view(
+                    path,
+                    tree,
+                    ModuleBodySelection.from_requested_roots(
+                        native_support_function_roots
+                    ),
+                    ast_digest_admission=ast_digest_admission,
+                    target_python=target_python,
+                )
+                tree, ast_digest_admission = selected.tree, selected.admission
+            if isinstance(tree, ast.Module):
+                # The scan reads the source's raw namespace summary from the Rust
+                # producer (HF-938 Q1), for the selection it scans.
+                if source is None:
+                    raise ValueError(
+                        "a source scan needs its text for the namespace summary"
+                    )
+                resolution_cache.syntax_facts.seed_namespace_summary(
+                    ast_digest_admission,
+                    snapshot.text if snapshot is not None else source,
+                    target_python,
+                    snapshot.path if snapshot is not None else None,
+                    utf8_file=snapshot is not None and snapshot.utf8_file,
+                    package=python_package_name(module_name, is_package=is_package),
+                    support_roots=native_support_function_roots,
+                )
+            _, requests = _collect_module_import_scan(
+                path,
+                tree,
+                module_name=module_name,
+                is_package=is_package,
+                import_scan_mode=import_scan_mode,
+                source_owner=source_owner,
+                source_arguments=source_arguments,
+                runtime_import_custody=runtime_import_custody,
+                ast_digest_admission=ast_digest_admission,
+                namespace_premise=namespace_premise,
+                purpose=purpose,
+                resolution_cache=resolution_cache,
+                target_python=target_python,
+            )
     premise_reads = freeze_reads() if record_premise_reads else None
     if persist_scan and snapshot is not None:
         with contextlib.suppress(OSError):
@@ -2853,6 +2911,7 @@ def _load_module_import_scan(
                 source_owner=source_owner,
                 source_arguments=source_arguments,
                 scan=requests,
+                resident=resident,
                 snapshot=snapshot,
                 target_python=target_python,
                 namespace_premise=namespace_premise,

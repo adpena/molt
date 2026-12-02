@@ -21,9 +21,28 @@ pub(crate) fn capture_native_output(
     let mut file =
         molt_artifact_publish::open_regular_artifact(output_path).map_err(|e| e.to_string())?;
     let expected = file.metadata().map_err(|e| e.to_string())?.len();
+    if expected != emitted_output.size {
+        return Err("daemon output changed after emission".into());
+    }
     let budget = cache.max_bytes().unwrap_or(usize::MAX);
     let retain = (cache_key.is_some() || function_cache_key.is_some()) && expected <= budget as u64;
-    let mut retained = retain.then(Vec::new);
+    let mut warnings = Vec::new();
+    let mut retained = if retain {
+        let mut bytes = Vec::new();
+        // The outer cache generation shares this allocation between its readers.
+        match bytes.try_reserve_exact(expected as usize) {
+            Ok(()) => Some(bytes),
+            Err(error) => {
+                warnings.push(format!(
+                    "skipped daemon memory cache for '{}': {error}",
+                    output_path.display()
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut digest = Sha256::new();
     let mut size = 0u64;
     let mut buffer = [0u8; 65536];
@@ -63,12 +82,11 @@ pub(crate) fn capture_native_output(
             cache_key,
             function_cache_key,
             Arc::new(DaemonCacheEntry::new(
-                Arc::from(bytes.into_boxed_slice()),
+                bytes.into_boxed_slice(),
                 origin.clone(),
             )),
         );
     }
-    let mut warnings = Vec::new();
     if (cache_key.is_some() || function_cache_key.is_some()) && expected > budget as u64 {
         let warning = format!(
             "skipped daemon memory cache for '{}' ({} bytes exceeds cache budget)",

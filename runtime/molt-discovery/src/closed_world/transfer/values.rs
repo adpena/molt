@@ -1088,17 +1088,22 @@ impl<'a> Evaluator<'a> {
         let mut resolution = self.resolve(results, value);
         let class_local = var.storage == Storage::ClassNamespace;
         let scope_info = self.table.scopes.scope(self.scope);
-        if scope_info.kind == crate::closed_world::scope::ScopeKind::Class
-            && !scope_info
-                .declarations
-                .globals
-                .contains(self.table.names.get(var.name).as_ref())
-            && (self.dynamic_namespace || self.tainted_locally_before(at))
-        {
-            // The class mapping may run code on this lookup (`__prepare__`'s
-            // mapping, or one a callback reached): a prior store proves
-            // nothing (`_read_name_resolution`), though the stored value's
-            // provenance stays possible.
+        let name = self.table.names.get(var.name);
+        let class_lookup = scope_info.kind == ScopeKind::Class
+            && !scope_info.declarations.globals.contains(name.as_ref())
+            && (self.dynamic_namespace || self.tainted_locally_before(at));
+        let live_annotation_lookup =
+            self.table
+                .scopes
+                .annotation_class(self.scope)
+                .is_some_and(|class| {
+                    !scope_info.declarations.bound.contains(name.as_ref())
+                        && !scope_info.declarations.globals.contains(name.as_ref())
+                        && !class.declarations.globals.contains(name.as_ref())
+                });
+        if class_lookup || live_annotation_lookup {
+            // A dynamic class lookup, or a later read of the live annotation
+            // namespace, may observe a value supplied after the class body ran.
             resolution = Resolution {
                 identities: OTHER_IDENTITY | UNBOUND_IDENTITY,
                 result: results.without_value_facts(resolution.result),
@@ -1121,7 +1126,9 @@ impl<'a> Evaluator<'a> {
             if self.builtins_rebindable {
                 fallback |= OTHER_IDENTITY;
             }
-            identities = (identities & !UNBOUND_IDENTITY) | fallback;
+            if !live_annotation_lookup || !matches!(var.storage, Storage::Cell(_)) {
+                identities = (identities & !UNBOUND_IDENTITY) | fallback;
+            }
             return (
                 NameFact {
                     node,

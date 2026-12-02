@@ -107,10 +107,19 @@ def load_type_facts(path: Path) -> TypeFacts:
 
 
 def write_type_facts(path: Path, facts: TypeFacts) -> None:
+    import msgspec
+
     from molt.file_publication import atomic_write_bytes
 
-    payload = json.dumps(facts.to_dict(), indent=2, sort_keys=True) + "\n"
-    atomic_write_bytes(path, payload.encode("utf-8"))
+    try:
+        payload = msgspec.json.format(
+            msgspec.json.encode(facts, order="sorted"), indent=2
+        )
+    except UnicodeEncodeError:
+        # A module path can contain a surrogate-escaped filesystem byte.
+        # Keep the v1 escaped spelling for strings outside Unicode scalar text.
+        payload = json.dumps(facts.to_dict(), indent=2, sort_keys=True).encode("ascii")
+    atomic_write_bytes(path, payload + b"\n")
 
 
 _NORMALIZED_NAMES = {"NoneType": "None", "object": "Any"}

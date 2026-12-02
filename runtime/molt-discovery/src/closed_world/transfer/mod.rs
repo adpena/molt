@@ -478,6 +478,12 @@ struct Evaluator<'a> {
     table: &'a ModuleTable,
     policy: &'a UnitPolicy<'a>,
     callback: CallbackReader<'a>,
+    solved: SolvedScope,
+}
+
+/// The part of a scope evaluation that remains valid after its caller's
+/// borrowed policy and input views leave scope.
+struct SolvedScope {
     scope: ScopeId,
     // ValueId is dense, and solve_values visits every value in the scope.
     memo: Vec<Option<Resolution>>,
@@ -564,6 +570,19 @@ struct Evaluator<'a> {
     iteration_rows: HashMap<NodeId, Vec<Deferred>>,
 }
 
+impl std::ops::Deref for Evaluator<'_> {
+    type Target = SolvedScope;
+    fn deref(&self) -> &Self::Target {
+        &self.solved
+    }
+}
+
+impl std::ops::DerefMut for Evaluator<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.solved
+    }
+}
+
 /// The module body's global name reads, in source order.
 ///
 /// Requires: `table` was built from `tree`. Ensures: one fact per read event
@@ -599,26 +618,20 @@ pub fn module_expression_identities(
     table: &ModuleTable,
     policy: &UnitPolicy<'_>,
 ) -> Vec<(NodeId, IdentityMask)> {
-    let (evaluator, mut results) = Evaluator::solved_module(tree, table, policy);
+    let mut evaluation = ModuleEvaluation::new(tree, table, policy);
+    let mut admitted = vec![false; table.scopes.scopes.len()];
+    admitted[ScopeId::MODULE.index()] = true;
+    for (index, scope) in table.scopes.scopes.iter().enumerate().skip(1) {
+        admitted[index] = matches!(scope.kind, ScopeKind::Class | ScopeKind::Annotation)
+            && scope.parent.is_some_and(|parent| admitted[parent.index()]);
+    }
     let mut facts = Vec::new();
-    // The module body, then each class body it (or an enclosing class body)
-    // runs at definition time, from the bindings captured there.
-    let mut pending = vec![evaluator];
-    while let Some(mut evaluator) = pending.pop() {
-        let scope = evaluator.scope;
-        for node in tree.walk(Tree::ROOT) {
-            if table.owner(node) != scope {
-                continue;
-            }
-            if matches!(tree.node(node), Node::ClassDef { .. })
-                && let Some(body) = evaluator.class_body(&mut results, node)
-            {
-                pending.push(body);
-            }
-            if tree.node(node).is_expr() {
-                let fact = evaluator.expression(&mut results, node);
-                facts.push((node, fact.identities));
-            }
+    for node in tree.walk(Tree::ROOT) {
+        if admitted[table.owner(node).index()]
+            && tree.node(node).is_expr()
+            && let Some(fact) = evaluation.fact(node)
+        {
+            facts.push((node, fact.identities));
         }
     }
     facts.sort_by_key(|(node, _)| {
@@ -818,39 +831,41 @@ impl<'a> Evaluator<'a> {
             table,
             policy,
             callback,
-            scope,
-            memo: vec![None; graph.ssa().values.len()],
-            expressions: HashMap::new(),
-            evaluating: std::collections::HashSet::new(),
-            reads: HashMap::new(),
-            tainted: vec![false; graph.cfg().blocks.len()],
-            active: HashMap::new(),
-            builtins_rebindable,
-            captures: HashMap::new(),
-            capture_points: HashMap::new(),
-            reach: HashMap::new(),
-            entries,
-            initializer_globals: false,
-            entry_tainted,
-            tainted_local: vec![false; graph.cfg().blocks.len()],
-            dynamic_namespace: false,
-            inert_decorations: std::collections::BTreeSet::new(),
-            inert_truth_conversions: HashSet::new(),
-            parameter_defaults: HashMap::new(),
-            enclosing_facts: HashMap::new(),
-            plain_classes: HashMap::new(),
-            class_results: HashMap::new(),
-            classes_final: false,
-            inherited_classes: None,
-            outer_futures: HashMap::new(),
-            elements: HashMap::new(),
-            attributes: HashMap::new(),
-            calls: HashMap::new(),
-            completions: HashMap::new(),
-            class_escapes: Vec::new(),
-            guarded_rows: HashMap::new(),
-            iteration_rows: HashMap::new(),
-            deferred_rows: HashMap::new(),
+            solved: SolvedScope {
+                scope,
+                memo: vec![None; graph.ssa().values.len()],
+                expressions: HashMap::new(),
+                evaluating: std::collections::HashSet::new(),
+                reads: HashMap::new(),
+                tainted: vec![false; graph.cfg().blocks.len()],
+                active: HashMap::new(),
+                builtins_rebindable,
+                captures: HashMap::new(),
+                capture_points: HashMap::new(),
+                reach: HashMap::new(),
+                entries,
+                initializer_globals: false,
+                entry_tainted,
+                tainted_local: vec![false; graph.cfg().blocks.len()],
+                dynamic_namespace: false,
+                inert_decorations: std::collections::BTreeSet::new(),
+                inert_truth_conversions: HashSet::new(),
+                parameter_defaults: HashMap::new(),
+                enclosing_facts: HashMap::new(),
+                plain_classes: HashMap::new(),
+                class_results: HashMap::new(),
+                classes_final: false,
+                inherited_classes: None,
+                outer_futures: HashMap::new(),
+                elements: HashMap::new(),
+                attributes: HashMap::new(),
+                calls: HashMap::new(),
+                completions: HashMap::new(),
+                class_escapes: Vec::new(),
+                guarded_rows: HashMap::new(),
+                iteration_rows: HashMap::new(),
+                deferred_rows: HashMap::new(),
+            },
         };
         for (at, value) in &graph.ssa().reads {
             if let Event::Read { node, var } = event(table, scope, *at) {
@@ -860,7 +875,8 @@ impl<'a> Evaluator<'a> {
                         | Node::FunctionDef { .. }
                         | Node::Lambda { .. }
                         | Node::GeneratorExp { .. }
-                ) {
+                ) || table.scopes.defined_annotation(scope, *node).is_some()
+                {
                     // A class body's own binding of a name comes first.
                     evaluator
                         .captures
@@ -1172,11 +1188,19 @@ impl<'a> Evaluator<'a> {
         results: &mut Results,
         definition: NodeId,
     ) -> Option<Evaluator<'a>> {
-        let scope = self.table.scopes.scope_of(definition)?;
+        let scope = self
+            .table
+            .scopes
+            .defined_annotation(self.scope, definition)
+            .or_else(|| self.table.scopes.scope_of(definition))?;
         let defined = self.define_event(definition)?;
         let captures = self.definition_captures(definition);
         let generator = match self.tree.node(definition) {
-            Node::GeneratorExp { generators, .. } => Some(generators.first().copied()),
+            Node::GeneratorExp { generators, .. }
+                if self.table.scopes.scope(scope).kind != ScopeKind::Annotation =>
+            {
+                Some(generators.first().copied())
+            }
             _ => None,
         };
         let mut following = None;
@@ -1264,7 +1288,13 @@ impl<'a> Evaluator<'a> {
             entries,
             true,
         );
-        Some(self.function_body(results, definition, body))
+        if self.table.scopes.scope(scope).kind == ScopeKind::Annotation {
+            let mut body = body;
+            body.solve(results);
+            Some(body)
+        } else {
+            Some(self.function_body(results, definition, body))
+        }
     }
 
     /// Settle a function body's facts owned by its lexical definer.
@@ -1811,6 +1841,15 @@ pub(super) struct InitializerExitValue<'a> {
     pub star_clean: bool,
 }
 
+/// A resident local fixpoint, detached from the borrowed source and policy
+/// between requests. Its owner checks the source revision and policy on reuse.
+pub(super) struct SolvedModule {
+    scopes: HashMap<ScopeId, SolvedScope>,
+    results: Results,
+    initializer_activation: bool,
+    all_exports: Option<crate::closed_world::exports::SourceAllExports>,
+}
+
 impl<'a> ModuleEvaluation<'a> {
     /// Solve the module body of `table` under `policy`.
     pub fn new(tree: &'a Tree, table: &'a ModuleTable, policy: &'a UnitPolicy<'a>) -> Self {
@@ -1831,6 +1870,53 @@ impl<'a> ModuleEvaluation<'a> {
             results,
             initializer_activation: false,
             all_exports: None,
+        }
+    }
+
+    pub(super) fn retain(self) -> SolvedModule {
+        SolvedModule {
+            scopes: self
+                .evaluators
+                .into_iter()
+                .map(|(id, evaluation)| (id, evaluation.solved))
+                .collect(),
+            results: self.results,
+            initializer_activation: self.initializer_activation,
+            all_exports: self.all_exports,
+        }
+    }
+
+    pub(super) fn resume(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        retained: SolvedModule,
+        reads: &'a CallbackReadLog,
+    ) -> Self {
+        let callback = CallbackReader::new(policy.callback, Some(reads));
+        let evaluators = retained
+            .scopes
+            .into_iter()
+            .map(|(id, solved)| {
+                (
+                    id,
+                    Evaluator {
+                        tree,
+                        table,
+                        policy,
+                        callback,
+                        solved,
+                    },
+                )
+            })
+            .collect();
+        Self {
+            tree,
+            table,
+            evaluators,
+            results: retained.results,
+            initializer_activation: retained.initializer_activation,
+            all_exports: retained.all_exports,
         }
     }
 
@@ -2087,7 +2173,9 @@ impl<'a> ModuleEvaluation<'a> {
             let parent = self.evaluators.get_mut(&parent)?;
             let body = match kind {
                 ScopeKind::Class => parent.class_body(&mut self.results, definition)?,
-                ScopeKind::Function => parent.activation_body(&mut self.results, definition)?,
+                ScopeKind::Function | ScopeKind::Annotation => {
+                    parent.activation_body(&mut self.results, definition)?
+                }
                 // List, set and dict comprehensions run inline in their
                 // definer's graph; a generator expression has its own body.
                 ScopeKind::Comprehension
@@ -2156,7 +2244,10 @@ impl<'a> ModuleEvaluation<'a> {
         };
         let mut facts = Vec::new();
         for node in self.tree.walk(definition) {
-            if self.tree.node(node).is_expr() && self.table.owner(node) == scope {
+            let owner = self.table.owner(node);
+            if self.tree.node(node).is_expr()
+                && (owner == scope || self.table.scopes.scope(owner).kind == ScopeKind::Annotation)
+            {
                 facts.push((node, self.identities(node)));
             }
         }
@@ -2282,6 +2373,7 @@ impl<'a> ModuleEvaluation<'a> {
         node: NodeId,
         scopes: &std::collections::HashSet<ScopeId>,
         opaque: Option<&[SourceKey]>,
+        read_opaque: &mut bool,
     ) -> Vec<crate::facts::result::Deferred> {
         let mut refs: Vec<crate::facts::result::Deferred> = Vec::new();
         for evaluator in self.unit_evaluators(scopes) {
@@ -2294,6 +2386,7 @@ impl<'a> ModuleEvaluation<'a> {
                     .copied(),
             );
             for guarded in evaluator.guarded_rows.get(&node).into_iter().flatten() {
+                *read_opaque = true;
                 let generic = opaque.is_none_or(|opaque| {
                     guarded.group.iter().any(|origin| opaque.contains(origin))
                 });

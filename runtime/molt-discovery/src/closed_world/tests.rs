@@ -47,18 +47,15 @@ pub(super) fn run_program_fixture_with_callback(
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
     callback: &super::premise::CallbackWritable,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    use super::program::{ProgramModule, discover_program};
+    use super::program::{ProgramModule, ProgramSource, discover_program};
     use super::scan::ModuleContext;
     use super::transfer::{CodeRebinding, UnitPolicy};
+    use std::sync::Arc;
 
     let target = TargetMinor::from_minor(12).unwrap();
-    let trees: Vec<_> = sources
+    let revisions: Vec<_> = sources
         .iter()
-        .map(|(_, source)| tree_of(source, 12))
-        .collect();
-    let tables: Vec<_> = trees
-        .iter()
-        .map(|tree| super::table::module_table(tree, target))
+        .map(|(_, text)| Arc::new(ProgramSource::parse(text, target).unwrap()))
         .collect();
     let policy = UnitPolicy {
         callback,
@@ -75,11 +72,10 @@ pub(super) fn run_program_fixture_with_callback(
     };
     let modules: Vec<_> = sources
         .iter()
-        .zip(trees.iter().zip(&tables))
-        .map(|(&(name, _), (tree, table))| ProgramModule {
+        .zip(&revisions)
+        .map(|(&(name, _), source)| ProgramModule {
             name,
-            tree,
-            table,
+            source,
             context: ModuleContext {
                 module_name: Some(name),
                 is_package: false,
@@ -421,6 +417,68 @@ fn program_source_closure_refuses_invalid_catalogs_and_roots() {
         run_program_fixture(&[entry], &[root], &[(NodeId(0), "argument".into())]).unwrap_err(),
         ProgramInputError::ContextualModulePolicy(root)
     );
+}
+
+#[test]
+fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
+    use super::premise::CallbackWritable;
+    use super::transfer::{CodeRebinding, UnitPolicy, module_expression_identities};
+    use crate::catalog_generated::{OTHER_IDENTITY, PythonIdentity};
+    let code = concat!(
+        "class Local:\n",
+        "    def f(self, item: dict[str, __import__('late')]): pass\n",
+        "class Explicit:\n",
+        "    global dict\n",
+        "    def g(self, item: dict[str, int]): pass\n",
+    );
+    let target = TargetMinor::Py314;
+    let tree = tree_of(code, target.minor());
+    let table = super::table::module_table(&tree, target);
+    let callback = CallbackWritable::from_premise(Some(&[]), None, Some(&[]));
+    let policy = UnitPolicy {
+        callback: &callback,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: target.minor(),
+        target_sys_platform: None,
+        native_class_preparation: true,
+        activation_arguments: &[],
+        code_rebinding: CodeRebinding::Closed,
+    };
+    let identities: Vec<_> = module_expression_identities(&tree, &table, &policy)
+        .into_iter()
+        .filter(
+            |(node, _)| matches!(tree.node(*node), Node::Name { id, .. } if id.as_ref() == "dict"),
+        )
+        .map(|(_, identities)| identities)
+        .collect();
+    assert_eq!(
+        identities,
+        [
+            PythonIdentity::BUILTIN_DICT.mask() | OTHER_IDENTITY,
+            PythonIdentity::BUILTIN_DICT.mask()
+        ]
+    );
+    let context = super::scan::ModuleContext {
+        module_name: Some("sample"),
+        is_package: false,
+    };
+    let mut evaluation = super::transfer::ModuleEvaluation::new(&tree, &table, &policy);
+    let scan = super::scan::scan_unit(
+        &tree,
+        &table,
+        &mut evaluation,
+        &context,
+        super::scan::ScanUnit::Module,
+        None,
+    )
+    .unwrap();
+    assert!(scan.imports.is_empty());
+    assert!(!scan.uses_runtime_import_protocol);
+    assert!(scan.elements.iter().any(|row| row.source.line == 2));
 }
 
 #[test]
@@ -1784,31 +1842,31 @@ fn recorded_unit_scans(
         .and_then(|target| target.strip_prefix("py3"))
         .and_then(|minor| minor.parse().ok())
         .expect("a target");
-    let tree = tree_of(source, minor);
+    use super::program::{OwnerQuery, ProgramModule, ProgramSource};
+    use std::sync::Arc;
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
-    let mut table = super::table::module_table(&tree, target);
-    let names = &mut table.names;
-    let list = |value: &serde_json::Value, names: &mut Names| -> Option<Vec<cfg::NameId>> {
+    let revision = Arc::new(ProgramSource::parse(source, target).expect("an admitted source"));
+    let tree = revision.tree();
+    let table = revision.table();
+    let list = |value: &serde_json::Value| {
         value.as_array().map(|items| {
             items
                 .iter()
-                .map(|item| names.intern(item.as_str().expect("a name").into()))
-                .collect()
+                .map(|item| Box::<str>::from(item.as_str().expect("a name")))
+                .collect::<Vec<_>>()
         })
     };
-    let foreign = list(&premise["foreign_writes"], names);
-    let universe = list(&premise["foreign_universe"], names);
-    // The scan's own writes come from the module's namespace summary
-    // (`admitted_own_namespace_writes`).
-    let own = crate::namespace_summary::namespace_summary(&tree, None, target)
+    let foreign = list(&premise["foreign_writes"]);
+    let universe = list(&premise["foreign_universe"]);
+    let own = crate::namespace_summary::namespace_summary(tree, None, target)
         .own_names
-        .map(|own| {
-            own.iter()
-                .map(|name| names.intern(name.clone()))
-                .collect::<Vec<_>>()
-        });
-    let callback =
-        CallbackWritable::from_premise(foreign.as_deref(), universe.as_deref(), own.as_deref());
+        .map(|names| names.into_iter().collect::<Vec<_>>());
+    let callback = CallbackWritable::from_spelled_premise(
+        &table.names,
+        foreign.as_deref(),
+        universe.as_deref(),
+        own.as_deref(),
+    );
     let strings = |value: &serde_json::Value| -> Vec<String> {
         value
             .as_array()
@@ -1826,48 +1884,6 @@ fn recorded_unit_scans(
         .into_iter()
         .map(|node| (key_json(tree.source_key(node)).to_string(), node))
         .collect();
-    // `_source_argument_values`: each slot indexes the owner's parameters
-    // in `function_parameter_nodes` order.
-    let arguments: Vec<(crate::tree::NodeId, Box<str>)> = output["source_arguments"]
-        .as_array()
-        .filter(|slots| !slots.is_empty())
-        .map(|slots| {
-            let owner = output["source_owner"].to_string();
-            let parameters = match tree.node(nodes[&owner]) {
-                Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => {
-                    match tree.node(*args) {
-                        Node::Arguments {
-                            posonlyargs,
-                            args,
-                            vararg,
-                            kwonlyargs,
-                            kwarg,
-                            ..
-                        } => posonlyargs
-                            .iter()
-                            .chain(args)
-                            .chain(kwonlyargs)
-                            .chain(vararg)
-                            .chain(kwarg)
-                            .copied()
-                            .collect::<Vec<_>>(),
-                        _ => Vec::new(),
-                    }
-                }
-                _ => Vec::new(),
-            };
-            slots
-                .iter()
-                .map(|slot| {
-                    let index = slot[0].as_u64().expect("a slot") as usize;
-                    (
-                        parameters[index],
-                        slot[1].as_str().expect("a string").into(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     // Under `code_rebinding` the opaque activations decide lookups, so the
     // evaluation key carries them (`evaluation_key`).
     let code_rebinding_opaque: Option<Vec<crate::tree::SourceKey>> =
@@ -1894,7 +1910,7 @@ fn recorded_unit_scans(
         // Every source scan prepares classes natively
         // (`_source_binding_policy`, `PythonClassPreparation.MOLT_NATIVE`).
         native_class_preparation: true,
-        activation_arguments: &arguments,
+        activation_arguments: &[],
         code_rebinding: if premise["code_rebinding"].as_bool() == Some(true) {
             super::transfer::CodeRebinding::Possible {
                 opaque_activation_sources: code_rebinding_opaque.as_deref(),
@@ -1903,41 +1919,84 @@ fn recorded_unit_scans(
             super::transfer::CodeRebinding::Closed
         },
     };
-    let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
-    let context = ModuleContext {
-        module_name: output["module_name"].as_str(),
-        is_package: output["is_package"].as_bool().unwrap_or(false),
+    let module = ProgramModule {
+        name: output["module_name"].as_str().unwrap_or("__main__"),
+        source: &revision,
+        context: ModuleContext {
+            module_name: output["module_name"].as_str(),
+            is_package: output["is_package"].as_bool().unwrap_or(false),
+        },
+        policy: &unit,
+        opaque_activation_sources: None,
     };
-    records
+    let opaque: Vec<Option<Vec<_>>> = records
         .iter()
         .map(|record| {
-            let unit = match record["output"]["source_owner"].as_array() {
-                None => ScanUnit::Module,
-                Some(owner) => ScanUnit::Owner(
-                    *nodes.get(&serde_json::Value::Array(owner.clone()).to_string())?,
-                ),
-            };
-            // `opaque_activation_sources`: the module's own definitions
-            // among them.
-            let opaque: Option<Vec<crate::tree::SourceKey>> =
-                record["premise"]["opaque_activation_sources"]
-                    .as_array()
-                    .map(|sources| {
-                        sources
-                            .iter()
-                            .filter_map(|source| nodes.get(&source.to_string()))
-                            .map(|&node| tree.source_key(node))
-                            .collect()
-                    });
-            scan_unit(
-                &tree,
-                &table,
-                &mut evaluation,
-                &context,
-                unit,
-                opaque.as_deref(),
-            )
+            record["premise"]["opaque_activation_sources"]
+                .as_array()
+                .map(|sources| {
+                    sources
+                        .iter()
+                        .filter_map(|key| nodes.get(&key.to_string()))
+                        .map(|&node| tree.source_key(node))
+                        .collect()
+                })
         })
+        .collect();
+    if records[0]["output"]["source_owner"].is_null() {
+        let mut evaluation = ModuleEvaluation::new(tree, table, &unit);
+        return records
+            .iter()
+            .zip(opaque)
+            .map(|(record, opaque)| {
+                assert!(record["output"]["source_owner"].is_null());
+                scan_unit(
+                    tree,
+                    table,
+                    &mut evaluation,
+                    &module.context,
+                    ScanUnit::Module,
+                    opaque.as_deref(),
+                )
+            })
+            .collect();
+    }
+    let arguments: Vec<Vec<(usize, Box<str>)>> = records
+        .iter()
+        .map(|record| {
+            record["output"]["source_arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|slot| {
+                    (
+                        usize::try_from(slot[0].as_u64().expect("a slot")).unwrap(),
+                        slot[1].as_str().expect("a spelling").into(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let queries: Vec<_> = records
+        .iter()
+        .zip(&arguments)
+        .zip(&opaque)
+        .map(|((record, arguments), opaque)| {
+            let node = nodes
+                .get(&record["output"]["source_owner"].to_string())
+                .expect("a recorded owner");
+            OwnerQuery {
+                owner: tree.source_key(*node),
+                arguments,
+                opaque_activation_sources: opaque.as_deref(),
+            }
+        })
+        .collect();
+    module
+        .scan_owners(&queries)
+        .expect("recorded deferred owners")
+        .into_iter()
+        .map(Some)
         .collect()
 }
 

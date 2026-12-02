@@ -216,6 +216,42 @@ def source_body_argument_classes(
 
 
 @dataclass(frozen=True, slots=True)
+class ResidentPremiseRead:
+    premise: PythonNamespacePremise
+    foreign_slots: frozenset[str]
+    read_opaque: bool
+
+    def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
+        previous = self.premise
+        if previous == premise:
+            return True
+        if (
+            premise is None
+            or premise.foreign_writes is None
+            or previous.foreign_writes is None
+        ):
+            return False
+        if (
+            self.read_opaque
+            and previous.opaque_activation_sources != premise.opaque_activation_sources
+        ):
+            return False
+        # All other policy fields remain exact, including the source universe,
+        # canonical imports, member masks and the rebinding/reflection policy.
+        if previous != replace(
+            premise,
+            foreign_writes=previous.foreign_writes,
+            opaque_activation_sources=previous.opaque_activation_sources,
+        ):
+            return False
+        return self.foreign_slots.isdisjoint(
+            frozenset(previous.foreign_writes).symmetric_difference(
+                premise.foreign_writes
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ScanPremiseReads:
     """Every premise answer one source scan consumed (HF-938 M1, HF-926 cutoff).
 
@@ -231,9 +267,13 @@ class ScanPremiseReads:
     bindings: tuple[PythonBindingPremiseRead, ...]
     export_answers: frozenset[bool]
 
+    resident: tuple[ResidentPremiseRead, ...] = ()
+
     def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
         """Whether a scan view answers every recorded question the same way."""
         if (premise is not None) != self.premise_given:
+            return False
+        if any(not read.holds_under(premise) for read in self.resident):
             return False
         if any(_all_export_answer(premise) != answer for answer in self.export_answers):
             return False
@@ -253,6 +293,7 @@ def _all_export_answer(premise: PythonNamespacePremise | None) -> bool:
 @dataclass(slots=True)
 class _ScanPremiseLog:
     export_answers: set[bool] = field(default_factory=set)
+    resident: set[ResidentPremiseRead] = field(default_factory=set)
 
 
 # The export answers of the scan running in this context, if its consumer
@@ -262,10 +303,18 @@ _SCAN_PREMISE_LOG: contextvars.ContextVar[_ScanPremiseLog | None] = (
 )
 
 
+def record_resident_scan_premise(read: ResidentPremiseRead) -> None:
+    """Record the source-bound dependency proof from a completed Rust solve."""
+    log = _SCAN_PREMISE_LOG.get()
+    if log is not None:
+        log.resident.add(read)
+
+
 def replay_scan_premise_reads(reads: ScanPremiseReads) -> None:
     """Attribute a served scan's answers to the recording scan, if any."""
     log = _SCAN_PREMISE_LOG.get()
     if log is not None:
+        log.resident.update(reads.resident)
         log.export_answers.update(reads.export_answers)
         replay_binding_premise_reads(reads.bindings)
 
@@ -286,6 +335,7 @@ def collect_scan_premise_reads(
                 premise is not None,
                 tuple(dict.fromkeys(bindings)),
                 frozenset(log.export_answers),
+                tuple(log.resident),
             )
     finally:
         _SCAN_PREMISE_LOG.reset(token)

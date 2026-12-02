@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 9
+version = 10
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -91,6 +91,7 @@ fields = [
 name = "SyntaxFactsRequest"
 doc = "One discovery wave: every newly admitted source, described for one target minor."
 fields = [
+  { name = "operation", type = "u64?", doc = "Resident source operation, or null for a stateless query." },
   { name = "target_minor", type = "u8", doc = "The CPython 3.x minor whose grammar and symbol table apply (12-15)." },
   { name = "store", type = "str?", doc = "The content-addressed table store root, or null for none." },
   { name = "sources", type = "[SyntaxFactsSource]" },
@@ -123,6 +124,7 @@ fields = [
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
   { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
+  { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },
 ]
 
 [[struct]]
@@ -196,4 +198,237 @@ fields = [
   { name = "producer", type = "str", doc = "The producer fingerprint: the digest of the molt-discovery sources that computed the facts." },
   { name = "results", type = "[SyntaxFactsResult]" },
   { name = "elapsed_us", type = "u64", doc = "Producer wall time for the wave, in microseconds." },
+]
+
+[[struct]]
+name = "OwnerScanArgument"
+doc = "A finite string supplied to a declaration parameter."
+fields = [
+  { name = "slot", type = "u32" },
+  { name = "value", type = "str" },
+]
+
+[[struct]]
+name = "DeferredOwnerQuery"
+doc = "A source key and proved argument values for one executable body."
+fields = [
+  { name = "owner", type = "SourceKey" },
+  { name = "arguments", type = "[OwnerScanArgument]" },
+]
+
+[[struct]]
+name = "OwnerScanPremise"
+doc = "The local binding inputs shared by a batch from one admitted source."
+fields = [
+  { name = "foreign_writes", type = "[str]?" },
+  { name = "foreign_universe", type = "[str]?" },
+  { name = "noncanonical_imports", type = "[str]" },
+  { name = "member_writes", type = "[u64]" },
+  { name = "entry_member_writes", type = "[u64]" },
+  { name = "code_rebinding", type = "bool" },
+  { name = "opaque_activation_sources", type = "[SourceKey]?" },
+]
+
+[[struct]]
+name = "OwnerScansRequest"
+doc = "A batch from one source revision. The source descriptor identifies its normalized UTF-8 text."
+fields = [
+  { name = "operation", type = "u64", doc = "The producer client operation that owns this source revision." },
+  { name = "target_minor", type = "u8" },
+  { name = "target_sys_platform", type = "str?" },
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "module_name", type = "str?" },
+  { name = "is_package", type = "bool" },
+  { name = "source_execution_names", type = "[str]", doc = "Reference spellings used by the source execution resolver." },
+  { name = "premise", type = "OwnerScanPremise" },
+  { name = "queries", type = "[DeferredOwnerQuery]" },
+]
+
+[[struct]]
+name = "OwnerKeyword"
+doc = "A formal parameter accepting a keyword."
+fields = [
+  { name = "name", type = "str" },
+  { name = "key", type = "u32" },
+]
+
+[[struct]]
+name = "OwnerDeclaration"
+doc = "One declared callable. Integers select keys in the response dictionary."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "kind", type = "str" },
+  { name = "positional", type = "[u32]" },
+  { name = "vararg", type = "u32?" },
+  { name = "keywords", type = "[OwnerKeyword]" },
+  { name = "kwarg", type = "u32?" },
+  { name = "required", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerResult"
+doc = "Source origins returned or yielded by a callable."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "returned", type = "[u32]" },
+  { name = "returned_exposed", type = "[u32]" },
+  { name = "yielded", type = "[u32]" },
+  { name = "yielded_exposed", type = "[u32]" },
+  { name = "returns_calls_only", type = "bool" },
+]
+
+[[struct]]
+name = "OwnerAttribute"
+doc = "A source member selection."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "name", type = "str" },
+  { name = "receivers", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerElement"
+doc = "The value selected by one Python element protocol."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "protocol", type = "str" },
+  { name = "origins", type = "[u32]" },
+  { name = "key", type = "str?" },
+]
+
+[[struct]]
+name = "OwnerCallable"
+doc = "A read of a value that may be callable. The identity mask is little-word-first."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "identity_words", type = "[u64]" },
+]
+
+[[struct]]
+name = "OwnerCompletion"
+doc = "A source await or yield-from."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "origins", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerWrite"
+doc = "An attribute write on a source receiver."
+fields = [
+  { name = "source", type = "u32" },
+  { name = "owner", type = "u32?" },
+  { name = "receivers", type = "[u32]" },
+  { name = "names", type = "[str]?" },
+]
+
+[[struct]]
+name = "OwnerLiteralClass"
+doc = "Known strings of an activation partition, or null for arbitrary strings."
+fields = [
+  { name = "strings", type = "[str]?" },
+]
+
+[[struct]]
+name = "OwnerPartition"
+doc = "The literal classes of a declaration’s positional arguments."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "classes", type = "[OwnerLiteralClass]" },
+]
+
+[[struct]]
+name = "OwnerDemand"
+doc = "An observed use of a source value."
+fields = [
+  { name = "source", type = "u32" },
+  { name = "phase", type = "str" },
+  { name = "argument_count", type = "u32?" },
+  { name = "owner", type = "u32?" },
+  { name = "argument_call", type = "u32?" },
+]
+
+[[struct]]
+name = "OwnerExport"
+doc = "The source initializer’s export outcome."
+fields = [
+  { name = "status", type = "str" },
+  { name = "names", type = "[str]" },
+  { name = "reason", type = "str?" },
+]
+
+[[struct]]
+name = "OwnerCallOperand"
+doc = "A positional, keyword or unpacked operand and its source values."
+fields = [
+  { name = "position", type = "u32?" },
+  { name = "keyword", type = "str?" },
+  { name = "direct", type = "[u32]" },
+  { name = "exposed", type = "[u32]" },
+ ]
+
+[[struct]]
+name = "OwnerCall"
+doc = "A reached call with its argument and result provenance."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "callees", type = "[u32]" },
+  { name = "intrinsic_result", type = "[u64]" },
+  { name = "arguments", type = "[OwnerCallOperand]" },
+  { name = "argument_strings", type = "[str?]" },
+  { name = "bound_update_keys", type = "[str]?" },
+  { name = "unbound_update_keys", type = "[str]?" },
+  { name = "dispatch", type = "str" },
+  { name = "frame", type = "u32?" },
+ ]
+
+[[struct]]
+name = "OwnerRuntimeCall"
+doc = "A conditional call whose complete import request must be resolved at runtime."
+fields = [
+  { name = "identities", type = "[u64]" },
+  { name = "site", type = "u32" },
+  { name = "returned_modules", type = "[str]" },
+  { name = "returned_sources", type = "[u32]" },
+  { name = "returned_exposed", type = "[u32]" },
+ ]
+
+[[struct]]
+name = "OwnerTransfer"
+doc = "Complete facts of an admitted deferred body, indexed in its source-key dictionary."
+fields = [
+  { name = "declarations", type = "[OwnerDeclaration]" },
+  { name = "result", type = "OwnerResult?" },
+  { name = "attributes", type = "[OwnerAttribute]" },
+  { name = "elements", type = "[OwnerElement]" },
+  { name = "callables", type = "[OwnerCallable]" },
+  { name = "calls", type = "[OwnerCall]" },
+  { name = "runtime_calls", type = "[OwnerRuntimeCall]" },
+  { name = "completions", type = "[OwnerCompletion]" },
+  { name = "attribute_writes", type = "[OwnerWrite]" },
+  { name = "partitions", type = "[OwnerPartition]" },
+  { name = "demands", type = "[OwnerDemand]" },
+  { name = "exports", type = "OwnerExport" },
+]
+
+[[struct]]
+name = "OwnerScanAnswer"
+doc = "A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record."
+fields = [
+  { name = "keys", type = "[SourceKey]" },
+  { name = "read_opaque", type = "bool" },
+  { name = "transfer", type = "OwnerTransfer?" },
+]
+
+[[struct]]
+name = "OwnerScansResponse"
+doc = "One source’s ordered answers. A changed path requests a fresh source snapshot."
+fields = [
+  { name = "producer", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "source_missing", type = "bool" },
+  { name = "source_parsed", type = "bool" },
+  { name = "initializer_solves", type = "u64" },
+  { name = "foreign_slots", type = "[str]" },
+  { name = "answers", type = "[OwnerScanAnswer]" },
 ]
