@@ -309,6 +309,23 @@ including index reads, cache memory, evictions and end-to-end compiler time.
 The measurements above assume an equally likely read of every function. The
 current lowering reader still admits whole modules.
 
+A three-revision import fixture illustrates why the reader's actual requests
+matter. On each of native and linked Wasm, provider withdrawal changed five of
+94 final functions. The next edit changed two of 96. With all earlier body
+digests resident, the native requests needed 10,963 and 7,601 uncompressed
+bytes. The corresponding Wasm requests needed 10,955 and 7,593. In both edits
+every new function in an affected module changed together with the rest of
+that module. Whole-module and per-function grouping therefore expanded the
+same number of bytes on these edits. This grouping replay used the final IR
+from executable differential tests. It excludes eviction and index traffic.
+
+Across targets, 86 bodies totaling 1,065,575 bytes matched exactly in each
+revision. The native and Wasm fixtures had different source roots. Aligning
+only application source paths and their matching literal values for diagnosis
+left two differing functions, both in the `sys` initializer. Shared storage
+can reuse bodies whose actual digests agree while each program retains its
+own target, source paths and code-generation identity.
+
 ### Checking the discovery result
 
 Use a positive rule stratum for current reachability. A candidate set closed under the rules

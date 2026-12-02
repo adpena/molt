@@ -416,8 +416,13 @@ Design, in three slices that land separately:
    hourly and unlinks by age and size at background I/O priority, so deletion
    never waits for a reader and the budget holds.
 3. Module lowering replaces hand-scoped inputs (`_ScopedLoweringInputs`) with
-   recorded reads and moves its payloads to the same files; the SQLite store
-   then has no consumer and is deleted.
+   recorded reads and publishes its payloads in immutable storage. The stdlib
+   intrinsic-facts reader and writer in `molt.cli.module_graph_cache` also use
+   SQLite. Move both of those operations together, preserving the source and
+   producer identity, the read size bound and consumer validation before
+   renewal. Retire the SQLite writer and its maintenance paths after both
+   record kinds have migrated. Existing shared namespaces retain their
+   lifetime-lease retirement protocol.
 
 Slice 1 result (interleaved discovery A/B against 207478f220, fresh cache per
 run, 2 runs): `import asyncio` import-scan bytes fell from 56.29 MB to 25.07 MB
