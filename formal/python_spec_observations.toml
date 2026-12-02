@@ -317,3 +317,10 @@ next = "Separate manual versus scheduled lease evidence from object tracing and 
 id = "contextvars.python-object-surface"
 description = "Constructor and receiver admission, generic aliases, token metadata, hashability, mutability and helper types."
 next = "Inventory versioned constructor and introspection cases independently of state-transition proofs."
+
+[[fixtures.observations]]
+id = "contextvars.same-thread-reentry"
+description = "Reject reentry before invoking a callback, restore the predecessor, and allow a later sequential use."
+model = "formal/lean/MoltPython/Spec/ContextRun.lean"
+checker = "formal/tests/check_python_context_run.py"
+next = "Run the exact compiled guest fixture; runtime scheduling and independent thread entry remain separate."

@@ -87,6 +87,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ContextProtocol,
              `MoltPython.Spec.TaskCancellation,
              `MoltPython.Spec.ContextToken,
+             `MoltPython.Spec.ContextRun,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
 @[default_target]

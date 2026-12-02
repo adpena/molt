@@ -819,3 +819,16 @@ bindings and a subsequent reset. Molt's native method registration
 gates these two methods on a target minor of at least 14 and delegates
 exit to its existing reset implementation.
 See [CPython's token methods](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L1224-L1266).
+
+`state.context_run` covers nested single-threaded Context activation.
+Reentry rejects any still-active Context, not just the current one,
+before calling the submitted callback. The caller's Context is
+restored whether the callback returns or raises, and former
+activations can be entered again. Lean proves rejection and
+predecessor restoration for arbitrary stacks. The executable oracle
+observes actual sentinels, argument and return identity, exception
+identity and context, and whether switching Context preserves a
+caller-handled exception. It does not model concurrent entry,
+allocation failure, callback binding errors, or scheduler leases.
+See [PEP 567](https://peps.python.org/pep-0567/#contextvars-context)
+and [CPython's Context.run](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L737-L761).
