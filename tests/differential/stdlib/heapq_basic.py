@@ -26,6 +26,25 @@ try:
 except Exception as exc:
     print(type(exc).__name__, exc)
 
+range_heap = list(range(64))
+heap_alias = range_heap
+total = 0
+for i in range(80):
+    total += heapq.heapreplace(range_heap, (i * 73) % 2048)
+print(total, heap_alias is range_heap, len(heap_alias), heap_alias[0])
+
+for operation, arguments in (
+    (heapq.heapify, ((),)),
+    (heapq.heappop, ((),)),
+    (heapq.heappush, ((), 1)),
+    (heapq.heapreplace, ((), 1)),
+    (heapq.heappushpop, ((), 1)),
+):
+    try:
+        operation(*arguments)
+    except TypeError as exc:
+        print(type(exc).__name__, exc)
+
 print(heapq.nsmallest(3, [5, 1, 3, 2, 4]))
 print(heapq.nlargest(2, [5, 1, 3, 2, 4]))
 

@@ -231,3 +231,78 @@ fn memoryview_cast_shape_reads_each_list_and_tuple_storage_without_promotion() {
         dec_ref_bits(py, owner);
     });
 }
+
+#[test]
+fn heapq_mutates_each_managed_list_representation_in_place() {
+    use super::list_storage::ListStorage;
+    use super::ops_heapq::{
+        molt_heapq_heapify_attached_body, molt_heapq_heappop_attached_body,
+        molt_heapq_heappush_attached_body, molt_heapq_heappushpop_attached_body,
+        molt_heapq_heapreplace_attached_body,
+    };
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::concurrency::gil::with_gil(|py| {
+        for storage in [TYPE_ID_LIST, TYPE_ID_LIST_INT, TYPE_ID_LIST_BOOL] {
+            let bits = |value: u8| match storage {
+                TYPE_ID_LIST_BOOL => MoltObject::from_bool(value != 0).bits(),
+                _ => MoltObject::from_int(value.into()).bits(),
+            };
+            let check = |initial: &[u8],
+                         expected: &[u8],
+                         result: Option<u8>,
+                         promoted: bool,
+                         operation: &dyn Fn(u64) -> u64| {
+                let ptr = match storage {
+                    TYPE_ID_LIST_INT => {
+                        let raw: Vec<i64> = initial.iter().map(|&value| value.into()).collect();
+                        builders::alloc_list_int_from_raw_slice(py, &raw).unwrap()
+                    }
+                    TYPE_ID_LIST_BOOL => {
+                        builders::alloc_list_bool_from_raw_slice(py, initial).unwrap()
+                    }
+                    _ => {
+                        let values: Vec<u64> = initial.iter().copied().map(bits).collect();
+                        crate::alloc_list(py, &values)
+                    }
+                };
+                assert_eq!(unsafe { object_type_id(ptr) }, storage);
+                let receiver = MoltObject::from_ptr(ptr).bits();
+                let alias = ListStorage::from_bits(py, receiver).unwrap();
+                let returned = operation(receiver);
+                assert!(!crate::exception_pending(py));
+                assert_eq!(
+                    returned,
+                    result.map_or_else(|| MoltObject::none().bits(), bits)
+                );
+                assert_eq!(alias.len(), Some(expected.len()));
+                for (index, &value) in expected.iter().enumerate() {
+                    assert_eq!(alias.item(index).unwrap().bits(), bits(value));
+                }
+                let expected_storage = if promoted { TYPE_ID_LIST } else { storage };
+                assert_eq!(unsafe { object_type_id(ptr) }, expected_storage);
+                dec_ref_bits(py, returned);
+                dec_ref_bits(py, receiver);
+            };
+
+            check(&[1, 0, 1], &[0, 1, 1], None, true, &|heap| {
+                molt_heapq_heapify_attached_body(py, heap)
+            });
+            check(&[1, 1], &[0, 1, 1], None, true, &|heap| {
+                molt_heapq_heappush_attached_body(py, heap, bits(0))
+            });
+            check(&[0, 1, 1], &[1, 1], Some(0), true, &|heap| {
+                molt_heapq_heappop_attached_body(py, heap)
+            });
+            check(&[0, 1, 1], &[1, 1, 1], Some(0), true, &|heap| {
+                molt_heapq_heapreplace_attached_body(py, heap, bits(1))
+            });
+            check(&[0, 1, 1], &[1, 1, 1], Some(0), true, &|heap| {
+                molt_heapq_heappushpop_attached_body(py, heap, bits(1))
+            });
+            check(&[1, 1], &[1, 1], Some(0), false, &|heap| {
+                molt_heapq_heappushpop_attached_body(py, heap, bits(0))
+            });
+        }
+    });
+}
