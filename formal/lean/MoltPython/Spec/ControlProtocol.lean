@@ -223,3 +223,80 @@ end AugmentedSlice
 def augmentedSliceOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM AugmentedSlice.probe
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace SliceConstantScope
+
+/-- Observed safe atom family; using Python == here would wrongly unify
+    False, 0, and 0.0. No structural rule for arbitrary constants is assumed. -/
+inductive Bound where
+  | integer (n : Nat) | falseValue | floatZero
+  deriving DecidableEq
+
+structure Place where
+  unit : Nat
+  stop : Bound
+  literal : Bool
+  explicit : Bool
+
+inductive Key where
+  | pooled (unit : Nat) (stop : Bound)
+  | temporary (call : Nat) (phase : Nat)
+  deriving DecidableEq
+
+def keys (minor call : Nat) (site : Place) : List Key :=
+  if site.literal && 14 ≤ minor then
+    [.pooled site.unit site.stop, .pooled site.unit site.stop]
+  else if AugmentedSlice.sameKey minor site.explicit false then
+    [.temporary call 0, .temporary call 0]
+  else
+    [.temporary call 0, .temporary call 1]
+
+theorem pooled_different_compile_units (bound : Bound) :
+    Key.pooled 0 bound ≠ Key.pooled 1 bound := by intro h; cases h
+
+theorem pooled_does_not_alias_bool_and_int (unit : Nat) :
+    Key.pooled unit .falseValue ≠ Key.pooled unit (.integer 0) := by
+  intro h
+  cases h
+
+private def aliasClasses (items : List Key) : List Nat :=
+  (items.foldl (fun (seen, result) key =>
+    match seen.idxOf? key with
+    | some i => (seen, result ++ [i])
+    | none => (seen ++ [key], result ++ [seen.length])) (([], []) : List Key × List Nat)).2
+
+private def sites (name : String) : Except String (Place × Place) :=
+  let five : Place := ⟨0, .integer 5, true, false⟩
+  let explicit := { five with explicit := true }
+  let dynamic := { five with literal := false }
+  match name with
+  | "same-function" | "sibling-functions" => pure (five, five)
+  | "other-bound" => pure (five, { five with stop := .integer 6 })
+  | "explicit-literal" => pure (explicit, explicit)
+  | "explicit-dynamic" =>
+    let site := { dynamic with explicit := true }
+    pure (site, site)
+  | "mixed-step" => pure (five, explicit)
+  | "implicit-dynamic" => pure (dynamic, dynamic)
+  | "separate-compilations" => pure (five, { five with unit := 1 })
+  | "bool-int" => pure ({ five with stop := .falseValue }, { five with stop := .integer 0 })
+  | "float-int" => pure ({ five with stop := .floatZero }, { five with stop := .integer 0 })
+  | "negative-zero" =>
+    pure ({ dynamic with stop := .floatZero }, { five with stop := .floatZero })
+  | "literal-then-dynamic" => pure (five, dynamic)
+  | _ => throw "unknown slice constant fixture"
+
+private def probe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  unless 12 ≤ minor && minor ≤ 15 do throw "unsupported Python minor"
+  let (a, b) ← row.getObjValAs? String "case" >>= sites
+  return toJson (aliasClasses (keys minor 0 a ++ keys minor 1 b))
+
+end SliceConstantScope
+
+def sliceConstantScopeOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM SliceConstantScope.probe
+end MoltPython.Spec

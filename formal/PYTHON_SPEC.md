@@ -1545,3 +1545,18 @@ failure keeps the failing exception. The test checks actual CPython
 3.12–3.15 callbacks, not slice constant reuse across distinct executions.
 See [CPython 3.14's lowering](https://github.com/python/cpython/blob/v3.14.10/Python/codegen.c#L5346-L5427).
 The checker is not evidence of native or Wasm guest parity.
+
+`syntax.slice_constant_scope` checks aliases between the four observable
+keys from two augmented assignments while all keys remain live. In the
+tested CPython 3.14–3.15 cases, equal constant slices share identity across
+sibling functions from one compilation, but not separate compilations of
+the same source. Constant keys distinguish the bound types `bool`,
+`int`, and `float`, even for equal numeric values. Matching dynamic
+bounds don't get pooled; explicit dynamic slices still retain a key
+within the transaction. The 3.12–3.13 controls keep their earlier
+allocation and identity rules. The negative zero probe is a dynamic
+syntax control here, not a claim about floating-point key canonicalization.
+Sources: [compiler constant cache](https://github.com/python/cpython/blob/v3.15.2/Python/compile.c#L72-L98)
+and [recursive slice constant keys](https://github.com/python/cpython/blob/v3.15.2/Objects/codeobject.c#L2881-L2911).
+The checker does not model arbitrary constants, serialization, allocation
+failure, or native and Wasm product parity.
