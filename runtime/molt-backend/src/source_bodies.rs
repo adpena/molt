@@ -1,12 +1,13 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_discovery::{
     CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
 };
 use molt_ir::call_binding::KeywordNames;
+use molt_ir::deterministic_hash::HashMap;
 use molt_ir::frame_entry::FrameShape;
 use molt_ir::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO};
 use molt_ir::tir::op_kinds_generated::{

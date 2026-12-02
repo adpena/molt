@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 
 type Key = (u32, u32, u32, u32, &'static str);
+type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
 fn encode_key(key: &SourceKey) -> Key {
     (key.line, key.col, key.end_line, key.end_col, key.kind)
@@ -20,7 +21,7 @@ struct Body<'a> {
     max_call_stack: usize,
     ops: &'a [SourceOp],
     locals: &'a [String],
-    captures: Vec<(Key, usize, &'a [(usize, usize)])>,
+    captures: Vec<EncodedCapture<'a>>,
 }
 
 #[derive(Serialize)]
