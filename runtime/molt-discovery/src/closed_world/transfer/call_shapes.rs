@@ -260,6 +260,25 @@ impl<'a> Evaluator<'a> {
             // Only the acquisition's successful result identity is known.
             return CallSemantics::of(fact, UNKNOWN_PYTHON_EFFECTS);
         }
+        if exact
+            && self
+                .callback
+                .normal_none(callee.identities, self.policy.normal_none_intrinsics)
+        {
+            let result = results.scalar(crate::value::Scalar::None, true);
+            let mut semantics = CallSemantics::of(
+                Fact {
+                    effects: NO_EFFECTS,
+                    identities: results.get(result).identities,
+                    result,
+                },
+                UNKNOWN_PYTHON_EFFECTS,
+            );
+            // This describes only normal completion. Invocation and argument
+            // release may still raise, run Python, or mutate the namespace.
+            semantics.projected = true;
+            return semantics;
+        }
         if callee
             .identities
             .intersects(PythonIdentity::INSPECT_CURRENTFRAME.mask())

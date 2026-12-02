@@ -349,6 +349,7 @@ def _policy_inputs(policy: dict[str, object]) -> dict[str, object]:
         "own_names": None if own is None else names(own["names"]),  # type: ignore[index]
         "callback_member_writes": mask(policy["callback_member_writes"]),
         "entry_invalid_members": mask(policy["entry_invalid_members"]),
+        "normal_none_intrinsics": mask(policy.get("normal_none_intrinsics", 0)),
         "class_preparation": policy["class_preparation"],
     }
 

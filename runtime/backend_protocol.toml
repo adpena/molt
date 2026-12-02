@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 11
+version = 12
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -225,6 +225,7 @@ fields = [
   { name = "noncanonical_imports", type = "[str]" },
   { name = "member_writes", type = "[u64]" },
   { name = "entry_member_writes", type = "[u64]" },
+  { name = "normal_none_intrinsics", type = "[u64]", doc = "Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime." },
   { name = "code_rebinding", type = "bool" },
   { name = "opaque_activation_sources", type = "[SourceKey]?" },
 ]
@@ -430,6 +431,7 @@ fields = [
   { name = "source_parsed", type = "bool" },
   { name = "initializer_solves", type = "u64" },
   { name = "foreign_slots", type = "[str]" },
+  { name = "normal_result_reads", type = "[u64]", doc = "Runtime result identities queried while solving this batch, including reused initializer state." },
   { name = "answers", type = "[OwnerScanAnswer]" },
 ]
 

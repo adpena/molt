@@ -46,7 +46,7 @@ use crate::catalog_generated::{
 use crate::closed_world::cfg::{
     BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
 };
-use crate::closed_world::premise::{CallbackReadLog, CallbackReader, CallbackWritable};
+use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
 use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;
@@ -87,6 +87,8 @@ pub struct UnitPolicy<'p> {
     /// Canonical members a graph writer may have changed before the module
     /// starts (`entry_invalid_members`).
     pub entry_invalid_members: MemberMask,
+    /// Exact intrinsic identities whose normal return is None in the selected runtime.
+    pub normal_none_intrinsics: IdentityMask,
     /// Whether another module writes this module's `__builtins__`.
     pub foreign_writes_builtins: bool,
     /// The target Python minor (major 3).
@@ -113,6 +115,7 @@ pub(super) struct UnitPolicyInputs {
     noncanonical_imports: Vec<String>,
     callback_member_writes: MemberMask,
     entry_invalid_members: MemberMask,
+    normal_none_intrinsics: IdentityMask,
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
@@ -127,6 +130,17 @@ enum CodeRebindingInputs {
     Possible(Option<Vec<SourceKey>>),
 }
 
+impl UnitPolicyInputs {
+    pub(super) fn observed(
+        policy: &UnitPolicy<'_>,
+        reads: &crate::closed_world::premise::PolicyReads,
+    ) -> Self {
+        let mut inputs = Self::from(policy);
+        inputs.normal_none_intrinsics &= reads.normal_results();
+        inputs
+    }
+}
+
 impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
     fn from(policy: &UnitPolicy<'_>) -> Self {
         let UnitPolicy {
@@ -135,6 +149,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             noncanonical_imports,
             callback_member_writes,
             entry_invalid_members,
+            normal_none_intrinsics,
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
@@ -155,6 +170,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             noncanonical_imports: noncanonical_imports.to_vec(),
             callback_member_writes,
             entry_invalid_members,
+            normal_none_intrinsics,
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),
@@ -477,7 +493,7 @@ struct Evaluator<'a> {
     tree: &'a Tree,
     table: &'a ModuleTable,
     policy: &'a UnitPolicy<'a>,
-    callback: CallbackReader<'a>,
+    callback: PolicyReader<'a>,
     solved: SolvedScope,
 }
 
@@ -784,7 +800,7 @@ impl<'a> Evaluator<'a> {
         tree: &'a Tree,
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
-        reads: Option<&'a CallbackReadLog>,
+        reads: Option<&'a PolicyReadLog>,
     ) -> (Self, Results) {
         let mut results = Results::new();
         if !policy.activation_arguments.is_empty() {
@@ -794,7 +810,7 @@ impl<'a> Evaluator<'a> {
             tree,
             table,
             policy,
-            CallbackReader::new(policy.callback, reads),
+            PolicyReader::new(policy.callback, reads),
             ScopeId::MODULE,
             HashMap::new(),
             false,
@@ -808,7 +824,7 @@ impl<'a> Evaluator<'a> {
         tree: &'a Tree,
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
-        callback: CallbackReader<'a>,
+        callback: PolicyReader<'a>,
         scope: ScopeId,
         entries: HashMap<NameId, Resolution>,
         entry_tainted: bool,
@@ -1860,7 +1876,7 @@ impl<'a> ModuleEvaluation<'a> {
         tree: &'a Tree,
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
-        reads: Option<&'a CallbackReadLog>,
+        reads: Option<&'a PolicyReadLog>,
     ) -> Self {
         let (evaluator, results) = Evaluator::solved_module_observing(tree, table, policy, reads);
         ModuleEvaluation {
@@ -1891,9 +1907,9 @@ impl<'a> ModuleEvaluation<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
         retained: SolvedModule,
-        reads: &'a CallbackReadLog,
+        reads: &'a PolicyReadLog,
     ) -> Self {
-        let callback = CallbackReader::new(policy.callback, Some(reads));
+        let callback = PolicyReader::new(policy.callback, Some(reads));
         let evaluators = retained
             .scopes
             .into_iter()

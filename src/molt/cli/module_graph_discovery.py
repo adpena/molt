@@ -71,7 +71,6 @@ from molt.compiler_analysis.python_imports import (
 from molt.compiler_analysis.python_import_scan import (
     ScanPremiseReads,
     collect_scan_premise_reads,
-    ResidentPremiseRead,
     record_resident_scan_premise,
 )
 from molt.compiler_analysis.python_namespace_graph import (
@@ -2848,13 +2847,8 @@ def _load_module_import_scan(
         if resident is not None:
             requests = resident.requests
             assert namespace_premise is not None
-            record_resident_scan_premise(
-                ResidentPremiseRead(
-                    namespace_premise,
-                    resident.foreign_slots,
-                    resident.answer.read_opaque,
-                )
-            )
+            assert resident.premise_read is not None
+            record_resident_scan_premise(resident.premise_read)
         else:
             if tree is None:
                 assert source is not None

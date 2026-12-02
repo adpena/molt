@@ -220,6 +220,7 @@ class ResidentPremiseRead:
     premise: PythonNamespacePremise
     foreign_slots: frozenset[str]
     read_opaque: bool
+    normal_result_reads: int
 
     def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
         previous = self.premise
@@ -236,12 +237,17 @@ class ResidentPremiseRead:
             and previous.opaque_activation_sources != premise.opaque_activation_sources
         ):
             return False
+        if self.normal_result_reads & (
+            previous.normal_none_intrinsics ^ premise.normal_none_intrinsics
+        ):
+            return False
         # All other policy fields remain exact, including the source universe,
         # canonical imports, member masks and the rebinding/reflection policy.
         if previous != replace(
             premise,
             foreign_writes=previous.foreign_writes,
             opaque_activation_sources=previous.opaque_activation_sources,
+            normal_none_intrinsics=previous.normal_none_intrinsics,
         ):
             return False
         return self.foreign_slots.isdisjoint(

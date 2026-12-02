@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use super::{ProgramModule, ProgramSource};
 use crate::TargetMinor;
-use crate::closed_world::premise::{CallbackReadLog, CallbackReads};
+use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
 use crate::closed_world::scope::ScopeKind;
 use crate::closed_world::table::ModuleTable;
@@ -157,9 +157,14 @@ pub struct OwnerEvaluationCache {
     retained: Option<ResidentEvaluation>,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
+    normal_result_reads: crate::catalog_generated::IdentityMask,
 }
 
 impl OwnerEvaluationCache {
+    pub fn normal_result_reads(&self) -> crate::catalog_generated::IdentityMask {
+        self.normal_result_reads
+    }
+
     pub fn foreign_slots(&self) -> &[Box<str>] {
         &self.foreign_slots
     }
@@ -172,7 +177,7 @@ impl OwnerEvaluationCache {
 struct ResidentEvaluation {
     source: Weak<ProgramSource>,
     inputs: UnitPolicyInputs,
-    reads: CallbackReads,
+    reads: PolicyReads,
     solved: SolvedModule,
 }
 
@@ -205,13 +210,14 @@ impl ProgramModule<'_, '_> {
             return Err(OwnerQueryError::ContextualBasePolicy);
         }
         if queries.is_empty() {
+            cache.foreign_slots.clear();
+            cache.normal_result_reads = Default::default();
             return Ok(Vec::new());
         }
-        let inputs = UnitPolicyInputs::from(self.policy);
-        let log = CallbackReadLog::default();
+        let log = PolicyReadLog::default();
         let mut shared = cache.retained.take().and_then(|prior| {
             (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
-                && prior.inputs == inputs
+                && prior.inputs == UnitPolicyInputs::observed(self.policy, &prior.reads)
                 && prior.reads.holds_under(self.policy.callback))
             .then(|| {
                 log.extend(prior.reads);
@@ -294,6 +300,7 @@ impl ProgramModule<'_, '_> {
         }
         let retained = shared.map(ModuleEvaluation::retain);
         let reads = log.finish();
+        cache.normal_result_reads = reads.normal_results();
         cache.foreign_slots = reads
             .named_slots()
             .map(|id| source.table().names.get(id).clone())
@@ -305,7 +312,7 @@ impl ProgramModule<'_, '_> {
         if let Some(solved) = retained {
             cache.retained = Some(ResidentEvaluation {
                 source: Arc::downgrade(source),
-                inputs,
+                inputs: UnitPolicyInputs::observed(self.policy, &reads),
                 reads,
                 solved,
             });

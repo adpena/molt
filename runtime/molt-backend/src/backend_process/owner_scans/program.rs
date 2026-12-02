@@ -23,6 +23,7 @@ struct Input {
     premise: wire::OwnerScanPremise,
     callback: CallbackWritable,
     opaque: Option<Vec<SourceKey>>,
+    normal_none_intrinsics: Bits<4>,
     entry_members: Bits<3>,
     members: Bits<3>,
 }
@@ -34,6 +35,7 @@ impl Input {
             noncanonical_imports: &self.premise.noncanonical_imports,
             callback_member_writes: self.members,
             entry_invalid_members: self.entry_members,
+            normal_none_intrinsics: self.normal_none_intrinsics,
             foreign_writes_builtins: self
                 .premise
                 .foreign_writes
@@ -203,6 +205,7 @@ impl OwnerSession {
             premise: premise.clone(),
             callback,
             opaque,
+            normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
         }))

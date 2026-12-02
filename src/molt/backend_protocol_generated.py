@@ -225,6 +225,8 @@ class OwnerScanPremise(
     noncanonical_imports: tuple[str, ...]
     member_writes: tuple[int, ...]
     entry_member_writes: tuple[int, ...]
+    # Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime.
+    normal_none_intrinsics: tuple[int, ...]
     code_rebinding: bool
     opaque_activation_sources: tuple[SourceKey, ...] | None
 
@@ -447,6 +449,8 @@ class OwnerScansResponse(
     source_parsed: bool
     initializer_solves: int
     foreign_slots: tuple[str, ...]
+    # Runtime result identities queried while solving this batch, including reused initializer state.
+    normal_result_reads: tuple[int, ...]
     answers: tuple[OwnerScanAnswer, ...]
 
 

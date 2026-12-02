@@ -338,10 +338,12 @@ def test_every_table_shares_one_producer_child(tmp_path: Path) -> None:
 
 
 def test_deferred_owner_wave_uses_only_the_queued_revision(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
     from molt.compiler_analysis.python_import_scan import (
         collect_scan_premise_reads,
         record_resident_scan_premise,
-        ResidentPremiseRead,
     )
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
@@ -415,16 +417,36 @@ def test_deferred_owner_wave_uses_only_the_queued_revision(tmp_path: Path) -> No
     ]
     changed_premise = PythonNamespacePremise(("__all__",), 0, 0, ())
     with collect_scan_premise_reads(premise) as freeze:
-        record_resident_scan_premise(
-            ResidentPremiseRead(
-                premise, restored.foreign_slots, restored.answer.read_opaque
-            )
-        )
+        assert restored.premise_read is not None
+        record_resident_scan_premise(restored.premise_read)
     certificate = freeze()
     assert certificate.holds_under(premise)
+
+    archive_path = int(PythonIdentity.INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH)
+    selected = replace(premise, normal_none_intrinsics=archive_path)
+    assert certificate.holds_under(selected)
     assert not certificate.holds_under(changed_premise)
     assert not certificate.holds_under(None)
     assert certificate.holds_under(PythonNamespacePremise(("unrelated",), 0, 0, ()))
+
+    source = (
+        "from _intrinsics import require_intrinsic\n"
+        "probe = require_intrinsic('molt_importlib_zip_archive_path')\n"
+        "result = probe('example.zip')\n"
+        "def first():\n    return result\n"
+        "def second():\n    return result\n"
+    )
+    path.write_text(source, encoding="utf-8")
+    table.expect(source, PY312, path, utf8_file=True, package="")
+    table.flush()
+    first, second = sorted(table.candidate_owners(source, PY312))
+    for current, changed_policy in ((premise, selected), (selected, premise)):
+        for owner in (first, second):
+            transfer = query(source, owner, policy=current)
+            assert transfer is not None and transfer.premise_read is not None
+            assert transfer.premise_read.normal_result_reads == archive_path
+            assert transfer.premise_read.holds_under(current)
+            assert not transfer.premise_read.holds_under(changed_policy)
 
 
 def test_resident_call_preserves_runtime_plans_and_file_loader_custody(
@@ -552,6 +574,7 @@ def test_compact_owner_record_checks_coordinate_and_transfer(tmp_path: Path) -> 
         noncanonical_imports=(),
         member_writes=(0, 0, 0),
         entry_member_writes=(0, 0, 0),
+        normal_none_intrinsics=(0, 0, 0, 0),
         code_rebinding=False,
         opaque_activation_sources=(),
     )

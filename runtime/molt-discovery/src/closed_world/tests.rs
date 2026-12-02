@@ -63,6 +63,7 @@ pub(super) fn run_program_fixture_with_callback(
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
         entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
@@ -441,6 +442,7 @@ fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
         entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
         foreign_writes_builtins: false,
         target_minor: target.minor(),
         target_sys_platform: None,
@@ -1301,6 +1303,10 @@ fn module_name_facts_against_recorded_bindings() {
             noncanonical_imports: &noncanonical,
             callback_member_writes: mask_of(&policy["callback_member_writes"]),
             entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+            normal_none_intrinsics: policy
+                .get("normal_none_intrinsics")
+                .map(mask_of)
+                .unwrap_or_default(),
             foreign_writes_builtins: policy["foreign_namespace_writes"]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
@@ -1611,6 +1617,10 @@ fn compact_unit<'p>(
         noncanonical_imports: noncanonical,
         callback_member_writes: mask_of(&policy["callback_member_writes"]),
         entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+        normal_none_intrinsics: policy
+            .get("normal_none_intrinsics")
+            .map(mask_of)
+            .unwrap_or_default(),
         foreign_writes_builtins: policy["foreign_namespace_writes"]
             .as_array()
             .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
@@ -1902,6 +1912,10 @@ fn recorded_unit_scans(
         noncanonical_imports: &noncanonical,
         callback_member_writes: mask_of(&premise["member_writes"]),
         entry_invalid_members: mask_of(&premise["entry_member_writes"]),
+        normal_none_intrinsics: premise
+            .get("normal_none_intrinsics")
+            .map(mask_of)
+            .unwrap_or_default(),
         foreign_writes_builtins: premise["foreign_writes"]
             .as_array()
             .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
@@ -3010,6 +3024,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3128,6 +3143,7 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 15,
             target_sys_platform: Some("darwin"),
@@ -3199,6 +3215,7 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3254,6 +3271,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
         entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
@@ -3349,6 +3367,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3392,6 +3411,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
         entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
@@ -3454,6 +3474,7 @@ fn formatted_imports_read_proven_activation_arguments() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3520,6 +3541,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3582,6 +3604,7 @@ fn activation_partitions_follow_literal_tests() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3713,6 +3736,10 @@ fn function_facts_against_recorded_bindings() {
             noncanonical_imports: &noncanonical,
             callback_member_writes: mask_of(&policy["callback_member_writes"]),
             entry_invalid_members: mask_of(&policy["entry_invalid_members"]),
+            normal_none_intrinsics: policy
+                .get("normal_none_intrinsics")
+                .map(mask_of)
+                .unwrap_or_default(),
             foreign_writes_builtins: policy["foreign_namespace_writes"]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
@@ -3804,6 +3831,7 @@ def use(left, right, sink, alternate, index):
         noncanonical_imports: &[],
         callback_member_writes: Default::default(),
         entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
@@ -3904,6 +3932,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,

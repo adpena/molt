@@ -20,6 +20,20 @@ use super::protocol::schema_generated as wire;
 use super::syntax_facts::{is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
+fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, String> {
+    let mask = Bits(
+        premise
+            .normal_none_intrinsics
+            .as_slice()
+            .try_into()
+            .map_err(|_| "normal intrinsic results need four identity words")?,
+    );
+    if !molt_discovery::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS.contains(mask) {
+        return Err("invalid intrinsic in normal return premise".into());
+    }
+    Ok(mask)
+}
+
 /// Activations include class and type-alias bodies as well as functions.
 /// An absent coordinate is still a negative premise answer for this source.
 fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
@@ -187,6 +201,7 @@ impl OwnerSession {
             source_parsed: false,
             initializer_solves: 0,
             foreign_slots: Vec::new(),
+            normal_result_reads: vec![0; 4],
             answers: Vec::new(),
         };
         if self
@@ -265,6 +280,7 @@ impl OwnerSession {
             noncanonical_imports: &premise.noncanonical_imports,
             callback_member_writes: members(&premise.member_writes)?,
             entry_invalid_members: members(&premise.entry_member_writes)?,
+            normal_none_intrinsics: normal_none_intrinsics(premise)?,
             foreign_writes_builtins: premise
                 .foreign_writes
                 .as_deref()
@@ -342,6 +358,7 @@ impl OwnerSession {
             };
         }
         answer.initializer_solves = self.evaluation.initializer_solves() - before;
+        answer.normal_result_reads = self.evaluation.normal_result_reads().0.to_vec();
         answer.foreign_slots = self
             .evaluation
             .foreign_slots()

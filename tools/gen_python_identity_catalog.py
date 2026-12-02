@@ -1719,6 +1719,14 @@ def render_discovery_rust(schema: Schema) -> str:
     for name, rows in (
         ("ALL_INTRINSIC_CALLABLE_IDENTITIES", schema.intrinsic_callables),
         (
+            "FEATURE_DEPENDENT_NONE_INTRINSICS",
+            tuple(
+                row
+                for row in schema.intrinsic_callables
+                if row.none_without_feature is not None
+            ),
+        ),
+        (
             "INTRINSIC_ACQUISITION_IDENTITIES",
             tuple(row for row in schema.intrinsic_callables if row.acquisition),
         ),
