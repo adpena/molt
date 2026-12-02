@@ -480,3 +480,54 @@ end AttributeRetirement
 def attributeRetirementOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM AttributeRetirement.probe
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace MetaclassSnapshot
+
+private def classResult (kind : DescriptorKind) (classHit : Bool) (label : String) :
+    Json × List Json :=
+  let localKind := if classHit then DescriptorKind.plain else .absent
+  let plan := classSelect kind localKind "class"
+  match plan with
+  | .raw _ _ => (toJson ["value", "class-value"], [])
+  | .invoke _ _ => (toJson ["value", label],
+      [.arr #[toJson "get", toJson label, toJson true, toJson true]])
+  | _ => (.arr #[toJson "error", toJson "AttributeError", toJson false], [])
+
+private theorem no_namespace_hit_uses_retained_nondata_descriptor :
+    (classResult .nondata false "old").1 = toJson ["value", "old"] := rfl
+
+private theorem a_real_class_hit_beats_retained_nondata_descriptor :
+    (classResult .nondata true "old").1 = toJson ["value", "class-value"] := rfl
+
+private def probe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  unless 12 ≤ minor && minor ≤ 15 do throw "unsupported Python minor"
+  let kind : DescriptorKind ← match ← row.getObjValAs? String "kind" with
+    | "absent" => pure .absent
+    | "nondata" => pure .nondata
+    | "data" => pure .setData
+    | _ => throw "unknown metaclass descriptor fixture"
+  let action ← row.getObjValAs? String "action"
+  unless ["delete", "replace"].contains action do throw "unknown metaclass edit"
+  let equality ← row.getObjValAs? String "equality"
+  unless ["miss", "hit", "raise"].contains equality do throw "unknown class equality outcome"
+  let compares := !kind.isReadData
+  let classHit := compares && equality == "hit"
+  let trace := if compares then [toJson ["class-eq", equality]] else []
+  let (first, accesses) := classResult kind classHit "old"
+  let (nextKind, nextLabel) :=
+    if !compares then (kind, "old")
+    else if action == "replace" then (DescriptorKind.nondata, "new") else (.absent, "new")
+  -- 3.12 retains the successful equality result for the second lookup in
+  -- this exact namespace; this is not a general cache policy.
+  let (second, nextTrace) := classResult nextKind (minor == 12 && classHit) nextLabel
+  return .arr #[first, toJson (trace ++ accesses), second, toJson nextTrace]
+
+end MetaclassSnapshot
+
+def metaclassSnapshotOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM MetaclassSnapshot.probe
+end MoltPython.Spec

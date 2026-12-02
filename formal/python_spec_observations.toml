@@ -664,4 +664,7 @@ next = "Run the compiled native and Wasm programs; the host C ABI fixture is sep
 [[fixtures.observations]]
 id = "object.metaclass-read-descriptor-snapshot"
 description = "Retain the selected metaclass descriptor when a later namespace comparison replaces it."
-next = "Attach a separate metaclass-namespace trace; the getattribute retirement rule is not evidence for it."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_metaclass_snapshot.py"
+reference_operation = "object.metaclass_snapshot"
+next = "Separate dynamic class construction support from lookup semantics and verify compiled native and Wasm behavior."

@@ -1521,3 +1521,17 @@ bounded checker matches CPython 3.12–3.15, including non-attribute
 exception identity. [CPython's slot code](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160)
 is the reference. Metaclass reentry, arbitrary resurrection, and compiled
 guest parity are separate.
+
+`object.metaclass_snapshot` reuses class descriptor priority under a
+class-namespace equality callback. A data descriptor wins without
+probing the namespace. A non-data descriptor remains the chosen
+fallback even if the namespace callback removes or replaces it.
+A true class hit still wins; a failed class-namespace comparison is
+treated as an absence for this path. In this fixture CPython 3.12
+can reuse a class hit on the next lookup, while 3.13–3.15 observe
+the edited metaclass instead. The checker does not generalize the
+cache policy or model class construction and its warnings.
+See [CPython 3.12's type lookup](https://github.com/python/cpython/blob/v3.12.16/Objects/typeobject.c#L4416-L4464)
+and [CPython 3.15's metaclass path](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6192-L6267).
+The non-string namespace key is used to expose the lookup protocol,
+not to make a new claim about Molt accepting arbitrary class creation.
