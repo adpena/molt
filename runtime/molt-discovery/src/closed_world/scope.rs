@@ -47,6 +47,8 @@ pub enum ScopeKind {
     /// A `def` or `lambda`.
     Function,
     Class,
+    /// A deferred annotation expression, with the lexical definer as parent.
+    Annotation,
     /// A list, set or dict comprehension or a generator expression.
     Comprehension,
 }
@@ -77,6 +79,8 @@ pub struct Scope {
     pub declarations: Declarations,
     /// Bound locals of this function scope that a nested scope captures.
     pub cells: BTreeSet<Box<str>>,
+    /// The exclusive end of this scope's depth-first subtree.
+    subtree_end: usize,
 }
 
 /// Every scope of one module, with name resolution.
@@ -84,6 +88,7 @@ pub struct Scope {
 pub struct ScopeTree {
     pub scopes: Vec<Scope>,
     by_node: HashMap<NodeId, ScopeId>,
+    annotations: HashMap<NodeId, ScopeId>,
     pub annotation_execution: AnnotationExecution,
 }
 
@@ -92,9 +97,8 @@ impl ScopeTree {
     ///
     /// Requires: `tree` is canonical and admitted. Ensures: one scope per
     /// definition node that opens a code block (`def`, `lambda`, `class`,
-    /// comprehensions); type aliases and annotation scopes open none, since
-    /// their bodies run lazily and no discovery fact reads them at definition
-    /// time.
+    /// comprehensions). Deferred annotation expression scopes contribute
+    /// provenance without executing in their definer.
     pub fn build(tree: &Tree, annotation_execution: AnnotationExecution) -> Self {
         let module_body = match tree.node(Tree::ROOT) {
             Node::Module { body } => body.clone(),
@@ -116,13 +120,16 @@ impl ScopeTree {
                 regions: None,
                 declarations,
                 cells: BTreeSet::new(),
+                subtree_end: 1,
             }],
             by_node: HashMap::from([(Tree::ROOT, ScopeId::MODULE)]),
+            annotations: HashMap::new(),
             annotation_execution,
         };
         for statement in module_body {
             built.collect(tree, statement, ScopeId::MODULE);
         }
+        built.finish_scope(ScopeId::MODULE);
         built.mark_cells(tree);
         built
     }
@@ -130,6 +137,58 @@ impl ScopeTree {
     /// The scope a definition node opens, if it opens one.
     pub fn scope_of(&self, node: NodeId) -> Option<ScopeId> {
         self.by_node.get(&node).copied()
+    }
+
+    pub(super) fn annotation_scope(&self, node: NodeId) -> Option<ScopeId> {
+        self.annotations.get(&node).copied()
+    }
+
+    pub(super) fn defined_annotation(&self, parent: ScopeId, node: NodeId) -> Option<ScopeId> {
+        self.annotation_scope(node)
+            .filter(|&scope| self.scope(scope).parent == Some(parent))
+    }
+
+    /// Annotation code reads its owning class's live namespace. An ordinary
+    /// function, lambda or generator starts a new lexical boundary.
+    pub(super) fn annotation_class(&self, mut scope: ScopeId) -> Option<&Scope> {
+        if self.scope(scope).kind != ScopeKind::Annotation {
+            return None;
+        }
+        while self.scope(scope).kind == ScopeKind::Annotation {
+            scope = self.scope(scope).parent?;
+        }
+        (self.scope(scope).kind == ScopeKind::Class).then(|| self.scope(scope))
+    }
+
+    pub(super) fn subtree(&self, id: ScopeId) -> std::ops::Range<usize> {
+        id.index()..self.scope(id).subtree_end
+    }
+
+    fn finish_scope(&mut self, id: ScopeId) {
+        self.scopes[id.index()].subtree_end = self.scopes.len();
+    }
+
+    fn collect_annotation(&mut self, tree: &Tree, node: NodeId, parent: ScopeId) {
+        let id = ScopeId(u32::try_from(self.scopes.len()).expect("fewer than 2**32 scopes"));
+        self.scopes.push(Scope {
+            node,
+            kind: ScopeKind::Annotation,
+            parent: Some(parent),
+            regions: Some(Regions {
+                enclosing: Vec::new(),
+                annotations: Vec::new(),
+                body: vec![node],
+                kind: RegionKind::Annotation,
+                parameters: Vec::new(),
+                type_parameters: BTreeSet::new(),
+            }),
+            declarations: lexical::scope_declarations(tree, &[node], [], self.annotation_execution),
+            cells: BTreeSet::new(),
+            subtree_end: id.index() + 1,
+        });
+        self.annotations.insert(node, id);
+        self.collect(tree, node, id);
+        self.finish_scope(id);
     }
 
     pub fn scope(&self, id: ScopeId) -> &Scope {
@@ -144,6 +203,26 @@ impl ScopeTree {
             | Node::SetComp { .. }
             | Node::DictComp { .. }
             | Node::GeneratorExp { .. } => Some(ScopeKind::Comprehension),
+            Node::AnnAssign {
+                target,
+                annotation,
+                value,
+                simple,
+            } if self.annotation_execution == AnnotationExecution::Deferred
+                && matches!(
+                    self.scope(parent).kind,
+                    ScopeKind::Module | ScopeKind::Class
+                ) =>
+            {
+                self.collect(tree, *target, parent);
+                if let Some(value) = value {
+                    self.collect(tree, *value, parent);
+                }
+                if *simple {
+                    self.collect_annotation(tree, *annotation, parent);
+                }
+                return;
+            }
             Node::TypeAlias { .. } => None,
             _ => {
                 tree.node(node)
@@ -160,6 +239,13 @@ impl ScopeTree {
         for &expression in &regions.enclosing {
             self.collect(tree, expression, parent);
         }
+        if self.annotation_execution == AnnotationExecution::Deferred
+            && matches!(tree.node(node), Node::FunctionDef { type_params, .. } if type_params.is_empty())
+        {
+            for &expression in &regions.annotations {
+                self.collect_annotation(tree, expression, parent);
+            }
+        }
         let id = ScopeId(u32::try_from(self.scopes.len()).expect("fewer than 2**32 scopes"));
         let body = regions.body.clone();
         debug_assert!(matches!(
@@ -175,11 +261,13 @@ impl ScopeTree {
             regions: Some(regions),
             declarations,
             cells: BTreeSet::new(),
+            subtree_end: id.index() + 1,
         });
         self.by_node.insert(node, id);
         for statement in body {
             self.collect(tree, statement, id);
         }
+        self.finish_scope(id);
     }
 
     /// Whether `scope` binds `name` as its own local or namespace entry.
@@ -196,7 +284,7 @@ impl ScopeTree {
             match candidate.kind {
                 ScopeKind::Module => return None,
                 ScopeKind::Class => {}
-                ScopeKind::Function | ScopeKind::Comprehension => {
+                ScopeKind::Function | ScopeKind::Comprehension | ScopeKind::Annotation => {
                     if candidate.declarations.globals.contains(name) {
                         return None;
                     }
@@ -289,6 +377,9 @@ impl ScopeTree {
     }
 
     fn names_in(&self, tree: &Tree, node: NodeId, scope: ScopeId, out: &mut BTreeSet<Box<str>>) {
+        if self.annotation_scope(node).is_some() && self.annotation_scope(node) != Some(scope) {
+            return;
+        }
         if let Some(nested) = self.scope_of(node)
             && nested != scope
         {

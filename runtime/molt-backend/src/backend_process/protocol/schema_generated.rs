@@ -62,6 +62,8 @@ pub(crate) struct SyntaxFactsSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SyntaxFactsRequest {
+    /// Resident source operation, or null for a stateless query.
+    pub(crate) operation: Option<u64>,
     /// The CPython 3.x minor whose grammar and symbol table apply (12-15).
     pub(crate) target_minor: u8,
     /// The content-addressed table store root, or null for none.
@@ -100,6 +102,8 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Sorted by source key, then name.
     pub(crate) callable_candidates: Vec<CallableCandidate>,
+    /// Deferred source keys that may admit a complete deferred owner transfer.
+    pub(crate) transfer_owners: Vec<SourceKey>,
 }
 
 /// A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`).
@@ -191,4 +195,239 @@ pub(crate) struct SyntaxFactsResponse {
     pub(crate) results: Vec<SyntaxFactsResult>,
     /// Producer wall time for the wave, in microseconds.
     pub(crate) elapsed_us: u64,
+}
+
+/// A finite string supplied to a declaration parameter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerScanArgument {
+    pub(crate) slot: u32,
+    pub(crate) value: String,
+}
+
+/// A source key and proved argument values for one executable body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeferredOwnerQuery {
+    pub(crate) owner: SourceKey,
+    pub(crate) arguments: Vec<OwnerScanArgument>,
+}
+
+/// The local binding inputs shared by a batch from one admitted source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerScanPremise {
+    pub(crate) foreign_writes: Option<Vec<String>>,
+    pub(crate) foreign_universe: Option<Vec<String>>,
+    pub(crate) noncanonical_imports: Vec<String>,
+    pub(crate) member_writes: Vec<u64>,
+    pub(crate) entry_member_writes: Vec<u64>,
+    pub(crate) code_rebinding: bool,
+    pub(crate) opaque_activation_sources: Option<Vec<SourceKey>>,
+}
+
+/// A batch from one source revision. The source descriptor identifies its normalized UTF-8 text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerScansRequest {
+    /// The producer client operation that owns this source revision.
+    pub(crate) operation: u64,
+    pub(crate) target_minor: u8,
+    pub(crate) target_sys_platform: Option<String>,
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) module_name: Option<String>,
+    pub(crate) is_package: bool,
+    /// Reference spellings used by the source execution resolver.
+    pub(crate) source_execution_names: Vec<String>,
+    pub(crate) premise: OwnerScanPremise,
+    pub(crate) queries: Vec<DeferredOwnerQuery>,
+}
+
+/// A formal parameter accepting a keyword.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerKeyword {
+    pub(crate) name: String,
+    pub(crate) key: u32,
+}
+
+/// One declared callable. Integers select keys in the response dictionary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerDeclaration {
+    pub(crate) owner: u32,
+    pub(crate) kind: String,
+    pub(crate) positional: Vec<u32>,
+    pub(crate) vararg: Option<u32>,
+    pub(crate) keywords: Vec<OwnerKeyword>,
+    pub(crate) kwarg: Option<u32>,
+    pub(crate) required: Vec<u32>,
+}
+
+/// Source origins returned or yielded by a callable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerResult {
+    pub(crate) owner: u32,
+    pub(crate) returned: Vec<u32>,
+    pub(crate) returned_exposed: Vec<u32>,
+    pub(crate) yielded: Vec<u32>,
+    pub(crate) yielded_exposed: Vec<u32>,
+    pub(crate) returns_calls_only: bool,
+}
+
+/// A source member selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerAttribute {
+    pub(crate) owner: u32,
+    pub(crate) name: String,
+    pub(crate) receivers: Vec<u32>,
+}
+
+/// The value selected by one Python element protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerElement {
+    pub(crate) owner: u32,
+    pub(crate) protocol: String,
+    pub(crate) origins: Vec<u32>,
+    pub(crate) key: Option<String>,
+}
+
+/// A read of a value that may be callable. The identity mask is little-word-first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerCallable {
+    pub(crate) owner: u32,
+    pub(crate) identity_words: Vec<u64>,
+}
+
+/// A source await or yield-from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerCompletion {
+    pub(crate) owner: u32,
+    pub(crate) origins: Vec<u32>,
+}
+
+/// An attribute write on a source receiver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerWrite {
+    pub(crate) source: u32,
+    pub(crate) owner: Option<u32>,
+    pub(crate) receivers: Vec<u32>,
+    pub(crate) names: Option<Vec<String>>,
+}
+
+/// Known strings of an activation partition, or null for arbitrary strings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerLiteralClass {
+    pub(crate) strings: Option<Vec<String>>,
+}
+
+/// The literal classes of a declaration’s positional arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerPartition {
+    pub(crate) owner: u32,
+    pub(crate) classes: Vec<OwnerLiteralClass>,
+}
+
+/// An observed use of a source value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerDemand {
+    pub(crate) source: u32,
+    pub(crate) phase: String,
+    pub(crate) argument_count: Option<u32>,
+    pub(crate) owner: Option<u32>,
+    pub(crate) argument_call: Option<u32>,
+}
+
+/// The source initializer’s export outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerExport {
+    pub(crate) status: String,
+    pub(crate) names: Vec<String>,
+    pub(crate) reason: Option<String>,
+}
+
+/// A positional, keyword or unpacked operand and its source values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerCallOperand {
+    pub(crate) position: Option<u32>,
+    pub(crate) keyword: Option<String>,
+    pub(crate) direct: Vec<u32>,
+    pub(crate) exposed: Vec<u32>,
+}
+
+/// A reached call with its argument and result provenance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerCall {
+    pub(crate) owner: u32,
+    pub(crate) callees: Vec<u32>,
+    pub(crate) intrinsic_result: Vec<u64>,
+    pub(crate) arguments: Vec<OwnerCallOperand>,
+    pub(crate) argument_strings: Vec<Option<String>>,
+    pub(crate) bound_update_keys: Option<Vec<String>>,
+    pub(crate) unbound_update_keys: Option<Vec<String>>,
+    pub(crate) dispatch: String,
+    pub(crate) frame: Option<u32>,
+}
+
+/// A conditional call whose complete import request must be resolved at runtime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerRuntimeCall {
+    pub(crate) identities: Vec<u64>,
+    pub(crate) site: u32,
+    pub(crate) returned_modules: Vec<String>,
+    pub(crate) returned_sources: Vec<u32>,
+    pub(crate) returned_exposed: Vec<u32>,
+}
+
+/// Complete facts of an admitted deferred body, indexed in its source-key dictionary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerTransfer {
+    pub(crate) declarations: Vec<OwnerDeclaration>,
+    pub(crate) result: Option<OwnerResult>,
+    pub(crate) attributes: Vec<OwnerAttribute>,
+    pub(crate) elements: Vec<OwnerElement>,
+    pub(crate) callables: Vec<OwnerCallable>,
+    pub(crate) calls: Vec<OwnerCall>,
+    pub(crate) runtime_calls: Vec<OwnerRuntimeCall>,
+    pub(crate) completions: Vec<OwnerCompletion>,
+    pub(crate) attribute_writes: Vec<OwnerWrite>,
+    pub(crate) partitions: Vec<OwnerPartition>,
+    pub(crate) demands: Vec<OwnerDemand>,
+    pub(crate) exports: OwnerExport,
+}
+
+/// A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerScanAnswer {
+    pub(crate) keys: Vec<SourceKey>,
+    pub(crate) read_opaque: bool,
+    pub(crate) transfer: Option<OwnerTransfer>,
+}
+
+/// One source’s ordered answers. A changed path requests a fresh source snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerScansResponse {
+    pub(crate) producer: String,
+    pub(crate) source_key: String,
+    pub(crate) source_missing: bool,
+    pub(crate) source_parsed: bool,
+    pub(crate) initializer_solves: u64,
+    pub(crate) foreign_slots: Vec<String>,
+    pub(crate) answers: Vec<OwnerScanAnswer>,
 }

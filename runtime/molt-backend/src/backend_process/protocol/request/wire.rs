@@ -28,6 +28,14 @@ impl DaemonRequest {
                         .map_err(|err| format!("request.syntax_facts: {err}"))?,
                 ),
             },
+            owner_scans: obj
+                .get("owner_scans")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.owner_scans: {err}"))
+                })
+                .transpose()?,
             environment,
         })
     }

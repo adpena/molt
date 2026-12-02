@@ -89,8 +89,11 @@ def collect_type_facts_from_paths(
     project_root: Path | None = None,
     expected_sources: Mapping[Path, str] | None = None,
 ) -> TypeFacts:
-    from molt.cli.build_inputs import _resolve_module_root_resolution
-    from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
+    from molt.cli.module_resolution import (
+        _ModuleResolutionCache,
+        _stdlib_root_path,
+        resolve_module_roots,
+    )
     from molt.cli.module_source import PythonSourceSnapshot
     from molt.cli.python_import_topology import PythonImportTopology
 
@@ -104,7 +107,7 @@ def collect_type_facts_from_paths(
     topology = PythonImportTopology()
     package = topology.regular_package_root(project_root)
     import_root = package.parent if package is not None else project_root
-    selection = _resolve_module_root_resolution(
+    selection = resolve_module_roots(
         import_root,
         Path.cwd(),
         entry_search_root=import_root,
@@ -273,15 +276,14 @@ def check(
     else:
         ty_ok, ty_output = _run_ty_check(target)
     if not ty_ok:
+        if strict:
+            message = "ty check failed; refusing strict type facts."
+            if ty_output:
+                message = f"{message}\n{ty_output}"
+            return _fail(message, json_output, command="check")
         warnings.append(ty_output)
         if not json_output:
             print(ty_output, file=sys.stderr)
-        if strict:
-            return _fail(
-                "ty check failed; refusing strict type facts.",
-                json_output,
-                command="check",
-            )
     elif verbose and not json_output:
         print("ty check passed; source annotations validated.")
     # ty validates source; it does not expose flow-sensitive inference. A name's

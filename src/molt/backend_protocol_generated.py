@@ -54,6 +54,8 @@ class SyntaxFactsRequest(
 ):
     """One discovery wave: every newly admitted source, described for one target minor."""
 
+    # Resident source operation, or null for a stateless query.
+    operation: int | None
     # The CPython 3.x minor whose grammar and symbol table apply (12-15).
     target_minor: int
     # The content-addressed table store root, or null for none.
@@ -93,6 +95,8 @@ class ModuleNamesFacts(
     isolate_spawn_line: int | None
     # Sorted by source key, then name.
     callable_candidates: tuple[CallableCandidate, ...]
+    # Deferred source keys that may admit a complete deferred owner transfer.
+    transfer_owners: tuple[SourceKey, ...]
 
 
 class StringBound(
@@ -191,3 +195,256 @@ class SyntaxFactsResponse(
     results: tuple[SyntaxFactsResult, ...]
     # Producer wall time for the wave, in microseconds.
     elapsed_us: int
+
+
+class OwnerScanArgument(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A finite string supplied to a declaration parameter."""
+
+    slot: int
+    value: str
+
+
+class DeferredOwnerQuery(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source key and proved argument values for one executable body."""
+
+    owner: SourceKey
+    arguments: tuple[OwnerScanArgument, ...]
+
+
+class OwnerScanPremise(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The local binding inputs shared by a batch from one admitted source."""
+
+    foreign_writes: tuple[str, ...] | None
+    foreign_universe: tuple[str, ...] | None
+    noncanonical_imports: tuple[str, ...]
+    member_writes: tuple[int, ...]
+    entry_member_writes: tuple[int, ...]
+    code_rebinding: bool
+    opaque_activation_sources: tuple[SourceKey, ...] | None
+
+
+class OwnerScansRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A batch from one source revision. The source descriptor identifies its normalized UTF-8 text."""
+
+    # The producer client operation that owns this source revision.
+    operation: int
+    target_minor: int
+    target_sys_platform: str | None
+    source: SyntaxFactsSource
+    module_name: str | None
+    is_package: bool
+    # Reference spellings used by the source execution resolver.
+    source_execution_names: tuple[str, ...]
+    premise: OwnerScanPremise
+    queries: tuple[DeferredOwnerQuery, ...]
+
+
+class OwnerKeyword(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A formal parameter accepting a keyword."""
+
+    name: str
+    key: int
+
+
+class OwnerDeclaration(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One declared callable. Integers select keys in the response dictionary."""
+
+    owner: int
+    kind: str
+    positional: tuple[int, ...]
+    vararg: int | None
+    keywords: tuple[OwnerKeyword, ...]
+    kwarg: int | None
+    required: tuple[int, ...]
+
+
+class OwnerResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Source origins returned or yielded by a callable."""
+
+    owner: int
+    returned: tuple[int, ...]
+    returned_exposed: tuple[int, ...]
+    yielded: tuple[int, ...]
+    yielded_exposed: tuple[int, ...]
+    returns_calls_only: bool
+
+
+class OwnerAttribute(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source member selection."""
+
+    owner: int
+    name: str
+    receivers: tuple[int, ...]
+
+
+class OwnerElement(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The value selected by one Python element protocol."""
+
+    owner: int
+    protocol: str
+    origins: tuple[int, ...]
+    key: str | None
+
+
+class OwnerCallable(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A read of a value that may be callable. The identity mask is little-word-first."""
+
+    owner: int
+    identity_words: tuple[int, ...]
+
+
+class OwnerCompletion(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source await or yield-from."""
+
+    owner: int
+    origins: tuple[int, ...]
+
+
+class OwnerWrite(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """An attribute write on a source receiver."""
+
+    source: int
+    owner: int | None
+    receivers: tuple[int, ...]
+    names: tuple[str, ...] | None
+
+
+class OwnerLiteralClass(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Known strings of an activation partition, or null for arbitrary strings."""
+
+    strings: tuple[str, ...] | None
+
+
+class OwnerPartition(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The literal classes of a declaration’s positional arguments."""
+
+    owner: int
+    classes: tuple[OwnerLiteralClass, ...]
+
+
+class OwnerDemand(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An observed use of a source value."""
+
+    source: int
+    phase: str
+    argument_count: int | None
+    owner: int | None
+    argument_call: int | None
+
+
+class OwnerExport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The source initializer’s export outcome."""
+
+    status: str
+    names: tuple[str, ...]
+    reason: str | None
+
+
+class OwnerCallOperand(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A positional, keyword or unpacked operand and its source values."""
+
+    position: int | None
+    keyword: str | None
+    direct: tuple[int, ...]
+    exposed: tuple[int, ...]
+
+
+class OwnerCall(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """A reached call with its argument and result provenance."""
+
+    owner: int
+    callees: tuple[int, ...]
+    intrinsic_result: tuple[int, ...]
+    arguments: tuple[OwnerCallOperand, ...]
+    argument_strings: tuple[str | None, ...]
+    bound_update_keys: tuple[str, ...] | None
+    unbound_update_keys: tuple[str, ...] | None
+    dispatch: str
+    frame: int | None
+
+
+class OwnerRuntimeCall(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A conditional call whose complete import request must be resolved at runtime."""
+
+    identities: tuple[int, ...]
+    site: int
+    returned_modules: tuple[str, ...]
+    returned_sources: tuple[int, ...]
+    returned_exposed: tuple[int, ...]
+
+
+class OwnerTransfer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Complete facts of an admitted deferred body, indexed in its source-key dictionary."""
+
+    declarations: tuple[OwnerDeclaration, ...]
+    result: OwnerResult | None
+    attributes: tuple[OwnerAttribute, ...]
+    elements: tuple[OwnerElement, ...]
+    callables: tuple[OwnerCallable, ...]
+    calls: tuple[OwnerCall, ...]
+    runtime_calls: tuple[OwnerRuntimeCall, ...]
+    completions: tuple[OwnerCompletion, ...]
+    attribute_writes: tuple[OwnerWrite, ...]
+    partitions: tuple[OwnerPartition, ...]
+    demands: tuple[OwnerDemand, ...]
+    exports: OwnerExport
+
+
+class OwnerScanAnswer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record."""
+
+    keys: tuple[SourceKey, ...]
+    read_opaque: bool
+    transfer: OwnerTransfer | None
+
+
+class OwnerScansResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source’s ordered answers. A changed path requests a fresh source snapshot."""
+
+    producer: str
+    source_key: str
+    source_missing: bool
+    source_parsed: bool
+    initializer_solves: int
+    foreign_slots: tuple[str, ...]
+    answers: tuple[OwnerScanAnswer, ...]

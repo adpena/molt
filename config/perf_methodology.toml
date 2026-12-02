@@ -112,8 +112,9 @@ schema = "molt-perf-methodology-v1"
 # and the inputs it reads can affect measured build work.
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
 # v188: Empty effect-owner lookups skip iterator construction during binding.
-version = 188
-content_sha256 = "2c36a3a6f5e1ff1d324637c72b52553d1f56565a321900b793d27b4423ef0e4d"
+# v189: Deferred source scans can reuse resident Rust binding and compact import records.
+version = 189
+content_sha256 = "4f90c965215436c5ceb93566a5b2a371f08c26692ebb393dfcb5c8551e960356"
 
 [[methodology]]
 path = "tools/safe_run.py"

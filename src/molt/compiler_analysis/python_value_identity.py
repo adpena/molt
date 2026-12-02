@@ -18,6 +18,15 @@ NATIVE_SELECTOR_CONSTRUCTORS = _catalog.NATIVE_SELECTOR_CONSTRUCTORS
 SOURCE_CALLABLE_IDENTITIES = _catalog.SOURCE_CALLABLE_IDENTITIES
 
 
+def source_callable_mask(value: object, *, allow_other: bool = False) -> int:
+    allowed = SOURCE_CALLABLE_IDENTITIES | (
+        _catalog.OTHER_IDENTITY if allow_other else 0
+    )
+    if type(value) is not int or value < 0 or value & ~allowed:
+        raise ValueError("invalid canonical source callable identities")
+    return value
+
+
 def possible_runtime_import_call_identities(
     identities: _catalog.IdentityMask, argument_count: int | None
 ) -> _catalog.IdentityMask:

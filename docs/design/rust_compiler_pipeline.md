@@ -398,7 +398,7 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   lambda, and generator-expression units. The five-import and SQLGlot replays agree on import
   lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
   projections still differ, including callable and element provenance, call imports, and demands.
-  Product discovery still uses the Python binding solve.
+  At that milestone, product discovery used the Python binding solve.
 - C3, initializer calls and publications (HF-938). A direct zero-argument local call can
   activate a function with the captured globals reaching its callee read. Its evaluator and
   nested scopes belong to that call. An unresolved loader or callback keeps the import at runtime.
@@ -448,9 +448,114 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   the same selected rows. All exposed field counts and the multiset of reported
   discrepancies matched between builds. The SQLGlot process peaked at 3.04 and
   2.91 GiB respectively, including the recording reader. These measurements cover
-  the Rust discovery workload. Product compilation still executes the Python solve.
+  the Rust discovery workload before the public owner transfer.
 - Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
+
+### Resident binding for demanded function bodies
+
+The public module-graph query can reuse a source and its binding result inside
+the build's Rust frontend process. Syntax admission retains the exact target and
+source generation in an `Arc<ProgramSource>`. A demanded body builds its immutable
+module tables on first access. Queued bodies from the same source can share the
+initializer solve. A changed file triggers digest validation against the caller's
+snapshot. A weak reference allows a withdrawn or superseded source to be released.
+
+A transfer contains the owner’s declaration, result provenance, calls, argument
+facts, contents, conditional runtime-import plans, and demands. The scanner admits
+call-free bodies and a bounded family of straight-line calls. General imports,
+file-loader aliases, reflective or unresolved namespace writes, and additional
+runtime obligations use the existing complete scan. The Rust read set records
+foreign slots and whether the projection consulted guarded activations. A result
+survives a premise edit only while these answers and its remaining inputs agree.
+The persisted transfer uses the ordinary import-scan record and alias store.
+Its typed encoding binds the source, owner and arguments, parser, target,
+selection and producer to the record.
+
+The archived SQLGlot 30.24.0 TPC-H driver targets Python 3.15 and prints
+`spark_sql`. The current benchmark driver prints `spark`. CPython 3.15.2
+produced 58,114 bytes for the archived driver. The current driver produced
+58,110 bytes and exactly matched `tests/benchmarks/apps/oracles/sqlglot_pipeline.json`.
+The parsed and optimized trees and the Spark SQL text agree across both drivers.
+Full-record differential tests matched every field on the 3,664 admitted
+SQLGlot owner scans out of 10,306 recorded, including 1,294 with conditional
+import plans, and 296 out of 737 five-import owner scans.
+
+A pair of public Cranelift dev builds used the archived driver and fixture,
+separate empty application caches, admitted release compiler hosts, and
+separately materialized dev-fast `stdlib_full` runtime products. The control
+included the shared tables at `2778a173e0`. The resident candidate also
+included the conditional-call scan at `67f3e75187`. Both processes ran on a
+shared host with concurrent compiler and proof jobs.
+
+| Public SQLGlot measurement | Python binding | Resident candidate |
+| --- | ---: | ---: |
+| Python binding analysis calls | 12,874 | 9,170 |
+| Python source scans | 10,685 | 7,009 |
+| Full import-scan payloads constructed at discovery completion | 10,685 | 7,009 |
+| Source demand drain invocations | 17,849 | 17,849 |
+| Discovery | 236.86 s | 217.73 s |
+| Complete module graph | 242.44 s | 224.27 s |
+| Backend preparation | 68.49 s | 127.85 s |
+| Closed build wall time | 533.94 s | 589.10 s |
+| Child CPU | 767.52 s | 773.17 s |
+| Peak process-tree RSS | 8.17 GiB | 7.46 GiB |
+
+Discovery consumed 3,432 of 3,595 nonempty Rust transfers. Every one of their
+1,889 distinct module, owner and argument coordinates appears in the final
+demanded graph. The public run sent 1,961 owner requests, received 14,303,786
+bytes, performed 168 initializer solves, and reused every syntax parse. Both
+builds produced the same complete source authority and image closure with
+181 modules, 5,713 argument-qualified owners and 2,822 read callables. Of
+723 distinct deferred bodies entered under CPython in the application and
+SQLGlot sources, 715 appear as demanded bodies. Eight more lambdas in
+`sqlglot.typing` appear as read callables. CPython executed 105 distinct bodies
+served by the resident transfer.
+
+Both native executables were 137,744,952 bytes and matched the archived
+CPython output byte for byte. All eight file-backed application sections,
+13 runtime image sections and six stdlib image sections matched across the
+pair. The complete module graph saved 18.16 s. End-to-end wall time grew
+55.16 s in this build pair, including both backend preparations. The Python
+cross-module demand solver still drains the value queue and deferred receiver
+proofs. A separate graph-only run processed 2,958,321 values in the same
+17,849 drain calls. Of those calls, 1,219 were empty. The solver processed
+1,619,786 activation-only jobs, 675,028 full refreshes, 393,197 operand
+deltas and 270,310 call-outcome jobs. Of 5,816,880 enqueue requests,
+2,962,719 added work. The largest drain processed 260,445 values.
+
+A second pair ran candidate first on the same public base, `d4025b6aff`.
+Both used fresh application caches and checked that their immutable compiler
+and full-stdlib runtime archive still matched the preceding successful native
+build, including archive path and hash. The archive was 221,135,176 bytes
+on both sides. The shared host also ran other workloads.
+
+| Public SQLGlot with admitted runtime | Python binding | Resident candidate |
+| --- | ---: | ---: |
+| Closed build wall time | 493.11 s | 433.34 s |
+| Child CPU | 591.09 s | 525.98 s |
+| Peak process-tree RSS | 7.98 GiB | 10.69 GiB |
+| Complete module graph | 258.15 s | 214.73 s |
+| Backend preparation | 1.57 s | 7.24 s |
+| Runtime setup | 0.32 s | 0.38 s |
+| IR lowering | 94.15 s | 84.16 s |
+| Backend subprocess compilation | 100.74 s | 87.37 s |
+
+The named pair matched every module and owner coordinate, image closure,
+file-backed app and library section, and CPython output byte. Both executables
+were 137,860,600 bytes. The candidate again consumed 3,432 transfers. It sent
+77,865,562 bytes
+in 1,961 owner requests and received 14,303,786 bytes. Those round trips took
+4.56 s. Python demand drains took 73.27 s. The lower graph, CPU and wall times
+in this pair came with a 33.9% RSS increase. Source and runtime state differ
+between the two pairs, and downstream timing varied with host load.
+
+An earlier 45-module trial of the call-free family compared cold, warm, body
+edit, import edit and withdrawal builds. Paired module authorities and native
+sections agreed throughout. Withdrawal restored each variant’s original
+executable digest. On its cold pair the transfer eliminated 141 Python
+binding analyses and 141 full scan payload constructions. Opposite-order cold
+pairs gave different wall-time winners.
 
 ## Phase 3 progress
 

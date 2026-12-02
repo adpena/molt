@@ -11,6 +11,7 @@ pub(crate) fn daemon_error_response(
         error: Some(error.into()),
         health,
         syntax_facts: None,
+        owner_scans: None,
     }
 }
 
@@ -22,6 +23,7 @@ pub(crate) fn daemon_ping_response(health: DaemonHealthResponse) -> DaemonRespon
         error: None,
         health: Some(health),
         syntax_facts: None,
+        owner_scans: None,
     }
 }
 
@@ -34,6 +36,7 @@ pub(crate) fn daemon_retire_response(health: DaemonHealthResponse) -> DaemonResp
         error: None,
         health: Some(health),
         syntax_facts: None,
+        owner_scans: None,
     }
 }
 
@@ -49,5 +52,6 @@ pub(crate) fn daemon_jobs_response(
         error: None,
         health,
         syntax_facts: None,
+        owner_scans: None,
     }
 }

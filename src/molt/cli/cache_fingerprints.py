@@ -175,6 +175,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "frontend": _P,
         "compiler_analysis": _P,
         # Drivers that compute, scan, encode and validate frontend records.
+        "backend_protocol_generated.py": _P,
         "cli/chain_control.py": _P,
         "cli/closed_world_bindings.py": _P,
         "cli/frontend_execution.py": _P,
@@ -188,6 +189,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/module_graph.py": _P,
         "cli/module_graph_cache.py": _P,
         "cli/module_graph_discovery.py": _P,
+        "cli/owner_scans.py": _P,
         "cli/module_import_scanner.py": _P,
         "cli/module_registry.py": _P,
         "cli/module_resolution.py": _P,
@@ -265,6 +267,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         # Builds the import admission policy from the environment. Discovery
         # applies it live (its rules live in cli/models.py); records see its
         # effects only as the keyed premise and context module sets.
+        # Module search roots and topology probes are captured by the import request.
+        "cli/env_paths.py": _BUILD,
         "cli/external_native.py": _BUILD,
         "cli/project_roots.py": _BUILD,
         # Discovery keys the normal-result mask in its namespace premise.
@@ -333,6 +337,9 @@ _IMPORT_SCAN_RECORD_SOURCES = (
     "exact_json.py",
     "cli/module_graph_cache.py",
     "cli/module_source.py",
+    "cli/owner_scans.py",
+    "cli/syntax_facts.py",
+    "backend_protocol_generated.py",
 )
 
 
@@ -840,7 +847,7 @@ def _frontend_semantic_tooling_fingerprint() -> str:
 def _import_scan_tooling_fingerprint() -> str:
     """Identify the source request producer, its codec and source decoder.
 
-    Scans read each source's raw namespace summary from the Rust producer
+    Scans read each source's raw namespace summary and deferred owner transfers from the Rust producer
     (HF-938 Q1), so its fingerprint is an input beside the Python sources.
     """
     # The operation pins the source layout for each selected compiler.

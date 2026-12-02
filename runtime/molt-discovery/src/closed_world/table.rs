@@ -65,7 +65,10 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
     let mut outside: std::collections::HashMap<NodeId, ScopeId> = Default::default();
     let mut work = vec![(Tree::ROOT, ScopeId::MODULE)];
     while let Some((node, inherited)) = work.pop() {
-        let owner = outside.remove(&node).unwrap_or(inherited);
+        let owner = scopes
+            .annotation_scope(node)
+            .or_else(|| outside.remove(&node))
+            .unwrap_or(inherited);
         owners[node.index()] = owner;
         let inner = match scopes.scope_of(node) {
             // A list, set or dict comprehension runs inline in its
@@ -102,6 +105,11 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
 pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
     let scopes = ScopeTree::build(tree, lexical::module_annotation_execution(tree, target));
     let mut names = Names::default();
+    // The loader, export and namespace queries read implicit module slots even
+    // when the tree never spells them. Their IDs must survive premise revisions.
+    for name in crate::module_names::IMPLICIT_MODULE_NAMES {
+        names.intern_str(name);
+    }
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
             let scope = ScopeId(index as u32);
