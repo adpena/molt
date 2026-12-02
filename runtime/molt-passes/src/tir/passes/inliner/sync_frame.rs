@@ -20,22 +20,43 @@ use crate::tir::dominators::{
 };
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
-use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings};
+use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, HomeJoin, JoinPolicy};
 use crate::tir::passes::{
     frame_elision, frame_home_placement, frame_location_placement, spliced_frame,
 };
 use crate::tir::values::ValueId;
 
-#[derive(Debug, Clone)]
-pub(super) struct FramePoint {
-    pub(super) location: Option<i64>,
-    pub(super) homes: Rc<[(i64, ValueId)]>,
-    pub(super) published: bool,
+/// What holds a home's binding at a frame point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HomeValue {
+    /// This value of the body.
+    Value(ValueId),
+    /// The phi of this block for the home's slot: each edge into the block
+    /// carries the binding in a value of its own ([`SyncFrame::join`]).
+    /// A consumer that keeps the frame adds the parameter to its copy.
+    Joined(BlockId),
+}
+
+impl HomeValue {
+    /// The body value, for a consumer that cannot add a join's parameter.
+    pub(super) fn value(self) -> Option<ValueId> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Joined(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct FramePoint {
+    pub(super) location: Option<i64>,
+    pub(super) homes: Rc<[(i64, HomeValue)]>,
+    pub(super) published: bool,
+}
+
 pub(super) struct SyncFrame {
     points: HashMap<BlockId, Vec<Option<FramePoint>>>,
+    joins: std::collections::BTreeMap<(BlockId, usize), HomeJoin>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -48,11 +69,13 @@ struct State {
 /// The bound homes before one op, or `None` when a slot's binding is unknown
 /// there (paths disagree and no block parameter carries it). Such a point can
 /// retire an already-published frame, but cannot reconstruct one.
-fn bound_homes(bindings: &[HomeBinding]) -> Option<Rc<[(i64, ValueId)]>> {
+fn bound_homes(bindings: &[HomeBinding]) -> Option<Rc<[(i64, HomeValue)]>> {
     let mut homes = Vec::new();
     for (slot, binding) in bindings.iter().enumerate() {
+        let slot = i64::try_from(slot).ok()?;
         match *binding {
-            HomeBinding::Bound(value) => homes.push((i64::try_from(slot).ok()?, value)),
+            HomeBinding::Bound(value) => homes.push((slot, HomeValue::Value(value))),
+            HomeBinding::Joined(block) => homes.push((slot, HomeValue::Joined(block))),
             HomeBinding::Unbound => {}
             HomeBinding::Unknown => return None,
         }
@@ -113,6 +136,43 @@ pub(super) fn record_clear_ranks(
 impl SyncFrame {
     pub(super) fn point(&self, block: BlockId, index: usize) -> Option<&FramePoint> {
         self.points.get(&block)?.get(index)?.as_ref()
+    }
+
+    /// Every join a point names, with the joins its edges name in turn, in
+    /// a deterministic order: the parameters a consumer adds.
+    pub(super) fn joins(&self) -> std::collections::BTreeSet<(BlockId, i64)> {
+        let mut joins = std::collections::BTreeSet::new();
+        let mut work: Vec<(BlockId, i64)> = self
+            .points
+            .values()
+            .flatten()
+            .flatten()
+            .flat_map(|point| point.homes.iter())
+            .filter_map(|&(slot, value)| match value {
+                HomeValue::Joined(block) => Some((block, slot)),
+                HomeValue::Value(_) => None,
+            })
+            .collect();
+        while let Some((block, slot)) = work.pop() {
+            if !joins.insert((block, slot)) {
+                continue;
+            }
+            for edge in &self.join(block, slot).edges {
+                if let HomeBinding::Joined(from) = edge.binding {
+                    work.push((from, slot));
+                }
+            }
+        }
+        joins
+    }
+
+    /// The edges into `block` that carry home `slot`'s binding where a
+    /// point names it [`HomeValue::Joined`].
+    pub(super) fn join(&self, block: BlockId, slot: i64) -> &HomeJoin {
+        usize::try_from(slot)
+            .ok()
+            .and_then(|slot| self.joins.get(&(block, slot)))
+            .expect("a joined home names a join of the binding query")
     }
 
     /// Snapshot the homes in the function's SSA coordinates. A consumer proves how to recover each view in its caller.
@@ -187,7 +247,8 @@ impl SyncFrame {
         let locations = frame_location_placement::reaching_locations(func);
         let labels = exception_label_to_block(func);
         let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-        let bindings = HomeBindings::analyze(func).ok_or(R::UnknownBinding)?;
+        let bindings =
+            HomeBindings::analyze(func, JoinPolicy::Materialize).ok_or(R::UnknownBinding)?;
         let initial = State {
             live: false,
             published: false,
@@ -296,7 +357,10 @@ impl SyncFrame {
             }
             points.insert(id, row);
         }
-        Ok(Self { points })
+        Ok(Self {
+            points,
+            joins: bindings.joins,
+        })
     }
 }
 
@@ -371,12 +435,12 @@ mod tests {
                 if op.opcode == OpCode::Call {
                     let point = frame.point(block.id, at).unwrap();
                     assert_eq!(point.location, Some(7));
-                    assert_eq!(&*point.homes, &[(0, home)]);
+                    assert_eq!(&*point.homes, &[(0, HomeValue::Value(home))]);
                     callbacks += 1;
                 } else if is_marker(op, OpKind::TraceExit) {
                     let point = frame.point(block.id, at).unwrap();
                     if !point.published {
-                        assert_eq!(&*point.homes, &[(0, home)]);
+                        assert_eq!(&*point.homes, &[(0, HomeValue::Value(home))]);
                         assert_eq!(point.location, Some(4));
                     }
                     exits.push(!point.published);
@@ -451,7 +515,7 @@ mod tests {
             })
             .unwrap();
         let point = frame.point(call.0, call.1).unwrap();
-        assert_eq!(&*point.homes, &[(0, three)]);
+        assert_eq!(&*point.homes, &[(0, HomeValue::Value(three))]);
     }
 
     /// `raiser(p)`: an Unwind edge at location 7 and an explicit raise at

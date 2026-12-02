@@ -45,7 +45,7 @@ use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
 use crate::tir::passes::drop_insertion::{DROP_INSERTED_ATTR, frame_clear};
 use crate::tir::passes::escape_analysis::{ParameterCapture, op_result_defines_del};
-use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings};
+use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, JoinPolicy};
 use crate::tir::passes::liveness::{TirLivenessResult, surviving_read_liveness};
 use crate::tir::passes::ownership_lattice_min::{OwnershipRootFacts, owned_alias};
 use crate::tir::types::TirType;
@@ -380,7 +380,10 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
                 let entry = ranks.entry(aliases.root(value)).or_insert(rank);
                 *entry = (*entry).min(rank);
             }
-            Some((ranks, HomeBindings::analyze(callee)?))
+            Some((
+                ranks,
+                HomeBindings::analyze(callee, JoinPolicy::ExistingValues)?,
+            ))
         }
         None => None,
     };
