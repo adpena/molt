@@ -298,8 +298,15 @@ next = "Run the exact compiled fixture and confirm identical root identity is no
 
 [[fixtures.observations]]
 id = "contextvars.mapping-and-retained-root-observers"
-description = "Distinguish mapping defaults from variable defaults and retain iterator roots across replacement; compare values through reentrant callbacks."
-next = "Model mapping observation, iterator root lifetime, value identity and equality callbacks before claiming this fixture fully covered."
+description = "Keep logical keys, values and items from the snapshot even when the live context changes."
+model = "formal/lean/MoltPython/Spec/ContextToken.lean"
+checker = "formal/tests/check_python_context_token.py"
+next = "Check compiled iterator snapshot results; physical retention and release are separate."
+
+[[fixtures.observations]]
+id = "contextvars.mapping-lookup-and-reentrant-equality"
+description = "Distinguish mapping defaults from variable defaults and compare values through reentrant callbacks."
+next = "Model lookup and callback observations separately from immutable traversal."
 
 [[fixtures.observations]]
 id = "contextvars.manual-resume-and-tracing"

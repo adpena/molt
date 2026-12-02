@@ -10,6 +10,7 @@ def probe(steps):
     variables = [contextvars.ContextVar("same", default="default") for _ in range(2)]
     contexts = [contextvars.Context(), contextvars.Context()]
     tokens = []
+    observers = []
     events = []
     for op, ctx, var, value in steps:
         context = contexts[ctx]
@@ -34,7 +35,22 @@ def probe(steps):
                 return ["raise", reason]
             return ["reset"]
 
-        if op == "copy":
+        if op.startswith("watch-"):
+            mode = op.removeprefix("watch-")
+            iterator = iter(context) if mode == "iter" else getattr(context, mode)()
+            observers.append((mode, iterator))
+            event = ["watch"]
+        elif op == "drain":
+            mode, iterator = observers[value]
+            if mode == "values":
+                values = sorted(iterator)
+            elif mode == "items":
+                values = sorted((variables.index(key), val) for key, val in iterator)
+                values = [list(item) for item in values]
+            else:
+                values = sorted(variables.index(key) for key in iterator)
+            event = ["drain", values]
+        elif op == "copy":
             contexts.append(context.run(contextvars.copy_context))
             event = ["copy"]
         else:
@@ -80,6 +96,28 @@ def cases():
             ("set", origin, 1 - key, 33),
             ("set", 2, 1 - key, 44),
         ]
+        yield [list(step) for step in steps]
+
+
+def observer_cases():
+    for mode, origin, bound, start in itertools.product(
+        ("keys", "values", "items", "iter"), range(2), (False, True), (False, True)
+    ):
+        steps = [("set", origin, 0, 50)] if bound else []
+        steps += [
+            ("watch-" + mode, origin, 0, 0),
+            ("set", origin, 1, 30),
+            ("watch-" + mode, origin, 0, 1),
+            ("copy", origin, 0, 2),
+            ("set", 2, 0, 10),
+            ("watch-" + mode, 2, 0, 2),
+            ("set", origin, 0, 20),
+            ("set", 2, 1, 20),
+        ]
+        if bound:
+            steps += [("reset", origin, 0, 0)]
+        order = (1, 0, 2) if start else (0, 2, 1)
+        steps += [("drain", origin, 0, i) for i in (*order, *order)]
         yield [list(step) for step in steps]
 
 

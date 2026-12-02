@@ -12,10 +12,24 @@ private structure ContextToken where
   old : Option Nat
   used : Bool := false
 
+private inductive Projection where
+  | keys | values | items
+
+private structure ContextObservation where
+  mode : Projection
+  rows : List (Nat × Nat)
+
+private def renderObservation (observer : ContextObservation) : Lean.Json :=
+  match observer.mode with
+  | .keys => Lean.toJson (observer.rows.map Prod.fst)
+  | .values => Lean.toJson ((observer.rows.map Prod.snd).mergeSort)
+  | .items => Lean.toJson observer.rows
+
 private structure ContextTokenState where
   binding : Nat → Nat → Option Nat := fun _ _ => none
   tokens : Array ContextToken := #[]
   createdCopy : Bool := false
+  observers : Array ContextObservation := #[]
 
 private def ContextTokenState.write (state : ContextTokenState)
     (context varId : Nat) (value : Option Nat) : ContextTokenState :=
@@ -35,6 +49,18 @@ private theorem copy_keeps_captured_bindings (state : ContextTokenState)
 
 private theorem copy_cannot_transfer_token_ownership (state : ContextTokenState)
     (source : Nat) : (state.copy source).tokens = state.tokens := rfl
+
+private def ContextTokenState.watch (state : ContextTokenState)
+    (context : Nat) (mode : Projection) : ContextTokenState :=
+  let rows := ([0, 1] : List Nat).filterMap (fun v => (state.binding context v).map (v, ·))
+  { state with observers := state.observers.push ⟨mode, rows⟩ }
+
+private theorem writes_leave_observers_unchanged (state : ContextTokenState)
+    (c v : Nat) (value : Option Nat) :
+    (state.write c v value).observers = state.observers := rfl
+
+private theorem copies_leave_observers_unchanged (state : ContextTokenState)
+    (c : Nat) : (state.copy c).observers = state.observers := rfl
 
 private def resetError (token : ContextToken) (context varId : Nat) : Option String :=
   if token.used then some "RuntimeError"
@@ -86,6 +112,17 @@ private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
       Lean.toJson true, Lean.toJson old]
     let next := (state.write c v (some n))
     return (result, { next with tokens := next.tokens.push ⟨c, v, old, false⟩ })
+  | "watch-keys" | "watch-values" | "watch-items" | "watch-iter" =>
+    if v != 0 || n != state.observers.size then throw "invalid context observer slot"
+    let mode := if op == "watch-values" then Projection.values
+      else if op == "watch-items" then Projection.items else Projection.keys
+    return (Lean.toJson ["watch"], state.watch c mode)
+  | "drain" =>
+    match state.observers[n]? with
+    | some observer =>
+      let next := { state with observers := state.observers.set! n { observer with rows := [] } }
+      return (Lean.Json.arr #[Lean.toJson "drain", renderObservation observer], next)
+    | none => throw "unknown context observer"
   | "copy" =>
     if state.createdCopy || v != 0 || n != 2 then throw "invalid context copy"
     return (Lean.toJson ["copy"], state.copy c)

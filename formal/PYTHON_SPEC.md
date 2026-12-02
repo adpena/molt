@@ -783,8 +783,7 @@ consumes the token nor mutates its context. The used check takes
 precedence over both ownership checks. The oracle observes the old
 value, exact variable identity, each attempted reset, and the mappings
 after every operation. Lean proves rejection is inert and a successful
-write leaves all other contexts unchanged. Iterator
-snapshots, scheduler leases and the Python 3.14 Token context-manager
+write leaves all other contexts unchanged. Scheduler leases and the Python 3.14 Token context-manager
 API require separate observations.
 See [PEP 567](https://peps.python.org/pep-0567/#contextvars-token) and
 [CPython's reset implementation](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L390-L423).
@@ -795,4 +794,15 @@ subsequent writes and resets act on its own identity. Tokens from
 neither side can reset the other, even while the mappings are equal.
 Lean proves the copy captures the source binding and cannot move
 token ownership. This does not specify persistent trie layout,
-iterator root lifetimes, or runtime costs.
+physical iterator root lifetimes, or runtime costs.
+
+The same state exposes `iter(context)`, `keys()`, `values()` and
+`items()` at a saved snapshot. Replacing or removing a binding, or
+copying a context, does not revise the bindings an existing iterator
+will consume. Repeated full drains stay empty. The checker ignores
+hash traversal order and uses distinct variable identities, not their
+equal names. The proofs establish that writes and copies leave saved
+logical observers intact, not that a runtime allocation is kept alive
+or released at a particular point. Iterator partial advancement and
+reentrant equality remain distinct.
+See [CPython context mapping accessors](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L553-L729).
