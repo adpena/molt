@@ -1620,3 +1620,14 @@ Neither tuple-subclass access hooks nor metaclass subclass/instance hooks run
 during admission or matching. This is a bounded correspondence check, not
 a compiled-guest result. See [CPython ceval.c](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c)
 and [CHECK_EXC_MATCH](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c).
+
+`object.class_keywords` extends the class hook observations to cooperative
+multiple inheritance. Once the descriptor name hook runs, the first
+`__init_subclass__` is selected in MRO order. Each hook binds its own required
+keyword and forwards the rest in insertion order only if it calls `super()`.
+The terminal object hook rejects residual keywords. Failing binding or a
+raising hook prevents decoration and final name assignment; a prior binding
+is preserved. The model reuses ordinary call binding and covers two hook
+orders with known keyword inputs, not arbitrary MRO construction. See
+[PEP 487](https://peps.python.org/pep-0487/) and
+[CPython type construction](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c).

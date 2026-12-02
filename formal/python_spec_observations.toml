@@ -692,3 +692,15 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_handler_selection.py"
 reference_operation = "control.handler_selection"
 next = "Run the standalone fixture against compiled native and Wasm binaries; CPython/Lean traces alone are not guest evidence."
+
+[[fixtures]]
+path = "tests/differential/basic/class_cooperative_keywords.py"
+sha256 = "af7f1b0e8634acaf7e7fef6febbaed74ca058b8fdfe8fd9caadeff6f222cedb2"
+
+[[fixtures.observations]]
+id = "object.cooperative-class-keywords"
+description = "Bind required class keywords across cooperative hooks while preserving residual order, receiver identity and binding on failure."
+model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
+checker = "formal/tests/check_python_class_keywords.py"
+reference_operation = "object.class_keywords"
+next = "Run the shared standalone fixture against compiled native and Wasm guests; inspect class construction and super binding if traces diverge."

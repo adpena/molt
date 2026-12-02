@@ -75,6 +75,7 @@ def main() -> None:
                          "check_python_starred_unpack.py",
                          "check_python_class_pattern.py",
                          "check_python_class_admission.py",
+                         "check_python_class_keywords.py",
                          "check_python_super_frame.py",
                          "check_python_reflected_dispatch.py",
                          "check_python_match_capture.py",
