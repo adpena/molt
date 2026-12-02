@@ -398,9 +398,59 @@ def probe (row : Json) : Except String Json := do
     | _ => toJson ["stop"]
   return .arr #[toJson (acquires ++ pulls), toJson outputs, outcome, toJson true]
 
+
+private def mappedRounds (strict : Bool) (sources : List Source) (fault : Position)
+    (mode : String) : Nat → Nat → List Json × List Nat × Round × Bool
+  | 0, _ => ([], [], .stop, false)
+  | fuel + 1, step =>
+    let (positions, state) := round strict true step fault sources
+    let pulls := positions.map fun (i, n) => Json.arr #[toJson "next", toJson i, toJson n]
+    match state with
+    | .row values =>
+      let events := pulls ++ [.arr ((toJson "call" :: values.map toJson).toArray)]
+      if mode == "call-error" then (events, [], .fault, false)
+      else if mode == "call-stop" then (events, [], .stop, true)
+      else
+        let (later, results, terminal, callback) :=
+          mappedRounds strict sources fault mode fuel (step + 1)
+        (events ++ later, (values.map Prod.snd).sum :: results, terminal, callback)
+    | _ => (pulls, [], state, false)
+
+def mapProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let keyword ← row.getObjValAs? String "keyword"
+  let mode ← row.getObjValAs? String "mode"
+  let lengths ← row.getObjValAs? (List Nat) "lengths"
+  let bad ← row.getObjValAs? Nat "fault"
+  let when ← row.getObjValAs? Nat "when"
+  if minor < 12 || minor > 15 || !["omitted", "false", "true", "bool-error"].contains keyword ||
+      !["equal", "first-short", "early-short", "late-short", "probe-error", "pull-error",
+        "call-error", "call-stop"].contains mode ||
+      lengths.length != 3 || lengths.any (· > 2) || bad > 3 || when > 3 then
+    throw "unsupported map observation"
+  let failure (kind : String) :=
+    Json.arr #[toJson "raise", toJson kind, toJson (kind == "LookupError"), toJson true]
+  if minor < 14 && keyword != "omitted" then
+    return .arr #[.arr #[], .arr #[], failure "TypeError", toJson true]
+  if keyword == "bool-error" then
+    return .arr #[toJson [["strict-bool"]], .arr #[], failure "LookupError", toJson true]
+  let sources := lengths.zipIdx.map fun (n, i) => (i, n)
+  let (events, results, state, callback) :=
+    mappedRounds (keyword == "true") sources (bad, when) mode 3 0
+  let acquires := sources.map fun (i, _) => Json.arr #[toJson "iter", toJson i]
+  let outcome : Json := match state with
+    | .fault => failure "LookupError"
+    | .mismatch => failure "ValueError"
+    | _ => .arr #[toJson "stop", toJson callback]
+  return .arr #[toJson (acquires ++ [toJson ["ready"]] ++ events), toJson results, outcome,
+    toJson true]
+
 end ParallelZip
 
 def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.probe
+
+def parallelMapOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.mapProbe
 
 end MoltPython.Spec

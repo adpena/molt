@@ -51,6 +51,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.rich_compare" => args.getObjValAs? (List Json) "inputs" >>= richComparisonOutputs
     | "builtin.keyed_extremum" => args.getObjValAs? (List Json) "inputs" >>= keyedExtremumOutputs
     | "builtin.parallel_zip" => args.getObjValAs? (List Json) "inputs" >>= parallelZipOutputs
+    | "builtin.parallel_map" => args.getObjValAs? (List Json) "inputs" >>= parallelMapOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs

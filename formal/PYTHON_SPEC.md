@@ -1682,3 +1682,14 @@ extra value or original callback error. This does not declare a zip
 object permanently exhausted after an exception. See
 [PEP 618](https://peps.python.org/pep-0618/) and
 [CPython's zip implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).
+
+`builtin.parallel_map` uses the same complete-row and strict tail-probe rule
+as the zip model. It calls the mapping function only after a complete row
+and preserves an error or `StopIteration` raised by that call. Explicit
+`strict` is rejected before acquiring inputs on Python 3.12 and 3.13.
+From 3.14, a raising truth conversion of the flag also precedes acquisition.
+This is CPython reference evidence, not a claim of Molt support: on main
+`d0438310` the map constructor rejects all keywords and the iterator stores
+no strict mode. Keep `strict` admission and guest conformance open. See
+[map version changes](https://docs.python.org/3/library/functions.html#map)
+and [CPython's builtins](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).

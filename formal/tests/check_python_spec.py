@@ -69,6 +69,7 @@ def main() -> None:
                          "check_python_assertion.py",
                          "check_python_keyed_extremum.py",
                          "check_python_parallel_zip.py",
+                         "check_python_parallel_map.py",
                          "check_field_receipt.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",

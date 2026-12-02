@@ -764,3 +764,15 @@ model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
 checker = "formal/tests/check_python_parallel_zip.py"
 reference_operation = "builtin.parallel_zip"
 next = "Verify native and Wasm guests, and separately cover attempts to resume after errors."
+
+[[fixtures]]
+path = "tests/differential/basic/iterator_dunder_next_errors.py"
+sha256 = "7f09264e887b92c77e75345ecfeb140282191addd7f49b095351c3f08aa490ff"
+
+[[fixtures.observations]]
+id = "builtin.parallel-map"
+description = "Call the mapping function only for a full row and preserve the first input or callback error."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_parallel_map.py"
+reference_operation = "builtin.parallel_map"
+next = "Verify ordinary map in actual guests. Explicit strict map on Python 3.14 and 3.15 is an open constructor and iterator gap, not a guest pass."
