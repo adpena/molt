@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import tempfile
 import platform
 import signal
 import subprocess
@@ -53,6 +52,7 @@ from molt.dx import (  # noqa: E402
 )
 from molt import compiler_process, host_capacity, process_model  # noqa: E402
 from molt.file_publication import resolve_owned_path  # noqa: E402
+from molt.disk_capacity import _nearest_existing_directory  # noqa: E402
 from molt.portable_paths import portable_relative_path  # noqa: E402
 from molt import backend_daemon_custody as daemon_custody  # noqa: E402
 from molt.cli.backend_daemon_config import _backend_daemon_enabled  # noqa: E402
@@ -1447,6 +1447,23 @@ def _memory_guard_scheduler_per_job_gb(config: _DiffMemoryGuardConfig) -> float:
     return _diff_resource_pressure_plan(config).diff_scheduler_per_job_gb
 
 
+@lru_cache(maxsize=1)
+def _writer_disk_latency_s(roots: tuple[Path, ...]) -> float:
+    """Sample each writer filesystem once, including roots awaiting creation."""
+    measured: dict[int, float] = {}
+    for root in roots:
+        try:
+            directory = _nearest_existing_directory(root.absolute())
+            device = directory.stat().st_dev
+        except OSError:
+            continue
+        if device not in measured:
+            latency = resource_pressure.disk_latency_s(str(directory))
+            if latency > 0:
+                measured[device] = latency
+    return max(measured.values(), default=0.0)
+
+
 def _diff_resource_pressure_plan(
     config: _DiffMemoryGuardConfig,
 ) -> resource_pressure.ResourcePressurePlan:
@@ -1459,6 +1476,8 @@ def _diff_resource_pressure_plan(
         available_gb=config.global_gb,
         source="guard_limits",
     )
+    layout = _diff_artifact_layout()
+    cache = os.environ.get("MOLT_CACHE")
     return resource_pressure.plan_resource_pressure(
         prefix="MOLT_DIFF",
         environ=os.environ,
@@ -1467,9 +1486,13 @@ def _diff_resource_pressure_plan(
         diff_tree_gb=config.max_tree_gb,
         diff_global_gb=config.global_gb,
         diff_mem_per_job_gb=_parse_float_env("MOLT_DIFF_MEM_PER_JOB_GB"),
-        # Admitted against the latency of the volume its builds write (HF-942).
-        disk_latency=resource_pressure.disk_latency_s(
-            os.environ.get("TMPDIR") or tempfile.gettempdir()
+        disk_latency=_writer_disk_latency_s(
+            (
+                layout.diff_root,
+                layout.tmp_root,
+                layout.cargo_target_root,
+                Path(cache) if cache else layout.cache_root,
+            )
         ),
     )
 
