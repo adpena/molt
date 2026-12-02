@@ -972,3 +972,24 @@ whether a failure is the original callback exception. The model
 does not cover arbitrary comparison hooks or every native-width
 bound, and no arbitrary-size binary-search proof is claimed.
 See [CPython's bisection implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/_bisectmodule.c).
+
+### Retained weak reference operations
+
+`stdlib.weakref_observation` models a retained `weakref.ref` across direct
+referent release. It keeps wrapper identity separate from referent identity:
+live equality and inequality preserve the referent's actual rich comparison
+result (or the original error), while comparison after either referent dies
+uses only wrapper identity. Hashing caches the first successful result on the
+wrapper; hashing failure does not fill that cache, and a first hash after death
+raises `TypeError`. The executable cases observe the comparison and hash
+callbacks, their results, and whether retained callbacks see an already
+cleared reference. Lean proves that an already cached hash performs no callback
+and does not depend on referent liveness, and that an initial failure leaves
+the cache empty. The CPython source authority is `Objects/weakrefobject.c`
+at the tested 3.12 through 3.15 patch tags.
+
+This operation does not model proxy comparison, weak containers, reference
+construction or reuse, cyclic collection, resurrection, re-entrant hooks, or
+free-threaded scheduling. The source association covers only the hash
+observation within the broader constructor fixture. No Rust or generated
+native/Wasm conformance claim follows from this model.

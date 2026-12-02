@@ -428,3 +428,14 @@ next = "Run the exact compiled fixture and independently verify runtime sequence
 id = "stdlib.bisect-native-width-and-arbitrary-comparison"
 description = "Observe native-width bounds and custom rich comparison result and truth callbacks."
 next = "Add wide-window and comparison/callback tests without treating small sorted integer cases as this coverage."
+
+[[fixtures]]
+path = "tests/differential/stdlib/weakref_ref_constructor_identity.py"
+sha256 = "341c63d5dc07119144e04899edd6db7519b0300f703eb5de4e0093676b6f1b1a"
+
+[[fixtures.observations]]
+id = "stdlib.weakref-hash-after-death"
+description = "Retain an earlier successful per-reference hash after referent death; a first hash after death fails."
+model = "formal/lean/MoltPython/Spec/WeakrefObservation.lean"
+checker = "formal/tests/check_python_weakref_observation.py"
+next = "Verify exact Rust and compiled native and Wasm conformance; do not transfer this evidence to weakref construction or subclass attributes."
