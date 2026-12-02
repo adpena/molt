@@ -313,3 +313,93 @@ fn a_collecting_call_without_its_exception_check_stays_generic() {
     assert_eq!(ops[0].origin, Some(OpKind::CallKeywords));
     assert!(!ops[0].proven_target());
 }
+
+#[test]
+fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusal() {
+    use molt_ir::ir::GlobalSlotRef;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    use molt_ir::tir::blocks::Terminator;
+    use molt_ir::tir::ops::SourceSite;
+
+    let mut shape = two_args();
+    shape.positional_defaults = 1;
+    let mut callee = TirFunction::new(
+        "provider.f".into(),
+        vec![TirType::DynBox; 2],
+        TirType::DynBox,
+        FunctionReturnAbi::Value,
+    );
+    callee.set_parameter_custody(&[Transferred, Transferred]);
+    // Row 0 is only an extern declaration in this constituent.
+    let mut body = TirFunction::new(
+        "consumer.run".into(),
+        vec![TirType::DynBox],
+        TirType::DynBox,
+        FunctionReturnAbi::Value,
+    );
+    let mut slot = GlobalSlotRef {
+        module: "provider".into(),
+        index: 4,
+        cell: true,
+        init_once: true,
+    };
+    let captured = body.fresh_value();
+    body.value_types.insert(captured, TirType::DynBox);
+    let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
+    read.callee = Some(FunctionId(0));
+    read.set_python_signature(Some(&shape));
+    read.set_global_slot(Some(&slot));
+    let result = body.fresh_value();
+    body.value_types.insert(result, TirType::DynBox);
+    let site = SourceSite {
+        line: 12,
+        col: Some(5),
+        end_col: Some(12),
+    };
+    let mut call = TirOp::new(OpCode::Call, vec![captured, ValueId(0)], vec![result]);
+    call.origin = Some(OpKind::CallFunc);
+    call.set_source_site(site);
+    call.set_argument_custody(&[Transferred, Transferred]);
+    let entry = body.entry_block;
+    let block = body.blocks.get_mut(&entry).unwrap();
+    block.ops.extend([read, call]);
+    block.terminator = Terminator::Return {
+        values: vec![result],
+    };
+    let mut rows = vec![(true, callee), (false, body)];
+    let mut open = rows.clone();
+    slot.init_once = false;
+    open[1].1.blocks.get_mut(&entry).unwrap().ops[0].set_global_slot(Some(&slot));
+    assert_eq!(bind_captured_calls(&mut open), 0);
+    let mut different_custody = rows.clone();
+    different_custody[0]
+        .1
+        .set_parameter_custody(&[Borrowed, Transferred]);
+    assert_eq!(bind_captured_calls(&mut different_custody), 0);
+
+    assert_eq!(bind_captured_calls(&mut rows), 1);
+    let body = &rows[1].1;
+    molt_ir::tir::verify::verify_function(body).unwrap();
+    molt_ir::tir::verify::verify_operation_shapes(body).unwrap();
+    let ops = || body.blocks.values().flat_map(|b| &b.ops);
+    let probe = ops()
+        .find(|op| op.runtime == Some(RuntimeFn::FunctionPositionalDefaultOrCallable))
+        .unwrap();
+    assert_eq!(probe.source_site(), Some(site));
+    let direct = ops()
+        .find(|op| op.origin == Some(OpKind::CallGuarded))
+        .unwrap();
+    assert!(direct.proven_target());
+    assert_eq!(direct.callee, Some(FunctionId(0)));
+    assert_eq!(
+        direct.operands,
+        vec![captured, ValueId(0), probe.results[0]]
+    );
+    assert_eq!(direct.argument_custody(), Some(vec![Transferred; 3]));
+    let generic = ops()
+        .find(|op| op.origin == Some(OpKind::CallFunc))
+        .unwrap();
+    assert_eq!(generic.operands, vec![captured, ValueId(0)]);
+    assert_eq!(generic.source_site(), Some(site));
+    assert!(!generic.proven_target());
+}

@@ -58,7 +58,7 @@ fn keyword_only_parameters_bind_after_the_positional_ones() {
             Supplied(0),
             Supplied(1),
             Supplied(2),
-            PositionalDefault(0),
+            PositionalDefault(1),
             Supplied(4),
             Supplied(3),
         ])
@@ -101,11 +101,18 @@ fn every_call_cpython_rejects_is_refused() {
 }
 
 #[test]
-fn a_keyword_only_default_is_never_bound_at_compile_time() {
+fn omitted_defaults_name_live_metadata_slots() {
     // f(1, 2, 3, e=5): `g` would read `__kwdefaults__`, a mutable dict.
     assert_eq!(
         bind_static_call(&mixed(), 3, &keywords(&["e"])),
-        Err(BindingRefusal::KeywordOnlyDefault("g".into()))
+        Ok(vec![
+            Supplied(0),
+            Supplied(1),
+            Supplied(2),
+            PositionalDefault(1),
+            Supplied(3),
+            ParameterSource::KeywordOnlyDefault(1)
+        ])
     );
 }
 

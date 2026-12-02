@@ -414,11 +414,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 // A typed callee belongs only to a generated function reference,
                 // and replaces its spelling (HF-847 slice 1, I2).
                 // Late TIR operations can name a compiled function directly.
-                let kind = op.origin.or_else(|| opcode_canonical_kind_table(op.opcode));
                 if !opcode_is_late_compiled_function_reference_table(op.opcode)
-                    && kind.is_none_or(|kind| {
-                        kind.function_reference_role() == crate::FunctionReferenceRole::None
-                    })
+                    && op.function_reference_role() == crate::FunctionReferenceRole::None
                 {
                     errors.push(VerifyError::op(
                         *bid,
@@ -442,12 +439,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     op_idx,
                     "StringLiteralCellReady requires a typed function provider",
                 ));
-            } else if op
-                .origin
-                .or_else(|| opcode_canonical_kind_table(op.opcode))
-                .is_some_and(|kind| {
-                    kind.function_reference_role() == crate::FunctionReferenceRole::Required
-                })
+            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required
                 && !matches!(op.attrs.get("s_value"), Some(AttrValue::Str(symbol)) if !symbol.is_empty())
             {
                 // A required reference names its function (HF-874): a

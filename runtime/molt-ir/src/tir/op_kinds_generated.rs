@@ -18731,6 +18731,7 @@ pub enum FunctionReferenceRole {
     None,
     Optional,
     Required,
+    Published,
 }
 
 impl OpKind {
@@ -19089,7 +19090,6 @@ impl OpKind {
             | OpKind::ModuleDelGlobal
             | OpKind::ModuleDelGlobalIfPresent
             | OpKind::ModuleGetAttr
-            | OpKind::ModuleGetGlobal
             | OpKind::ModuleGetName
             | OpKind::ModuleImportClosed
             | OpKind::ModuleImportFrom
@@ -19160,7 +19160,6 @@ impl OpKind {
             | OpKind::StateTransition
             | OpKind::StateYield
             | OpKind::StaticCellBase
-            | OpKind::StaticCellLoad
             | OpKind::StaticCellSet
             | OpKind::StaticmethodNew
             | OpKind::Store
@@ -19246,6 +19245,7 @@ impl OpKind {
             | OpKind::CallInternal
             | OpKind::FuncNew
             | OpKind::FuncNewClosure => FunctionReferenceRole::Required,
+            OpKind::ModuleGetGlobal | OpKind::StaticCellLoad => FunctionReferenceRole::Published,
         }
     }
 }

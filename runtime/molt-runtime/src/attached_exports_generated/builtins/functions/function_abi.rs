@@ -278,3 +278,29 @@ pub unsafe extern "C" fn molt_closure_store(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_closure_store_attached_body(_py, self_ptr_bits, offset, bits) }
 }
+#[unsafe(export_name = "molt_function_positional_default_or_callable__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_function_positional_default_or_callable(
+    __context: u64,
+    callable: u64,
+    distance_from_end: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_function_positional_default_or_callable,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_function_positional_default_or_callable_attached_body(_py, callable, distance_from_end)
+}
+#[unsafe(export_name = "molt_function_keyword_default_or_callable__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_function_keyword_default_or_callable(
+    __context: u64,
+    callable: u64,
+    keyword_only_index: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_function_keyword_default_or_callable,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_function_keyword_default_or_callable_attached_body(_py, callable, keyword_only_index)
+}

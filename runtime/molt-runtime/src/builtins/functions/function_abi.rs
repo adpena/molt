@@ -3035,4 +3035,83 @@ mod runtime_callable_identity_tests {
     }
 }
 
+/// Probe an omitted Python default without invoking user code. The caller
+/// still owns `callable`; returning it sends the original arguments to the
+/// ordinary binder. A default referring to the function itself takes that
+/// same route. Every result is owned, including that refusal.
+fn owned_default_or_callable(
+    py: &PyToken<'_>,
+    callable: u64,
+    default: impl FnOnce(*mut u8) -> Option<u64>,
+) -> u64 {
+    let value = if cfg!(feature = "free-threaded") {
+        callable
+    } else {
+        obj_from_bits(callable)
+            .as_ptr()
+            .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_FUNCTION })
+            .and_then(default)
+            .unwrap_or(callable)
+    };
+    inc_ref_bits(py, value);
+    value
+}
+
+pub(crate) fn molt_function_positional_default_or_callable_attached_body(
+    py: &PyToken<'_>,
+    callable: u64,
+    distance_from_end: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        owned_default_or_callable(py, callable, |func_ptr| unsafe {
+            let distance = usize::try_from(distance_from_end).ok()?;
+            let defaults = crate::object::function_metadata::metadata_bits(
+                func_ptr,
+                crate::object::function_metadata::FunctionMetadataField::Defaults,
+            )?;
+            let tuple = obj_from_bits(defaults).as_ptr()?;
+            crate::object::seq_access::with_immutable_tuple_slice(tuple, |items| {
+                items
+                    .len()
+                    .checked_sub(distance)
+                    .and_then(|index| items.get(index).copied())
+            })?
+        })
+    })
+}
+
+pub(crate) fn molt_function_keyword_default_or_callable_attached_body(
+    py: &PyToken<'_>,
+    callable: u64,
+    keyword_only_index: u64,
+) -> u64 {
+    use crate::object::function_metadata::{FunctionMetadataField, metadata_bits};
+    crate::with_attached_entry_nopanic!(py, py, {
+        owned_default_or_callable(py, callable, |func_ptr| unsafe {
+            let index = usize::try_from(keyword_only_index).ok()?;
+            let names = obj_from_bits(metadata_bits(
+                func_ptr,
+                FunctionMetadataField::KeywordOnlyNames,
+            )?)
+            .as_ptr()?;
+            let name = crate::object::seq_access::with_immutable_tuple_slice(names, |names| {
+                names.get(index).copied()
+            })??;
+            let name = crate::object::ops::exact_string_bytes(py, name)?;
+            let mapping = obj_from_bits(metadata_bits(
+                func_ptr,
+                FunctionMetadataField::KeywordDefaults,
+            )?)
+            .as_ptr()?;
+            if object_type_id(mapping) != crate::TYPE_ID_DICT {
+                return None;
+            }
+            // Globals dictionaries can keep their bindings in module slots.
+            // This physical lookup also refuses a preceding same-hash rich
+            // key, before its equality can have any observable effect.
+            crate::builtins::namespace_slots::namespace_exact_value(py, mapping, name).ok()?
+        })
+    })
+}
+
 include!("../../attached_exports_generated/builtins/functions/function_abi.rs");

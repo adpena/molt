@@ -29,7 +29,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v1";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v2";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -943,6 +943,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         cached_tir,
         options.missing_tir_context,
     );
+    super::passes::call_binding::bind_captured_calls(&mut tir_functions);
     let target_info = &cached_tir.target_info;
     // Finalization consumes this custody. Retire the resident cache before
     // LLVM/Cranelift codegen starts retaining its own module-sized products.
@@ -1999,7 +2000,7 @@ mod tests {
     fn one_semantic_epoch_and_exhaustive_flavor_discriminants_own_cache_invalidation() {
         assert_eq!(
             TIR_PIPELINE_SEMANTIC_EPOCH,
-            b"molt-tir-pipeline-semantics-v1"
+            b"molt-tir-pipeline-semantics-v2"
         );
         let discriminants = [
             TirPipelineCacheFlavor::Native.cache_discriminant(),

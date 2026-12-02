@@ -16,7 +16,8 @@
 
 use crate::tir::ops::{AttrValue, TirOp};
 
-/// TIR attribute projection of [`PythonSignature`] on a function-creation op.
+/// TIR attribute projection of a definition's [`PythonSignature`] on its creation,
+/// a proven call or a read proved to load that exact published function.
 pub const PYTHON_SIGNATURE_ATTR: &str = "python_signature";
 /// TIR attribute projection of [`KeywordNames`] on a `call_keywords`.
 pub const KEYWORD_NAMES_ATTR: &str = "keyword_names";
@@ -161,8 +162,10 @@ pub enum ParameterSource {
     /// The argument at this index of the call's source-order arguments
     /// (positional values, then keyword values; the callee word excluded).
     Supplied(usize),
-    /// Item `index` of the callee's `__defaults__` tuple (HF-670 slice 2).
+    /// Positive distance from the live positional defaults tuple's end (one is last).
     PositionalDefault(usize),
+    /// The name at this index of the code's keyword-only names.
+    KeywordOnlyDefault(usize),
     /// `*args`: a fresh tuple of the supplied positional arguments in this
     /// range, in order; empty when no positional argument is left over.
     VarPositional(std::ops::Range<usize>),
@@ -189,9 +192,6 @@ pub enum BindingRefusal {
     Surplus,
     /// A parameter without a default is not supplied.
     Missing(String),
-    /// A keyword-only parameter is left to its default: `__kwdefaults__` is
-    /// a dict that can change in place, so it is never read at compile time.
-    KeywordOnlyDefault(String),
 }
 
 impl BindingRefusal {
@@ -204,9 +204,6 @@ impl BindingRefusal {
             Self::Duplicate(name) => format!("parameter `{name}` is supplied twice"),
             Self::Surplus => "more positional arguments than parameters".into(),
             Self::Missing(name) => format!("parameter `{name}` is not supplied"),
-            Self::KeywordOnlyDefault(name) => {
-                format!("keyword-only parameter `{name}` is left to its default")
-            }
         }
     }
 }
@@ -280,7 +277,7 @@ pub fn bind_static_call(
         .map(|(index, source)| match source {
             Some(source) => Ok(source),
             None if index < positional_names && index >= first_default => {
-                Ok(ParameterSource::PositionalDefault(index - first_default))
+                Ok(ParameterSource::PositionalDefault(positional_names - index))
             }
             None if index < positional_names => {
                 Err(BindingRefusal::Missing(signature.positional[index].clone()))
@@ -289,7 +286,9 @@ pub fn bind_static_call(
                 // The `*args` and `**kwargs` slots are always filled above.
                 let name = &signature.keyword_only[index - keyword_only_base];
                 if signature.keyword_only_defaults.contains(name) {
-                    Err(BindingRefusal::KeywordOnlyDefault(name.clone()))
+                    Ok(ParameterSource::KeywordOnlyDefault(
+                        index - keyword_only_base,
+                    ))
                 } else {
                     Err(BindingRefusal::Missing(name.clone()))
                 }
