@@ -401,8 +401,8 @@ fn a_data_descriptor_published_after_warmup_takes_priority() {
         crate::molt_set_attr_name_attached_body(py, class, field, property);
         assert!(!exception_pending(py));
 
-        // The class mutation retires both entries, and a name the MRO
-        // defines is never recorded again.
+        // The class mutation retires both cached field offsets. An offset
+        // cannot bypass a descriptor owner in the MRO.
         for _ in 0..2 {
             assert_eq!(read(py, object, 0x5202), MoltObject::from_int(99).bits());
             SETTER_VALUE.store(0, Ordering::SeqCst);
@@ -416,6 +416,131 @@ fn a_data_descriptor_published_after_warmup_takes_priority() {
         }
         assert!(!exception_pending(py));
         for bits in [field, property, get, set, object, class] {
+            dec_ref_bits(py, bits);
+        }
+    });
+}
+
+#[cfg(not(feature = "free-threaded"))]
+#[test]
+fn a_warm_property_site_calls_the_live_getter_and_observes_fallback_mutation() {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" fn getter(ctx: u64, _receiver: u64) -> u64 {
+        let py = unsafe { PyToken::from_attached_context(ctx) };
+        let count = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+        if count >= 3 {
+            return raise_exception::<u64>(&py, BuiltinExc::AttributeError, "from getter");
+        }
+        MoltObject::from_int(count as i64).bits()
+    }
+
+    extern "C" fn fallback(_ctx: u64, _receiver: u64, _name: u64) -> u64 {
+        MoltObject::from_int(77).bits()
+    }
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        let class = field_class(py, b"CachedProperty");
+        let other_class = field_class(py, b"CachedProperty");
+        let object = instance(py, class);
+        let other = instance(py, other_class);
+        let none = MoltObject::none().bits();
+        let getter = function(py, "field_site_counting_getter", getter as *const (), 1);
+        let property = crate::molt_property_new_attached_body(py, getter, none, none);
+        let field = name(py, FIELD);
+        let hook = name(py, b"__getattr__");
+        crate::molt_set_attr_name_attached_body(py, class, field, property);
+        write(py, other, MoltObject::from_int(55).bits(), 0x5a01);
+        CALLS.store(0, Ordering::SeqCst);
+        let site = 0x5a02;
+        assert_eq!(read(py, object, site), MoltObject::from_int(1).bits());
+        assert_eq!(
+            field_sites::cached_property_for_test(site as u64, object, FIELD),
+            Some(property)
+        );
+        let selected_receiver = std::cell::Cell::new(None);
+        let value = unsafe {
+            get_attr_object_ic_with_mode(
+                py,
+                object,
+                FIELD,
+                MoltObject::from_int(site).bits(),
+                AttributeLookupMode::Method(&selected_receiver),
+            )
+        };
+        assert_eq!(value, Ok(MoltObject::from_int(2).bits()));
+        assert!(selected_receiver.get().is_none());
+        assert_eq!(read(py, object, site), none);
+        take_attribute_error(py);
+
+        let fallback = function(py, "field_site_property_fallback", fallback as *const (), 2);
+        crate::molt_set_attr_name_attached_body(py, class, hook, fallback);
+        assert!(field_sites::cached_property_for_test(site as u64, object, FIELD).is_none());
+        assert_eq!(read(py, object, site), MoltObject::from_int(77).bits());
+        assert_eq!(read(py, other, site), MoltObject::from_int(55).bits());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 4);
+        assert!(!exception_pending(py));
+        for bits in [
+            fallback,
+            hook,
+            field,
+            property,
+            getter,
+            other,
+            object,
+            other_class,
+            class,
+        ] {
+            dec_ref_bits(py, bits);
+        }
+    });
+}
+
+#[cfg(not(feature = "free-threaded"))]
+#[test]
+fn a_cached_property_can_replace_its_class_entry_and_reenter_the_same_site() {
+    const SITE: i64 = 0x5a03;
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" fn getter(ctx: u64, receiver: u64) -> u64 {
+        let py = unsafe { PyToken::from_attached_context(ctx) };
+        let count = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+        if count == 2 {
+            let object = obj_from_bits(receiver).as_ptr().unwrap();
+            let class = unsafe { object_class_bits(object) };
+            let replacement = MoltObject::from_int(88).bits();
+            let key = name(&py, FIELD);
+            assert_eq!(crate::c_api::PyObject_SetAttr(class, key, replacement), 0);
+            dec_ref_bits(&py, key);
+            assert_eq!(read(&py, receiver, SITE), replacement);
+        }
+        MoltObject::from_int(count as i64).bits()
+    }
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        CALLS.store(0, Ordering::SeqCst);
+        let class = field_class(py, b"ReentrantProperty");
+        let object = instance(py, class);
+        let none = MoltObject::none().bits();
+        let getter = function(py, "field_site_reentrant_getter", getter as *const (), 1);
+        let property = crate::molt_property_new_attached_body(py, getter, none, none);
+        let field = name(py, FIELD);
+        assert_eq!(crate::c_api::PyObject_SetAttr(class, field, property), 0);
+        // The class owns the property; binding pins it through its replacement.
+        dec_ref_bits(py, property);
+        dec_ref_bits(py, getter);
+        assert_eq!(read(py, object, SITE), MoltObject::from_int(1).bits());
+        assert_eq!(
+            field_sites::cached_property_for_test(SITE as u64, object, FIELD),
+            Some(property)
+        );
+        assert_eq!(read(py, object, SITE), MoltObject::from_int(2).bits());
+        assert_eq!(read(py, object, SITE), MoltObject::from_int(88).bits());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert!(!exception_pending(py));
+        for bits in [field, object, class] {
             dec_ref_bits(py, bits);
         }
     });
