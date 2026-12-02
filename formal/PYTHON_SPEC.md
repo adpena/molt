@@ -1439,3 +1439,16 @@ length override, and gathered items keep their original identities.
 The bounded corpus covers nonempty tuples and does not model tuple
 singleton internals, overridden subscription, or arbitrary index effects.
 See [CPython tuple subscription](https://github.com/python/cpython/blob/v3.15.2/Objects/tupleobject.c).
+
+`list.slice_rhs_custody` uses the same iterator entry rule as starred unpack.
+An exact list or tuple can supply its items without generic iteration.
+On the generic path `PySequence_Fast` gets the source iterator and its
+list conversion obtains the production iterator from that object. The hint
+is still on that original iterator, not the initial iterable or the new
+production iterator. These callbacks can resize the destination. Successful
+materialization precedes final slice adjustment against the live length;
+a callback error or a strided length mismatch does not commit the
+replacement, but does not undo earlier callback effects. The oracle
+includes exact self-assignment, negative stride, and a changed iterator.
+See [CPython RHS materialization](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c)
+and [list assignment](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L3838-L3885).

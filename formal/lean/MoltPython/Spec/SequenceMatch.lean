@@ -147,4 +147,42 @@ private def tupleSliceProbe (row : Lean.Json) : Except String Lean.Json := do
 def tupleSliceOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM tupleSliceProbe
 
+
+/-- Publish a slice replacement after successful RHS materialization. A length
+    mismatch in a strided write leaves the live (possibly reentered) list. -/
+private def replaceListSlice (before items : List Nat) (bounds : SliceGeometry.Slice) :
+    Bool × List Nat :=
+  let norm := SliceGeometry.normalize before.length bounds
+  if norm.step == 1 then
+    let low := norm.start.toNat
+    let high := max low norm.stop.toNat
+    (true, before.take low ++ items ++ before.drop high)
+  else
+    let slots := SliceGeometry.selected before.length norm
+    if slots.length != items.length then (false, before)
+    else (true, (slots.zip items).foldl (fun acc (i,v) => acc.set i v) before)
+
+private def listSliceRhsProbe (row : Lean.Json) : Except String Lean.Json := do
+  let step ← row.getObjValAs? Int "step"
+  let kind ← row.getObjValAs? String "kind"
+  if ![1,2,-1].contains step ||
+    !["plain", "grow", "shrink", "hint-error", "next-error", "self", "tuple"].contains kind
+    then throw "unknown slice scenario"
+  let bounds : SliceGeometry.Slice := ⟨none, if step < 0 then none else some 3, step⟩
+  let before : List Nat := [1,2,3,4]
+  let exact := kind == "self" || kind == "tuple"
+  let entry := if exact then [] else "iter:subject" :: extendedListEntry 0
+  let live := if kind == "shrink" then [1] else
+    if ["grow","hint-error","next-error"].contains kind then before ++ [5] else before
+  let eventCount := if kind == "hint-error" then 0 else if kind == "next-error" then 2 else 3
+  let events := entry ++ (if exact then [] else unpackNextEvents "alternate" 0 eventCount)
+  let items := if kind == "self" then before else [71,72]
+  let (status, result) := if kind == "hint-error" || kind == "next-error" then ("same", live)
+    else let (ok, out) := replaceListSlice live items bounds
+         (if ok then "ok" else "ValueError", out)
+  return .arr #[Lean.toJson events, Lean.toJson status, Lean.toJson result]
+
+def listSliceRhsOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM listSliceRhsProbe
+
 end MoltPython.Spec
