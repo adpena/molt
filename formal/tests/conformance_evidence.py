@@ -103,6 +103,18 @@ def compare_rows(executable, operation, cases, expected, observed):
         require_equal(executable, operation, case, wanted, actual, index=index)
 
 
+def reference_source_root(name):
+    """Admit formal sources and single-file differential witnesses only."""
+    parts = Path(name).parts
+    if ".." in parts or Path(name).is_absolute():
+        return None
+    if len(parts) > 1 and parts[0] == "formal":
+        return Path("formal")
+    if len(parts) > 2 and parts[:2] == ("tests", "differential") and Path(name).suffix == ".py":
+        return Path("tests/differential")
+    return None
+
+
 def record_reference_pass(executable, operation, cases, expected, observed, source_paths):
     """Record an exact successful reference batch, never a compiled product run."""
     directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
@@ -113,7 +125,7 @@ def record_reference_pass(executable, operation, cases, expected, observed, sour
     for location in source_paths:
         path = Path(location).resolve(strict=True)
         relative = path.relative_to(root).as_posix()
-        if not relative.startswith("formal/") or relative in sources:
+        if reference_source_root(relative) is None or relative in sources:
             raise ValueError(f"invalid or duplicate formal reference input: {relative}")
         sources[relative] = sha256(path.read_bytes()).hexdigest()
     if not cases or len(cases) != len(expected) or len(cases) != len(observed):

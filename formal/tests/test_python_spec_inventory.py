@@ -81,6 +81,20 @@ class ObservationJoinTests(unittest.TestCase):
         receipt.write_bytes(data + b"\n")
         return receipt
 
+    def test_differential_witness_is_checked_and_stays_inside_scope(self):
+        name = "tests/differential/basic/witness.py"
+        witness = self.root / name
+        witness.parent.mkdir(parents=True)
+        witness.write_bytes(b"pass\n")
+        receipt = self.make_receipt(sources={name: sha256(witness.read_bytes()).hexdigest()})
+        self.assertTrue(next(read_reference_passes(receipt.parent, self.root))["current_sources"])
+        witness.write_bytes(b"print(1)\n")
+        self.assertFalse(next(read_reference_passes(receipt.parent, self.root))["current_sources"])
+        witness.unlink()
+        witness.symlink_to(self.root / "formal/model.lean")
+        with self.assertRaisesRegex(ValueError, "invalid reference comparison source"):
+            next(read_reference_passes(receipt.parent, self.root))
+
     def test_reference_keeps_a_named_boundary_and_withdraws_on_source_edit(self):
         self.spec["fixtures"][0]["observations"][0]["reference_operation"] = "shape.trace"
         receipt = self.make_receipt()

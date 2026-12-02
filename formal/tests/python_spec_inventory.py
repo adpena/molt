@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from conformance_evidence import reference_source_root  # noqa: E402
 from tools.gen_diff_lanes import _parse_coverage_lists  # noqa: E402
 from tools.verified_subset import validate_manifest  # noqa: E402
 
@@ -54,9 +55,10 @@ def read_reference_passes(directory, repo_root):
         current = True
         for name, source_digest in record["sources"].items():
             source = root / name
+            allowed_root = reference_source_root(name)
             if (
-                not name.startswith("formal/") or ".." in Path(name).parts
-                or not source.resolve().is_relative_to(root / "formal")
+                allowed_root is None
+                or not source.resolve().is_relative_to(root / allowed_root)
                 or not isinstance(source_digest, str) or not _SHA256(source_digest)
             ):
                 raise ValueError(f"invalid reference comparison source: {name}")
