@@ -2,6 +2,7 @@
 from functools import cache
 from hashlib import file_digest, sha256
 import json
+from math import copysign
 import os
 from pathlib import Path
 import subprocess
@@ -15,11 +16,29 @@ def binary_digest(executable):
         return file_digest(handle, "sha256").hexdigest()
 
 
+def _same_observation(expected, observed):
+    """Compare wire types and nested values, not Python's numeric coercions."""
+    kind = type(expected)
+    if kind is not type(observed):
+        return False
+    if kind is dict:
+        return expected.keys() == observed.keys() and all(
+            _same_observation(value, observed[key]) for key, value in expected.items()
+        )
+    if kind in (list, tuple):
+        return len(expected) == len(observed) and all(
+            _same_observation(left, right) for left, right in zip(expected, observed)
+        )
+    if kind is float and expected == 0.0 and observed == 0.0:
+        return copysign(1.0, expected) == copysign(1.0, observed)
+    return expected == observed
+
+
 def require_equal(
     executable, operation, case, expected, observed, *,
     boundary="lean_spec", kind="behavior_mismatch", index=None,
 ):
-    if observed == expected:
+    if _same_observation(expected, observed):
         return
     case_hash = sha256(json.dumps(case, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     record = {

@@ -59,5 +59,30 @@ class SccpEvidenceTests(unittest.TestCase):
             self.assertIn('"kind": "behavior_mismatch"', captured.getvalue())
 
 
+class ObservedValueTypeTests(unittest.TestCase):
+    def test_boolean_integer_float_and_signed_zero_do_not_alias(self):
+        pairs = ((True, 1), (0, False), (1, 1.0), (-0.0, 0.0))
+        for index, (left, right) in enumerate(pairs):
+            with (self.subTest(left=left, right=right), tempfile.TemporaryDirectory() as tmp,
+                  patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": tmp}),
+                  redirect_stderr(StringIO())):
+                with self.assertRaisesRegex(AssertionError, f"behavior_mismatch at case {index}"):
+                    require_equal(sys.executable, "wire.value", {"index": index},
+                                  {"result": [[left]]}, {"result": [[right]]}, index=index)
+                [receipt] = Path(tmp).glob("lean_spec-*.json")
+                record = json.loads(receipt.read_text())
+                for side, value in (("expected", left), ("observed", right)):
+                    self.assertEqual(json.dumps(record[side]["result"][0][0]), json.dumps(value))
+
+    def test_container_equivalence_ignores_key_insertion_order_but_keeps_list_order(self):
+        left = {"value": [True, 1, -0.0], "status": None}
+        right = {"status": None, "value": [True, 1, -0.0]}
+        require_equal(sys.executable, "wire.value", "positive", left, right)
+        right["value"].reverse()
+        with (patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": ""}),
+              redirect_stderr(StringIO()), self.assertRaises(AssertionError)):
+            require_equal(sys.executable, "wire.value", "list-order", left, right)
+
+
 if __name__ == "__main__":
     unittest.main()

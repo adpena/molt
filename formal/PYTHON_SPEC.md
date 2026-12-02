@@ -993,3 +993,14 @@ construction or reuse, cyclic collection, resurrection, re-entrant hooks, or
 free-threaded scheduling. The source association covers only the hash
 observation within the broader constructor fixture. No Rust or generated
 native/Wasm conformance claim follows from this model.
+
+
+### Observation value types
+
+The differential comparator preserves wire value types recursively. A Boolean
+is not an integer, an integer is not a float, and negative floating zero is
+not positive floating zero. Dictionary key order is not part of the wire
+format; any order that Python exposes must be encoded by the relevant
+observation in a list. Comparisons against an incorrect value of another type
+produce the same source and binary bound divergence receipt as other
+behavioral mismatches.
