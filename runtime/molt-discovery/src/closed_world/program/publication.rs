@@ -53,11 +53,12 @@ pub enum PublicationObligation {
 }
 
 /// Where an observed call executes in the importing module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportedCallContext {
     Initializer,
     Owner(SourceKey),
     Contextual { site: SourceKey, owner: SourceKey },
+    Demanded(super::DemandOwner),
 }
 
 /// Possible function origins for a from-import binding used by one or more
@@ -177,6 +178,7 @@ pub(super) fn project_calls(
     let components = import_components(modules.len(), discovered);
     let mut requests = VecDeque::new();
     for (&importer, module) in discovered.iter_mut() {
+        module.imported_functions.clear();
         let tree = modules[importer.0].source.tree();
         let initializer = &module.initializer;
         let initializer_bindings = from_import_bindings(initializer);
@@ -194,7 +196,13 @@ pub(super) fn project_calls(
                         },
                         &activation.unit,
                     )
-                }));
+                }))
+                .chain(
+                    module
+                        .demanded
+                        .iter()
+                        .map(|(owner, unit)| (ImportedCallContext::Demanded(owner.clone()), unit)),
+                );
         for (context, unit) in units {
             if unit.scan().reached_call_sites.is_empty() {
                 continue;
@@ -223,7 +231,7 @@ pub(super) fn project_calls(
                 for base in &binding.bases {
                     let mut row = ImportedFunctionPublication {
                         binding: binding.alias,
-                        context,
+                        context: context.clone(),
                         call_sites: call_sites.clone(),
                         provider: SourceAdmission::RequiresResolver,
                         functions: Vec::new(),
@@ -422,7 +430,8 @@ fn import_components(
     for (&importer, module) in discovered {
         let units = std::iter::once(&module.initializer)
             .chain(module.owners.values())
-            .chain(module.contextual_calls.values().map(|call| &call.unit));
+            .chain(module.contextual_calls.values().map(|call| &call.unit))
+            .chain(module.demanded.values());
         for provider in units.flat_map(admitted_providers) {
             graph.add_edge(NodeIndex::new(importer.0), NodeIndex::new(provider.0), ());
         }

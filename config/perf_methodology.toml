@@ -113,8 +113,11 @@ schema = "molt-perf-methodology-v1"
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
 # v188: Empty effect-owner lookups skip iterator construction during binding.
 # v189: Deferred source scans can reuse resident Rust binding and compact import records.
-version = 190
-content_sha256 = "d2952fa7555b58b3cbb060581465b931cba1f4f27755c893657072a27aa761fc"
+# v190: Replay validated source revisions during discovery.
+# v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
+# v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
+version = 192
+content_sha256 = "b19670195c9d6b1107cc9e95ec2e8aa8feab382485d4ff94b6a04f47493e8db0"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -461,6 +464,10 @@ path = "src/molt/build_record_schema_generated.py"
 reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
 
 [[methodology]]
+path = "src/molt/cli/owner_scans.py"
+role = "decode the Rust deferred-body transfers used to admit benchmark imports"
+
+[[methodology]]
 path = "src/molt/cli/python_import_topology.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
@@ -527,6 +534,10 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/compiler_analysis/python_string_facts.py"
 role = "proves computed names used by benchmark dependency admission"
+
+[[methodology]]
+path = "src/molt/compiler_analysis/python_import_scan.py"
+role = "select executable imports and source demands in admitted benchmark bodies"
 
 [[methodology]]
 path = "src/molt/compiler_analysis/python_imports.py"
@@ -851,14 +862,6 @@ reason = "builds, admits or launches the Rust syntax-facts binary; the raw names
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
-
-[[methodology]]
-path = "src/molt/cli/owner_scans.py"
-role = "decodes resident Rust owner transfers used to admit benchmark workload dependencies"
-
-[[methodology]]
-path = "src/molt/compiler_analysis/python_import_scan.py"
-role = "canonical import analysis used to admit benchmark workload dependencies"
 
 [[methodology]]
 path = "tools/benchmark_native_abi.py"

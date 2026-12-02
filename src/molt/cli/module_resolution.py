@@ -705,6 +705,7 @@ class _ModuleResolutionCache:
         query: ImportScanQuery,
         result: _CompleteImportScan,
         admission: ImportScanAdmission,
+        source_record_digest: str | None = None,
     ) -> None:
         previous = self.import_scan_queries.get(query)
         admissions = frozenset((admission,))
@@ -717,7 +718,7 @@ class _ModuleResolutionCache:
                 )
             admissions |= previous.admissions
         self.import_scan_queries[query] = ImportScanObservation(
-            query, result, admissions
+            query, result, admissions, source_record_digest
         )
 
     @staticmethod

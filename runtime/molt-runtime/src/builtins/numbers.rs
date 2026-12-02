@@ -924,13 +924,7 @@ pub(crate) fn compare_numbers(lhs: MoltObject, rhs: MoltObject) -> Option<Orderi
 /// backend; admission follows the target pointer width. Inline and validated
 /// scalar carriers do not construct an error message on successful conversion.
 pub(crate) fn index_ssize_from_obj(_py: &PyToken<'_>, obj_bits: u64) -> i64 {
-    let err = LazyMessage(|| {
-        format!(
-            "'{}' object cannot be interpreted as an integer",
-            crate::type_name(_py, obj_from_bits(obj_bits))
-        )
-    });
-    let Some(value) = bounded_index_from_obj(_py, obj_bits, err) else {
+    let Some(value) = bounded_index_from_obj(_py, obj_bits, not_an_integer(_py, obj_bits)) else {
         return 0;
     };
     match value.ok().and_then(|v| isize::try_from(v).ok()) {
@@ -941,6 +935,31 @@ pub(crate) fn index_ssize_from_obj(_py: &PyToken<'_>, obj_bits: u64) -> i64 {
             "Python int too large to convert to C ssize_t",
         ),
     }
+}
+
+/// The optional-index Argument Clinic convention takes None as an omitted
+/// bound and names the original operand in the overflow diagnostic.
+pub(crate) fn optional_index_ssize_from_obj(
+    py: &PyToken<'_>,
+    bits: u64,
+    default: i64,
+) -> Option<i64> {
+    if obj_from_bits(bits).is_none() {
+        return Some(default);
+    }
+    let type_name = || class_name_for_error(type_of_bits(py, bits));
+    let error =
+        LazyMessage(|| format!("argument should be integer or None, not '{}'", type_name()));
+    let value = bounded_index_from_obj(py, bits, error)?
+        .ok()
+        .and_then(|value| isize::try_from(value).ok());
+    value.map(|value| value as i64).or_else(|| {
+        raise_exception::<Option<i64>>(
+            py,
+            BuiltinExc::OverflowError,
+            &format!("cannot fit '{}' into an index-sized integer", type_name()),
+        )
+    })
 }
 
 pub(crate) fn index_i64_with_overflow(

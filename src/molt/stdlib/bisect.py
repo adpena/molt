@@ -1,28 +1,9 @@
-"""Array bisection algorithm.
+"""Array bisection algorithm."""
 
-Parity note: mirrors CPython's `bisect.py` public surface by exporting
-`bisect`/`insort` aliases over `_bisect` core callables.
-"""
-
-from __future__ import annotations
-
-import _bisect
-
-
-def bisect_left(a, x, lo=0, hi=None, *, key=None):
-    return _bisect.bisect_left(a, x, lo, hi, key=key)
-
-
-def bisect_right(a, x, lo=0, hi=None, *, key=None):
-    return _bisect.bisect_right(a, x, lo, hi, key=key)
-
-
-def insort_left(a, x, lo=0, hi=None, *, key=None):
-    _bisect.insort_left(a, x, lo, hi, key=key)
-
-
-def insort_right(a, x, lo=0, hi=None, *, key=None):
-    _bisect.insort_right(a, x, lo, hi, key=key)
+from _bisect import bisect_left as bisect_left
+from _bisect import bisect_right as bisect_right
+from _bisect import insort_left as insort_left
+from _bisect import insort_right as insort_right
 
 
 bisect = bisect_right

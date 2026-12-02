@@ -80,6 +80,17 @@ fn handle_versioned_request(
         )
     };
 
+    if let Some(batch) = &req.program_revision {
+        return match owners.settle_program(batch) {
+            Ok(answer) => {
+                let mut response =
+                    daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
+                response.program_revision = Some(answer);
+                (response, RequestActivity::Work)
+            }
+            Err(error) => refuse(error),
+        };
+    }
     if let Some(batch) = &req.owner_scans {
         return match owners.answer(batch) {
             Ok(answer) => {

@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 10
+version = 11
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -431,4 +431,147 @@ fields = [
   { name = "initializer_solves", type = "u64" },
   { name = "foreign_slots", type = "[str]" },
   { name = "answers", type = "[OwnerScanAnswer]" },
+]
+
+[[struct]]
+name = "ProgramSourceInput"
+doc = "One source and binding policy admitted by the current resolver."
+fields = [
+  { name = "name", type = "str" },
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "context_name", type = "str?" },
+  { name = "is_package", type = "bool" },
+  { name = "canonical_imports", type = "bool" },
+  { name = "namespace_reflected", type = "bool" },
+  { name = "native_class_preparation", type = "bool" },
+  { name = "premise", type = "OwnerScanPremise" },
+]
+
+[[struct]]
+name = "ProgramEntryRequest"
+doc = "The caller's last installed result for this entry, or null for a complete answer."
+fields = [
+  { name = "name", type = "str" },
+  { name = "since", type = "u64?" },
+]
+
+[[struct]]
+name = "ProgramSourceLayout"
+doc = "The parser's source identity and compressed line/column slots for one immutable source and target."
+fields = [
+  { name = "digest", type = "str" },
+  { name = "shape", type = "str" },
+  { name = "packed", type = "str" },
+]
+
+[[struct]]
+name = "ProgramLayoutHit"
+doc = "A retained parser layout for the corresponding admitted source."
+fields = [
+  { name = "group", type = "u32" },
+  { name = "locations", type = "ProgramSourceLayout" },
+]
+
+[[struct]]
+name = "ProgramProjectionGroup"
+doc = "Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."
+fields = [
+  { name = "source", type = "str" },
+  { name = "layout", type = "str?" },
+  { name = "locations", type = "ProgramSourceLayout?" },
+  { name = "records", type = "[str]" },
+  { name = "digests", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramProjections"
+doc = "One publication's exact source record generations, qualified by the source encoder."
+fields = [
+  { name = "producer", type = "str" },
+  { name = "store", type = "str?" },
+  { name = "groups", type = "[ProgramProjectionGroup]" },
+]
+
+[[struct]]
+name = "ProgramProjectionHit"
+doc = "A retained canonical source projection for the corresponding group and row of this request."
+fields = [
+  { name = "group", type = "u32" },
+  { name = "row", type = "u32" },
+  { name = "digest", type = "str" },
+]
+
+[[struct]]
+name = "ProgramSpliceInput"
+doc = "A live path and the immutable source generations on either side of a possible source-line insertion."
+fields = [
+  { name = "path", type = "str" },
+  { name = "source", type = "str" },
+  { name = "prior", type = "str" },
+  { name = "prior_size", type = "u64" },
+]
+
+[[struct]]
+name = "ProgramSpliceInputs"
+doc = "All changed source generations considered by this replay operation."
+fields = [{ name = "files", type = "[ProgramSpliceInput]" }]
+
+[[struct]]
+name = "ProgramSplice"
+doc = "The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."
+fields = [
+  { name = "source", type = "str" },
+  { name = "prior", type = "str" },
+  { name = "prior_suffix", type = "u32" },
+  { name = "current_suffix", type = "u32" },
+  { name = "release_sites", type = "[SourceKey]" },
+]
+
+[[struct]]
+name = "ProgramRevisionRequest"
+doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
+fields = [
+  { name = "operation", type = "u64" },
+  { name = "revision", type = "u64" },
+  { name = "previous", type = "u64?" },
+  { name = "target_minor", type = "u8" },
+  { name = "target_sys_platform", type = "str?" },
+  { name = "changed", type = "[ProgramSourceInput]" },
+  { name = "withdrawn", type = "[str]" },
+  { name = "entries", type = "[ProgramEntryRequest]" },
+  { name = "projections", type = "ProgramProjections?" },
+  { name = "splices", type = "ProgramSpliceInputs?" },
+]
+
+[[struct]]
+name = "ProgramModuleResult"
+doc = "The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."
+fields = [
+  { name = "name", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "bodies", type = "[DeferredOwnerQuery]" },
+  { name = "reads", type = "[SourceKey]" },
+  { name = "requires_resolver", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramEntryResult"
+doc = "Changed source results and removed modules for one entry relative to its prior result on this connection."
+fields = [
+  { name = "entry", type = "str" },
+  { name = "reset", type = "bool" },
+  { name = "changed", type = "[ProgramModuleResult]" },
+  { name = "withdrawn", type = "[str]" },
+  { name = "open_demands", type = "u64" },
+]
+
+[[struct]]
+name = "ProgramRevisionResponse"
+doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
+fields = [
+  { name = "revision", type = "u64" },
+  { name = "entries", type = "[ProgramEntryResult]" },
+  { name = "projection_hits", type = "[ProgramProjectionHit]" },
+  { name = "layout_hits", type = "[ProgramLayoutHit]" },
+  { name = "splices", type = "[ProgramSplice]" },
 ]

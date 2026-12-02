@@ -448,3 +448,162 @@ class OwnerScansResponse(
     initializer_solves: int
     foreign_slots: tuple[str, ...]
     answers: tuple[OwnerScanAnswer, ...]
+
+
+class ProgramSourceInput(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source and binding policy admitted by the current resolver."""
+
+    name: str
+    source: SyntaxFactsSource
+    context_name: str | None
+    is_package: bool
+    canonical_imports: bool
+    namespace_reflected: bool
+    native_class_preparation: bool
+    premise: OwnerScanPremise
+
+
+class ProgramEntryRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The caller's last installed result for this entry, or null for a complete answer."""
+
+    name: str
+    since: int | None
+
+
+class ProgramSourceLayout(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The parser's source identity and compressed line/column slots for one immutable source and target."""
+
+    digest: str
+    shape: str
+    packed: str
+
+
+class ProgramLayoutHit(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A retained parser layout for the corresponding admitted source."""
+
+    group: int
+    locations: ProgramSourceLayout
+
+
+class ProgramProjectionGroup(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."""
+
+    source: str
+    layout: str | None
+    locations: ProgramSourceLayout | None
+    records: tuple[str, ...]
+    digests: tuple[str, ...]
+
+
+class ProgramProjections(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One publication's exact source record generations, qualified by the source encoder."""
+
+    producer: str
+    store: str | None
+    groups: tuple[ProgramProjectionGroup, ...]
+
+
+class ProgramProjectionHit(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A retained canonical source projection for the corresponding group and row of this request."""
+
+    group: int
+    row: int
+    digest: str
+
+
+class ProgramSpliceInput(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A live path and the immutable source generations on either side of a possible source-line insertion."""
+
+    path: str
+    source: str
+    prior: str
+    prior_size: int
+
+
+class ProgramSpliceInputs(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """All changed source generations considered by this replay operation."""
+
+    files: tuple[ProgramSpliceInput, ...]
+
+
+class ProgramSplice(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."""
+
+    source: str
+    prior: str
+    prior_suffix: int
+    current_suffix: int
+    release_sites: tuple[SourceKey, ...]
+
+
+class ProgramRevisionRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."""
+
+    operation: int
+    revision: int
+    previous: int | None
+    target_minor: int
+    target_sys_platform: str | None
+    changed: tuple[ProgramSourceInput, ...]
+    withdrawn: tuple[str, ...]
+    entries: tuple[ProgramEntryRequest, ...]
+    projections: ProgramProjections | None
+    splices: ProgramSpliceInputs | None
+
+
+class ProgramModuleResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."""
+
+    name: str
+    source_key: str
+    bodies: tuple[DeferredOwnerQuery, ...]
+    reads: tuple[SourceKey, ...]
+    requires_resolver: tuple[str, ...]
+
+
+class ProgramEntryResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Changed source results and removed modules for one entry relative to its prior result on this connection."""
+
+    entry: str
+    reset: bool
+    changed: tuple[ProgramModuleResult, ...]
+    withdrawn: tuple[str, ...]
+    open_demands: int
+
+
+class ProgramRevisionResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The resident program holds complete source coordinates and unresolved observations for each reported entry."""
+
+    revision: int
+    entries: tuple[ProgramEntryResult, ...]
+    projection_hits: tuple[ProgramProjectionHit, ...]
+    layout_hits: tuple[ProgramLayoutHit, ...]
+    splices: tuple[ProgramSplice, ...]
