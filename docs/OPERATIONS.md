@@ -68,7 +68,7 @@ not choose guest semantics.
 
 ## Platform Pitfalls
 - **macOS SDK/versioning**: Xcode CLT must be installed; if linking fails, confirm `xcrun --show-sdk-version` works and set `MACOSX_DEPLOYMENT_TARGET` for cross-linking.
-- **macOS arm64 + Python 3.14**: uv-managed 3.14 can hang; install system `python3.14` and use `--no-managed-python` when needed (see [docs/spec/STATUS.md](docs/spec/STATUS.md)).
+- **macOS arm64 + Python 3.14**: uv-managed 3.14 can hang; install system `python3.14` and use `--no-managed-python` when needed (see [docs/spec/STATUS.md](spec/STATUS.md)).
 - **Windows toolchain conflicts**: avoid mixing MSVC and clang in the same build; keep one toolchain active.
 - **Windows path lengths**: keep repo/build paths short; avoid deeply nested output folders.
 - **Dirty-tree hand merge coverage**: before pushing a replay from a dirty source checkout through a clean side worktree, run `python tools/dirty_tree_landing_audit.py --source-root <dirty-checkout> --landed-root <side-worktree> --base-ref <old-main-sha> --head-ref HEAD`. The audit fails if an owned dirty source path is missing from the landed range, while still allowing conflict-resolved content to differ from the dirty checkout. Use repeated `--owned <path-or-glob>` filters when preserving unrelated WIP, and `--json-output <path>` to leave a capsule artifact.

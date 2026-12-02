@@ -1,6 +1,16 @@
 # Contributing
 
-Molt expects production-grade changes, not opportunistic patches.
+To report a compiler bug, include the smallest failing Python program, its expected
+CPython output, the Molt command and output, the commit or version, and the target.
+For a build or installation failure, include relevant fields from `molt doctor --json`
+and remove private paths or credentials before sharing. Use the
+[issue tracker](https://github.com/adpena/molt/issues). For a security issue, use
+the [security reporting procedure](docs/SECURITY.md).
+
+For a local change, start with the [source checkout guide](docs/getting-started.md).
+Run the test that exercises the changed behavior and include its output with the
+patch. Maintainers use the [integration workflow](docs/ops/INTEGRATION.md) to
+select the remaining checks and land the change.
 
 ## Workflow
 

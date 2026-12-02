@@ -49,8 +49,8 @@ support remain those listed in the release matrix. Source parsing uses this
 interpreter. An older interpreter compiles every source it can parse for a newer
 target (CPython's grammar grows by addition); source that uses syntax newer than
 the interpreter needs a CLI on CPython 3.N or newer to target Python 3.N.
-Homebrew binds its frontend to Python 3.14, so it parses 3.15-only syntax only
-after it moves to a 3.15 frontend.
+The [formula template](templates/homebrew/molt.rb) in this checkout selects Python
+3.14. Compiling Python 3.15-only syntax requires a 3.15 or newer frontend.
 After changing `PYTHON` for a binary bundle, authorize the corresponding private
 environment with `molt setup --install-cli-dependencies`, then retry the build.
 This frontend requirement does not create a Python dependency in compiled guests.
@@ -59,9 +59,12 @@ This frontend requirement does not create a Python dependency in compiled guests
 
 ### pip
 
-Install a platform wheel downloaded from a release with
-`pip install <wheel-path>`. The workflow produces wheel assets; it currently
-has no PyPI publication step for the planned `pip install molt` registry route.
+When a compiler release includes a platform wheel, download that asset and
+install it with `python -m pip install <wheel-path>`. The historical
+[v0.0.001 packaging release](https://github.com/adpena/molt/releases/tag/v0.0.001)
+contains host and worker archives, a manifest and checksums. For the current development version, follow the
+[source checkout guide](../docs/getting-started.md). The [PyPI project named
+molt](https://pypi.org/project/molt/) distributes a Mustache scaffolding tool.
 A platform wheel installs this same distribution (compiler, runtime cells and signed source
 manifest) into the environment's `share/molt/distribution`; the `molt`
 command is the bundle's native launcher, which runs the environment's own
@@ -119,7 +122,7 @@ brew tap adpena/molt
 brew install molt
 ```
 
-The formula projects the complete bundle directories from the distribution
+The formula template in this checkout projects the complete bundle directories from the distribution
 authority, retaining `runtime/` and hidden files under `source/`. Its package
 test compiles a release-profile argument-binding guest and compares the
 standalone executable with CPython. Template and filesystem checks do not
@@ -144,7 +147,8 @@ Winget (Windows):
 winget install Adpena.Molt
 ```
 
-If winget doesn't list `Adpena.Molt` yet, use Scoop or the script installer below.
+Windows is Tier 2 for the v0.1 preview. Its package-manager definitions and
+older archives describe different releases. See the [preview matrix](../docs/spec/PUBLIC_CLAIM_V0_1.md#the-support-matrix).
 
 Scoop (Windows):
 
@@ -154,6 +158,10 @@ scoop install molt
 ```
 
 ### Script install (binary bundle)
+
+Select the release tag explicitly with `--version` (POSIX) or `-Version`
+(PowerShell). Omitting it resolves GitHub’s latest release, which can precede
+the preview described here.
 
 The scripts install the bundle under `~/.local/share/molt` (respecting
 `XDG_DATA_HOME`) or `%LOCALAPPDATA%\Programs\Molt`. `--prefix` / `-Prefix` selects
@@ -165,12 +173,7 @@ option use the printed absolute executable path or adjust PATH yourself.
 2. Run `molt doctor` to inspect toolchains and installation ambiguity.
    Builds and readiness checks never add Rust targets automatically. If a target
    is missing, review and run the setup command in the diagnostic, then retry.
-3. Build and run with an explicit output:
-
-```bash
-molt build examples/hello.py --output hello_molt
-./hello_molt
-```
+3. Follow the [verification checklist](#verification-checklist) to compile a program in a fresh directory.
 
 ## Verification checklist
 
@@ -215,25 +218,31 @@ environments under `MOLT_HOME/environments`, retained runtime generations under
 owned mutable data. Remove them only when no retained installation or build uses
 them; do not remove unrelated outputs. uv manages its download cache separately.
 
-Run after install:
+Open a new, empty directory and create `hello.py` with the following contents.
 
-macOS/Linux:
+```python
+print(42)
+```
+
+On macOS or Linux, run the installed compiler and then its output.
 
 ```bash
-molt doctor --json
-molt build examples/hello.py
+molt doctor --json --strict
+molt build hello.py --output hello_molt
+./hello_molt
 ```
 
-Windows (PowerShell):
+On Windows, use PowerShell. Windows builds are Tier 2 for v0.1.
 
 ```powershell
-molt doctor --json
-molt build examples\\hello.py
+molt doctor --json --strict
+molt build hello.py --output hello_molt.exe
+.\hello_molt.exe
 ```
 
-Expected: JSON output, exit code 0 when required tools are available. Prefer
-`--output` when selecting an executable destination; `$MOLT_BIN` otherwise
-defaults to `$MOLT_HOME/bin`.
+A ready toolchain returns zero from the strict doctor check. The compiled program
+prints `42` and exits with status zero. If the build fails, keep the diagnostic
+and the doctor output when reporting the problem.
 
 `doctor` reports the active source and Python executable, ordered PATH candidates,
 and competing installations without running the alternatives or changing them.

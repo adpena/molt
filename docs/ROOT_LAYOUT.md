@@ -31,7 +31,7 @@ Root is reserved for:
   - `.cargo/`
   - other small root-scoped config files
 - canonical source/workspace directories
-  - `src/`, `runtime/`, `crates/`, `tests/`, `tools/`, `docs/`, `examples/`, `demo/`, `bench/`, `ops/`, `packaging/`, `vendor/`, `include/`, `formal/`, `fuzz/`, `wasm/`
+  - `src/`, `runtime/`, `tests/`, `tools/`, `docs/`, `examples/`, `demo/`, `bench/`, `ops/`, `packaging/`, `vendor/`, `include/`, `formal/`, `fuzz/`, `wasm/`
 - canonical artifact roots already documented by repo policy
   - `target/`, `tmp/`, `logs/`, `build/`, `dist/`
 
@@ -49,7 +49,7 @@ The following do not belong at root:
 ## Canonical Homes
 
 - WASM runner: `wasm/run_wasm.js`
-- Rust helper crates and tree-shaking/lazy-loading support: `crates/`
+- Rust workspace members live under `runtime/` and are listed in the root [Cargo manifest](../Cargo.toml).
 - Shared utility scripts: `tools/scripts/`
 - Benchmark results: `bench/results/`
 - Logs and operational traces: `logs/`

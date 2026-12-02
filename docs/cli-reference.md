@@ -12,8 +12,8 @@ molt run app.py
 # Build an optimized binary
 molt build app.py --release
 
-# Deploy to Cloudflare Workers
-molt deploy cloudflare app.py
+# Build a split-runtime Worker locally
+molt deploy cloudflare app.py --dry-run
 ```
 
 ---
@@ -34,7 +34,7 @@ molt build app.py --target mlir          # Emit MLIR text (requires LLVM 22)
 molt build app.py --python-version 3.14  # Compile with explicit target semantics
 molt build --module mypackage            # Build a package by module name
 molt build app.py --output dist/app      # Custom output path
-molt build app.py --profile cloudflare   # Platform-optimized build
+molt build app.py --platform cloudflare   # Platform-optimized build
 ```
 
 When no CLI file or `--module` is supplied, `molt build` can resolve the entry
@@ -49,7 +49,9 @@ from project configuration: `[tool.molt.build] entry-file = "app.py"` or
 | `--python-version VERSION` | Target Python semantics: `3.12`, `3.13`, `3.14` or `3.15`. Defaults from `[tool.molt.build] python-version`, then the default target `3.15` when `project.requires-python` admits it (else the newest target it admits), then `3.15`. |
 | `--output PATH` | Output path for the artifact. Default final wasm/object outputs land under `dist/` when omitted. |
 | `--out-dir DIR` | Output directory for final artifacts. |
-| `--profile PLATFORM` | Deployment platform profile: `cloudflare`, `browser`, `wasi`, `fastly`. Sets optimization defaults. |
+| `--build-profile {dev,release}` | Select the program and runtime build profile. The default for `build` is `release`. |
+| `--platform {cloudflare,browser,wasi,fastly}` | Select deployment optimization defaults. |
+| `--profile PROFILE` | Accepts a build profile or a legacy deployment platform name. |
 | `--rebuild` | Disable build cache (alias for `--no-cache`). |
 | `--json` | Emit JSON output for tooling integration. |
 | `--verbose` | Emit verbose diagnostics. |
@@ -91,6 +93,8 @@ from project configuration: `[tool.molt.build] entry-file = "app.py"` or
 | `--respect-pythonpath / --no-respect-pythonpath` | Include PYTHONPATH entries as module roots. |
 | `-P / --safe-path` | Omit the implicit script-directory or invocation-cwd import root. Nonempty `PYTHONSAFEPATH` also selects this build-time policy; explicit roots remain available. |
 | `--runtime-feedback PATH` | Path to runtime feedback artifact for hot-function hints. |
+
+##### Diagnostics
 
 Diagnostics JSON includes `binary_image_closure`, the same closure plan used by
 lowering and wrapper-cache manifests. `known_modules` is the full admitted
@@ -156,7 +160,7 @@ to reuse application objects and execute the app against a separate runtime.
 The resulting deployment includes both Wasm modules. The default release run
 builds a linked artifact with the release optimizer policy.
 
-Build and execute a Python program. Supports native, WASM (via the canonical Node host shim), and MLIR targets.
+Execute native programs directly or run Wasm with the bundled Node host. Selecting MLIR emits compiler IR for inspection.
 
 `molt run` defaults to the fast `dev` profile while `molt build` defaults to the optimized `release` profile — the same convention as `cargo run` / `cargo build --release`. The verb does not lock the profile: pass `--profile dev|release` (or `--release`) to either command to override.
 
@@ -170,11 +174,10 @@ molt run app.py -- --arg1 val            # Pass args to your script
 molt run --module mypackage              # Run a package
 ```
 
-The WASM run command requires linked output and its `manifest.json`, then
-executes the compiler-source Node runner against that manifest. It adds
-`--linked --require-linked` to the build; conflicting `--build-arg` values
-(`--no-linked`, `--no-require-linked`, `--split-runtime`, or another target)
-fail before compilation. Script arguments after `--` reach the WASI guest.
+The Node runner reads the deployment manifest. By default the compiler builds
+one linked module. Passing `--build-arg=--split-runtime` selects a separate app
+and runtime. Combining split output with a required monolithic link, or passing
+a different build target, fails before compilation. Script arguments after `--` reach the WASI guest.
 Set `MOLT_NODE_BIN` to select a Node executable explicitly; otherwise Molt
 uses its provisioned pinned Node when available, then Node on `PATH`.
 
@@ -221,13 +224,16 @@ Rebuild it with `molt build --emit jit`.
 
 #### `molt test`
 
+Use this command from a source checkout. In a binary installation it selects
+the compiler-input tree. See the [installed command limits](../packaging/INSTALL.md#pip).
+
 Discover and run test suites. Supports Molt's built-in dev suite, CPython differential tests, and pytest.
 
 ```bash
 molt test                                # Run the default dev test suite
 molt test --suite diff                   # Run differential tests vs CPython
 molt test --suite pytest                 # Run tests with pytest
-molt test tests/test_math.py             # Run a specific test file
+molt test tests/test_node_runtime.py             # Run a specific test file
 molt test --suite diff --profile release # Diff tests with release builds
 ```
 
@@ -240,12 +246,15 @@ molt test --suite diff --profile release # Diff tests with release builds
 
 #### `molt bench`
 
+Use this command from a source checkout. In a binary installation it selects
+the compiler-input tree. See the [installed command limits](../packaging/INSTALL.md#pip).
+
 Run performance benchmarks using the native or WASM harness.
 
 ```bash
 molt bench                               # Run all benchmarks
 molt bench --wasm                        # Run WASM benchmarks
-molt bench --script bench/fib.py         # Benchmark a custom script
+molt bench --script tests/benchmarks/bench_sum.py         # Benchmark a custom script
 molt bench -- --filter sort              # Pass args to bench tool
 ```
 
@@ -277,9 +286,8 @@ molt check src/app.py --output facts.json # Write facts to custom path
 Build and deploy to a target platform. Automatically sets the correct build target and optimization defaults.
 
 ```bash
-molt deploy cloudflare app.py            # Deploy to Cloudflare Workers
-molt deploy cloudflare app.py --release  # Optimized production deploy
-molt deploy cloudflare app.py --dry-run  # Build only, skip wrangler
+molt deploy cloudflare app.py --dry-run  # Build locally
+molt deploy cloudflare app.py            # Build and deploy with Wrangler
 ```
 
 | Flag | Description |
@@ -292,7 +300,8 @@ molt deploy cloudflare app.py --dry-run  # Build only, skip wrangler
 | `--dry-run` | Build only; do not run wrangler. |
 | `--build-arg ARG` | Extra args passed to `molt build` (repeatable). |
 
-**Platforms:**
+The Cloudflare command builds a split-runtime Worker. The [Falcon release
+requirement](spec/PUBLIC_CLAIM_V0_1.md#the-claim) specifies a linked model driver.
 
 | Platform | Description |
 |----------|-------------|
@@ -348,6 +357,9 @@ molt vendor --extras dev
 ### Toolchain Commands
 
 #### `molt clean`
+
+Use this command from a source checkout. In a binary installation it selects
+the compiler-input tree. See the [installed command limits](../packaging/INSTALL.md#pip).
 
 Dry-run or apply the canonical ignored artifact/cache cleanup allowlist. This
 uses the same cleanup engine as `tools/artifact_cleanup.py` and
@@ -500,6 +512,9 @@ molt parity-run --python 3.12 app.py
 
 #### `molt profile`
 
+Use this command from a source checkout. In a binary installation it selects
+the compiler-input tree. See the [installed command limits](../packaging/INSTALL.md#pip).
+
 Profile Molt benchmarks with detailed performance instrumentation.
 
 ```bash
@@ -508,6 +523,9 @@ molt profile -- --filter hot_loop
 ```
 
 #### `molt lint`
+
+Use this command from a source checkout. In a binary installation it selects
+the compiler-input tree. See the [installed command limits](../packaging/INSTALL.md#pip).
 
 Run Molt-specific linting checks on the project.
 
@@ -665,11 +683,12 @@ lower-case spelling is reported as unread.
 
 ## Target Guide
 
-Molt compiles Python to three backends, selected with `--target`:
+Use `--target` to select the output target. Use `--backend` to select a native code generator.
 
 ### Native (default)
 
-Produces a native binary for the host platform. Fastest execution, full system access.
+Produces a binary for the host platform. The default capability tier is `none`.
+See the [capability guide](CAPABILITIES.md) for granting access to host resources.
 
 ```bash
 molt build app.py                        # Host platform
@@ -681,12 +700,14 @@ molt build app.py --portable             # Baseline ISA for portability
 
 ### WASM
 
-Produces a WebAssembly module. Runs in wasmtime, browsers, or edge platforms.
+Produces WebAssembly for a host that supplies the required imports. For a local
+run, use `molt run app.py --target wasm` with the bundled Node host. For a
+deployment, use the manifest and matching host assets.
 
 ```bash
 molt build app.py --target wasm          # Standard WASM module
 molt build app.py --target wasm --split-runtime  # Split runtime + app
-molt build app.py --target wasm --profile cloudflare  # Cloudflare-optimized
+molt build app.py --target wasm --platform cloudflare  # Cloudflare-optimized
 molt build app.py --target wasm --linked --precompile  # Host-produced precompiled container
 ```
 
@@ -712,26 +733,17 @@ molt build app.py --target wasm --linked --precompile  # Host-produced precompil
 
 ### Cloudflare Workers
 
-Deploy Python as a WASM-powered Cloudflare Worker.
+Start with a local split-runtime build. Inspect the generated `manifest.json`,
+`app.wasm`, `molt_runtime.wasm` and Worker host assets in the reported output directory.
 
 ```bash
-# Quick deploy
-molt deploy cloudflare app.py
-
-# Production deploy with optimizations
-molt deploy cloudflare app.py --release
-
-# Build only (inspect artifacts before deploying)
 molt deploy cloudflare app.py --dry-run
-
-# Pass extra wrangler arguments
-molt deploy cloudflare app.py --wrangler-args "--env production"
 ```
 
-The `cloudflare` deploy target automatically:
-1. Builds with `--target wasm --split-runtime`.
-2. Generates `worker.js`, `browser_embed.js`, `loader_bridge.js`, `app.wasm`, `molt_runtime.wasm`, and `manifest.json`.
-3. Runs `wrangler deploy` (requires `wrangler` in PATH and a Wrangler config file, typically the generated `wrangler.jsonc`).
+To publish, configure Wrangler for your Cloudflare account and run
+`molt deploy cloudflare app.py`. This invokes `wrangler deploy`. To select a
+Wrangler environment, pass `--wrangler-args="--env production"`. The build
+profile defaults to `release` for deployment.
 
 ---
 

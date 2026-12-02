@@ -72,8 +72,8 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   Differential evidence covers native and LLVM on macOS arm64 for Python 3.12;
   WASM, Linux and Windows cells are unverified. See the
   [design](../design/typed_suspension_state_machines.md) (phase 2, slice 1).
-- Native AOT compilation uses Cranelift by default; LLVM is opt-in and included
-  in the declared production compiler feature set. Installed LLVM execution
+- Native AOT compilation selects LLVM for the release profile and Cranelift for
+  the dev profile by default. Both are in the declared production compiler feature set. Installed LLVM execution
   still requires its delivered-artifact and release-matrix qualification; the
   feature declaration alone does not establish it.
 - Cranelift object and JIT builds lower final TIR through the shared walker.
@@ -1507,8 +1507,8 @@ regression coverage, not an installed release receipt or other-platform proof.
   NumPy is an explicit top-priority row in
   `docs/spec/areas/compat/surfaces/ecosystem/ecosystem_compat_matrix.generated.md`;
   it derives `partial` through `D28 Source-recompiled libmolt extension
-  package` with `D16` lazy module attributes supported and `D23` CPython
-  binary-wheel bridge recorded only as optional/non-canonical.
+  package`. The feature assessment covers lazy module attributes (D16).
+  Prebuilt CPython extension wheels (D23) require a different binary interface.
   `numpy_off_the_shelf` is now an enabled pinned friend lane with a
   custody-only source-tree audit runner, an isolated CPython `numpy==2.4.2`
   public-API baseline, and a canonical

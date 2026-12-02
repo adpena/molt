@@ -15,7 +15,7 @@
 1. [MLIR and Modern Compiler Infrastructure](#1-mlir-and-modern-compiler-infrastructure)
 2. [Cranelift Optimization Techniques](#2-cranelift-optimization-techniques)
 3. [PyPy and Tracing JIT Insights](#3-pypy-and-tracing-jit-insights)
-4. [Graal/GraalVM and Partial Evaluation](#4-graalgvm-and-partial-evaluation)
+4. [Graal/GraalVM and Partial Evaluation](#4-graalgraalvm-and-partial-evaluation)
 5. [V8 TurboFan and Hidden Classes](#5-v8-turbofan-and-hidden-classes)
 6. [LuaJIT and Luau Optimization](#6-luajit-and-luau-optimization)
 7. [Escape Analysis State of the Art](#7-escape-analysis-state-of-the-art)

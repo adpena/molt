@@ -1203,7 +1203,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         help="Build and run a Python program",
         description=(
             "Compile a Python file with Molt and execute it.\n"
-            "Supports native and linked WASM (via Node) targets."
+            "Executes native and WASM (via Node) targets. MLIR emits text for inspection."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -1211,7 +1211,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
             "  molt run app.py                       Build and run natively\n"
             "  molt run app.py --release              Optimized build and run\n"
             "  molt run app.py --target wasm          Build linked WASM and run with Node\n"
-            "  molt run app.py --target mlir          Build and JIT via MLIR\n"
+            "  molt run app.py --target mlir          Emit MLIR text for inspection\n"
             "  molt run app.py --tier jit             Compile into memory and run (no link)\n"
             "  molt run app.py -- --arg1 val          Pass args to your script\n"
         ),
@@ -1225,8 +1225,8 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         "--target",
         default=None,
         help=(
-            "Build target: native (default), wasm (linked build + Node host), "
-            "mlir (build + JIT via MLIR), or a target triple."
+            "Build target: native (default), wasm (Node host), "
+            "mlir (emit text), or a target triple."
         ),
     )
     _add_wasm_opt_level(run_parser)

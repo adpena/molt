@@ -10,9 +10,8 @@ incomplete implementation does not narrow that contract. Language,
 stdlib, third-party package support, and native/WASM parity remain incomplete;
 see [current status](docs/spec/STATUS.md) before choosing a workload.
 
-The first public release is v0.1. It makes a narrow claim: two flagship
-witnesses, Django offload on native and Falcon OCR on Cloudflare Workers, in
-two Tier 1 cells, with a known-issues list generated from the findings ledger.
+The planned v0.1 preview requires two end-to-end results, Django offload on
+Linux native and Falcon OCR in Cloudflare Workers. Both remain open.
 See [the v0.1 claim](docs/spec/PUBLIC_CLAIM_V0_1.md). What holds a release is
 stated once, in the
 [public contract](docs/spec/PUBLIC_CONTRACT_V1.md#versioning-and-release-gating);
@@ -39,7 +38,7 @@ defines test selection, source-change checks, and the exact cross-target pass la
 - CPython `>=3.12` parity target within the declared Python contract, governed by
   version-pinned CPython source and applicable official PEPs.
   Python `3.15` is the default and only Tier 1 language target. Explicit
-  `3.12`, `3.13` and `3.14` targets remain tested Tier 2; admission does not
+  `3.12`, `3.13` and `3.14` targets are Tier 2; admission does not
   certify every feature on a version. A CLI on an older Python compiles
   every source it can parse; syntax newer than the CLI's Python needs a CLI at
   least as new as the target; see
@@ -52,9 +51,8 @@ defines test selection, source-change checks, and the exact cross-target pass la
   iteration; they are not extensions to CPython's `io` namespace.
 - Support is specific to Python version, OS, architecture, backend, runtime
   profile, and capabilities. Tier 1 cells are listed once, in
-  `config/release_targets.toml`; every other cell, Windows included, is Tier 2:
-  tested, not release-blocking. Unverified cells are not implied by a pass on
-  another configuration.
+  [the release matrix](config/release_targets.toml). Tier 2 includes Windows.
+  Check the [current status](docs/spec/STATUS.md) for evidence on your configuration.
 - Dynamic execution and reflection follow the
   [dynamic-semantics policy](docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md).
   Scoped mutation and introspection are not a promise of arbitrary runtime
@@ -63,8 +61,7 @@ defines test selection, source-change checks, and the exact cross-target pass la
 ## What Molt Supports Today
 
 - Native AOT compilation: a release build (`molt build`'s default) uses LLVM,
-  the backend that applies Molt's late-TIR optimizations; a dev build
-  (`--build-profile dev`) uses Cranelift, which compiles about 3x faster.
+  while a dev build (`--build-profile dev`) uses Cranelift.
   `--backend` selects either explicitly. The production compiler build
   includes the pinned static LLVM feature; installed use requires an admitted
   compiler and runtime cell. Host/backend release qualification remains
@@ -81,7 +78,7 @@ defines test selection, source-change checks, and the exact cross-target pass la
   source-recompiled extensions. C-API symbol coverage alone does not establish
   package compatibility. See the [extension ABI contract](docs/spec/areas/compat/contracts/libmolt_extension_abi_contract.md)
   for header and runtime-linkage requirements, and the [ecosystem matrix](docs/spec/areas/compat/surfaces/ecosystem/ecosystem_compat_matrix.generated.md)
-  for package support.
+  for per-package feature assessments and compile-probe status.
   Final links with checksummed native dependencies publish a member-selection
   sidecar alongside their outputs; missing or changed evidence invalidates cache
   reuse. Unbound library providers must be resolved to checksummed static inputs.
@@ -90,11 +87,11 @@ defines test selection, source-change checks, and the exact cross-target pass la
 
 ## Install
 
-Use a prebuilt distribution for your platform when its release is available:
-a downloaded platform wheel installed with `pip install <wheel-path>`, a
-published package-manager distribution, or a GitHub release bundle. The current
-release workflow produces wheel assets but has no PyPI upload step; the
-`pip install molt` registry route still requires publication.
+Use the [source checkout quickstart](#source-checkout-quickstart) to try the
+current compiler. GitHub’s [v0.0.001 packaging release](https://github.com/adpena/molt/releases/tag/v0.0.001)
+predates the planned v0.1 preview. When a matching platform wheel is published,
+download it from the project release and install it by file path. The name
+`molt` on PyPI belongs to a [Mustache project scaffolder](https://pypi.org/project/molt/).
 The compiler and runtime ship prebuilt; compiling your program does not require
 building Molt or installing Rust. See [binary installation](packaging/INSTALL.md)
 for requirements, available installation routes, and standalone execution limits.
@@ -119,12 +116,12 @@ For the full setup and troubleshooting path, use
 [docs/getting-started.md](docs/getting-started.md).
 
 ```bash
-uv sync --group dev
-uv run molt doctor --json
-uv run molt run examples/hello.py
+uv sync --locked --group dev
+uv run --locked molt doctor --json --strict
+uv run --locked molt run examples/hello.py
 ```
 
-Run these commands from the repository root after installing the
+The example prints `42`. Run these commands from the repository root after installing the
 [prerequisites](docs/getting-started.md#prerequisites). `uv sync` creates the
 project environment but does not activate it; `uv run` selects it without
 shell-specific activation. The first build may compile the backend and runtime.

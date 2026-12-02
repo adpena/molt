@@ -239,7 +239,7 @@ The code that decides whether a change lands is never the change.
   reviewed controller repair or controller-owned input-contract transition
   that main cannot prepare. The complete selected gates remain mandatory;
   this is an explicit bootstrap, never a post-failure retry policy. Follow the
-  [canonical integration contract](../../ops/INTEGRATION.md#the-driver-lifecycle-integrate).
+  [canonical integration contract](../ops/INTEGRATION.md#the-driver-lifecycle-integrate).
   The adopted queue runner and supervisor execute from the exact clean committed
   candidate's immutable controller source and its canonically synchronized
   dependency environment. Isolated startup keeps editable caller hooks out of

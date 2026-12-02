@@ -327,10 +327,10 @@ molt run --profile dev path/to/kernel_smoke.py
 ```
 
 Current acceptance proof:
-- [tests/test_gpu_kernel_compiled.py](/Users/adpena/Projects/molt/tests/test_gpu_kernel_compiled.py)
+- [tests/test_gpu_kernel_compiled.py](../tests/test_gpu_kernel_compiled.py)
   - compiled native kernel correctness
   - compiled native kernel with explicit Metal backend
-- [tests/test_wasm_split_runtime.py](/Users/adpena/Projects/molt/tests/test_wasm_split_runtime.py)
+- [tests/test_wasm_split_runtime.py](../tests/test_wasm_split_runtime.py)
   - compiled split-runtime wasm kernel correctness
 
 Rule:
@@ -365,7 +365,7 @@ Browser WebGPU rules:
 - `loadMoltWasm({...})` may inject `env` entries into WASI boot, which is the
   canonical way to request `MOLT_GPU_BACKEND=webgpu` on browser-hosted wasm.
 - Deterministic host proof:
-  - [tests/test_wasm_browser_gpu_host.py](/Users/adpena/Projects/molt/tests/test_wasm_browser_gpu_host.py)
+  - [tests/test_wasm_browser_gpu_host.py](../tests/test_wasm_browser_gpu_host.py)
     - compiled browser-host wasm kernel correctness
     - browser-host WebGPU dispatcher usage
 

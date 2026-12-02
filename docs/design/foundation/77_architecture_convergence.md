@@ -319,7 +319,7 @@ and bounded fact propagation. Its measured stdlib cost policy bypasses Python
 optimization for stdlib bodies; backend TIR processing remains active. HF-773
 owns this structural migration and stdlib qualification, with the round-2
 per-program instruction observations as its measured acceptance targets (see
-the [optimizer coverage contract](../optimizer_foundation.md#mid-end-coverage-and-bounded-work)).
+the [optimizer coverage contract](../optimizer_foundation.md#optimizer-ownership-and-serialization)).
 This census does not establish a calendar estimate for the migration.
 
 ### C. One runtime boundary

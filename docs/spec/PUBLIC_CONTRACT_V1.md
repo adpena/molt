@@ -114,7 +114,7 @@ option in the stable build surface does not certify those obligations.
   `tools/release/release_authority.py index` requires that authenticated green
   manifest for the tagged commit (see `docs/design/CENTURY_SYSTEMS_PLAN.md` §5
   and `tools/phase_exit_manifest.py`).
-- The first public release is v0.1 (owner decision 2026-11-05). A `v0.x.y` tag
+- v0.1 is the planned first release under this acceptance contract (owner decision 2026-11-05). A `v0.x.y` tag
   carries no stability promise and needs no H0 phase exit. It is held only by
   its Tier 1 cells and by open rows classified `v0_1_blocking` (or not yet
   classified); every other open row is reported in its generated known-issues

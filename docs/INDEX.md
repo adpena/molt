@@ -7,7 +7,8 @@ the source of truth.
 ## Start Here
 
 - Project overview: [README.md](../README.md)
-- First install and run: [getting-started.md](getting-started.md)
+- [Compile and run your first program](getting-started.md)
+- [CLI commands and options](cli-reference.md)
 - Current V1.0 burndown, priorities and blockers: [agent/V1_HANDOFF_FINDINGS.md](agent/V1_HANDOFF_FINDINGS.md)
 - Current supported state: [spec/STATUS.md](spec/STATUS.md)
 - The v0.1 public claim and its Tier 1 matrix: [spec/PUBLIC_CLAIM_V0_1.md](spec/PUBLIC_CLAIM_V0_1.md)
