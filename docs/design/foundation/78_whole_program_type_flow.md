@@ -977,7 +977,9 @@ require writer and lifetime proofs (3.3).
 runtime `load_super_method` stays:
 - The `__class__` cell holds `C`. `C` has no custom metaclass, so `type.__new__` fills the cell
   before `__set_name__` or `__init_subclass__` can run Python. `C`'s body holds no
-  `nonlocal __class__` (`class_cell_rebound`). The graph names no reflective cell writer: the
+  `nonlocal __class__` (`class_cell_rebound`). The cached lexical summary includes declarations
+  in nested definitions and unreachable branches. Each method reads its class's summary.
+  The graph names no reflective cell writer: the
   new premise field `cell_writer` is the first named `cell_contents` store or delete, a
   computed-name attribute store, a frame-locals writer (a PEP 667 proxy writes free variables)
   or a native extension. A new writer is a global premise change. One stdlib module writes a
