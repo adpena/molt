@@ -153,11 +153,15 @@ file belongs to one row. Lines include comments, docstrings and blanks.
 | Compiler analysis | 31 | 34,551 | 2,242 |
 | CLI modules named `frontend_*` | 6 | 5,372 | 0 |
 | Other CLI | 219 | 132,305 | 42 |
+| Type-facts exporter (`src/molt/type_facts.py`) | 1 | 200 | 0 |
 
 The frontend package totals **39,417 hand-maintained lines in 76 files**.
 The same count at `e61f3e472e` was 39,417. Over that interval, the CLI rows
 grew by 612 lines. CLI orchestration includes packaging and user commands
-outside the lowering migration.
+outside the lowering migration. The counter also reports every other tracked
+Python file under `src/molt`, including the standard library. These broader
+rows expose moves between packages. The source callable decoder has a
+separate row at revisions that contain it.
 
 The cold SQLGlot baseline captured 181 Python-produced module lowering
 records, containing 7,139 emitted bodies and 1,881,413 operations. The

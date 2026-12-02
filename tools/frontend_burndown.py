@@ -12,7 +12,7 @@ import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AREAS = ("src/molt/frontend", "src/molt/compiler_analysis", "src/molt/cli")
+AREAS = ("src/molt",)
 
 
 @dataclass
@@ -29,6 +29,10 @@ def git(*args: str, stdin: bytes | None = None) -> bytes:
 
 def area(path: Path) -> str:
     package = path.parts[2]
+    if len(path.parts) == 3:
+        if path.name in {"type_facts.py", "source_callable_bodies.py"}:
+            return path.name
+        return "molt/other package files"
     if package == "frontend":
         return "frontend/" + (path.parts[3] if len(path.parts) > 4 else "package")
     if package == "cli" and path.name.startswith("frontend_"):
