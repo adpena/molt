@@ -1280,6 +1280,11 @@
       "executor": "github-workflow",
       "inputs": [
         "formal/**",
+        "runtime/molt-codegen-abi/src/lib.rs",
+        "runtime/molt-codegen-abi/src/word.rs",
+        "runtime/molt-codegen-abi/src/boxed_word.rs",
+        "runtime/molt-codegen-abi/examples/boxed_word_terms.rs",
+        "runtime/molt-codegen-abi/Cargo.toml",
         "runtime/molt-ir/**",
         "runtime/molt-tir/**",
         "runtime/molt-passes/**",
@@ -8792,6 +8797,34 @@
       "toolchains": [
         "python",
         "lean"
+      ]
+    },
+    {
+      "argv": [
+        "lean",
+        "--run",
+        "checks/RunBoxedWords.lean"
+      ],
+      "cache_domain": "lean",
+      "cell": "linux-x86_64-formal-verification",
+      "cwd": "formal/lean",
+      "dependencies": [
+        "formal.lean.sorry-baseline"
+      ],
+      "family": "formal",
+      "id": "formal.lean.boxed-words",
+      "resource_class": "formal-tools",
+      "tiers": [
+        "pr",
+        "main",
+        "scheduled"
+      ],
+      "timeout_seconds": 300,
+      "toolchains": [
+        "python",
+        "lean",
+        "rustc",
+        "cargo"
       ]
     },
     {

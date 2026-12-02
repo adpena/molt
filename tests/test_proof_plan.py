@@ -7315,9 +7315,19 @@ def test_heavy_queue_reuses_persisted_execution_receipt_context() -> None:
 def test_formal_is_required_now_that_cross_workflow_receipts_are_aggregated() -> None:
     formal = next(family for family in PLAN.families if family.name == "formal")
     assert formal.data["required"] is True
+    for path in (
+        "runtime/molt-codegen-abi/src/boxed_word.rs",
+        "runtime/molt-codegen-abi/src/word.rs",
+        "runtime/molt-codegen-abi/src/lib.rs",
+        "runtime/molt-codegen-abi/examples/boxed_word_terms.rs",
+        "formal/lean/MoltTIR/Runtime/BoxedWordContract.lean",
+        "formal/lean/checks/BoxedWords.lean",
+    ):
+        assert formal in PLAN.select([path]).selected, path
     assert {command.id for command in PLAN.commands if command.family == "formal"} == {
         "formal.lean.build",
         "formal.lean.sorry-baseline",
+        "formal.lean.boxed-words",
         "formal.quint.models",
         "formal.correspondence",
     }
@@ -7326,11 +7336,12 @@ def test_formal_is_required_now_that_cross_workflow_receipts_are_aggregated() ->
 def test_terminal_command_execution_closes_transitive_dependencies() -> None:
     commands = proof_plan._topological_commands(
         PLAN,
-        command_id="formal.lean.sorry-baseline",
+        command_id="formal.lean.boxed-words",
     )
     assert [command.id for command in commands] == [
         "formal.lean.build",
         "formal.lean.sorry-baseline",
+        "formal.lean.boxed-words",
     ]
 
 

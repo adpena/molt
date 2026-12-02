@@ -165,6 +165,33 @@ Prior art: proof-carrying code (Necula); Alive2 and CompCert translation
 validation; TScert's producer/checker split; sanitizer builds (ASan, UBSan),
 which check at runtime what the optimizer assumed.
 
+### Checking the shared NaN-box instruction generators
+
+The formal CI command `formal.lean.boxed-words` runs the production
+[`boxed_word` generators](../../../runtime/molt-codegen-abi/src/boxed_word.rs)
+with a Rust implementation of their existing `WordBuilder` interface. It
+renders the emitted operations as Lean bitvector terms. A separately
+maintained [contract](../../../formal/lean/MoltTIR/Runtime/BoxedWordContract.lean)
+requires tag tests and their complements for each of the five tags, signed
+inline integer packing, unpacking and admission, boolean payload extraction,
+and floating-point classification. Each obligation quantifies over all
+64-bit inputs. The admission theorem has the type `Refines production` for
+the compiled producer in that run.
+
+The proof runner builds a fresh generated Lean module. A change to Rust
+operand order, constants, comparisons or shifts therefore changes the term
+Lean checks. Missing operations fail elaboration. The admission check audits
+transitive assumptions and replays any native bitvector certificate with the
+pinned Lean checker. Lean's compiled certificate evaluator and the mapping
+from `WordBuilder` primitives to bitvectors are part of this check's trusted
+base. [Lean bitvector verification](https://lean-lang.org/doc/reference/latest/Basic-Types/Bitvectors/)
+
+This gate covers the shared generator layer. Refinement of individual native,
+LLVM and Wasm instruction spellings, proofs that callers satisfy boxing
+preconditions, and runtime witness insertion for the other HF-1029 facts
+remain open. The formal job runs once per selected change. Reusing that
+compiler for a guest introduces no Lean process in the guest build.
+
 ## How a design applies this
 
 Before code, a design names: the closed types it adds or extends and their
