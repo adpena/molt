@@ -96,33 +96,34 @@ private def readField (name : String) (f : Field) : List String × Except String
   | .malformed => ([name], .error "TypeError")
   | .failure => ([name], .error "LookupError")
 
+private def indexFailure (events : List String) (kind : String) : Json :=
+  Json.arr #[toJson events, .arr #[toJson "raise", toJson kind,
+    toJson (kind == "LookupError"), toJson true]]
+
 private def observeSlice (row : Json) : Except String Json := do
   let values ← row.getObjValAs? (List Int) "range"
   let [start, stop, step] := values | throw "expected three range parameters"
   if step == 0 then throw "range step must be nonzero"
   let fields ← row.getObjValAs? (List Json) "fields" >>= List.mapM decodeField
   let [startField, stopField, stepField] := fields | throw "expected three slice fields"
-  let failed (events : List String) (kind : String) :=
-    Json.arr #[toJson events, .arr #[toJson "raise", toJson kind,
-      toJson (kind == "LookupError"), toJson true]]
   let (events, decodedStep) := readField "step" stepField
   let stride ← match decodedStep with
     | .ok value => pure value
-    | .error kind => return failed events kind
+    | .error kind => return indexFailure events kind
   let stride := stride.getD 1
-  if stride == 0 then return failed events "ValueError"
+  if stride == 0 then return indexFailure events "ValueError"
   let n := length start stop step
   let low := if stride < 0 then -1 else 0
   let high := if stride < 0 then n-1 else n
   let (startEvents, decodedStart) := readField "start" startField
   let events := events ++ startEvents
   match decodedStart with
-  | .error kind => return failed events kind
+  | .error kind => return indexFailure events kind
   | .ok fromBound =>
     let (stopEvents, decodedStop) := readField "stop" stopField
     let events := events ++ stopEvents
     match decodedStop with
-    | .error kind => return failed events kind
+    | .error kind => return indexFailure events kind
     | .ok toBound =>
       let first := fromBound.map (clampBound n low high) |>.getD (if stride < 0 then high else low)
       let last := toBound.map (clampBound n low high) |>.getD (if stride < 0 then low else high)
@@ -134,5 +135,31 @@ private def observeSlice (row : Json) : Except String Json := do
 
 def sliceOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM observeSlice
+
+def normalizeScalarIndex (n index : Int) : Int :=
+  if index < 0 then index + n else index
+
+theorem last_index_uses_exact_length (n : Int) :
+    normalizeScalarIndex n (-1) = n - 1 := by
+  simp [normalizeScalarIndex]
+  omega
+
+private def observeScalar (row : Json) : Except String Json := do
+  let values ← row.getObjValAs? (List Int) "range"
+  let [start, stop, step] := values | throw "expected three range parameters"
+  if step == 0 then throw "range step must be nonzero"
+  let field ← row.getObjVal? "index" >>= decodeField
+  let (events, decoded) := readField "index" field
+  let i ← match decoded with
+    | .ok (some value) => pure value
+    | .ok none => return indexFailure events "TypeError"
+    | .error kind => return indexFailure events kind
+  let n := length start stop step
+  let i := normalizeScalarIndex n i
+  if i < 0 || i ≥ n then return indexFailure events "IndexError"
+  return .arr #[toJson events, .arr #[toJson "return", toJson (start + i*step), toJson true]]
+
+def scalarOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM observeScalar
 
 end MoltPython.Spec.RangeProtocol

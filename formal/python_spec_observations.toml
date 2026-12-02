@@ -824,3 +824,11 @@ model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_range_slice.py"
 reference_operation = "builtin.range_slice"
 next = "Run both language-level and base-method subscriptions in actual compiled native and Wasm guests."
+
+[[fixtures.observations]]
+id = "range.scalar-index-exact-coordinate"
+description = "Normalize negative scalar keys against mathematical cardinality, keeping callback order and integer precision."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_range_index.py"
+reference_operation = "builtin.range_index"
+next = "Run the ordinary compiled fixture and a separate huge-range failing-index witness."

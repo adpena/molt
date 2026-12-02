@@ -1729,3 +1729,12 @@ sentinels from explicit negative bounds. Results record the three exact
 new range fields, not merely a sequence that compares equal. It does not
 infer target-width or compiled parity. See [CPython range slicing](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c)
 and [long slice indices](https://github.com/python/cpython/blob/v3.15.2/Objects/sliceobject.c).
+
+`builtin.range_index` checks scalar key conversion, error custody, and
+exact negative-index normalization. For a nonempty range, index `-1`
+normalizes to the mathematical length minus one regardless of host word
+width. In particular, the value may fit in 64 bits when that coordinate
+does not. A host Rust reproduction confirmed this narrowing defect in the
+existing route; the local correction was not part of the formal branch
+and compiled guest behavior remains unverified. See
+[CPython scalar indexing](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c).

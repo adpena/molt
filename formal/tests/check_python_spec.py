@@ -73,6 +73,7 @@ def main() -> None:
                          "check_python_parallel_map_state.py",
                          "check_python_range_protocol.py",
                          "check_python_range_slice.py",
+                         "check_python_range_index.py",
                          "check_field_receipt.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",
