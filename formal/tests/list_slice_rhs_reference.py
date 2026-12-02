@@ -1,4 +1,5 @@
 """Run actual list slice assignment with reentrant RHS materialization."""
+import ctypes
 from itertools import product
 
 
@@ -8,7 +9,7 @@ def cases():
         yield dict(step=step, kind=kind)
 
 
-def observe(row):
+def observe(row, *, c_list_set_slice=False):
     a, events = [1, 2, 3, 4], []
     kind = row["kind"]
     fault = LookupError("original callback failure")
@@ -57,7 +58,15 @@ def observe(row):
     rhs = a if kind == "self" else (71, 72) if kind == "tuple" else Subject()
     step = row["step"]
     try:
-        a[:3 if step > 0 else None:step] = rhs
+        if c_list_set_slice:
+            assert step == 1, "PyList_SetSlice is a contiguous-write API"
+            setter = ctypes.pythonapi.PyList_SetSlice
+            setter.argtypes = (ctypes.py_object, ctypes.c_ssize_t, ctypes.c_ssize_t,
+                               ctypes.py_object)
+            setter.restype = ctypes.c_int
+            assert setter(a, 0, 3, rhs) == 0
+        else:
+            a[:3 if step > 0 else None:step] = rhs
         outcome = "ok"
     except LookupError as exc:
         outcome = "same" if exc is fault else "replaced"

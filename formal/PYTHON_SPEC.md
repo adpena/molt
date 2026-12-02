@@ -1452,3 +1452,8 @@ replacement, but does not undo earlier callback effects. The oracle
 includes exact self-assignment, negative stride, and a changed iterator.
 See [CPython RHS materialization](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c)
 and [list assignment](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L3838-L3885).
+
+The checker also drives CPython's public `PyList_SetSlice` via ctypes and
+requires the same observation as Python syntax for each contiguous-write
+case. It does not assume that the C API implements extended slice
+assignment, and does not claim Molt C ABI execution.
