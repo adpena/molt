@@ -19,6 +19,7 @@ import MoltPython.Spec.TaskCancellation
 import MoltPython.Spec.ContextToken
 import MoltPython.Spec.ContextRun
 import MoltPython.Spec.DescriptorRead
+import MoltPython.Spec.FieldReceipt
 
 open Lean
 open MoltPython.Spec
@@ -64,6 +65,7 @@ private def response (args : Json) : Except String Json := do
     | "state.context_token_manager" => args.getObjValAs? (List Json) "inputs" >>= contextTokenManagerOutputs
     | "state.context_run" => args.getObjValAs? (List Json) "inputs" >>= contextRunOutputs
     | "object.descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= descriptorReadOutputs
+    | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs

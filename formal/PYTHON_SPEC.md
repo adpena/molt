@@ -846,3 +846,20 @@ selection and the two precedence rules. This is not a claim that
 every dynamic mutation is admitted by Molt, or a proof of its caches.
 See [CPython generic lookup](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c)
 and [CPython attribute fallback](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c).
+
+`compiler.field_receipt` is a conservative candidate contract for
+Molt's inferred instance-field read, not a new Python operation.
+A receipt names the class lifetime identity, actual field name,
+layout slot, and the relevant facts for every class in MRO order.
+It requires the default getattribute, no getattr, and no class
+binding of the field. An actual instance dictionary, an unset
+word or an absent offset still falls through. Lean proves agreement
+with the modeled generic direct-read path for admitted receipts,
+and that an unrelated namespace edit preserves the projected key.
+Synthetic controls compare the candidate with an epoch-only
+invalidation rule and reject changes to relevant ancestors, address
+reuse, custom hooks, field name, shape or layout. No production
+epoch was removed. A runtime implementation would need cheap
+mutation-side dependency maintenance; reproducing the MRO walks
+on each hit would defeat the purpose.
+See [Molt's inferred field cache](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-runtime/src/builtins/attributes/field_sites.rs).
