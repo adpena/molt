@@ -11,6 +11,7 @@ from molt.frontend._types import (
     CodeSlotDeclaration,
 )
 from molt.frontend.lowering.function_lifecycle import FunctionLifecycleMixin
+from tests.compiled_declaration_support import compiled_declaration
 from tools.check_ir_structure import verify_frontend_tir
 
 
@@ -92,7 +93,10 @@ def test_multiline_frame_reads_publish_the_expression_position():
         if op["kind"] == "code_slot_set" and op["s_value"] == function["name"]
     )
     code = definitions[constructor["args"][0]]
-    table = bytes(definitions[code["args"][3]]["bytes"])
+    assert code["kind"] == "function_init_compiled"
+    locations = definitions[code["args"][5]]
+    assert locations["kind"] == "const_bytes"
+    table = bytes(locations["bytes"])
     positions = list(
         compile("pass", "<position-oracle>", "exec")
         .replace(co_firstlineno=1, co_linetable=table)
@@ -377,10 +381,10 @@ def code_argcount(generator: SimpleTIRGenerator, symbol: str) -> int:
         for op in ops:
             if op.kind == "CODE_SLOT_SET" and op.metadata == {"code_symbol": symbol}:
                 code = definitions[op.args[0].name]
-                assert code.kind == "CODE_NEW"
-                count = definitions[code.args[6].name]
-                assert count.kind == "CONST"
-                return count.args[0]
+                assert code.kind == "FUNCTION_INIT_COMPILED"
+                declaration = definitions[code.args[4].name]
+                assert declaration.kind == "CONST_BYTES"
+                return compiled_declaration(declaration.args[0]).positional_count
     raise AssertionError(f"no code object published for {symbol}")
 
 

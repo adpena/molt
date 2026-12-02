@@ -9,11 +9,13 @@ class Declaration:
     name: str
     qualname: str
     kind: int
+    positional_count: int
     freevars: tuple[str, ...]
     cellvars: tuple[str, ...]
 
 
 def compiled_declaration(value: bytes) -> Declaration:
+    (positional_count,) = unpack_from("<I", value, 8)
     kind = value[16]
     offset = 18
 
@@ -45,4 +47,4 @@ def compiled_declaration(value: bytes) -> Declaration:
     _, _, freevars, cellvars = (names() for _ in range(4))
     assert offset == len(value)
     assert name is not None and qualname is not None
-    return Declaration(name, qualname, kind, freevars, cellvars)
+    return Declaration(name, qualname, kind, positional_count, freevars, cellvars)
