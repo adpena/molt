@@ -81,4 +81,63 @@ def cellStoreOutputs (inputs : List (List Json)) : Except String (List Json) :=
       | _ => throw "unmodeled cell action"
     return toJson observations
 
+/-- The pattern has succeeded. The first OR arm chooses publication order;
+    the successful arm supplies the values by binding identity. -/
+private def capturePlan (firstZ rightArm : Bool) : List (Nat × String) :=
+  if firstZ then
+    [(0, if rightArm then "2" else "1"), (1, if rightArm then "1" else "2")]
+  else [(1, if rightArm then "2" else "1"), (0, if rightArm then "1" else "2")]
+
+private theorem capture_order_does_not_depend_on_successful_arm
+    (firstZ rightArm : Bool) :
+    (capturePlan firstZ rightArm).map Prod.fst = if firstZ then [0, 1] else [1, 0] := by
+  cases firstZ <;> rfl
+
+private def captureSnapshot (label : String) (state : CellStore String) : List String :=
+  [label, (state.read 0).join.getD "empty", (state.read 1).join.getD "empty"]
+
+private def releaseCaptured (writeOwn : Bool) (slot : Nat)
+    (old : Option String) (store : CellStore String) :
+    CellStore String × Option (List String) :=
+  match old with
+  | some v =>
+    if v.startsWith "old:" then
+      let event := captureSnapshot ("drop:" ++ (v.drop 4).toString) store
+      let state := if writeOwn then (store.publish slot (some (if slot == 0 then "71" else "72"))).getD store
+        else store
+      (state, some event)
+    else (store, none)
+  | none => (store, none)
+
+private def publishCapture (setOwn : String)
+    (state : CellStore String × List (List String)) (binding : Nat × String) :
+    Option (CellStore String × List (List String)) := do
+  let (store, events) := state
+  let (slot, value) := binding
+  let rewrite := setOwn == "both" || (setOwn == "z" && slot == 0) ||
+    (setOwn == "a" && slot == 1)
+  let (updated, emitted) ← store.publishThenRelease slot (some value) (releaseCaptured rewrite slot)
+  return (updated, events ++ emitted.toList)
+
+private def matchCaptureProbe (row : Lean.Json) : Except String Lean.Json := do
+  let first ← row.getObjValAs? String "first"
+  let arm ← row.getObjValAs? String "arm"
+  let release ← row.getObjValAs? String "release"
+  let guard ← row.getObjValAs? String "guard"
+  if !["z", "a"].contains first || !["left", "right"].contains arm ||
+      !["none", "z", "a", "both"].contains release ||
+      !["yes", "no", "rewrite", "raise"].contains guard then throw "unknown capture scenario"
+  let initial : CellStore String := [some "old:z", some "old:a"]
+  let (published, events) ←
+    match (capturePlan (first == "z") (arm == "right")).foldlM (publishCapture release) (initial, []) with
+    | some result => pure result
+    | none => throw "invalid capture cell"
+  let observation := captureSnapshot "guard" published
+  let final := if guard == "rewrite" then (published.publish 0 (some "91")).getD published else published
+  let continuation := if guard == "raise" then "caught:same" else if guard == "yes" then "body" else "next"
+  return Lean.toJson (events ++ [observation, captureSnapshot continuation final, captureSnapshot "after" final])
+
+def matchCaptureOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM matchCaptureProbe
+
 end MoltPython.Spec

@@ -1416,3 +1416,14 @@ that lookup means absence after fallback, but unrelated lookup errors keep
 their identity. The same class attribute staging rule then continues.
 The oracle covers a custom metaclass and its lookup fallback, not arbitrary
 instance recursion or exact type layout. See [CPython's class match entry](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L604).
+
+`pattern.capture_publication` composes successful pattern bindings with the
+existing lexical-cell publication rule. For an OR pattern, the first arm
+sets the binding order and the arm that matches supplies the values by name.
+Old-value finalizers can observe each newly published binding and can
+replace that binding before the next store. The guard runs after the
+stores and sees such writes; a false guard does not roll back the captures.
+A guard can mutate a capture itself or raise its original exception.
+The oracle starts at successful extraction and a releasable previous
+binding; it does not constrain partial failure or arbitrary finalizer
+eligibility. See [CPython OR binding reconciliation](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6349-L6469) and [publication before guard](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6624-L6643).
