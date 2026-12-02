@@ -7,7 +7,29 @@
 
 ---
 
-## Scope Disclaimer
+## Verification status on 2026-12-02
+
+At commit `01924331c0`, the three Lean source libraries contained 114 tracked
+modules. The default Lake target reached 92 through imports. All three named
+libraries together reached 94. These counts measure module reachability.
+Measuring production coverage requires a denominator drawn from the shipping
+implementation for each claimed target.
+
+Changes selected for formal CI run the default Lake build and the repository's
+[source baseline check](../../../../tools/check_lean_sorry_count.py). That scan
+counted 13 against a baseline of 13 at the audited commit. The
+[capability decision contract](../../../../formal/lean/MoltTIR/Tests/CapabilityGate.lean)
+also checks the claim's statement and transitive proof assumptions in Lake.
+Its connection to the executing runtime currently has bounded native and Wasm
+test evidence. The proposed
+[verified-build contract](../../../design/compiler_foundation_gap_analysis.md#two-way-coverage-for-a-verified-build)
+sets out the additional implementation and target checks.
+
+## March 2026 audit
+
+The scope, estimates, and recommendations below describe the March snapshot.
+
+### Scope disclaimer
 
 The Lean formalization suite is architecturally ambitious and covers real ground, but
 readers must understand its boundaries before drawing conclusions:
