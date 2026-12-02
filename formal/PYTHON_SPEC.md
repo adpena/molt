@@ -1095,3 +1095,24 @@ raises the context-protocol `TypeError`, not a generic attribute error. An
 `AttributeError` raised inside an existing descriptor still escapes unchanged.
 This admission check complements, rather than repeats, the await and
 cancellation observations in the async lifecycle model.
+
+### Finalized frame-home join receipts
+
+`tir.frame_home_receipt` checks a proposed unowned scalar frame-home join
+after the forward analysis has settled. It requires the exact ordered
+structural edge identities, normal arrivals, one `I64`, `F64`, or `Bool`
+type, and refcount-free facts for each binding. A joined predecessor must
+already have that same qualified type. A pending, unknown, or unbound
+arrival is not a publishable value. Ownership-bearing scalar representations
+and exceptional edges remain outside this recipe.
+
+Lean proves that a successful check preserves the exact original value IDs
+and that indexing the recipe names the value carried on that edge. This
+verifies receipt shape and replay, not the compiler's fixed point,
+transitive custody of unverified predecessor receipts, dominance, layout,
+or whether a new parameter is optimal or necessary. The source boundary
+is `HomeBindings::analyze` and `join_witness` in the Molt TIR pass. Synthetic
+controls distinguish normal and exceptional arrivals, incomplete or
+duplicate edge identity, nested type disagreement, owned representations,
+and order. No compiler output, runtime speedup or Python compatibility
+claim follows from this checker, and it does not emit CPython receipts.

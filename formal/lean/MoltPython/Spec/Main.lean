@@ -26,6 +26,7 @@ import MoltPython.Spec.ClassAnnotations
 import MoltPython.Spec.BisectProtocol
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
+import MoltPython.Spec.FrameHomeReceipt
 import MoltPython.Spec.FieldReceipt
 
 open Lean
@@ -79,6 +80,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs
     | "object.class_annotations" => args.getObjValAs? (List Json) "inputs" >>= classAnnotationOutputs
+    | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
