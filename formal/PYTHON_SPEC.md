@@ -1457,3 +1457,13 @@ The checker also drives CPython's public `PyList_SetSlice` via ctypes and
 requires the same observation as Python syntax for each contiguous-write
 case. It does not assume that the C API implements extended slice
 assignment, and does not claim Molt C ABI execution.
+
+`sequence.fast_materialization_failures` compares exception ownership
+through the same list replacement stage and the public CPython C API.
+An initial iterator TypeError is replaced using the caller's diagnostic.
+A TypeError from the length hint instead falls back and continues; failures
+after the first iterator acquisition otherwise preserve the original
+object, explicit cause, and active context. The oracle checks that callback
+writes remain visible even when replacement fails, and that a suppressed
+hint can lead to a later strided cardinality error.
+See [CPython's abstract sequence APIs](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).

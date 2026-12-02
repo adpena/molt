@@ -185,4 +185,46 @@ private def listSliceRhsProbe (row : Lean.Json) : Except String Lean.Json := do
 def listSliceRhsOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM listSliceRhsProbe
 
+
+/-- The diagnostic replacement is limited to initial acquisition. A TypeError
+    reported by the hint means fallback capacity; later iterator failures
+    instead retain the original exception. -/
+private def fastFailureMessage (api : String) : String :=
+  if api == "fast" then "fast message"
+  else if api == "c-slice" then "can only assign an iterable"
+  else "must assign iterable to extended slice"
+
+private def fastFailureProbe (row : Lean.Json) : Except String Lean.Json := do
+  let api ← row.getObjValAs? String "api"
+  let stage ← row.getObjValAs? String "stage"
+  let kind ← row.getObjValAs? String "error"
+  let ambient ← row.getObjValAs? Bool "ambient"
+  let stages := ["first", "second", "hint", "next"]
+  if !["fast", "c-slice", "syntax", "strided"].contains api ||
+     !stages.contains stage || !["type", "lookup"].contains kind then
+    throw "unknown fast materialization scenario"
+  let baseline : List Nat := [1, 2, 3, 9]
+  let result (trace : List String) (error message : String)
+      (same context : Bool) (items : List Nat) :=
+    Lean.Json.arr #[Lean.toJson trace, Lean.toJson error, Lean.toJson message,
+      Lean.toJson same, Lean.toJson same, Lean.toJson context, Lean.toJson false,
+      Lean.toJson same, Lean.toJson items]
+  if stage == "hint" && kind == "type" then
+    if api == "fast" then return result stages "ok" "" false false baseline
+    let step : Int := if api == "strided" then 2 else 1
+    let stop : Int := if api == "strided" then 3 else 2
+    let bounds : SliceGeometry.Slice := ⟨none, some stop, step⟩
+    let (success, final) := replaceListSlice baseline [] bounds
+    if success then return result stages "ok" "" false false final
+    else
+      let message := "attempt to assign sequence of size 0 to extended slice of size 2"
+      return result stages "ValueError" message false ambient final
+  let trace := stages.take ((stages.idxOf stage) + 1)
+  let replace := stage == "first" && kind == "type"
+  return result trace (if kind == "type" then "TypeError" else "LookupError")
+    (if replace then fastFailureMessage api else "original") (!replace) ambient baseline
+
+def fastMaterializationFailureOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM fastFailureProbe
+
 end MoltPython.Spec

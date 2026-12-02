@@ -66,6 +66,7 @@ def main() -> None:
                          "check_python_match_capture.py",
                          "check_python_tuple_slice.py",
                          "check_python_list_slice_rhs.py",
+                         "check_python_sequence_fast_failures.py",
                          "check_python_weakref_observation.py",
                          "check_python_weakref_proxy.py",
                          "check_python_import_from_metadata.py",
