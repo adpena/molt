@@ -1176,3 +1176,14 @@ saved position invalid. The 3.12.16 reverse oracle preserves the older
 behavior. These observations refer to those four pinned CPython patch
 releases, not all maintenance versions. The model does not cover concurrent
 free-threaded mutation, arbitrary table layouts, or hint overflow.
+
+`buffer.custody` distinguishes an alias of a view, a separately releasable
+slice/cast/clone of a shared backing, and a true export that holds a source
+view live and blocks its release. Releasing one view does not release another
+view's backing pin; a blocked release leaves all ownership untouched.
+Concrete bytearray, array and BytesIO owners become growable after the last
+active lease is gone. The probes cover explicit release, repeated release,
+and retained value reads; [PEP 688](https://peps.python.org/pep-0688/) and
+[pinned CPython](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L1109-L1145)
+provide the protocol and implementation reference. User-defined release
+callbacks, tensor shape/stride math, and native export ABI remain separate.

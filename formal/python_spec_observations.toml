@@ -514,3 +514,27 @@ model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_iterator.py"
 reference_operation = "dict.iterator"
 next = "Execute exact compiled fixture; separate pair allocation and mutation handling from ordinary reverse order."
+
+[[fixtures]]
+path = "tests/differential/basic/memoryview_array_export_resize.py"
+sha256 = "68778ee7caed547c48b04f03b07fac1525347198cd9b39b3da5761d9b2f92400"
+
+[[fixtures.observations]]
+id = "buffer.array-and-bytesio-pin"
+description = "Live derived views retain their exporter and prevent resize after earlier views are released."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_buffer_custody.py"
+reference_operation = "buffer.custody"
+next = "Verify exact compiled fixture; this observation does not cover formatted arithmetic, user hooks, or exception chaining."
+
+[[fixtures]]
+path = "tests/differential/basic/memoryview.py"
+sha256 = "b06994cd92f04bbc7754fb7a95aa514418446f139cd95bafc39126fd228d1d72"
+
+[[fixtures.observations]]
+id = "buffer.direct-view-export-blocks-release"
+description = "A live explicit buffer export prevents the source view from releasing; an ordinary derived view has independent release."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_buffer_custody.py"
+reference_operation = "buffer.custody"
+next = "Verify exact compiled fixture; this observation does not cover formatted arithmetic, user hooks, or exception chaining."

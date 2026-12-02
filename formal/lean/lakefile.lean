@@ -98,6 +98,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ImportFromMetadata,
              `MoltPython.Spec.FrameHomeReceipt,
              `MoltPython.Spec.DictKeyIdentity,
+             `MoltPython.Spec.BufferCustody,
              `MoltPython.Spec.FieldReceipt,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 
