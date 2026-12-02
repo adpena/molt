@@ -412,3 +412,19 @@ next = "Verify the exact compiled metadata and separate annotation value and cac
 id = "object.classdictcell-lexical-eligibility"
 description = "Distinguish simple methods, lambdas, comprehensions, compound statements and nested lexical scopes."
 next = "Model the compiler's class mapping cell selection and order with respect to classcell."
+
+[[fixtures]]
+path = "tests/differential/stdlib/bisect_edge_semantics.py"
+sha256 = "2d24370a6b5e5a4175fddbff99912fda32b0dd51650ce538e6249b705d448509"
+
+[[fixtures.observations]]
+id = "stdlib.bisect-call-order"
+description = "Observe length defaults, index conversion, search and insertion callback effects; reject nonindexable sequences even for an empty search."
+model = "formal/lean/MoltPython/Spec/BisectProtocol.lean"
+checker = "formal/tests/check_python_bisect_protocol.py"
+next = "Run the exact compiled fixture and independently verify runtime sequence-admission distinctions."
+
+[[fixtures.observations]]
+id = "stdlib.bisect-native-width-and-arbitrary-comparison"
+description = "Observe native-width bounds and custom rich comparison result and truth callbacks."
+next = "Add wide-window and comparison/callback tests without treating small sorted integer cases as this coverage."
