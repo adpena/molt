@@ -936,3 +936,15 @@ model = "formal/lean/MoltPython/Spec/FormattedField.lean"
 checker = "formal/tests/check_python_formatted_field.py"
 reference_operation = "expression.formatted_field"
 next = "Run compiled native and Wasm fixtures plus nested spec and competing failures on all supported versions. Existing left-to-right fixture alone does not cover these."
+
+[[fixtures]]
+path = "tests/differential/basic/format_protocol.py"
+sha256 = "d196ec0c2314360f4aa0c66e4479df4a0433cb03405e576dc3cc922091eb965e"
+
+[[fixtures.observations]]
+id = "format.custom-dispatch-and-object-fallback"
+description = "Dispatch explicit custom formatting and reject an unsupported specification on the inherited object formatter; a separate oracle checks binding and result subclasses."
+model = "formal/lean/MoltPython/Spec/FormatDispatch.lean"
+checker = "formal/tests/check_python_format_dispatch.py"
+reference_operation = "builtin.format_dispatch"
+next = "Run native and Wasm on the existing fixture plus distinct builtin probes for descriptors, specification and result identity, disabled methods, and competing failures."

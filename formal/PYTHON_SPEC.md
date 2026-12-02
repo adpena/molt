@@ -1867,3 +1867,19 @@ language, string subclasses, arbitrary replacement nesting, template strings,
 or `str.format`. It is separate from compiled product evidence.
 See [PEP 498](https://peps.python.org/pep-0498/), the [3.12 bytecodes](https://github.com/python/cpython/blob/v3.12.16/Python/bytecodes.c),
 and [3.13 code generation](https://github.com/python/cpython/blob/v3.13.18/Python/codegen.c).
+
+### Built-in format dispatch
+
+`builtin.format_dispatch` models the public `format(value[, spec])`
+special-method boundary, separate from f-string ordering, C-API error
+messages, and template-string assembly. A non-string spec is rejected
+before binding. A user descriptor comes from the class, not an instance
+attribute or its attribute hook. Inherited `object.__format__` calls
+`str(value)` only for an empty spec. The reference checks reference
+identity for explicit string specs reaching a hook and for successful
+result strings, including subclasses. It also checks descriptor failures,
+callback errors, disabled methods, and non-string results. No claim about
+numeric/string mini-language rendering, `str.format` field grammar, or
+compiled product parity is made by this observation. See
+[PEP 3101](https://peps.python.org/pep-3101/) and
+[CPython 3.15.2 `PyObject_Format`](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c#L853).
