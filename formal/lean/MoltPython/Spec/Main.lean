@@ -51,6 +51,7 @@ private def response (args : Json) : Except String Json := do
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
     | "state.closure_cell" => args.getObjValAs? (List (List Json)) "inputs" >>= cellStoreOutputs
     | "call.bind" => args.getObjValAs? (List Json) "inputs" >>= callBindingOutputs
+    | "call.captured_defaults" => args.getObjValAs? (List Json) "inputs" >>= capturedDefaultsOutputs
     | "call.expand_keywords" => args.getObjValAs? (List Json) "inputs" >>= keywordExpansionOutputs
     | "call.expand_positionals" => args.getObjValAs? (List Json) "inputs" >>= positionalExpansionOutputs
     | "call.expand_mixed" => args.getObjValAs? (List Json) "inputs" >>= mixedExpansionOutputs

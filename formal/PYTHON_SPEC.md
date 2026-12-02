@@ -1253,3 +1253,17 @@ or removed it. A fallback installed during a lookup without one is visible
 only to a later lookup. A returned value or non-attribute failure calls no
 fallback. These are observable obligations for descriptor caches and direct
 field paths. See [CPython's fallback slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160).
+
+`call.captured_defaults` uses the same argument binder after modeling what
+a captured call reads live. Selecting the function before the arguments
+does not freeze its default values. Arguments can rebind the module name or
+edit the retained function; rebinding changes later lookups, not the selected
+code. Physical keyword default lookup ignores a dict subclass's Python
+item override. A callback that replaces the mapping can return the first
+key's old value while the next keyword parameter reads the replacement.
+The model distinguishes explicit keywords, positional completion and an
+alternate callable. Arbitrary signature changes and native callable ABI
+remain outside this operation. See [the CPython binder](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L1914-L1965)
+and [the current Molt compiled fixture](https://github.com/adpena/molt/blob/e328f6519751ad15dd76b046d282c0d9b2fa4259/tests/differential/basic/captured_function_defaults.py).
+That fixture entered main after this formal branch's inventory base and is
+not silently added to the older mapped inventory.
