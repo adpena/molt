@@ -278,6 +278,37 @@ a shared dictionary while introducing four cold base reads totaling 6,088 compre
 Compare absolute bytes and first-read latency on the product storage tier before introducing
 a format dependency. Preserve direct lookup by typed key and verify the reconstructed payload.
 
+The SQLGlot 30.24.0 lowering corpus has a different access pattern from the
+small discovery records. On macOS arm64, the current writer replayed 181 real
+lowering records (162,860,457 bytes) into two fresh stores on the build volume.
+SQLite publication took 18.93 and 13.40 seconds, including 18.63 and 13.07
+seconds in COMMIT. Starting all transactions took less than 2 milliseconds in
+each run. Replaying the same bytes through the existing immutable frontend
+pack writer took 7.64 and 6.62 seconds. A fresh reader verified every payload.
+Encoding each module as an independent Zstandard level-1 frame used 19,802,632
+bytes, 0.128 seconds of encoding and 0.069 seconds to decode and compare every
+result. These are storage and codec measurements under concurrent host load.
+
+The resident compiler can request individual functions. For the same 7,139
+function bodies, the grouping of independently decompressible Zstandard
+level-1 frames changes the cost of reading one function. The following figures
+exclude metadata and indices. Each function contributes one sample to the
+read-size distribution. A body larger than the grouping target gets its own
+frame.
+
+| Frame grouping within each module | Frames | Compressed body bytes | Mean bytes expanded for one function | 95th percentile |
+|---|---:|---:|---:|---:|
+| One function | 7,139 | 19,821,808 | 20,948 | 86,709 |
+| Up to 64 KiB | 1,891 | 16,919,287 | 62,243 | 86,709 |
+| Up to 256 KiB | 655 | 15,845,045 | 222,229 | 261,482 |
+| Whole module | 181 | 15,179,131 | 4,890,242 | 18,243,433 |
+
+Preserve each function's existing digest as its identity across storage and
+transport. Use observed cold and edit requests to evaluate physical grouping,
+including index reads, cache memory, evictions and end-to-end compiler time.
+The measurements above assume an equally likely read of every function. The
+current lowering reader still admits whole modules.
+
 ### Checking the discovery result
 
 Use a positive rule stratum for current reachability. A candidate set closed under the rules

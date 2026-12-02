@@ -1162,8 +1162,29 @@ fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
         "reused bytes keep their original partial lease and emitter"
     );
     assert_eq!(
-        std::fs::read(hit_output).unwrap(),
+        std::fs::read(&hit_output).unwrap(),
         std::fs::read(&output).unwrap()
+    );
+
+    // A partial request can publish its shipped body while another position is
+    // missing. A subsequent lease supplies just that position and compiles.
+    let rebuilding = DaemonCache::new(None);
+    let output = root.join("recovered.a");
+    let partial = run_content_addressed(
+        &rebuilding,
+        content_addressed_request(&edited, &output, "recover", Some(&|position| position == 1)),
+    );
+    assert_eq!(missing(&partial), Some(vec![0]));
+    assert!(!output.exists() && partial.origin.is_none());
+    let recovered = run_content_addressed(
+        &rebuilding,
+        content_addressed_request(&edited, &output, "recover", Some(&|position| position == 0)),
+    );
+    assert_eq!(missing(&recovered), None);
+    assert!(recovered.output_written);
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&hit_output).unwrap()
     );
 
     // A store too small for any body keeps none: a partial lease names exactly

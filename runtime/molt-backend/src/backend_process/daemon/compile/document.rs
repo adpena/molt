@@ -31,24 +31,26 @@ pub(super) fn read_daemon_job_document(
     let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut captured)
         .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
     let lease = captured.identity();
+    let pinned = match cache.admit_program(&program) {
+        Ok(bodies) => bodies,
+        Err(positions) => return Ok(DaemonJobDocument::MissingFunctions(positions)),
+    };
     let function_digests: String = program
         .digests()
         .iter()
         .map(|digest| digest.to_string())
         .collect();
-    // Pin missing inputs before admission can evict them.
-    let resident = cache.resident_functions(program.digests(), |digest| !program.ships(digest));
-    cache.insert_functions(
-        program
-            .shipped_wire()
-            .map(|(digest, wire)| (digest, wire.clone())),
-    );
-    let mut resident = request_parallel_map(resident, |wire| wire.map(|wire| wire.decode()))
-        .into_iter()
-        .map(Option::transpose)
-        .collect::<Result<Vec<_>, String>>()
-        .map_err(lease_error)?;
-    let assembled = program.assemble(|position, _| resident[position].take());
+    let decoded = if pinned.is_empty() {
+        Vec::new()
+    } else {
+        request_parallel_map(pinned, |wire| wire.decode())
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(lease_error)?
+    };
+    // Both admission and assembly visit unshipped positions in program order.
+    let mut resident = decoded.into_iter();
+    let assembled = program.assemble(|_, _| resident.next());
     match assembled {
         Ok(document) => Ok(DaemonJobDocument::Ready(
             Box::new(document),
