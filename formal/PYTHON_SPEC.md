@@ -624,3 +624,21 @@ Authorities: [PEP 525](https://peps.python.org/pep-0525/) and
 [CPython's generator implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/genobject.c).
 This does not specify unawaited-method warnings, interpreter shutdown,
 resurrection, event-loop finalizer scheduling, or collection of cycles.
+
+### Exception group partitioning
+
+`exception.group_partition` models `split` and `subgroup` on bounded
+nested trees of exact built-in exception groups. A class selector or a
+simple observable predicate may match the whole subtree. Otherwise the
+model keeps the members in order, prunes empty branches, and chooses
+`ExceptionGroup` whenever a derived group has only ordinary exceptions.
+It distinguishes a reused group from a derived group and preserves
+individual leaf identities. The Lean proofs rule out empty derived
+groups and visiting children after a complete match, within the modeled
+projection. The CPython checker additionally tests the exact traceback,
+cause and context objects and equal, separately copied notes on derived
+groups. See [PEP 654](https://peps.python.org/pep-0654/) and the
+[built-in exception group reference](https://docs.python.org/3.15/library/exceptions.html#exception-groups).
+
+This does not cover custom `derive` methods, selectors that throw or
+mutate state, traceback construction, or `except*` reintegration.

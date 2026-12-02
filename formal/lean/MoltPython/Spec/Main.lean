@@ -13,6 +13,7 @@ import MoltPython.Spec.Comprehension
 import MoltPython.Spec.GeneratorProtocol
 import MoltPython.Spec.Delegation
 import MoltPython.Spec.AsyncGenerator
+import MoltPython.Spec.ExceptionGroup
 
 open Lean
 open MoltPython.Spec
@@ -44,6 +45,7 @@ private def response (args : Json) : Except String Json := do
     | "generator.async_awaitable" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorOutputs
     | "generator.async_cancellation" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorCancellationOutputs
     | "generator.async_finalization" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorFinalizationOutputs
+    | "exception.group_partition" => args.getObjValAs? (List Json) "inputs" >>= exceptionGroupOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs

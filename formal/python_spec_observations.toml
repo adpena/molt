@@ -189,3 +189,14 @@ description = "Explicitly closing a suspended async generator runs its finally s
 model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
 checker = "formal/tests/check_python_async_finalization.py"
 next = "Run the compiled fixture and separate hook capture/drop witnesses. This fixture does not observe custom hook capture."
+
+[[fixtures]]
+path = "tests/differential/basic/exceptiongroup_notes_propagation.py"
+sha256 = "e4eb1a451575e73b5ec978a9a835163dc5cd3e9581c2f2fec688bcf00943c22f"
+
+[[fixtures.observations]]
+id = "exception.group-partition-metadata"
+description = "Derived built-in split and subgroup results copy notes without aliasing and retain traceback, cause and context."
+model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
+checker = "formal/tests/check_python_exception_group.py"
+next = "Verify the exact compiled fixture. Its custom derive and failing notes callbacks are outside this exact-type model."
