@@ -211,4 +211,52 @@ private def probeExceptionReintegration (row : Lean.Json) : Except String Lean.J
 def exceptionReintegrationOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeExceptionReintegration
 
+private inductive NakedSelector where
+  | hit | miss | reject
+
+private def NakedSelector.parse : String → Except String NakedSelector
+  | "hit" => pure .hit
+  | "miss" => pure .miss
+  | "reject" => pure .reject
+  | _ => throw "unmodeled naked except-star selector"
+
+private def nakedLeaf (kind label : String) (original replacement : Bool)
+    (context : Option String) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson kind, Lean.toJson label, Lean.toJson original,
+    Lean.toJson replacement, Lean.toJson context]
+
+private def nakedWrapper (ordinary : Bool) (leaf : Lean.Json) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson (if ordinary then "ExceptionGroup" else "BaseExceptionGroup"),
+     Lean.toJson "", Lean.Json.arr #[leaf], Lean.toJson true]
+
+private def nakedOutcome (ordinary : Bool) (selector : NakedSelector) (action : HandlerOutcome) :
+    Lean.Json × Lean.Json :=
+  let leaf := nakedLeaf (if ordinary then "ValueError" else "KeyboardInterrupt") "leaf" true false none
+  match selector with
+  | .miss => (Lean.Json.null, leaf)
+  | .reject =>
+    (Lean.Json.null, nakedLeaf "TypeError"
+      "catching ExceptionGroup with except* is not allowed. Use except instead." false false (some "original"))
+  | .hit =>
+    let wrapped := nakedWrapper ordinary leaf
+    (wrapped, match action with
+      | .handled => Lean.Json.null
+      | .naked | .explicit => wrapped
+      | .new => nakedLeaf "RuntimeError" "new" false true (some "handler"))
+
+private theorem missed_naked_selector_preserves_original (ordinary : Bool) (action : HandlerOutcome) :
+    (nakedOutcome ordinary .miss action).2 =
+      nakedLeaf (if ordinary then "ValueError" else "KeyboardInterrupt") "leaf" true false none := rfl
+
+private def probeNakedException (row : Lean.Json) : Except String Lean.Json := do
+  let kind ← row.getObjValAs? String "kind"
+  if kind != "ordinary" && kind != "base" then throw "unmodeled naked exception kind"
+  let selector ← row.getObjValAs? String "selector" >>= NakedSelector.parse
+  let action ← row.getObjValAs? String "action" >>= HandlerOutcome.parse
+  let (seen, raised) := nakedOutcome (kind == "ordinary") selector action
+  return Lean.Json.arr #[seen, raised]
+
+def nakedExceptionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeNakedException
+
 end MoltPython.Spec

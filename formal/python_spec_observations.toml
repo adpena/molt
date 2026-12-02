@@ -211,3 +211,14 @@ description = "After multiple except-star handlers, naked reraises retain the or
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_exception_reintegration.py"
 next = "Run the exact compiled fixture and nested witness. The modeled two-handler matrix does not establish arbitrary mutation of exception metadata."
+
+[[fixtures]]
+path = "tests/differential/basic/exceptiongroup_authority.py"
+sha256 = "8dd7810c72d65ca556eadf38d07a5f01853a3f9a19b4abcfb9021124ec1430d2"
+
+[[fixtures.observations]]
+id = "exception.group-naked-wrapper"
+description = "A matching except-star clause wraps an originally ungrouped exception in an anonymous group."
+model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
+checker = "formal/tests/check_python_except_star_naked.py"
+next = "Verify the exact compiled fixture. The model covers the naked wrapper observation, not all custom group behavior in this fixture."

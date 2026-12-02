@@ -40,7 +40,8 @@ def main() -> None:
                          "check_python_generator_control.py", "check_python_delegation.py",
                          "check_python_async_generator.py", "check_python_async_cancellation.py",
                          "check_python_async_finalization.py", "check_python_exception_group.py",
-                         "check_python_exception_reintegration.py"):
+                         "check_python_exception_reintegration.py",
+                         "check_python_except_star_naked.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):

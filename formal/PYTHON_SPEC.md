@@ -654,3 +654,12 @@ context. This bounded model does not specify arbitrary changes to
 traceback, cause or context, custom group subclasses, or naked inputs
 that were not originally exception groups. See
 [PEP 654, raising and reraising](https://peps.python.org/pep-0654/#raising-and-reraising-exceptions-in-an-except-block).
+
+`exception.group_naked` covers a single exception that was not an
+exception group before `except*`. A matching clause sees an anonymous
+one-member group retaining the original leaf; bare and explicit raises
+in this case propagate the same wrapper. A missed clause propagates the
+original unchanged. A group class as a selector is rejected and the
+TypeError retains the original as context. A new handler exception
+retains the wrapper as context instead. The checker compares exact built-in
+ordinary and base-only branches, not arbitrary subclass matching.
