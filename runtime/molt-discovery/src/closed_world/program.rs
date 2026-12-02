@@ -524,7 +524,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
     fn project(&mut self, modules: &[ProgramModule<'_, '_>]) {
         publication::project_calls(
             modules,
-            &self.names,
+            self.names,
             &self.publications,
             &mut self.discovered,
         );

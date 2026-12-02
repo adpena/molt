@@ -88,10 +88,7 @@ fn direct_operands(call: &SourceCall, declaration: &Declaration) -> Option<Vec<(
                 .find(|(formal, _)| formal == name.as_ref())
                 .map(|(_, parameter)| parameter),
             None => return None,
-        };
-        let Some(parameter) = parameter else {
-            return None;
-        };
+        }?;
         if !assigned.insert(*parameter) {
             return None;
         }
