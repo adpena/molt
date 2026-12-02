@@ -91,21 +91,25 @@ private def parseExitChoice : String → Except String ExitChoice
   | "exit-raise" => pure .exitFails
   | _ => throw "unmodeled context-manager exit"
 
+private def parseContextLookupOrder : String → Except String (List Method)
+  | "3.12" | "3.13" => pure [Method.enter, Method.exit]
+  | "3.14" | "3.15" => pure [Method.exit, Method.enter]
+  | _ => throw "unmodeled context-manager target Python"
+
+private def parseContextScenario : String → Except String Scenario
+  | "normal" => pure .normal
+  | "return" => pure .returned
+  | "replace" => pure .replaceExit
+  | "body" => pure .bodyFails
+  | "bind" => pure .targetFails
+  | "enter" => pure .enterFails
+  | "enter-lookup" => pure (.lookupFails .enter)
+  | "exit-lookup" => pure (.lookupFails .exit)
+  | _ => throw "unmodeled context-manager entry"
+
 private def probeContextProtocol (row : Lean.Json) : Except String Lean.Json := do
-  let order ← match (← row.getObjValAs? String "version") with
-    | "3.12" | "3.13" => pure [Method.enter, Method.exit]
-    | "3.14" | "3.15" => pure [Method.exit, Method.enter]
-    | _ => throw "unmodeled context-manager target Python"
-  let scenario ← match (← row.getObjValAs? String "scenario") with
-    | "normal" => pure Scenario.normal
-    | "return" => pure Scenario.returned
-    | "replace" => pure Scenario.replaceExit
-    | "body" => pure Scenario.bodyFails
-    | "bind" => pure Scenario.targetFails
-    | "enter" => pure Scenario.enterFails
-    | "enter-lookup" => pure (Scenario.lookupFails Method.enter)
-    | "exit-lookup" => pure (Scenario.lookupFails Method.exit)
-    | _ => throw "unmodeled context-manager entry"
+  let order ← row.getObjValAs? String "version" >>= parseContextLookupOrder
+  let scenario ← row.getObjValAs? String "scenario" >>= parseContextScenario
   let choice ← row.getObjValAs? String "disposition" >>= parseExitChoice
   return Lean.toJson (lifecycle order scenario choice)
 
@@ -168,5 +172,52 @@ private def probeManagerStack (row : Lean.Json) : Except String Lean.Json := do
 
 def managerStackOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeManagerStack
+
+
+/-! Async entry owns cleanup only after its awaited value is delivered.
+Await and resume events wrap the same acquisition and exit decisions. -/
+
+private def awaitEvents (site : String) (active : Bool) : List Lean.Json :=
+  [Lean.Json.arr #[Lean.toJson "await", Lean.toJson site, Lean.toJson active],
+   Lean.Json.arr #[Lean.toJson "suspend", Lean.toJson site],
+   Lean.Json.arr #[Lean.toJson "resume", Lean.toJson site, Lean.toJson active]]
+
+private def asyncExitTrace (raised bodyReturn : Bool) (choice : ExitChoice) :
+    List Lean.Json :=
+  let sync := exitTrace raised bodyReturn choice
+  sync.take 1 ++ awaitEvents "exit" raised ++ sync.drop 1
+
+private def asyncLifecycle (order : List Method) (scenario : Scenario)
+    (awaitEntryFails : Bool) (choice : ExitChoice) : List Lean.Json :=
+  let failAt := match scenario with | .lookupFails m => some m | _ => none
+  let (lookups, admitted) := lookupTrace failAt order
+  let observed := lookups.map (fun m => Lean.Json.arr #[Lean.toJson "lookup", Lean.toJson m.name])
+  if !admitted then observed ++ [failure false false]
+  else
+    let entry := observed ++ [Lean.Json.arr #[Lean.toJson "enter"]]
+    if scenario = .enterFails then entry ++ [failure false false]
+    else
+      let awaited := entry ++ awaitEvents "enter" false
+      if awaitEntryFails then awaited ++ [failure false false]
+      else
+        let bound := awaited ++ [Lean.Json.arr #[Lean.toJson "bind", Lean.toJson "value",
+          Lean.toJson (41 : Nat)]]
+        if scenario = .targetFails then bound ++ asyncExitTrace true false choice
+        else bound ++ [Lean.Json.arr #[Lean.toJson "body"]] ++ awaitEvents "body" false ++
+          asyncExitTrace (scenario == .bodyFails) (scenario == .returned) choice
+
+private theorem exit_await_precedes_truth (choice : ExitChoice) :
+    ((asyncExitTrace true false choice).drop 1).take 3 = awaitEvents "exit" true := by
+  cases choice <;> rfl
+
+private def probeAsyncContext (row : Lean.Json) : Except String Lean.Json := do
+  let order ← row.getObjValAs? String "version" >>= parseContextLookupOrder
+  let scenario ← row.getObjValAs? String "scenario"
+  let stage ← if scenario == "enter-await" then pure Scenario.normal else parseContextScenario scenario
+  let exit ← row.getObjValAs? String "disposition" >>= parseExitChoice
+  return Lean.toJson (asyncLifecycle order stage (scenario == "enter-await") exit)
+
+def asyncContextOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeAsyncContext
 
 end MoltPython.Spec

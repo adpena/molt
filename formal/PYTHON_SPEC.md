@@ -727,3 +727,15 @@ callback order, triples, active state and two-level context identity. The
 model proves a failing entry never adds the failed manager to the unwind
 stack. Independent manager expression evaluation and asynchronous cleanup
 are not modeled here.
+
+`context.async_manager_lifecycle` reuses context lookup order and exit
+decisions for a single async manager. It checks type-only descriptor
+lookup even when instance attributes shadow the names, and whether
+entry completes before target binding or admission to cleanup. A failure
+while calling or awaiting entry does not call exit. Target/body failure
+uses the cached exit callback, and the actual exception remains active
+while awaiting exit. Only the awaited result of a successful exceptional
+exit is truth-tested; ordinary return is not suppressed. The checker
+manually drives one real suspension at each modeled await boundary.
+Task cancellation, competing event-loop work and nested async acquisition
+remain distinct cases. See [PEP 492](https://peps.python.org/pep-0492/#asynchronous-context-managers-and-async-with).

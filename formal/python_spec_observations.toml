@@ -266,3 +266,21 @@ description = "Enter outer then inner, and unwind their exit callbacks in revers
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_nesting.py"
 next = "Run the exact product fixture. The model covers callback order, not all context expressions and lowering."
+
+[[fixtures]]
+path = "tests/differential/basic/async_with_scope_unwind.py"
+sha256 = "4cdd7f0df7f1abebacbcfafff4ae0641c964c50cdbf40fbd360e7c8ca6c88e4e"
+
+[[fixtures.observations]]
+id = "context.async-exit-active-across-await"
+description = "A pending body failure stays the active exception through suspension and resume inside awaited exit."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_async_context.py"
+next = "Run the exact compiled fixture. This is not a claim about the surrounding handler or full scheduler."
+
+[[fixtures.observations]]
+id = "context.async-captured-exit"
+description = "The exit callable captured before entry still runs when entry mutates the class exit method."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_async_context.py"
+next = "Run the exact compiled fixture. The bounded reference does not cover the other nested cases."
