@@ -259,4 +259,66 @@ private def probeNakedException (row : Lean.Json) : Except String Lean.Json := d
 def nakedExceptionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeNakedException
 
+
+/-! Partial except-star matching is a virtual split, not a second recursive
+partition authority. The admitted override delegates to the existing fold;
+we observe the dispatch boundary, result validation, and active exception. -/
+
+private inductive SplitReply where
+  | pair | extra | short | list | tupleSubclass | raised
+
+private def SplitReply.parse : String → Except String SplitReply
+  | "normal" => pure .pair
+  | "three" => pure .extra
+  | "one" => pure .short
+  | "list" => pure .list
+  | "tuple-subclass" => pure .tupleSubclass
+  | "raise" => pure .raised
+  | _ => throw "unmodeled except-star split reply"
+
+private def dispatchError (kind message : String) (same : Bool) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson "error", Lean.toJson kind, Lean.toJson message,
+    Lean.toJson same, Lean.toJson true]
+
+private def handlerObservation (group : ExceptionTree) (same : Bool) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson "handler", Lean.toJson same, Lean.toJson true,
+    Lean.toJson ((labels 16 group).drop 1)]
+
+private def splitDispatch (selector : String) (reply : SplitReply) (root : ExceptionTree) :
+    List Lean.Json :=
+  if matchesTree 16 (.kind selector) root then [handlerObservation root true]
+  else
+    let call := Lean.Json.arr #[Lean.toJson "split", Lean.toJson selector, Lean.toJson true]
+    call :: match reply with
+    | .short => [dispatchError "TypeError" "ObservedGroup.split must return a 2-tuple, got tuple of size 1" false]
+    | .list => [dispatchError "TypeError" "ObservedGroup.split must return a tuple, not list" false]
+    | .tupleSubclass => [dispatchError "TypeError" "ObservedGroup.split must return a tuple, not SplitTuple" false]
+    | .raised => [dispatchError "LookupError" "split marker" true]
+    | .pair | .extra =>
+      let (yes, no, _) := partitionTree 16 (.kind selector) root
+      (yes.map (fun hit => handlerObservation hit false)).toList ++
+        (no.map (fun rest =>
+          Lean.Json.arr #[Lean.toJson "rest", Lean.toJson (groupType 16 rest),
+            Lean.toJson rest.label, Lean.toJson ((labels 16 rest).drop 1), Lean.toJson false])).toList
+
+private theorem full_match_suppresses_virtual_split
+    (selector : String) (reply : SplitReply) (root : ExceptionTree)
+    (h : matchesTree 16 (.kind selector) root = true) :
+    splitDispatch selector reply root = [handlerObservation root true] := by
+  simp [splitDispatch, h]
+
+private theorem excess_split_items_are_not_observed (selector : String) (root : ExceptionTree) :
+    splitDispatch selector .extra root = splitDispatch selector .pair root := rfl
+
+private def probeSplitDispatch (row : Lean.Json) : Except String Lean.Json := do
+  let selector ← row.getObjValAs? String "selector"
+  if !["ValueError", "TypeError", "Exception", "BaseException"].contains selector then
+    throw "unmodeled dispatch selector"
+  let reply ← row.getObjValAs? String "mode" >>= SplitReply.parse
+  let root := ExceptionTree.group "outer" true [.leaf "t0", .leaf "v0"]
+  return Lean.toJson (splitDispatch selector reply root)
+
+def splitDispatchOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeSplitDispatch
+
 end MoltPython.Spec

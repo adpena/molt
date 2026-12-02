@@ -663,3 +663,22 @@ original unchanged. A group class as a selector is rejected and the
 TypeError retains the original as context. A new handler exception
 retains the wrapper as context instead. The checker compares exact built-in
 ordinary and base-only branches, not arbitrary subclass matching.
+
+`exception.group_split_dispatch` covers the boundary between a whole-group
+`except*` match and a partial match that invokes the group's `split` override.
+A whole match preserves the group and bypasses the override. In a partial
+match the original group is active inside the callback and the matched group
+is active inside the handler. The bounded model delegates partitioning back to
+the shared tree fold. It accepts exact tuples with at least two items,
+ignores extra items, and rejects short tuples, non-tuples and tuple subclasses.
+Callback exceptions and result-validation errors retain the original group
+as context. The proof obligations cover bypass on whole matches and ignoring
+extra tuple items. See [CPython 3.15.2's dispatch](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L2144-L2222).
+
+The reference witness is
+`formal/tests/exceptiongroup_except_star_split_override.py`.
+It remains outside the product differential corpus until the product
+dispatch is verified. Source inspection found a direct tree partition at
+Molt's runtime match boundary, without the virtual call; that is not by
+itself an observed compiled mismatch. Arbitrary overridden branch results,
+custom `derive` behavior and traceback construction remain open.
