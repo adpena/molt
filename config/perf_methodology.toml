@@ -113,8 +113,8 @@ schema = "molt-perf-methodology-v1"
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
 # v188: Empty effect-owner lookups skip iterator construction during binding.
 # v189: Deferred source scans can reuse resident Rust binding and compact import records.
-version = 189
-content_sha256 = "4f90c965215436c5ceb93566a5b2a371f08c26692ebb393dfcb5c8551e960356"
+version = 190
+content_sha256 = "2a1bdced925e015deff78a2e5663ec1d38767367ed61dfb217352454c62f4875"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -851,3 +851,75 @@ reason = "builds, admits or launches the Rust syntax-facts binary; the raw names
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
+
+[[methodology]]
+path = "src/molt/cli/owner_scans.py"
+role = "decodes resident Rust owner transfers used to admit benchmark workload dependencies"
+
+[[methodology]]
+path = "src/molt/compiler_analysis/python_import_scan.py"
+role = "canonical import analysis used to admit benchmark workload dependencies"
+
+[[methodology]]
+path = "tools/benchmark_native_abi.py"
+role = "builds native boundary products and defines their controls, timing and qualification verdicts"
+
+[[methodology]]
+path = "bench/native_abi/abi_probe/__init__.py"
+role = "controls package import for the native extension boundary"
+
+[[methodology]]
+path = "bench/native_abi/bench_c_api.py"
+role = "defines the timed Python-to-C extension workload"
+
+[[methodology]]
+path = "bench/native_abi/bench_c_callback.py"
+role = "defines the timed C-to-Python callback workload"
+
+[[methodology]]
+path = "bench/native_abi/bench_ctypes_call.py"
+role = "defines the timed outbound ctypes workload"
+
+[[methodology]]
+path = "bench/native_abi/bootstrap.py"
+role = "defines the entry and observable state for the embedding workload"
+
+[[methodology]]
+path = "bench/native_abi/pyproject.toml"
+role = "defines the extension module and API contracts compiled by the workload"
+
+[[methodology]]
+path = "bench/native_abi/src/callback_kernel.c"
+role = "defines the shared callback loop counted in the workload"
+
+[[methodology]]
+path = "bench/native_abi/src/callback_reference.c"
+role = "defines the native C callback reference"
+
+[[methodology]]
+path = "bench/native_abi/src/embedding.c"
+role = "defines the embedding caller and native C comparison loop"
+
+[[methodology]]
+path = "bench/native_abi/src/embedding_identity.c"
+role = "defines the C embedding reference operation"
+
+[[methodology]]
+path = "bench/native_abi/src/extension.c"
+role = "defines the measured extension and callback entry points"
+
+[[methodology]]
+path = "bench/native_abi/src/kernel.c"
+role = "defines the native kernel shared by extension and ctypes measurements"
+
+[[methodology]]
+path = "bench/native_abi/src/reference.c"
+role = "defines the native C reference for extension and ctypes measurements"
+
+[[mechanics]]
+path = "src/molt/cli/native_link_manifest.py"
+reason = "reads the selected embedding artifact's recorded link dependencies; the ABI runner owns the workload and binds the linked artifact identity"
+
+[[mechanics]]
+path = "src/molt/cli/native_toolchain.py"
+reason = "supplies the host runtime frameworks needed to link the embedding host; the ABI runner owns its compiled workload and verdict"

@@ -567,6 +567,7 @@
         "tests/tools/test_gen_cpython_type_slots.py/**",
         "tests/tools/test_perf_authority.py/**",
         "tests/tools/test_perf_instructions.py/**",
+        "tests/tools/test_benchmark_native_abi.py/**",
         "tests/tools/test_perf_methodology.py/**",
         "tests/tools/test_perf_profile_selection.py/**",
         "tests/tools/test_perf_scoreboard.py/**",
@@ -3604,6 +3605,7 @@
         "tests/tools/test_gen_cpython_type_slots.py",
         "tests/tools/test_perf_authority.py",
         "tests/tools/test_perf_instructions.py",
+        "tests/tools/test_benchmark_native_abi.py",
         "tests/tools/test_perf_methodology.py",
         "tests/tools/test_perf_profile_selection.py",
         "tests/tools/test_perf_scoreboard.py",
@@ -9840,7 +9842,7 @@
       "local.op-kind-registry.0": "python tools/audit_op_kinds.py --check",
       "local.op-kind-registry.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/test_frontend_op_kind_registry.py tests/test_gen_op_kinds.py",
       "local.pending-call-source-authority.0": "cargo test --locked --no-fail-fast --profile dev-fast -p molt-lang-cpython-abi --test pending_call_authority",
-      "local.performance-measurement.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -m 'not slow' tests/test_bench_evidence.py tests/test_bench_suites.py tests/test_node_runtime.py tests/test_bench_tool.py tests/test_bench_audit.py tests/test_bench_report.py tests/test_temporary_artifacts.py tests/tools/test_direct_run_process_custody.py tests/tools/test_cold_start_decompose.py tests/tools/test_perf_profile_selection.py tests/tools/test_perf_release_integrity.py tests/tools/test_perf_scoreboard.py tests/tools/test_perf_methodology.py tests/tools/test_perf_schema.py tests/tools/test_perf_authority.py tests/tools/test_perf_instructions.py",
+      "local.performance-measurement.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -m 'not slow' tests/test_bench_evidence.py tests/test_bench_suites.py tests/test_node_runtime.py tests/test_bench_tool.py tests/test_bench_audit.py tests/test_bench_report.py tests/test_temporary_artifacts.py tests/tools/test_direct_run_process_custody.py tests/tools/test_cold_start_decompose.py tests/tools/test_perf_profile_selection.py tests/tools/test_perf_release_integrity.py tests/tools/test_perf_scoreboard.py tests/tools/test_perf_methodology.py tests/tools/test_perf_schema.py tests/tools/test_perf_authority.py tests/tools/test_perf_instructions.py tests/tools/test_benchmark_native_abi.py",
       "local.phase-exit-manifest.0": "python tools/legacy_inventory.py --check",
       "local.phase-exit-manifest.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_phase_exit_manifest.py tests/tools/test_legacy_inventory.py",
       "local.process-environment-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_standalone_benchmark_memory_guard.py",
@@ -11966,7 +11968,10 @@
           "tools/perf_instructions.py",
           "tools/perf_primitives.py",
           "tools/instruction_signal.py",
-          "tests/tools/test_perf_instructions.py"
+          "tests/tools/test_perf_instructions.py",
+          "tools/benchmark_native_abi.py",
+          "tests/tools/test_benchmark_native_abi.py",
+          "bench/native_abi/**"
         ],
         "name": "performance-measurement",
         "pytest_select": [
@@ -11988,7 +11993,8 @@
               "tests/tools/test_perf_methodology.py",
               "tests/tools/test_perf_schema.py",
               "tests/tools/test_perf_authority.py",
-              "tests/tools/test_perf_instructions.py"
+              "tests/tools/test_perf_instructions.py",
+              "tests/tools/test_benchmark_native_abi.py"
             ]
           }
         ],

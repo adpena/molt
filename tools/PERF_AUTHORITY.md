@@ -189,6 +189,30 @@ commits of main with their stored signal verdict or collected farm verdict,
 declared evidence in the cell's stage archive, so `collect` brings the record
 and verdict to `<artifact root>/evidence/trunk-loop/<commit>/molt-gate/`.
 
+**Imre comparison.** On an hourly or nightly instruction run, pass
+`--imre /path/to/imre /path/to/libimre_runtime.a` to include the Imre native
+compiler. Use the runtime archive for the counting target. The driver compiles
+the same Python source with optimization level 3, gives each executable the same
+iteration counts, and checks every sample against managed CPython. The record
+includes compiler and runtime digests, compiler version, executable size, and
+any build, execution or output failure. Imre axes are informational. The C
+reference supplies the instructions-per-iteration denominator when a matched C body
+exists. With this option the suite also counts CPython for eligible workloads
+without C bodies. Molt-intrinsic workloads retain their declared semantic oracle.
+The nightly tier includes separately timed stdlib workloads for ordered search,
+heap replacement, deque operations, packed binary buffers, regular expressions,
+checksums, hashing, Unicode normalization, calendar conversion, decimal rounding,
+and binary-to-text codecs. Use `--tier nightly --programs stdlib_bisect
+stdlib_struct_buffer bench_csv_parse` to select a subset. `--build-timeout` controls
+compiler builds independently of the guest execution timeout.
+A locally installed comparison toolchain is sufficient. For example:
+
+```sh
+uv run --no-project python tools/venv_exec.py python tools/perf_instructions.py measure \
+  --programs exception_heavy loop --out-dir /path/to/new-results \
+  --imre /path/to/imre /path/to/libimre_runtime.a
+```
+
 **Lane A/B.** `instructions measure --out-dir DIR [--programs ...] [--host
 macmini]` counts without a store or a verdict and prints the C-bar view. `run --store DIR --programs ...` writes a partial
 record to a scratch store only.
