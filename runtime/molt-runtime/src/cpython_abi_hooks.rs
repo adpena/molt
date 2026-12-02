@@ -4503,14 +4503,6 @@ unsafe fn cext_owned_pyobject_from_bits(bits: u64) -> *mut PyObject {
     unsafe { molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) }
 }
 
-unsafe fn cext_new_pyobject_from_borrowed_bits(bits: u64) -> *mut PyObject {
-    let ptr = unsafe { molt_cpython_abi::bridge::GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits) };
-    if !ptr.is_null() {
-        unsafe { molt_cpython_abi::api::refcount::Py_INCREF(ptr) };
-    }
-    ptr
-}
-
 const CEXT_INLINE_INGRESS_CAPACITY: usize = 8;
 
 /// Contiguous borrowed-view custody for one extension call.
@@ -4557,7 +4549,8 @@ impl CExtIngress {
     }
 
     unsafe fn push_borrowed_bits(&mut self, bits: u64) -> Option<*mut PyObject> {
-        let view = unsafe { cext_new_pyobject_from_borrowed_bits(bits) };
+        let view =
+            unsafe { molt_cpython_abi::bridge::GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(bits) };
         if view.is_null() {
             return None;
         }

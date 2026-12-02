@@ -1439,7 +1439,13 @@ and C reference operations do not create a runtime numeric identity. The first
 semantic value crossing transfers that exact allocation into the existing
 managed bridge owner; distinct C origins remain distinct even when values are
 equal. An existing runtime heap numeric keeps its original handle and canonical
-C view. Runtime inline results keep the existing inline-key publication policy.
+C view. A fixed C extension call owns a C reference for each incoming
+view through operand synchronization. An inline numeric argument supplies
+the entire immutable C payload from its tagged value. Its fully built C view
+can enter both identity maps as ready in one transaction. A native owner
+that retains the pointer keeps that identity across calls. The final C owner
+releases the call-created view. Heap-backed and recursive projections retain
+their publication and rollback contracts.
 Parsed arbitrary-width numeric construction continues to use the runtime
 arithmetic producer; it does not introduce a second parser in the C bridge.
 

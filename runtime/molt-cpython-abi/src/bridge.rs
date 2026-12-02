@@ -32,6 +32,7 @@ use crate::abi_types::{
     PyOSErrorObject, PyObject, PyStopIterationObject, PySyntaxErrorObject, PySystemExitObject,
     PyTuple_Type, PyType_Type, PyTypeObject, PyUnicodeErrorObject,
 };
+use molt_lang_obj_model::address_hash::RegistryAddressHash;
 use molt_lang_obj_model::{ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject};
 use once_cell::sync::OnceCell;
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -1270,16 +1271,16 @@ pub static GLOBAL_BRIDGE: once_cell::sync::Lazy<ObjectBridge> =
     once_cell::sync::Lazy::new(ObjectBridge::new);
 
 struct AddressShard {
-    from_py: HashMap<usize, AbiHandle>,
-    direct_molt_py: HashMap<usize, AbiHandle>,
-    numeric_carriers: HashMap<usize, NumericCarrierRecord>,
+    from_py: HashMap<usize, AbiHandle, RegistryAddressHash>,
+    direct_molt_py: HashMap<usize, AbiHandle, RegistryAddressHash>,
+    numeric_carriers: HashMap<usize, NumericCarrierRecord, RegistryAddressHash>,
     /// Private mirrored C references already represented by runtime graph edges.
     /// Independently traversed, C-writable fields use ordinary C ownership and
     /// must never enter this ledger: direct writes can replace them without a
     /// bridge operation.
-    projection_refs: HashMap<usize, usize>,
-    foreign: HashMap<usize, AbiHandle>,
-    foreign_inflight: HashSet<usize>,
+    projection_refs: HashMap<usize, usize, RegistryAddressHash>,
+    foreign: HashMap<usize, AbiHandle, RegistryAddressHash>,
+    foreign_inflight: HashSet<usize, RegistryAddressHash>,
 }
 
 struct HandleShard {
@@ -1510,12 +1511,12 @@ impl ObjectBridge {
         let address_shards = (0..shard_count)
             .map(|_| {
                 Mutex::new(AddressShard {
-                    from_py: HashMap::new(),
-                    direct_molt_py: HashMap::new(),
-                    numeric_carriers: HashMap::new(),
-                    projection_refs: HashMap::new(),
-                    foreign: HashMap::new(),
-                    foreign_inflight: HashSet::new(),
+                    from_py: HashMap::default(),
+                    direct_molt_py: HashMap::default(),
+                    numeric_carriers: HashMap::default(),
+                    projection_refs: HashMap::default(),
+                    foreign: HashMap::default(),
+                    foreign_inflight: HashSet::default(),
                 })
             })
             .collect::<Vec<_>>()
