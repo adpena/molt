@@ -2,6 +2,7 @@
 """A captured cross-module function observes its live defaults and CPython errors."""
 
 import captured_function_defaults_mod as provider
+from captured_function_defaults_mod import captured_defaults as imported_defaults
 
 
 def change_argument():
@@ -57,3 +58,45 @@ try:
     call_again()
 except TypeError as error:
     print("missing captured positional", error)
+
+
+argument_steps = []
+
+
+def first_argument():
+    argument_steps.append("first")
+    imported_defaults.__defaults__ = (47,)
+    imported_defaults.__kwdefaults__ = {"key": 53, "extra": 59}
+    return 61
+
+
+def second_argument():
+    argument_steps.append("second")
+    imported_defaults.__kwdefaults__["key"] = 67
+    return 71
+
+
+def call_imported_one():
+    captured = imported_defaults
+    return captured(first_argument())
+
+
+def call_imported_two():
+    return imported_defaults(first_argument(), second_argument())
+
+
+def replacement(value):
+    return ("replacement", value)
+
+
+def call_rebound(rebind):
+    captured = imported_defaults
+    if rebind:
+        captured = replacement
+    return captured(73)
+
+
+print("from import one", call_imported_one(), argument_steps)
+print("from import two", call_imported_two(), argument_steps)
+print("from import alternate callee", call_rebound(True))
+print("from import original callee", call_rebound(False))

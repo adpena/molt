@@ -72,7 +72,7 @@ from molt.cli.static_module_cells import (
     apply_function_cells,
     plan_module_cells,
     propagate_init_once_values,
-    prove_init_once_calls,
+    prove_resolved_calls,
 )
 from molt.cli.module_graph import ENTRY_OVERRIDE_SPAWN
 from molt.cli.module_registry import (
@@ -2739,7 +2739,7 @@ def _prepare_backend_ir(
     # Proven direct calls of InitOnce functions (HF-846 slice 2); every lane
     # consumes the frontend's func_new shape facts here.
     binding_diagnostics.extend(
-        prove_init_once_calls(
+        prove_resolved_calls(
             functions,
             integration_state.module_functions,
             static_cells,

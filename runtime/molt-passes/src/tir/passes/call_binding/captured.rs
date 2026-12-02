@@ -112,7 +112,8 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
             // original instruction index.
             for (index, op) in block.ops.iter().enumerate().rev() {
                 if op.opcode != OpCode::Call
-                    || op.origin != Some(OpKind::CallFunc)
+                    || !matches!(op.origin, Some(OpKind::CallFunc | OpKind::CallGuarded))
+                    || op.proven_target()
                     || op.results.len() != 1
                 {
                     continue;
@@ -133,6 +134,18 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
                     }
                     continue;
                 };
+                if op.origin == Some(OpKind::CallGuarded) && op.callee != Some(*target) {
+                    if let Some(diagnostics) = &mut report {
+                        writeln!(
+                            diagnostics,
+                            "{} line {}: guarded call stays generic: the publication differs from the guard",
+                            body.name,
+                            line()
+                        )
+                        .expect("write to string");
+                    }
+                    continue;
+                }
                 let (sources, entry) =
                     match fixed_entry(op, supplied.len(), signature, &rows[target.index()].1) {
                         Ok(bound) => bound,

@@ -376,6 +376,27 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
         .1
         .set_parameter_custody(&[Borrowed, Transferred]);
     assert_eq!(bind_captured_calls(&mut different_custody), 0);
+    let mut guarded = rows.clone();
+    let guarded_call = &mut guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1];
+    guarded_call.origin = Some(OpKind::CallGuarded);
+    guarded_call.callee = Some(FunctionId(1));
+    assert_eq!(bind_captured_calls(&mut guarded), 0);
+    guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1].callee = Some(FunctionId(0));
+    assert_eq!(bind_captured_calls(&mut guarded), 1);
+    let guarded_body = &guarded[1].1;
+    molt_ir::tir::verify::verify_function(guarded_body).unwrap();
+    molt_ir::tir::verify::verify_operation_shapes(guarded_body).unwrap();
+    let guarded_calls: Vec<_> = guarded_body
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.origin == Some(OpKind::CallGuarded))
+        .collect();
+    assert_eq!(guarded_calls.len(), 2);
+    assert_eq!(
+        guarded_calls.iter().filter(|op| op.proven_target()).count(),
+        1
+    );
 
     assert_eq!(bind_captured_calls(&mut rows), 1);
     let body = &rows[1].1;

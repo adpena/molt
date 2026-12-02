@@ -30,4 +30,4 @@ def insort_right(a, x, lo=0, hi=None, *, key=None):
     return _MOLT_BISECT_INSORT_RIGHT(a, x, lo, hi, key)
 
 
-globals().pop("_require_intrinsic", None)
+del _require_intrinsic
