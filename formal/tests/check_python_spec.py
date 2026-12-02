@@ -58,7 +58,8 @@ def main() -> None:
                          "check_python_bisect_protocol.py",
                          "check_python_weakref_observation.py",
                          "check_python_weakref_proxy.py",
-                         "check_python_import_from_metadata.py"):
+                         "check_python_import_from_metadata.py",
+                         "check_python_import_from_resolution.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):

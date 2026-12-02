@@ -1060,3 +1060,12 @@ the formatting hook again to report the underlying string. The reports check
 the exact diagnostic, typed fields, and callback order. Full import
 resolution, shadowing, unusual name quoting and lone-surrogate storage are
 separate. This is not whole-fixture or compiled native/Wasm evidence.
+
+`import.from_resolution` checks the earlier lookup in the same formal owner.
+A direct attribute or hook result short circuits the module-name fetch. An
+`AttributeError` permits fallback, but a different hook error preserves the
+original exception. A child cache entry of `None` is a present value, not an
+absent entry. The checker covers string, absent, nonstring, and failing
+`__name__` probes and observes that 3.12 clears a non-attribute name error
+that later versions propagate. It does not model import search or arbitrary
+`sys.modules` replacement as a supported Molt operation.

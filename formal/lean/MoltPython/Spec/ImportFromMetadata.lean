@@ -78,4 +78,59 @@ private def probe (row : Json) : Except String Json := do
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM probe
 
+private inductive Child
+  | missing
+  | cachedNone
+  | cachedValue
+
+private def childFor (nameAvailable : Bool) (child : Child) : Option Json :=
+  if !nameAvailable then none
+  else match child with
+    | .missing => none
+    | .cachedNone => some .null
+    | .cachedValue => some (toJson "cached")
+
+private theorem cached_none_is_a_value : childFor true .cachedNone = some Json.null := rfl
+
+private def resolveReply (trace : List String) (result : Json) : Json :=
+  .arr #[toJson trace, result]
+
+private def returned (trace : List String) (value : Json) : Json :=
+  resolveReply trace (.arr #[toJson "return", value])
+
+private def resolutionError (trace : List String) (kind : String) (same : Bool)
+    (name imported : Option String) : Json :=
+  resolveReply trace (.arr #[toJson "error", toJson kind, toJson same, toJson name, toJson imported])
+
+private def resolution (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let attr ← row.getObjValAs? String "attribute"
+  let name ← row.getObjValAs? String "name"
+  let cache ← row.getObjValAs? String "cache"
+  if minor < 12 || minor > 15 then throw "unsupported import-from version"
+  if !["direct", "hook-value", "attribute-error", "failing-hook"].contains attr then
+    throw "unknown import attribute result"
+  if !["text", "invalid", "absent", "error"].contains name then throw "unknown module name result"
+  let child ← match cache with
+    | "missing" => pure Child.missing
+    | "none" => pure Child.cachedNone
+    | "value" => pure Child.cachedValue
+    | _ => throw "unknown child cache result"
+  if attr == "direct" then return returned [] (toJson "attribute")
+  let trace := ["attribute-hook"]
+  if attr == "hook-value" then return returned trace (toJson "attribute")
+  if attr == "failing-hook" then return resolutionError trace "ValueError" true none none
+  let trace := trace ++ ["module-name"]
+  if name == "error" && minor >= 13 then
+    return resolutionError trace "LookupError" true none none
+  let nameAvailable := name == "text"
+  match childFor nameAvailable child with
+  | some value => return returned trace value
+  | none =>
+    let receiver := if nameAvailable then some "_molt_formal_receiver" else none
+    return resolutionError trace "ImportError" false receiver (some "wanted")
+
+def resolutionOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM resolution
+
 end MoltPython.Spec.ImportFromMetadata

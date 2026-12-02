@@ -457,4 +457,7 @@ next = "Run the actual differential fixture on enforced native and Wasm coordina
 [[fixtures.observations]]
 id = "import.from-attribute-or-cache-resolution"
 description = "Distinguish a present normal attribute, missing attribute, non-AttributeError hook failure, and circular child cache value."
-next = "Model and test attribute and child-cache dispatch separately; missing-name metadata evidence is not resolution evidence."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_from_resolution.py"
+reference_operation = "import.from_resolution"
+next = "Verify the compiled reference, cache and exception routes on the exact fixture; this is independent of diagnostic rendering."
