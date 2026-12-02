@@ -1173,6 +1173,11 @@ runtime_name = "molt_function_init_metadata_packed"
 callable_arity = 4
 
 [[import]]
+name = "function_init_compiled"
+type = 9
+return_contract = "owned_object"
+
+[[import]]
 name = "function_new_unreachable"
 type = 2
 runtime_name = "molt_function_new_unreachable"

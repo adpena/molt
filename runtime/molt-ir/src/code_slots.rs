@@ -96,7 +96,9 @@ impl CodeSlotBindings {
                     .is_some_and(|symbol| !self.0.contains_key(symbol));
                 let violation = match op.kind {
                     _ if unbound_class_definition => Some(OpShapeViolation::UnboundClassDefinition),
-                    crate::OpKind::CodeSlotSet | crate::OpKind::TraceEnterSlot
+                    crate::OpKind::CodeSlotSet
+                    | crate::OpKind::FunctionInitCompiled
+                    | crate::OpKind::TraceEnterSlot
                         if op
                             .s_value
                             .as_deref()

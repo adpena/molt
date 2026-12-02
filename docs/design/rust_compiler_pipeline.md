@@ -162,6 +162,37 @@ performs. The SQLGlot fixture gives each one a falsifiable test.
    receiver selection has precedent in SELF.
    [Hölzle and Ungar, PLDI 1994](https://bibliography.selflanguage.org/_static/type-feedback.pdf)
 
+The callable declaration experiment uses the existing compiled code owner for
+every source function, method, lambda and stateful poll. Its declaration carries
+the callable's name layout and execution kind. The existing frame-location
+producer supplies the location table independently. Default evaluation still
+produces the positional tuple and keyword dictionary at the source statement.
+The shared Rust lowering attaches those per-function values and captures the
+active globals. The code slot retains the immutable code object so another
+execution of the same declaration can reuse its signature and lexical layout.
+Each execution allocates its own function and closure and runs annotations,
+decorators and namespace stores at their ordinary source positions.
+
+The declaration bytes contain four little-endian 32-bit words for first line,
+positional-only count, positional count and keyword-only count, followed by
+one byte each for execution kind and variadic flags. Length-prefixed WTF-8
+strings carry name, qualified name, filename and optional docstring, then the
+variable names, code names, free variables and cell variables in four counted
+lists. An optional absent string uses the length `0xffffffff`. The contiguous
+parameter prefix of variable names supplies the signature's names. The
+operation carries its declared code-slot identity and dynamic values through
+frontend publication and native/Wasm lowering.
+
+A replay of the same 181 retained SQLGlot module contexts at public `300d1356c2`
+and the experiment preserved all 6,311 declaration sites. Published operations
+went from 1,867,915 to 1,549,488. The recurring `Expression_flatten_poll` body
+went from 255 to 211 operations and from 19,691 to 16,465 encoded bytes. A
+standalone callable-creation fixture matched the CPython 3.15 output on native
+and linked Pure Wasm. Its assertions check shared code, separately owned
+closures and defaults, and a decorator failure before a custom namespace
+receives the method. The replay measures emitted work. Product build and
+guest performance acceptance require separate comparisons.
+
 An edit also shows where the backend can stop earlier. LLVM workers reused
 370 of 372 application objects, yet the backend spent 41.42 s and prepared
 a terminal plan covering 4,013 functions. Three functions went to the two

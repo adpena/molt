@@ -12,6 +12,7 @@ from textwrap import indent
 
 import pytest
 
+from tests.compiled_declaration_support import compiled_declaration
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 from tests.process_guard_common import run_guarded_test_process
@@ -447,14 +448,12 @@ def outer():
         for op in ops:
             if op["kind"] == "code_new":
                 actual_names.append(producers[op["args"][1]]["s_value"])
-            elif (
-                op["kind"] == "call"
-                and op.get("s_value") == "molt_function_init_metadata_packed"
-            ):
-                fields = producers[op["args"][1]]["args"]
-                actual_functions[producers[fields[0]]["s_value"]] = producers[
-                    fields[1]
-                ]["s_value"]
+            elif op["kind"] == "function_init_compiled":
+                declaration = compiled_declaration(
+                    bytes(producers[op["args"][4]]["bytes"])
+                )
+                actual_names.append(declaration.name)
+                actual_functions[declaration.name] = declaration.qualname
     assert sorted(actual_names) == sorted(expected)
     assert actual_functions == {
         name: qualname for name, qualname in expected.items() if name != "<module>"
@@ -472,7 +471,10 @@ def test_code_slots_split_lexical_module_bootstrap_from_active_globals() -> None
     slots = [op for op in main_ops if op["kind"] == "code_slot_set"]
 
     assert slots
-    assert all(producers[slot["args"][0]]["kind"] == "code_new" for slot in slots)
+    assert [producers[slot["args"][0]]["kind"] for slot in slots] == [
+        "code_new",
+        "function_init_compiled",
+    ]
     globals_ops = [producers[slot["args"][1]] for slot in slots]
     lexical_globals = [
         op
@@ -2205,12 +2207,7 @@ def test_function_metadata_uses_runtime_helper_instead_of_attr_storm() -> None:
     gen.visit(ast.parse(source))
 
     ops = [op for func in gen.funcs_map.values() for op in func["ops"]]
-    assert any(
-        op.kind == "CALL"
-        and op.args
-        and op.args[0] == "molt_function_init_metadata_packed"
-        for op in ops
-    )
+    assert sum(op.kind == "FUNCTION_INIT_COMPILED" for op in ops) == 2
     assert not any(
         op.kind == "BUILTIN_FUNC"
         and op.args == ["molt_function_init_metadata_packed", 4]
@@ -2280,31 +2277,21 @@ def test_function_metadata_publishes_typed_execution_kind(
     for func in gen.funcs_map.values():
         producers = {}
         for op in func["ops"]:
-            if (
-                op.kind == "CALL"
-                and op.args
-                and op.args[0] == "molt_function_init_metadata_packed"
-            ):
-                # The callable ABI stays four arguments; only the one packed
-                # schema changes, with no legacy compatibility branch.
-                assert len(op.args) == 5
-                packed = producers[op.args[2].name]
-                assert packed.kind == "TUPLE_NEW"
-                assert len(packed.args) == 14
-                qualname = producers[packed.args[1].name].args[0]
-                kind = producers[packed.args[11].name]
-                assert producers[packed.args[12].name].kind == "TUPLE_NEW"
-                assert producers[packed.args[13].name].kind == "TUPLE_NEW"
-                assert kind.kind == "CONST"
+            if op.kind == "FUNCTION_INIT_COMPILED":
+                assert len(op.args) == 6
+                packed = producers[op.args[4].name]
+                assert packed.kind == "CONST_BYTES"
+                declaration = compiled_declaration(packed.args[0])
+                qualname = declaration.qualname
                 if qualname == "probe" or qualname.endswith(".probe"):
-                    observed.append(kind.args[0])
-                    function_def = producers[op.args[1].name]
+                    observed.append(declaration.kind)
+                    function_def = producers[op.args[0].name]
                     assert function_def.kind in {"FUNC_NEW", "FUNC_NEW_CLOSURE"}
                     (code_slot,) = (
                         candidate
                         for candidate in func["ops"]
                         if candidate.kind == "CODE_SLOT_SET"
-                        and candidate.args[0] is op.args[3]
+                        and candidate.args[0] is op.result
                     )
                     assert code_slot.metadata["code_symbol"] == function_def.args[0]
                     definitions.append(function_def)
@@ -2837,9 +2824,7 @@ def test_python_builtin_func_serializes_public_lookup_without_metadata_mutation(
     assert len(builtin.get("args") or []) == 1
     assert const_str[builtin["args"][0]] == name
     assert not any(
-        op.get("kind") == "call"
-        and op.get("s_value") == "molt_function_init_metadata_packed"
-        and op["args"][0] == builtin["out"]
+        op.get("kind") == "function_init_compiled" and op["args"][0] == builtin["out"]
         for op in main_ops
     ), "a public lookup cannot overwrite the resolved object's metadata"
 
@@ -3050,24 +3035,22 @@ def test_closure_tuple_and_code_metadata_share_one_name_order(
         and op.get("s_value", "").endswith("inner")
     )
 
-    def metadata_names(ops, definition, index: int) -> tuple[str, ...]:
+    def declaration_for(ops, definition):
         producers = {op["out"]: op for op in ops if "out" in op}
         metadata = next(
             op
             for op in ops
-            if op.get("kind") == "call"
-            and op.get("s_value") == "molt_function_init_metadata_packed"
+            if op.get("kind") == "function_init_compiled"
             and op["args"][0] == definition["out"]
         )
-        packed = producers[metadata["args"][1]]
-        assert len(packed["args"]) == 14
-        names = producers[packed["args"][index]]
-        return tuple(producers[value]["s_value"] for value in names["args"])
+        return compiled_declaration(bytes(producers[metadata["args"][4]]["bytes"]))
 
-    assert metadata_names(main_ops, outer_definition, 12) == ()
-    assert metadata_names(main_ops, outer_definition, 13) == cellvars
-    assert metadata_names(outer_ops, inner_definition, 12) == freevars
-    assert metadata_names(outer_ops, inner_definition, 13) == ()
+    outer_declaration = declaration_for(main_ops, outer_definition)
+    inner_declaration = declaration_for(outer_ops, inner_definition)
+    assert outer_declaration.freevars == ()
+    assert outer_declaration.cellvars == cellvars
+    assert inner_declaration.freevars == freevars
+    assert inner_declaration.cellvars == ()
 
     producers = {op["out"]: op for op in outer_ops if "out" in op}
     closure = producers[inner_definition["args"][0]]
@@ -4271,8 +4254,7 @@ def test_minmax_direct_abi_path_does_not_attach_python_call_metadata() -> None:
     metadata_targets = {
         op["args"][0]
         for op in main_ops
-        if op.get("kind") == "call"
-        and op.get("s_value") == "molt_function_init_metadata_packed"
+        if op.get("kind") == "function_init_compiled"
         and isinstance(op.get("args"), list)
         and op["args"]
     }
@@ -5300,17 +5282,15 @@ def test_sum_generator_expr_with_start_calls_live_binding_with_generator_frame()
     (metadata,) = (
         op
         for op in func_ops
-        if op.get("kind") == "call"
-        and op.get("s_value") == "molt_function_init_metadata_packed"
+        if op.get("kind") == "function_init_compiled"
         and op["args"][0] == definition["out"]
     )
-    packed = producers[metadata["args"][1]]
-    assert packed["kind"] == "tuple_new" and len(packed["args"]) == 14
-    assert producers[packed["args"][11]]["value"] == 1  # Immutable generator kind.
+    declaration = compiled_declaration(bytes(producers[metadata["args"][4]]["bytes"]))
+    assert declaration.kind == 1
     (code_slot,) = (
         op
         for op in func_ops
-        if op.get("kind") == "code_slot_set" and op["args"][0] == metadata["args"][2]
+        if op.get("kind") == "code_slot_set" and op["args"][0] == metadata["out"]
     )
     assert code_slot["s_value"] == poll["name"]
     assert "value" not in code_slot

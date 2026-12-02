@@ -139,20 +139,20 @@ def test_location_tables_do_not_replace_shared_none_metadata():
     _, ir = compile_source(
         "def sample(value: int) -> tuple:\n    return (value,)\n", (3, 12)
     )
+    checked = 0
     for function in ir["functions"]:
         definitions = {op["out"]: op for op in function["ops"] if op.get("out")}
         for op in function["ops"]:
-            if (
-                op["kind"] != "call"
-                or op.get("s_value") != "molt_function_init_metadata_packed"
-            ):
+            if op["kind"] != "function_init_compiled":
                 continue
-            metadata = definitions[op["args"][1]]
-            # These fields accept None, never the immutable location byte table.
-            for index in (6, 7, 8, 9, 10):
-                assert definitions[metadata["args"][index]]["kind"] == "const_none"
-            code = definitions[op["args"][2]]
-            assert definitions[code["args"][3]]["kind"] == "const_bytes"
+            # Defaults are runtime operands independent of both static tables.
+            for index in (2, 3):
+                assert definitions[op["args"][index]]["kind"] == "const_none"
+            assert op["args"][4] != op["args"][5]
+            for index in (4, 5):
+                assert definitions[op["args"][index]]["kind"] == "const_bytes"
+            checked += 1
+    assert checked > 0
 
 
 def test_counted_range_loop_index_machinery_emits_no_exception_check():
@@ -1174,9 +1174,8 @@ def test_compiled_code_slot_publishes_complete_function_metadata(source, target)
             metadata = [
                 index
                 for index, candidate in enumerate(ops)
-                if candidate.kind == "CALL"
-                and candidate.args[0] == "molt_function_init_metadata_packed"
-                and candidate.args[3] == op.args[0]
+                if candidate.kind == "FUNCTION_INIT_COMPILED"
+                and candidate.result == op.args[0]
             ]
             if metadata:
                 assert len(metadata) == 1

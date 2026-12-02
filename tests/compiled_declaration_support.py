@@ -1,0 +1,48 @@
+"""Read the product's declaration bytes independently of its encoder."""
+
+from dataclasses import dataclass
+from struct import unpack_from
+
+
+@dataclass(frozen=True)
+class Declaration:
+    name: str
+    qualname: str
+    kind: int
+    freevars: tuple[str, ...]
+    cellvars: tuple[str, ...]
+
+
+def compiled_declaration(value: bytes) -> Declaration:
+    kind = value[16]
+    offset = 18
+
+    def word() -> int:
+        nonlocal offset
+        (count,) = unpack_from("<I", value, offset)
+        offset += 4
+        return count
+
+    def text() -> str | None:
+        nonlocal offset
+        length = word()
+        if length == 0xFFFFFFFF:
+            return None
+        assert offset + length <= len(value)
+        result = value[offset : offset + length].decode("utf-8", "surrogatepass")
+        offset += length
+        return result
+
+    def names() -> tuple[str, ...]:
+        items: list[str] = []
+        for _ in range(word()):
+            item = text()
+            assert item is not None
+            items.append(item)
+        return tuple(items)
+
+    name, qualname, _, _ = (text() for _ in range(4))
+    _, _, freevars, cellvars = (names() for _ in range(4))
+    assert offset == len(value)
+    assert name is not None and qualname is not None
+    return Declaration(name, qualname, kind, freevars, cellvars)

@@ -253,6 +253,7 @@ FrontendOpKind = Literal[
     'FROZENSET_NEW',
     'FUNCTION_CLOSURE_BITS',
     'FUNCTION_DEFAULTS_VERSION',
+    'FUNCTION_INIT_COMPILED',
     'FUNC_NEW',
     'FUNC_NEW_CLOSURE',
     'GE',
@@ -788,6 +789,7 @@ WireOpKind = Literal[
     'func_new_closure',
     'function_closure_bits',
     'function_defaults_version',
+    'function_init_compiled',
     'ge',
     'gen_close',
     'gen_send',
@@ -1294,6 +1296,7 @@ class FrontendKinds:
     FROZENSET_NEW: Final = 'FROZENSET_NEW'
     FUNCTION_CLOSURE_BITS: Final = 'FUNCTION_CLOSURE_BITS'
     FUNCTION_DEFAULTS_VERSION: Final = 'FUNCTION_DEFAULTS_VERSION'
+    FUNCTION_INIT_COMPILED: Final = 'FUNCTION_INIT_COMPILED'
     FUNC_NEW: Final = 'FUNC_NEW'
     FUNC_NEW_CLOSURE: Final = 'FUNC_NEW_CLOSURE'
     GE: Final = 'GE'
@@ -1829,6 +1832,7 @@ class WireKinds:
     FUNC_NEW_CLOSURE: Final = 'func_new_closure'
     FUNCTION_CLOSURE_BITS: Final = 'function_closure_bits'
     FUNCTION_DEFAULTS_VERSION: Final = 'function_defaults_version'
+    FUNCTION_INIT_COMPILED: Final = 'function_init_compiled'
     GE: Final = 'ge'
     GEN_CLOSE: Final = 'gen_close'
     GEN_SEND: Final = 'gen_send'
@@ -2334,6 +2338,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'FROZENSET_NEW': 'frozenset_new',
     'FUNCTION_CLOSURE_BITS': 'function_closure_bits',
     'FUNCTION_DEFAULTS_VERSION': 'function_defaults_version',
+    'FUNCTION_INIT_COMPILED': 'function_init_compiled',
     'FUNC_NEW': 'func_new',
     'FUNC_NEW_CLOSURE': 'func_new_closure',
     'GE': 'ge',
@@ -2864,6 +2869,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "func_new_closure",
         "function_closure_bits",
         "function_defaults_version",
+        "function_init_compiled",
         "ge",
         "gen_close",
         "gen_send",
@@ -3371,6 +3377,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "FROZENSET_NEW",
         "FUNCTION_CLOSURE_BITS",
         "FUNCTION_DEFAULTS_VERSION",
+        "FUNCTION_INIT_COMPILED",
         "FUNC_NEW",
         "FUNC_NEW_CLOSURE",
         "GE",
@@ -4771,6 +4778,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "func_new_closure": 131136,
     "function_closure_bits": 131072,
     "function_defaults_version": 64,
+    "function_init_compiled": 64,
     "ge": 256,
     "get_attr": 64,
     "get_attr_generic_obj": 64,
@@ -5385,6 +5393,7 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "frozenset_new",
         "func_new",
         "func_new_closure",
+        "function_init_compiled",
         "gen_close",
         "gen_send",
         "gen_throw",

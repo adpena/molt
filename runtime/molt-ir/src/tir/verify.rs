@@ -1991,9 +1991,9 @@ mod tests {
                 attrs.insert("value".into(), AttrValue::Int(0));
             }
             let symbol = match shape.kind {
-                crate::OpKind::CodeSlotSet | crate::OpKind::TraceEnterSlot => {
-                    Some("preserved_shape")
-                }
+                crate::OpKind::CodeSlotSet
+                | crate::OpKind::FunctionInitCompiled
+                | crate::OpKind::TraceEnterSlot => Some("preserved_shape"),
                 crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase => Some("fixture.module"),
                 _ => None,
             };

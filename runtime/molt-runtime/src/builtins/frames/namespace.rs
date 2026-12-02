@@ -113,6 +113,18 @@ pub(crate) struct CompiledCodeSlot {
 }
 
 impl CompiledCodeSlot {
+    pub(crate) fn acquire_code(&self, py: &PyToken<'_>) -> u64 {
+        crate::gil_assert();
+        let code = self.code.load(Ordering::Relaxed);
+        inc_ref_bits(py, code);
+        code
+    }
+
+    pub(crate) fn holds(&self, code: u64, globals: u64) -> bool {
+        crate::gil_assert();
+        self.code.load(Ordering::Relaxed) == code && self.globals.load(Ordering::Relaxed) == globals
+    }
+
     pub(crate) fn set_frame_plan(&self, plan: super::FramePlan) {
         crate::gil_assert();
         self.frame_plan.store(plan.bits(), Ordering::Relaxed);

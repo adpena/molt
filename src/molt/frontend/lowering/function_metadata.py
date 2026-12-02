@@ -22,6 +22,7 @@ from molt.compiler_analysis.python_call_arguments import call_form
 import ast
 import json
 from dataclasses import dataclass
+from struct import Struct
 from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence, TypeVar
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -92,6 +93,58 @@ class MaterializedFunctionMetadata:
     code_names: tuple[str, ...]
     freevars: tuple[str, ...]
     cellvars: tuple[str, ...]
+
+
+_DECLARATION_HEADER = Struct("<IIIIBB")
+_DECLARATION_LENGTH = Struct("<I")
+
+
+def _compiled_declaration(metadata: MaterializedFunctionMetadata) -> bytes:
+    """Encode the immutable declaration read by the compiled code constructor."""
+    vararg = metadata.vararg is not None
+    varkw = metadata.varkw is not None
+    kind = {
+        FunctionKind.SYNC: 0,
+        FunctionKind.GENERATOR: 1,
+        FunctionKind.ASYNC: 2,
+        FunctionKind.ASYNC_GENERATOR: 3,
+    }[metadata.execution_kind]
+    packet = bytearray(
+        _DECLARATION_HEADER.pack(
+            metadata.trace_lineno,
+            len(metadata.posonly_params),
+            len(metadata.posonly_params) + len(metadata.pos_or_kw_params),
+            len(metadata.kwonly_params),
+            kind,
+            int(vararg) | (int(varkw) << 1),
+        )
+    )
+
+    def put_string(value: str | None) -> None:
+        if value is None:
+            packet.extend(b"\xff\xff\xff\xff")
+            return
+        data = value.encode("utf-8", errors="surrogatepass")
+        packet.extend(_DECLARATION_LENGTH.pack(len(data)))
+        packet.extend(data)
+
+    for text in (
+        metadata.name,
+        metadata.qualname,
+        metadata.trace_filename,
+        metadata.docstring,
+    ):
+        put_string(text)
+    for names in (
+        metadata.varnames,
+        metadata.code_names,
+        metadata.freevars,
+        metadata.cellvars,
+    ):
+        packet.extend(_DECLARATION_LENGTH.pack(len(names)))
+        for text in names:
+            put_string(text)
+    return bytes(packet)
 
 
 class FunctionMetadataEmitter(Protocol[_MetadataValue]):
@@ -301,6 +354,39 @@ class _FrontendFunctionMetadataEmitter(FunctionMetadataEmitter[MoltValue]):
     def code_new(self, values: list[MoltValue]) -> MoltValue:
         return self._result("CODE_NEW", type_hint="code", args=list(values))
 
+    def init_compiled(
+        self,
+        function: MoltValue,
+        metadata: MaterializedFunctionMetadata,
+        defaults: FunctionDefaults,
+        code_symbol: str,
+    ) -> None:
+        module = self.const_str(metadata.module)
+        declaration = self._result(
+            "CONST_BYTES", type_hint="bytes", args=[_compiled_declaration(metadata)]
+        )
+        linetable = self.const_none()
+        code = MoltValue(self._owner.next_var(), type_hint="code")
+        self._owner.emit(
+            MoltOp(
+                kind="FUNCTION_INIT_COMPILED",
+                args=[
+                    function,
+                    module,
+                    defaults.positional,
+                    defaults.keyword,
+                    declaration,
+                    linetable,
+                ],
+                result=code,
+                metadata={
+                    "code_symbol": code_symbol,
+                    "code_first_line": metadata.trace_lineno,
+                },
+            )
+        )
+        self.code_slot_set(code_symbol, code)
+
     def code_slot_set(self, code_symbol: str, code: MoltValue) -> None:
         self._owner._register_code_symbol(code_symbol)
         self._owner.emit(
@@ -487,37 +573,44 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             varkw=varkw,
         )
         varnames_list = parameters if varnames is None else varnames
-        emit_materialized_function_metadata(
-            _FrontendFunctionMetadataEmitter(self),
-            function=func_val,
-            materialize_defaults=lambda function: (
-                function,
-                defaults.positional,
-                defaults.keyword,
-            ),
-            metadata=MaterializedFunctionMetadata(
-                name=name,
-                qualname=qualname,
-                module=module_override or self.module_name,
-                posonly_params=tuple(posonly_params),
-                pos_or_kw_params=tuple(pos_or_kw_params),
-                kwonly_params=tuple(kwonly_params),
-                vararg=vararg,
-                varkw=varkw,
-                docstring=docstring,
-                execution_kind=execution_kind,
-                bind_kind=bind_kind,
-                code_symbol=code_symbol,
-                trace_filename=trace_filename or self.source_path or "<unknown>",
-                trace_lineno=int(trace_lineno or 0),
-                varnames=tuple(varnames_list),
-                code_names=tuple(code_names or ()),
-                freevars=tuple(freevars),
-                cellvars=tuple(cellvars),
-            ),
+        metadata = MaterializedFunctionMetadata(
+            name=name,
+            qualname=qualname,
+            module=module_override or self.module_name,
+            posonly_params=tuple(posonly_params),
+            pos_or_kw_params=tuple(pos_or_kw_params),
+            kwonly_params=tuple(kwonly_params),
+            vararg=vararg,
+            varkw=varkw,
+            docstring=docstring,
+            execution_kind=execution_kind,
+            bind_kind=bind_kind,
+            code_symbol=code_symbol,
+            trace_filename=trace_filename or self.source_path or "<unknown>",
+            trace_lineno=int(trace_lineno or 0),
+            varnames=tuple(varnames_list),
+            code_names=tuple(code_names or ()),
+            freevars=tuple(freevars),
+            cellvars=tuple(cellvars),
         )
+        emitter = _FrontendFunctionMetadataEmitter(self)
         if code_symbol is None:
+            emit_materialized_function_metadata(
+                emitter,
+                function=func_val,
+                materialize_defaults=lambda function: (
+                    function,
+                    defaults.positional,
+                    defaults.keyword,
+                ),
+                metadata=metadata,
+            )
             return None
+        if varnames_list[: len(parameters)] != parameters or bind_kind is not None:
+            raise ValueError(
+                f"invalid compiled function declaration for {code_symbol!r}"
+            )
+        emitter.init_compiled(func_val, metadata, defaults, code_symbol)
         self.callable_declarations[code_symbol] = CallableDeclaration(
             execution_kind=execution_kind.value,
             positional_only=list(posonly_params),
