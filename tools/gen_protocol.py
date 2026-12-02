@@ -132,6 +132,9 @@ _TYPING_NAMES = {
 # Imports that are only valid under ``if TYPE_CHECKING`` (avoid an import cycle /
 # runtime cost): identifier -> ``from`` module.
 _TYPE_CHECKING_IMPORTS = {
+    "SourceCallableBodies": "molt.source_callable_bodies",
+    "SourceCallableBody": "molt.source_callable_bodies",
+    "Counter": "collections",
     "CallForm": "molt.compiler_analysis.python_call_arguments",
     "CallableDeclaration": "molt.frontend.module_publication",
     "FunctionKind": "molt.compiler_analysis.python_function_kind",

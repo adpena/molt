@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import contextlib
+from collections import Counter
 import functools
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -264,6 +265,8 @@ def _prepare_frontend_execution(
             lowering_hooks=serial_frontend_lowering_hooks,
         )
 
+    source_lowering_totals: Counter[str] = Counter(cached_modules=0, cached_bodies=0)
+    frontend_parallel_details["source_lowering"] = source_lowering_totals
     frontend_layer_runtime_hooks = _FrontendLayerRuntimeHooks(
         warnings=warnings,
         frontend_parallel_details=frontend_parallel_details,
@@ -272,6 +275,7 @@ def _prepare_frontend_execution(
         integrate_module_frontend_result=functools.partial(
             _frontend_integration._integrate_module_frontend_result_with_state,
             integration_state,
+            source_lowering_totals=source_lowering_totals,
         ),
         fail=fail,
         json_output=json_output,
@@ -555,7 +559,7 @@ def _run_frontend_parallel_layer_batches(
                 # here mirrors the serial worker (which already persists in-proc)
                 # so a retry pays only failed-step-forward. Content-addressed and
                 # idempotent; the shared tier survives a target/ wipe.
-                if result.get("ok"):
+                if result.get("ok") and not result.get("source_body_error", False):
                     result["function_digest_seeds"] = (
                         _write_parallel_persisted_module_lowering(
                             project_root=project_root,
@@ -678,6 +682,11 @@ def _consume_frontend_module_result(
     integration_error = integrate_module_frontend_result(
         module_name,
         ir_functions=cast(list[dict[str, Any]], result["functions"]),
+        source_lowering_counts=(
+            {"cached_modules": 1, "cached_bodies": len(result["functions"])}
+            if timings.cache_hit
+            else result.get("source_lowering_counts")
+        ),
         function_metadata=result.get("function_metadata"),
         function_digest_seeds=result.get("function_digest_seeds", ()),
         lowering_inputs=result.get("lowering_context"),

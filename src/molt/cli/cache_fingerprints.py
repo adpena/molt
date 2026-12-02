@@ -199,6 +199,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/python_import_resolution.py": _P,
         "cli/python_import_topology.py": _P,
         "cli/static_module_cells.py": _P,
+        "cli/source_body_publication.py": _P,
+        "cli/syntax_facts.py": _P,
         "cli/stdlib_source_summaries.py": _P,
         "cli/models.py": _P,
         # Defaults (stdlib profile names) that drivers read as constants.
@@ -228,6 +230,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "python_canonical_ast.py": _P,
         "python_module_names.py": _P,
         "python_private_names.py": _P,
+        "source_callable_bodies.py": _P,
         "stdlib_intrinsic_policy.py": _P,
         "target_python.py": _P,
         "target_python_policy.py": _P,
@@ -262,8 +265,11 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "build_record_schema_generated.py": _FrontendInputRole.REPORTING,
         "backend_environment.py": _BUILD,
         "backend_executable_names.py": _BUILD,
+        "backend_protocol.py": _BUILD,
         "browser_asset_closure.py": _BUILD,
         "capability_policy.py": _BUILD,
+        "cli/backend_compile.py": _BUILD,
+        "cli/build_inputs.py": _BUILD,
         "cli/build_output_layout.py": _BUILD,
         "cli/build_request.py": _BUILD,
         # Builds the import admission policy from the environment. Discovery
@@ -276,10 +282,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         # Discovery keys the normal-result mask in its namespace premise.
         "cli/runtime_features.py": _BUILD,
         "cli/rust_cpu_policy.py": _BUILD,
-        # Fetches module syntax facts from the Rust producer (HF-938). Records
-        # see them only as keyed values: the scan view's universe and the
-        # namespace declarations lowering reads.
-        "cli/syntax_facts.py": _BUILD,
         "cli/typecheck.py": _BUILD,
         "compiler_process.py": _BUILD,
         "default_paths.py": _BUILD,

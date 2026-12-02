@@ -1,0 +1,1102 @@
+//! Lower complete synchronous source bodies from their admitted, canonical tree.
+//! Declaration publication binds the first operation's code-owner symbol. The
+//! ordinary module location publisher consumes the end-line facts after assembly.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use molt_discovery::{
+    CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
+};
+use molt_ir::call_binding::KeywordNames;
+use molt_ir::frame_entry::FrameShape;
+use molt_ir::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO};
+use molt_ir::tir::op_kinds_generated::{
+    ExceptionEdgeKind, kind_defers_source_exception_check, simpleir_runtime_attribute_requirements,
+};
+use molt_ir::{OpIR, OpKind, ParameterCustody};
+use serde::{Serialize, Serializer, ser::SerializeMap};
+
+/// Only source nodes that introduced callable activations appear in the census.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BodyRefusal {
+    ExecutionKind,
+    DeclarationLayout,
+    Statement,
+    Expression,
+    NonParameterRead,
+    CallBinding,
+    LiteralRepresentation,
+    AmbiguousOwner,
+}
+
+pub struct CallableBodies {
+    pub admitted: Vec<CallableBody>,
+    pub refused: BTreeMap<BodyRefusal, usize>,
+}
+
+pub struct CallableBody {
+    pub owner: SourceKey,
+    pub parameters: Vec<String>,
+    pub locals: Vec<String>,
+    /// Ordinary lexical reads whose bound, non-exposed frame home and operand
+    /// custody remain premises when the declaration is selected.
+    pub reads: Vec<SourceKey>,
+    pub captures: Vec<CaptureSite>,
+    /// Parameter positions that must lack a stronger static dispatch premise.
+    pub dynamic_receivers: Vec<usize>,
+    /// The module-import-sensitive CPython call form is flat in either case
+    /// when this bound is within the target code generator's stack guideline.
+    pub max_call_stack: usize,
+    pub ops: Vec<SourceOp>,
+}
+
+/// A lexical operand may need an owned value across callbacks. The module's
+/// binding authority selects that read's capture once the graph is settled.
+pub struct CaptureSite {
+    pub read: SourceKey,
+    pub alias: usize,
+    pub uses: Vec<(usize, usize)>,
+}
+
+pub struct SourceOp {
+    pub op: OpIR,
+    pub end_line: Option<u32>,
+}
+
+// Source bodies use the existing sparse frontend operation contract. OpIR's
+// backend serde includes defaulted fields that would change source-body hashes.
+impl Serialize for SourceOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let op = &self.op;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("kind", &op.kind)?;
+        macro_rules! optional {
+            ($name:literal, $value:expr) => {
+                if let Some(value) = $value {
+                    map.serialize_entry($name, value)?;
+                }
+            };
+        }
+        optional!("value", &op.value);
+        optional!("s_value", &op.s_value);
+        optional!("bytes", &op.bytes);
+        optional!("args", &op.args);
+        optional!("var", &op.var);
+        optional!("out", &op.out);
+        optional!("type_hint", &op.type_hint);
+        optional!("source_line", &op.source_line);
+        optional!("source_end_line", &self.end_line);
+        optional!("col_offset", &op.col_offset);
+        optional!("end_col_offset", &op.end_col_offset);
+        optional!("exception_edge", &op.exception_edge);
+        optional!("exception_source", &op.cold().exception_source);
+        optional!("argument_custody", &op.cold().argument_custody);
+        optional!("keyword_names", &op.cold().keyword_names);
+        if op.unwind {
+            map.serialize_entry("unwind", &true)?;
+        }
+        map.end()
+    }
+}
+
+pub fn lower_callable_bodies(tree: &Tree, target: TargetMinor) -> CallableBodies {
+    let mut result = CallableBodies {
+        admitted: Vec::new(),
+        refused: BTreeMap::new(),
+    };
+    let mut owners = BTreeMap::<SourceKey, Option<NodeId>>::new();
+    for index in 0..tree.len() {
+        let node = NodeId(index as u32);
+        if matches!(
+            tree.node(node),
+            Node::FunctionDef { .. } | Node::Lambda { .. }
+        ) {
+            owners
+                .entry(tree.source_key(node))
+                .and_modify(|id| *id = None)
+                .or_insert(Some(node));
+        }
+    }
+    for (owner, node) in owners {
+        let body = node
+            .ok_or(BodyRefusal::AmbiguousOwner)
+            .and_then(|node| Emitter::lower(tree, node, target));
+        match body {
+            Ok(body) => result.admitted.push(body),
+            Err(reason) => *result.refused.entry(reason).or_default() += 1,
+        }
+        debug_assert!(owner.line > 0);
+    }
+    result
+}
+
+struct Operand {
+    name: String,
+    home: Option<usize>,
+}
+
+/// A joined returning branch has no normal successor, but its final wire
+/// instruction is EndIf. The enclosing frame still needs its implicit exit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatementExit {
+    Normal,
+    Return,
+    ReturningBranches,
+}
+
+struct Emitter<'t> {
+    tree: &'t Tree,
+    slots: HashMap<String, usize>,
+    operands: Vec<String>,
+    locals: Vec<String>,
+    assigned: BTreeSet<usize>,
+    next_temp: usize,
+    current_line: Option<u32>,
+    ops: Vec<SourceOp>,
+    reads: Vec<SourceKey>,
+    captures: Vec<CaptureSite>,
+    receivers: BTreeSet<usize>,
+    max_call_stack: usize,
+}
+
+fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<CaptureSite> {
+    if !captures.is_empty() {
+        let outputs: HashMap<_, _> = captures
+            .iter()
+            .enumerate()
+            .map(|(index, site)| {
+                let name = ops[site.alias]
+                    .op
+                    .out
+                    .as_deref()
+                    .expect("a binding capture has a result");
+                (name, index)
+            })
+            .collect();
+        for (operation, row) in ops.iter().enumerate() {
+            for (argument, value) in row.op.args.iter().flatten().enumerate() {
+                if let Some(&index) = outputs.get(value.as_str()) {
+                    captures[index].uses.push((operation, argument));
+                }
+            }
+        }
+    }
+    captures
+}
+
+type Lowered<T> = Result<T, BodyRefusal>;
+
+impl<'t> Emitter<'t> {
+    fn lower(tree: &'t Tree, owner: NodeId, target: TargetMinor) -> Lowered<CallableBody> {
+        let arguments = match tree.node(owner) {
+            Node::FunctionDef {
+                is_async: false,
+                args,
+                type_params,
+                ..
+            } if type_params.is_empty() => *args,
+            Node::Lambda { args, .. } => *args,
+            _ => return Err(BodyRefusal::ExecutionKind),
+        };
+        let parameters: Vec<String> = molt_discovery::lexical::parameter_names(tree, arguments)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        if parameters
+            .iter()
+            .any(|name| name == molt_ir::MOLT_CLOSURE_PARAM_NAME)
+        {
+            return Err(BodyRefusal::DeclarationLayout);
+        }
+        let slots = parameters
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.clone(), i))
+            .collect();
+        let mut emitter = Self {
+            tree,
+            slots,
+            operands: Vec::new(),
+            locals: Vec::new(),
+            assigned: BTreeSet::new(),
+            next_temp: 0,
+            current_line: None,
+            ops: Vec::new(),
+            reads: Vec::new(),
+            captures: Vec::new(),
+            receivers: BTreeSet::new(),
+            max_call_stack: 0,
+        };
+        emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
+        emitter.check(2);
+        for (slot, name) in parameters.iter().enumerate() {
+            let mut home = OpIR::new(OpKind::FrameHomeStore);
+            home.args = Some(vec![name.clone()]);
+            home.value = Some(slot as i64);
+            let view = emitter.value(home, None);
+            emitter.operands.push(view.name);
+        }
+        match tree.node(owner) {
+            Node::Lambda { body, .. } => {
+                let result = emitter.expression(*body)?;
+                emitter.exit(result, tree.position(*body));
+            }
+            Node::FunctionDef { body, .. } => {
+                let mut exit = StatementExit::Normal;
+                for &stmt in body {
+                    if exit != StatementExit::Normal {
+                        return Err(BodyRefusal::Statement);
+                    }
+                    exit = emitter.statement(stmt)?;
+                }
+                if exit != StatementExit::Return {
+                    let value = emitter.literal(&Constant::None, None)?;
+                    emitter.exit(value, body.last().and_then(|id| tree.position(*id)));
+                }
+            }
+            _ => unreachable!(),
+        }
+        for label in [1, 2] {
+            let mut landing = OpIR::new(OpKind::Label);
+            landing.value = Some(label);
+            landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+            emitter.push(landing, None);
+            let mut exit = OpIR::new(OpKind::TraceExit);
+            let mut ret = OpIR::new(OpKind::RetVoid);
+            ret.unwind = true;
+            if label == 2 {
+                exit.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+                ret.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+            }
+            emitter.push(exit, None);
+            emitter.push(ret, None);
+        }
+        let shape = FrameShape {
+            homes: u32::try_from(emitter.slots.len())
+                .map_err(|_| BodyRefusal::DeclarationLayout)?,
+            descending: target.minor() >= 14,
+        };
+        emitter.ops[0].op.value = Some(shape.entry_value());
+        Ok(CallableBody {
+            owner: tree.source_key(owner),
+            parameters,
+            locals: emitter.locals,
+            dynamic_receivers: emitter.receivers.into_iter().collect(),
+            max_call_stack: emitter.max_call_stack,
+            reads: emitter.reads,
+            captures: capture_uses(emitter.captures, &emitter.ops),
+            ops: emitter.ops,
+        })
+    }
+
+    fn temp(&mut self) -> String {
+        loop {
+            let name = format!("v{}", self.next_temp);
+            self.next_temp += 1;
+            if !self.slots.contains_key(&name) {
+                return name;
+            }
+        }
+    }
+
+    fn push(&mut self, mut op: OpIR, pos: Option<Position>) {
+        op.source_line = pos.map(|p| p.line).or(self.current_line).map(i64::from);
+        op.col_offset = pos.map(|p| i64::from(p.col));
+        op.end_col_offset = pos.map(|p| i64::from(p.end_col));
+        self.ops.push(SourceOp {
+            op,
+            end_line: pos.map(|p| p.end_line),
+        });
+    }
+
+    fn check(&mut self, label: i64) {
+        let mut op = OpIR::new(OpKind::CheckException);
+        op.value = Some(label);
+        op.exception_edge = Some(ExceptionEdgeKind::Origin);
+        self.push(op, None);
+    }
+
+    fn effect(&mut self, op: OpIR, pos: Option<Position>) {
+        let checked = !kind_defers_source_exception_check(op.kind);
+        self.push(op, pos);
+        if checked {
+            self.check(1);
+        }
+    }
+
+    fn value(&mut self, mut op: OpIR, pos: Option<Position>) -> Operand {
+        let name = self.temp();
+        op.out = Some(name.clone());
+        self.effect(op, pos);
+        Operand { name, home: None }
+    }
+
+    fn exit(&mut self, operand: Operand, pos: Option<Position>) {
+        let value = if operand.home.is_some() {
+            let mut capture = OpIR::new(OpKind::BindingAlias);
+            capture.args = Some(vec![operand.name]);
+            self.value(capture, pos)
+        } else {
+            operand
+        };
+        self.push(OpIR::new(OpKind::TraceExit), pos);
+        let mut ret = OpIR::new(OpKind::Ret);
+        ret.args = Some(vec![value.name]);
+        self.push(ret, pos);
+    }
+
+    fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
+        let pos = self.tree.position(id).ok_or(BodyRefusal::Statement)?;
+        if self.current_line != Some(pos.line) {
+            self.current_line = Some(pos.line);
+            let mut line = OpIR::new(OpKind::Line);
+            line.value = Some(i64::from(pos.line));
+            self.push(
+                line,
+                Some(Position {
+                    end_line: pos.line,
+                    ..pos
+                }),
+            );
+        }
+        match self.tree.node(id) {
+            Node::Expr { value } => {
+                self.expression(*value)?;
+                Ok(StatementExit::Normal)
+            }
+            Node::Pass => Ok(StatementExit::Normal),
+            Node::Assign { targets, value, .. } => {
+                let [target] = targets.as_slice() else {
+                    return Err(BodyRefusal::Statement);
+                };
+                let Node::Name {
+                    id: name,
+                    ctx: Ctx::Store,
+                } = self.tree.node(*target)
+                else {
+                    return Err(BodyRefusal::Statement);
+                };
+                // Evaluate the RHS before replacing the frame home. A failing
+                // callback must see the previous binding at the assignment.
+                let operand = self.expression(*value)?;
+                let slot = match self.slots.get(name.as_ref()) {
+                    Some(&slot) => slot,
+                    None => {
+                        let slot = self.slots.len();
+                        self.slots.insert(name.to_string(), slot);
+                        self.locals.push(name.to_string());
+                        slot
+                    }
+                };
+                self.assigned.insert(slot);
+                let mut store = OpIR::new(OpKind::FrameHomeStore);
+                store.value = Some(slot as i64);
+                store.args = Some(vec![operand.name]);
+                let view = self.value(store, Some(pos));
+                // The frame owns the binding. SSA uses the named transport of
+                // its view to preserve local lifetimes across control flow.
+                let mut transport = OpIR::new(OpKind::StoreVar);
+                transport.var = Some(name.to_string());
+                transport.args = Some(vec![view.name]);
+                self.effect(transport, Some(pos));
+                Ok(StatementExit::Normal)
+            }
+            Node::If { test, body, orelse } => {
+                let truth = self.condition(*test)?;
+                let mut branch = OpIR::new(OpKind::If);
+                branch.args = Some(vec![truth.name]);
+                branch.type_hint = Some("bool".into());
+                self.push(branch, Some(pos));
+                let then_exit = self.branch(body, pos)?;
+                let mut else_exit = StatementExit::Normal;
+                if !orelse.is_empty() {
+                    self.push(OpIR::new(OpKind::Else), Some(pos));
+                    else_exit = self.branch(orelse, pos)?;
+                }
+                self.push(OpIR::new(OpKind::EndIf), Some(pos));
+                Ok(
+                    if then_exit != StatementExit::Normal && else_exit != StatementExit::Normal {
+                        StatementExit::ReturningBranches
+                    } else {
+                        StatementExit::Normal
+                    },
+                )
+            }
+            Node::Return { value } => {
+                let result = match value {
+                    Some(value) => self.expression(*value)?,
+                    None => self.literal(&Constant::None, Some(pos))?,
+                };
+                self.exit(result, Some(pos));
+                Ok(StatementExit::Return)
+            }
+            _ => Err(BodyRefusal::Statement),
+        }
+    }
+
+    fn branch(&mut self, statements: &[NodeId], pos: Position) -> Lowered<StatementExit> {
+        let mut exit = StatementExit::Normal;
+        for &stmt in statements {
+            if exit != StatementExit::Normal {
+                // A dead suffix can contribute declarations and locations.
+                return Err(BodyRefusal::Statement);
+            }
+            exit = self.statement(stmt)?;
+            if exit == StatementExit::Return {
+                continue;
+            }
+            let mut check = OpIR::new(OpKind::CheckException);
+            check.exception_edge = Some(ExceptionEdgeKind::Unwind);
+            check.value = Some(1);
+            self.push(check, Some(pos));
+        }
+        Ok(exit)
+    }
+
+    fn condition(&mut self, id: NodeId) -> Lowered<Operand> {
+        let tree = self.tree;
+        let pos = tree.position(id);
+        if let Node::UnaryOp {
+            op: UnaryOp::Not,
+            operand,
+        } = tree.node(id)
+        {
+            // Test the operand once. Negating its resulting exact bool cannot
+            // call __bool__ a second time on the user's object.
+            let truth = if matches!(tree.node(*operand), Node::Name { .. }) {
+                let value = self.captured_receiver(*operand)?;
+                let mut truth = OpIR::new(OpKind::Bool);
+                truth.args = Some(vec![value.name]);
+                self.value(truth, tree.position(*operand))
+            } else {
+                self.condition(*operand)?
+            };
+            let mut negate = OpIR::new(OpKind::Not);
+            negate.args = Some(vec![truth.name]);
+            return Ok(self.value(negate, pos));
+        }
+        let value = if let Node::Compare {
+            left,
+            ops,
+            comparators,
+        } = tree.node(id)
+        {
+            self.comparison(*left, ops, comparators, pos)?
+        } else {
+            self.dynamic_receiver(id)?
+        };
+        let mut truth = OpIR::new(OpKind::Bool);
+        truth.args = Some(vec![value.name]);
+        Ok(self.value(truth, pos))
+    }
+
+    fn comparison(
+        &mut self,
+        left: NodeId,
+        operators: &[CmpOp],
+        comparators: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let ([operator], [right]) = (operators, comparators) else {
+            return Err(BodyRefusal::Expression);
+        };
+        let (kind, reversed, inverted) = match operator {
+            CmpOp::Eq => (OpKind::Eq, false, false),
+            CmpOp::NotEq => (OpKind::Ne, false, false),
+            CmpOp::Lt => (OpKind::Lt, false, false),
+            CmpOp::LtE => (OpKind::Le, false, false),
+            CmpOp::Gt => (OpKind::Gt, false, false),
+            CmpOp::GtE => (OpKind::Ge, false, false),
+            CmpOp::Is => (OpKind::Is, false, false),
+            CmpOp::IsNot => (OpKind::Is, false, true),
+            CmpOp::In => (OpKind::Contains, true, false),
+            CmpOp::NotIn => (OpKind::Contains, true, true),
+        };
+        let (lhs, rhs) = if kind == OpKind::Is {
+            (self.expression(left)?, self.expression(*right)?)
+        } else {
+            // A rich comparison or containment hook may replace a live frame
+            // binding. Both operands were evaluated before entering that hook.
+            (
+                self.captured_expression(left)?,
+                self.captured_expression(*right)?,
+            )
+        };
+        let mut op = OpIR::new(kind);
+        op.args = Some(if reversed {
+            vec![rhs.name, lhs.name]
+        } else {
+            vec![lhs.name, rhs.name]
+        });
+        let compared = self.value(op, pos);
+        if inverted {
+            let mut negate = OpIR::new(OpKind::Not);
+            negate.args = Some(vec![compared.name]);
+            Ok(self.value(negate, pos))
+        } else {
+            Ok(compared)
+        }
+    }
+
+    fn captured_expression(&mut self, id: NodeId) -> Lowered<Operand> {
+        let value = self.expression(id)?;
+        self.capture(value, id)
+    }
+
+    fn captured_receiver(&mut self, id: NodeId) -> Lowered<Operand> {
+        let value = self.dynamic_receiver(id)?;
+        self.capture(value, id)
+    }
+
+    fn capture(&mut self, value: Operand, id: NodeId) -> Lowered<Operand> {
+        if value.home.is_none() {
+            return Ok(value);
+        }
+        self.captures.push(CaptureSite {
+            read: self.tree.source_key(id),
+            alias: self.ops.len(),
+            uses: Vec::new(),
+        });
+        let mut alias = OpIR::new(OpKind::BindingAlias);
+        alias.args = Some(vec![value.name]);
+        Ok(self.value(alias, self.tree.position(id)))
+    }
+
+    fn expression(&mut self, id: NodeId) -> Lowered<Operand> {
+        let pos = self.tree.position(id);
+        match self.tree.node(id) {
+            Node::Name {
+                id: name,
+                ctx: Ctx::Load,
+            } => {
+                let slot = *self
+                    .slots
+                    .get(name.as_ref())
+                    .ok_or(BodyRefusal::NonParameterRead)?;
+                self.reads.push(self.tree.source_key(id));
+                let value = if self.assigned.contains(&slot) {
+                    let mut load = OpIR::new(OpKind::FrameHomeLoad);
+                    load.value = Some(slot as i64);
+                    self.value(load, pos).name
+                } else {
+                    self.operands[slot].clone()
+                };
+                Ok(Operand {
+                    name: value,
+                    home: Some(slot),
+                })
+            }
+            Node::Constant { value } => self.literal(value, pos),
+            Node::Compare {
+                left,
+                ops,
+                comparators,
+            } => self.comparison(*left, ops, comparators, pos),
+            Node::UnaryOp {
+                op: UnaryOp::Not,
+                operand,
+            } => {
+                let value = self.captured_expression(*operand)?;
+                let mut negate = OpIR::new(OpKind::Not);
+                negate.args = Some(vec![value.name]);
+                Ok(self.value(negate, pos))
+            }
+            Node::Attribute {
+                value,
+                attr,
+                ctx: Ctx::Load,
+            } => {
+                if !simpleir_runtime_attribute_requirements(attr).is_empty() {
+                    return Err(BodyRefusal::Expression);
+                }
+                let receiver = self.captured_receiver(*value)?;
+                let mut op = OpIR::new(OpKind::GetAttrGenericObj);
+                op.args = Some(vec![receiver.name]);
+                op.s_value = Some(attr.to_string());
+                Ok(self.value(op, pos))
+            }
+            Node::Subscript {
+                value,
+                slice,
+                ctx: Ctx::Load,
+            } => {
+                let obj = self.captured_receiver(*value)?;
+                let index = self.captured_expression(*slice)?;
+                let mut op = OpIR::new(OpKind::Index);
+                op.args = Some(vec![obj.name, index.name]);
+                Ok(self.value(op, pos))
+            }
+            Node::JoinedStr { values } => self.joined_string(values, pos),
+            Node::Tuple {
+                elts,
+                ctx: Ctx::Load,
+            }
+            | Node::List {
+                elts,
+                ctx: Ctx::Load,
+            }
+            | Node::Set { elts } => {
+                let (kind, hint) = match self.tree.node(id) {
+                    Node::Tuple { .. } => (OpKind::TupleNew, "tuple"),
+                    Node::List { .. } => (OpKind::ListNew, "list"),
+                    _ => (OpKind::SetNew, "set"),
+                };
+                let mut operands = Vec::with_capacity(elts.len());
+                for elt in elts {
+                    operands.push(self.expression(*elt)?.name);
+                }
+                Ok(self.collection(kind, hint, operands, pos))
+            }
+            Node::Dict { keys, values } => {
+                let mut operands = Vec::with_capacity(keys.len() * 2);
+                for (key, value) in keys.iter().zip(values) {
+                    operands.push(self.expression(key.ok_or(BodyRefusal::Expression)?)?.name);
+                    operands.push(self.expression(*value)?.name);
+                }
+                Ok(self.collection(OpKind::DictNew, "dict", operands, pos))
+            }
+            Node::Call {
+                func,
+                args,
+                keywords,
+            } => self.call(*func, args, keywords, pos),
+            _ => Err(BodyRefusal::Expression),
+        }
+    }
+
+    fn dynamic_receiver(&mut self, id: NodeId) -> Lowered<Operand> {
+        if !matches!(
+            self.tree.node(id),
+            Node::Name { .. } | Node::Attribute { .. } | Node::Subscript { .. } | Node::Call { .. }
+        ) {
+            return Err(BodyRefusal::CallBinding);
+        }
+        let receiver = self.expression(id)?;
+        if let Some(slot) = receiver.home
+            && slot < self.operands.len()
+        {
+            self.receivers.insert(slot);
+        }
+        Ok(receiver)
+    }
+
+    fn collection(
+        &mut self,
+        kind: OpKind,
+        hint: &str,
+        operands: Vec<String>,
+        pos: Option<Position>,
+    ) -> Operand {
+        let mut op = OpIR::new(kind);
+        op.args = Some(operands);
+        op.type_hint = Some(hint.into());
+        self.value(op, pos)
+    }
+
+    fn joined_string(&mut self, segments: &[NodeId], pos: Option<Position>) -> Lowered<Operand> {
+        let mut parts = Vec::with_capacity(segments.len());
+        for segment in segments {
+            let part = match self.tree.node(*segment) {
+                Node::Constant {
+                    value: lit @ Constant::Str(_),
+                } => self.literal(lit, pos)?,
+                Node::FormattedValue {
+                    value,
+                    conversion: -1,
+                    format_spec,
+                } => {
+                    let obj = self.expression(*value)?;
+                    let spec = match format_spec {
+                        None => self.literal(&Constant::Str("".into()), pos)?,
+                        Some(spec) => match self.tree.node(*spec) {
+                            Node::JoinedStr { values } => self.joined_string(values, pos)?,
+                            _ => return Err(BodyRefusal::Expression),
+                        },
+                    };
+                    let mut op = OpIR::new(OpKind::StringFormat);
+                    op.args = Some(vec![obj.name, spec.name]);
+                    self.value(op, pos)
+                }
+                _ => return Err(BodyRefusal::Expression),
+            };
+            parts.push(part);
+        }
+        if parts.len() == 1 {
+            return Ok(parts.pop().expect("one format segment"));
+        }
+        let sep = self.literal(&Constant::Str("".into()), pos)?;
+        if parts.is_empty() {
+            return Ok(sep);
+        }
+        let items = self.collection(
+            OpKind::TupleNew,
+            "tuple",
+            parts.into_iter().map(|part| part.name).collect(),
+            pos,
+        );
+        let mut join = OpIR::new(OpKind::StringJoin);
+        join.args = Some(vec![sep.name, items.name]);
+        Ok(self.value(join, pos))
+    }
+
+    fn call(
+        &mut self,
+        func: NodeId,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let tree = self.tree;
+        let Node::Attribute {
+            value,
+            attr,
+            ctx: Ctx::Load,
+        } = tree.node(func)
+        else {
+            return Err(BodyRefusal::CallBinding);
+        };
+        // The ordinary split owner specializes even an open receiver by
+        // testing the builtin str, bytes and bytearray descriptors at runtime.
+        if attr.as_ref() == "split" || !simpleir_runtime_attribute_requirements(attr).is_empty() {
+            return Err(BodyRefusal::CallBinding);
+        }
+        self.max_call_stack = self.max_call_stack.max(args.len() + 2 * keywords.len());
+        let receiver = self.captured_receiver(*value)?;
+        let mut load = OpIR::new(OpKind::LoadMethod);
+        load.args = Some(vec![receiver.name]);
+        load.s_value = Some(attr.to_string());
+        let callable = self.temp();
+        let self_or_null = self.temp();
+        load.var = Some(callable.clone());
+        load.out = Some(self_or_null.clone());
+        self.push(load, tree.position(func));
+        self.check(1);
+        let mut operands = vec![callable, self_or_null];
+        for arg in args {
+            operands.push(self.captured_expression(*arg)?.name);
+        }
+        let mut names = Vec::with_capacity(keywords.len());
+        for keyword in keywords {
+            let Node::Keyword {
+                arg: Some(name),
+                value,
+            } = tree.node(*keyword)
+            else {
+                return Err(BodyRefusal::CallBinding);
+            };
+            names.push(name.to_string());
+            operands.push(self.captured_expression(*value)?.name);
+        }
+        let mut call = OpIR::new(OpKind::CallLoadedMethod);
+        if !names.is_empty() {
+            let names = KeywordNames(names);
+            if !names.is_well_formed() {
+                return Err(BodyRefusal::CallBinding);
+            }
+            call.cold_mut().keyword_names = Some(names);
+        }
+        call.cold_mut().argument_custody =
+            Some(vec![ParameterCustody::Transferred; operands.len()]);
+        call.args = Some(operands);
+        Ok(self.value(call, pos))
+    }
+
+    fn literal(&mut self, value: &Constant, pos: Option<Position>) -> Lowered<Operand> {
+        let op = match value {
+            Constant::None => OpIR::new(OpKind::ConstNone),
+            Constant::Ellipsis => OpIR::new(OpKind::ConstEllipsis),
+            Constant::False | Constant::True => {
+                let mut op = OpIR::new(OpKind::ConstBool);
+                op.value = Some(i64::from(matches!(value, Constant::True)));
+                op
+            }
+            Constant::Int(n) => {
+                let n = n
+                    .as_i64()
+                    .filter(|n| (INLINE_INT47_LO..=INLINE_INT47_HI).contains(n))
+                    .ok_or(BodyRefusal::LiteralRepresentation)?;
+                let mut op = OpIR::new(OpKind::Const);
+                op.value = Some(n);
+                op
+            }
+            // Ruff replaces escaped unpaired surrogates with U+FFFD. The
+            // canonical tree cannot distinguish that from a genuine U+FFFD.
+            Constant::Str(s) if !s.contains(char::REPLACEMENT_CHARACTER) => {
+                let mut op = OpIR::new(OpKind::ConstStr);
+                op.s_value = Some(s.to_string());
+                op
+            }
+            Constant::Bytes(bytes) => {
+                let mut op = OpIR::new(OpKind::ConstBytes);
+                op.bytes = Some(bytes.to_vec());
+                op
+            }
+            _ => return Err(BodyRefusal::LiteralRepresentation),
+        };
+        Ok(self.value(op, pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molt_discovery::closed_world::program::ProgramSource;
+
+    fn bodies(text: &str, minor: u8) -> CallableBodies {
+        let target = TargetMinor::from_minor(minor).unwrap();
+        let program = ProgramSource::parse(text, target).unwrap();
+        lower_callable_bodies(program.tree(), target)
+    }
+
+    #[test]
+    fn dead_literal_after_returning_branches_is_not_emitted() {
+        let lowered = bodies(
+            "def dead(x):\n if x: return 1\n else: return 2\n return 3\ndef complete(x):\n if x: return 1\n else: return 2\n",
+            15,
+        );
+        assert_eq!(lowered.admitted.len(), 1);
+        assert_eq!(lowered.admitted[0].owner.line, 5);
+        assert_eq!(lowered.refused[&BodyRefusal::Statement], 1);
+    }
+
+    #[test]
+    fn protected_acquisition_and_method_calls_keep_their_target_admission_contract() {
+        let lowered = bodies(
+            "def read(x): return x.__dict__\ndef invoke(x): return x.getattr('value')\ndef safe(x): return x.render()\n",
+            15,
+        );
+        assert_eq!(lowered.admitted.len(), 1);
+        assert_eq!(lowered.admitted[0].owner.line, 3);
+        assert_eq!(lowered.refused[&BodyRefusal::Expression], 1);
+        assert_eq!(lowered.refused[&BodyRefusal::CallBinding], 1);
+    }
+
+    #[test]
+    fn descriptor_lookup_precedes_argument_callbacks_and_transfers_both_pair_words() {
+        let body = bodies(
+            "f = lambda obj, arg: obj.m(\n    arg.value(), flag=arg.x\n)\n",
+            15,
+        )
+        .admitted
+        .pop()
+        .unwrap();
+        assert_eq!(body.dynamic_receivers, vec![0, 1]);
+        let ops = body.ops.iter().map(|site| &site.op).collect::<Vec<_>>();
+        let loads = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::LoadMethod)
+            .collect::<Vec<_>>();
+        assert_eq!(loads.len(), 2);
+        let outer = loads[0];
+        assert_eq!(outer.s_value.as_deref(), Some("m"));
+        assert_eq!(outer.source_line, Some(1));
+        assert_eq!(
+            body.ops
+                .iter()
+                .find(|s| std::ptr::eq(&s.op, *outer))
+                .unwrap()
+                .end_line,
+            Some(1)
+        );
+        let calls = ops
+            .iter()
+            .filter(|op| op.kind == OpKind::CallLoadedMethod)
+            .collect::<Vec<_>>();
+        let names = |op: &OpIR| op.args.clone().unwrap();
+        assert_eq!(
+            names(calls[0]),
+            [loads[1].var.clone().unwrap(), loads[1].out.clone().unwrap()]
+        );
+        let outer_args = names(calls[1]);
+        assert_eq!(
+            &outer_args[..3],
+            &[
+                outer.var.clone().unwrap(),
+                outer.out.clone().unwrap(),
+                calls[0].out.clone().unwrap()
+            ]
+        );
+        assert_eq!(calls[1].cold().keyword_names.as_ref().unwrap().0, ["flag"]);
+        assert_eq!(
+            calls[1].cold().argument_custody,
+            Some(vec![ParameterCustody::Transferred; 4])
+        );
+        assert_eq!(calls[1].source_line, Some(1));
+        let call_index = ops
+            .iter()
+            .position(|op| std::ptr::eq(*op, *calls[1]))
+            .unwrap();
+        assert_eq!(body.ops[call_index].end_line, Some(3));
+        assert_eq!(
+            ops[call_index + 1].exception_edge,
+            Some(ExceptionEdgeKind::Origin)
+        );
+        assert_eq!(ops[call_index + 1].value, Some(1));
+        assert_eq!(ops[1].value, Some(2));
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.kind == OpKind::RetVoid && op.unwind)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn edits_at_identical_owner_coordinates_replace_or_withdraw_entire_body() {
+        let first = bodies("def pick(x):\n    return x.one()\n", 13)
+            .admitted
+            .pop()
+            .unwrap();
+        let next = bodies("def pick(x):\n    return x.two()\n", 15)
+            .admitted
+            .pop()
+            .unwrap();
+        assert_eq!(first.owner, next.owner);
+        assert_eq!(first.ops[0].op.value, Some(1));
+        assert_eq!(next.ops[0].op.value, Some((1i64 << 32) + 1));
+        assert_eq!(
+            first
+                .ops
+                .iter()
+                .find(|x| x.op.kind == OpKind::LoadMethod)
+                .unwrap()
+                .op
+                .s_value
+                .as_deref(),
+            Some("one")
+        );
+        assert_eq!(
+            next.ops
+                .iter()
+                .find(|x| x.op.kind == OpKind::LoadMethod)
+                .unwrap()
+                .op
+                .s_value
+                .as_deref(),
+            Some("two")
+        );
+        let withdrawn = bodies("def pick(x):\n    return a.two()\n", 15);
+        assert!(withdrawn.admitted.is_empty());
+        assert_eq!(
+            withdrawn.refused.get(&BodyRefusal::NonParameterRead),
+            Some(&1)
+        );
+        let unsupported = bodies(
+            "def f(x):\n    x.start()\n    try: x.stop()\n    finally: x.close()\n",
+            15,
+        );
+        assert!(unsupported.admitted.is_empty());
+        assert_eq!(unsupported.refused.get(&BodyRefusal::Statement), Some(&1));
+        assert!(
+            bodies("def f(): return '\\ud800'\n", 15)
+                .admitted
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn conditional_local_reads_keep_the_admitted_frame_layout_and_callback_order() {
+        let body = bodies(
+            "def choose(left, right, fallback):\n    chosen = left\n    if chosen == right:\n        return chosen\n    return fallback\n",
+            15,
+        ).admitted.pop().unwrap();
+        assert_eq!(body.locals, ["chosen"]);
+        let kinds: Vec<_> = body.ops.iter().map(|row| row.op.kind).collect();
+        let store = kinds
+            .iter()
+            .position(|kind| *kind == OpKind::StoreVar)
+            .unwrap();
+        assert_eq!(body.ops[store - 1].op.kind, OpKind::FrameHomeStore);
+        assert_eq!(body.ops[store].op.var.as_deref(), Some("chosen"));
+        assert_eq!(
+            body.ops[store].op.args.as_ref().unwrap().first(),
+            body.ops[store - 1].op.out.as_ref()
+        );
+        assert_eq!(
+            body.ops[store + 1].op.exception_edge,
+            Some(ExceptionEdgeKind::Origin)
+        );
+        let equal = kinds.iter().position(|kind| *kind == OpKind::Eq).unwrap();
+        let truth = kinds.iter().position(|kind| *kind == OpKind::Bool).unwrap();
+        assert_eq!(
+            body.ops[equal + 1].op.exception_edge,
+            Some(ExceptionEdgeKind::Origin)
+        );
+        assert_eq!(
+            body.ops[truth + 1].op.exception_edge,
+            Some(ExceptionEdgeKind::Origin)
+        );
+        assert!(equal < truth);
+        for index in [equal, truth] {
+            let row = &body.ops[index];
+            assert_eq!(
+                (
+                    row.op.source_line,
+                    row.end_line,
+                    row.op.col_offset,
+                    row.op.end_col_offset
+                ),
+                (Some(3), Some(3), Some(7), Some(22))
+            );
+        }
+        assert_eq!(body.captures.len(), 2);
+        for (argument, site) in body.captures.iter().enumerate() {
+            let alias = &body.ops[site.alias].op;
+            assert_eq!(alias.kind, OpKind::BindingAlias);
+            assert_eq!(site.uses, [(equal, argument)]);
+            assert_eq!(
+                alias.out.as_ref(),
+                body.ops[equal].op.args.as_ref().unwrap().get(argument)
+            );
+        }
+        assert_eq!(
+            body.ops
+                .iter()
+                .filter(|row| row.op.kind == OpKind::FrameHomeLoad && row.op.value == Some(3))
+                .count(),
+            2
+        );
+        assert_eq!(
+            body.ops[0].op.value,
+            Some(
+                FrameShape {
+                    homes: 4,
+                    descending: true
+                }
+                .entry_value()
+            )
+        );
+    }
+
+    #[test]
+    fn conditional_returns_preserve_truth_exceptions_and_name_result_custody() {
+        let body = bodies(
+            "def choose(v0, other):\n    if v0:\n        return other\n    return v0\n",
+            15,
+        )
+        .admitted
+        .pop()
+        .unwrap();
+        let ops = &body.ops;
+        assert_eq!(ops[2].op.out.as_deref(), Some("v1"));
+        let truth = ops.iter().position(|s| s.op.kind == OpKind::Bool).unwrap();
+        assert_eq!(
+            ops[truth + 1].op.exception_edge,
+            Some(ExceptionEdgeKind::Origin)
+        );
+        assert_eq!(ops[truth + 2].op.kind, OpKind::If);
+        let returns: Vec<_> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.op.kind == OpKind::Ret)
+            .collect();
+        assert_eq!(returns.len(), 2);
+        for (index, item) in returns {
+            assert_eq!(ops[index - 1].op.kind, OpKind::TraceExit);
+            assert_eq!(ops[index - 2].op.kind, OpKind::BindingAlias);
+            assert_eq!(
+                item.op.args.as_ref().unwrap().first(),
+                ops[index - 2].op.out.as_ref()
+            );
+        }
+    }
+}

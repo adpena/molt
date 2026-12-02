@@ -9,6 +9,7 @@ import os
 import py_compile
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -3027,3 +3028,42 @@ def test_the_handoff_is_taken_once_and_foreign_values_are_refused() -> None:
         assert build_record_handoff.current() == handoff
     finally:
         build_record_handoff._HANDOFF, build_record_handoff._TAKEN = saved
+
+
+@pytest.mark.parametrize("name", ["molt", "molt-launcher-record-check"])
+def test_launcher_binary_uses_the_current_target_and_rebuilds_a_missing_product(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import build_record_launcher as launcher
+
+    built: list[Path] = []
+
+    def build(
+        command: list[str], *, cwd: Path, env: dict[str, str], check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert cwd == launcher.ROOT and check
+        target = Path(env["CARGO_TARGET_DIR"])
+        binary = target / "debug" / name
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.touch()
+        built.append(target)
+        record = {
+            "reason": "compiler-artifact",
+            "target": {"name": name},
+            "executable": os.fspath(binary),
+        }
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(record))
+
+    monkeypatch.setattr(launcher, "run_guarded_test_process", build)
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setenv("CARGO_TARGET_DIR", os.fspath(first))
+    old = launcher._launcher_binary(name)
+    assert old == first / "debug" / name
+    monkeypatch.setenv("CARGO_TARGET_DIR", os.fspath(second))
+    assert launcher._launcher_binary(name) == second / "debug" / name
+    monkeypatch.setenv("CARGO_TARGET_DIR", os.fspath(first))
+    assert launcher._launcher_binary(name) == old
+    assert built == [first, second]
+    old.unlink()
+    assert launcher._launcher_binary(name).is_file()
+    assert built == [first, second, first]

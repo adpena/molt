@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from molt.cli.source_body_publication import SourceBodyPublication
 from molt.compilation_target import Target, is_wasm_target
 from molt.cli.syntax_facts import (
     SyntaxFactsTable,
@@ -342,6 +343,7 @@ def _prepare_frontend_analysis(
     # operation's table from discovery.
     syntax_facts = module_resolution_cache.syntax_facts
     snapshots: dict[str, PythonSourceSnapshot] = {}
+    source_body_publications: dict[str, SourceBodyPublication] = {}
     module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
         try:
@@ -380,6 +382,19 @@ def _prepare_frontend_analysis(
                 utf8_file=snapshot.utf8_file,
             ):
                 namespace_declarations[module_name] = names
+                if not source_authorities[module_name].body_selection.roots:
+                    companion = syntax_facts.stored_source_body(
+                        snapshot.text, target_python
+                    )
+                    if companion is not None:
+                        store, producer_fingerprint, record = companion
+                        source_body_publications[module_name] = SourceBodyPublication(
+                            store,
+                            producer_fingerprint,
+                            record,
+                            snapshot.sha256,
+                            module_source_leases[module_name].path,
+                        )
             own_summary = syntax_facts.namespace_summary(
                 snapshot.text,
                 target_python,
@@ -468,6 +483,7 @@ def _prepare_frontend_analysis(
     ) = _analyze_module_schedule(module_graph, module_deps)
     module_source_catalog = _ModuleSourceCatalog(
         leases=module_source_leases,
+        source_body_publications=source_body_publications,
         import_topology=module_resolution_cache.import_topology,
         namespace_declarations=namespace_declarations,
         namespace_own_writes=namespace_own_writes,
@@ -1084,7 +1100,7 @@ def _prepare_frontend_stage_state(
             runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
         )
     )
-    # Every module's syntax facts are in hand; the producer's child exits.
+    # Binary companions persist with the syntax records; the child can exit.
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()
     close_producer_host()
     if prepared_frontend_analysis_error is not None:

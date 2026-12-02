@@ -625,32 +625,35 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             if receiver is not None and exact_receiver is not None:
                 self._stamp_exact_class(self.locals[receiver], exact_receiver)
                 self._publish_exact_local(receiver, exact_receiver)
-            self._prebox_scope_cell_vars(
-                cell_plan.captured, private_cells=cell_plan.private
-            )
-            # A method's locals live in its frame home, as a function's do;
-            # only captured locals have cells (boxed just above).
-            self._emit_frame_home_prologue(params)
-            self._publish_python_frame_context()
-            self._push_qualname(
-                python_definition_name(item), True, qualname=method_qualname
-            )
-            nested_id = None
-            if nested_callable is not None:
-                nested_id = GeneratedCallableId(
-                    method_symbol, nested_callable.definition
+            if not self._adopt_source_callable(
+                item, generated=nested_callable is not None
+            ):
+                self._prebox_scope_cell_vars(
+                    cell_plan.captured, private_cells=cell_plan.private
                 )
-                self.reserved_func_symbols[nested_id] = nested_callable.symbol
-            try:
-                for stmt in reachable_statement_prefix(
-                    item.body, self.python_binding_index
-                ):
-                    self.visit(stmt)
-            finally:
-                self._pop_qualname()
-                if nested_id is not None:
-                    del self.reserved_func_symbols[nested_id]
-            self._emit_implicit_return(item.body[-1])
+                # A method's locals live in its frame home, as a function's do;
+                # only captured locals have cells (boxed just above).
+                self._emit_frame_home_prologue(params)
+                self._publish_python_frame_context()
+                self._push_qualname(
+                    python_definition_name(item), True, qualname=method_qualname
+                )
+                nested_id = None
+                if nested_callable is not None:
+                    nested_id = GeneratedCallableId(
+                        method_symbol, nested_callable.definition
+                    )
+                    self.reserved_func_symbols[nested_id] = nested_callable.symbol
+                try:
+                    for stmt in reachable_statement_prefix(
+                        item.body, self.python_binding_index
+                    ):
+                        self.visit(stmt)
+                finally:
+                    self._pop_qualname()
+                    if nested_id is not None:
+                        del self.reserved_func_symbols[nested_id]
+                self._emit_implicit_return(item.body[-1])
         method_attr = func_val
         # Elide only frames whose entire inline expression is proven unobservable.
         inline_return = None

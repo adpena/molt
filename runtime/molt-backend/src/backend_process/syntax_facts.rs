@@ -15,24 +15,40 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use super::owner_scans::{OwnerSession, PreparedSource};
+use super::owner_scans::{
+    OwnerSession, PreparedSource,
+    source_bodies::{store_body_record, usable_receipt},
+};
 use molt_discovery::closed_world::program::ProgramSyntax;
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
 use molt_discovery::{ModuleNames, TargetMinor, support_slice};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, ModuleNamesFacts, ModuleSyntaxFacts,
-    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StringBound,
-    SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
+    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StoredSourceBody,
+    StringBound, SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
     SyntaxFactsSource, SyntaxFactsStoreRead,
 };
 
 /// The records one wave computed. The carrier sends the response first and
 /// persists these after, off the caller's path.
-pub(crate) struct PendingRecords(Vec<(PathBuf, ModuleSyntaxFacts)>);
+pub(crate) struct SourceBodyPublications {
+    pub(crate) records: Vec<StoredSourceBody>,
+    pub(crate) write_errors: usize,
+}
+
+pub(crate) struct PendingRecords(Vec<(PathBuf, PersistedSyntaxFacts)>);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedSyntaxFacts {
+    facts: ModuleSyntaxFacts,
+    body: Option<StoredSourceBody>,
+}
 
 impl PendingRecords {
     /// Publish the computed records. A record that cannot be written is
@@ -48,7 +64,7 @@ impl PendingRecords {
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
     owners: &mut OwnerSession,
-) -> Result<(SyntaxFactsResponse, PendingRecords), String> {
+) -> Result<(SyntaxFactsResponse, SourceBodyPublications, PendingRecords), String> {
     let started = Instant::now();
     let target = TargetMinor::from_minor(request.target_minor).ok_or_else(|| {
         format!(
@@ -106,6 +122,10 @@ pub(crate) fn serve_syntax_facts(
         owners.begin(operation);
     }
     let mut records = Vec::new();
+    let mut bodies = SourceBodyPublications {
+        records: Vec::new(),
+        write_errors: 0,
+    };
     let results = described
         .into_iter()
         .zip(&request.sources)
@@ -118,6 +138,10 @@ pub(crate) fn serve_syntax_facts(
             if let Some(record) = item.record {
                 records.push(record);
             }
+            if let Some(body) = item.body {
+                bodies.records.push(body);
+            }
+            bodies.write_errors += usize::from(item.body_write_failed);
             item.result
         })
         .collect();
@@ -127,6 +151,7 @@ pub(crate) fn serve_syntax_facts(
             results,
             elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
         },
+        bodies,
         PendingRecords(records),
     ))
 }
@@ -140,7 +165,9 @@ fn parallelism() -> usize {
 struct Described {
     result: SyntaxFactsResult,
     program: Option<PreparedSource>,
-    record: Option<(PathBuf, ModuleSyntaxFacts)>,
+    record: Option<(PathBuf, PersistedSyntaxFacts)>,
+    body: Option<StoredSourceBody>,
+    body_write_failed: bool,
 }
 
 pub(super) fn is_sha256(text: &str) -> bool {
@@ -203,19 +230,25 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
         Some(store) => match fs::read(record_path(store, source)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => SyntaxFactsStoreRead::Absent,
             Err(_) => SyntaxFactsStoreRead::InvalidRecord,
-            Ok(bytes) => match serde_json::from_slice::<ModuleSyntaxFacts>(&bytes) {
-                Ok(facts)
-                    if facts.key == source.key
-                        && facts.package == source.package
-                        && facts.support_roots == source.support_roots =>
+            Ok(bytes) => match serde_json::from_slice::<PersistedSyntaxFacts>(&bytes) {
+                Ok(record)
+                    if record.facts.key == source.key
+                        && record.facts.package == source.package
+                        && record.facts.support_roots == source.support_roots
+                        && record
+                            .body
+                            .as_ref()
+                            .is_none_or(|body| usable_receipt(store, &source.key, body)) =>
                 {
                     return Described {
                         result: SyntaxFactsResult {
-                            facts: Some(facts),
+                            facts: Some(record.facts),
                             store: SyntaxFactsStoreRead::Hit,
                         },
                         record: None,
                         program: None,
+                        body: record.body,
+                        body_write_failed: false,
                     };
                 }
                 _ => SyntaxFactsStoreRead::InvalidRecord,
@@ -230,12 +263,31 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
             },
             record: None,
             program: None,
+            body: None,
+            body_write_failed: false,
         };
     };
     let (facts, program) = compute(source, &text, target);
+    let body = match (store, &program) {
+        (Some(store), Some(program)) => store_body_record(store, &source.key, program, target),
+        _ => Ok(None),
+    };
+    // A failed companion write can be retried on the next source-record miss.
+    let record = match (store, &body) {
+        (Some(store), Ok(body)) => Some((
+            record_path(store, source),
+            PersistedSyntaxFacts {
+                facts: facts.clone(),
+                body: body.clone(),
+            },
+        )),
+        _ => None,
+    };
     Described {
         program,
-        record: store.map(|store| (record_path(store, source), facts.clone())),
+        record,
+        body_write_failed: body.is_err(),
+        body: body.ok().flatten(),
         result: SyntaxFactsResult {
             facts: Some(facts),
             store: read,
@@ -428,7 +480,7 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
 }
 
 /// Publish one record atomically: a reader sees the whole record or none.
-fn write_record(path: &Path, facts: &ModuleSyntaxFacts) -> io::Result<()> {
+fn write_record(path: &Path, facts: &PersistedSyntaxFacts) -> io::Result<()> {
     let bytes = serde_json::to_vec(facts).map_err(io::Error::other)?;
     write_record_bytes(path, &bytes)
 }
@@ -446,7 +498,11 @@ pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         WRITES.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = fs::File::create(&temporary)?;
-    file.write_all(bytes)?;
+    let written = file.write_all(bytes);
     drop(file);
-    fs::rename(&temporary, path)
+    let published = written.and_then(|()| fs::rename(&temporary, path));
+    if published.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    published
 }

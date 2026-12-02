@@ -55,6 +55,7 @@ from molt.backend_protocol_generated import (
     ProgramRevisionRequest,
     ProgramRevisionResponse,
     SourceKey,
+    StoredSourceBody,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
     SyntaxFactsSource,
@@ -97,6 +98,8 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     syntax_facts: SyntaxFactsResponse | None = None
     owner_scans: OwnerScansResponse | None = None
     program_revision: ProgramRevisionResponse | None = None
+    source_body_records: tuple[StoredSourceBody, ...] = ()
+    source_body_write_errors: int = 0
     link_prepare: LinkPrepareResponse | None = None
 
 
@@ -122,11 +125,19 @@ class _StdioHost:
             stderr=self._stderr,
         )
 
-    def request(self, request: SyntaxFactsRequest) -> SyntaxFactsResponse:
-        response, _, _ = self._exchange("syntax_facts", request)
+    def request(
+        self, request: SyntaxFactsRequest
+    ) -> tuple[SyntaxFactsResponse, tuple[StoredSourceBody, ...], int, int, int]:
+        response, sent, received = self._exchange("syntax_facts", request)
         if response.syntax_facts is None:
             raise SyntaxFactsError("the producer omitted its syntax facts")
-        return response.syntax_facts
+        return (
+            response.syntax_facts,
+            response.source_body_records,
+            sent,
+            received,
+            response.source_body_write_errors,
+        )
 
     def owners(self, request: OwnerScansRequest) -> tuple[OwnerScansResponse, int, int]:
         response, sent, received = self._exchange("owner_scans", request)
@@ -394,6 +405,9 @@ class SyntaxFactsStats:
     sources: int = 0
     store_reads: dict[SyntaxFactsStoreRead, int] = field(default_factory=dict)
     producer_us: int = 0
+    request_bytes: int = 0
+    response_bytes: int = 0
+    source_body_write_errors: int = 0
     round_trip_s: float = 0.0
     resent_text: int = 0
     owner_waves: int = 0
@@ -435,6 +449,9 @@ class SyntaxFactsStats:
             "sources": self.sources,
             "store_reads": dict(sorted(self.store_reads.items())),
             "producer_ms": round(self.producer_us / 1000, 3),
+            "request_bytes": self.request_bytes,
+            "response_bytes": self.response_bytes,
+            "source_body_write_errors": self.source_body_write_errors,
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
         }
@@ -552,6 +569,7 @@ class SyntaxFactsTable:
         # Declarations do not depend on the package or selection: the first
         # record of a text answers for all of them.
         self._wire_names: dict[_TextSlot, ModuleNamesFacts | None] = {}
+        self._source_body_records: dict[_TextSlot, StoredSourceBody] = {}
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # One decoded value per source: premises built from a universe keep
         # this one frozenset (identity makes their equality checks cheap and
@@ -945,6 +963,21 @@ class SyntaxFactsTable:
         self.stats.projection_installs += sum(len(g.digests) for g in groups)
         return hits, layouts
 
+    def stored_source_body(
+        self, text: str, target: TargetPythonVersion
+    ) -> tuple[Path, str, StoredSourceBody] | None:
+        minor = target.feature_version[1]
+        record = self._source_body_records.get((minor, self._key(text)))
+        if (
+            record is None
+            or self._resolved is None
+            or self._resolved.store is None
+            or self._fingerprint is None
+        ):
+            return None
+        store = self._resolved.store / self._fingerprint / f"py3{minor}"
+        return store, self._fingerprint, record
+
     def compiler_cache_fingerprint(self) -> str | None:
         if self._resolved is None:
             self._resolved = self._producer()
@@ -977,7 +1010,7 @@ class SyntaxFactsTable:
         producer = self._resolved
         started = time.perf_counter()
         with _producer_host(producer) as host:
-            response = host.request(
+            response, bodies, sent, received, body_write_errors = host.request(
                 SyntaxFactsRequest(
                     operation=self._operation,
                     target_minor=minor,
@@ -992,6 +1025,19 @@ class SyntaxFactsTable:
             raise SyntaxFactsError(
                 "the syntax facts producer changed within an operation"
             )
+        saw_source = {source.key for source in sources}
+        for body in bodies:
+            if body.source_key not in saw_source:
+                raise SyntaxFactsError("a source-body record names another source")
+            slot = (minor, body.source_key)
+            prior = self._source_body_records.setdefault(slot, body)
+            if prior != body:
+                raise SyntaxFactsError(
+                    "the compiler changed a retained source-body receipt"
+                )
+        self.stats.request_bytes += sent
+        self.stats.response_bytes += received
+        self.stats.source_body_write_errors += body_write_errors
         self.stats.waves += 1
         self.stats.sources += len(sources)
         self.stats.producer_us += response.elapsed_us

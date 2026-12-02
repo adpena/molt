@@ -23,6 +23,7 @@ from molt.frontend.lowering.op_kinds_generated import (
 from typing import (
     Any,
     Literal,
+    cast,
 )
 
 from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
@@ -704,11 +705,15 @@ class SerializationMixin(
         )
         # DETERMINISM: sort to ensure stable output regardless of dict insertion order
         for name, data in sorted(self.funcs_map.items()):
-            json_ops = self.map_ops_to_json(
-                data["ops"],
-                function_name=name,
-                module_init_symbol=module_init_symbol,
-            )
+            source_body = data.get("source_callable_body")
+            if source_body is None:
+                json_ops = self.map_ops_to_json(
+                    data["ops"],
+                    function_name=name,
+                    module_init_symbol=module_init_symbol,
+                )
+            else:
+                json_ops = cast(list[SimpleIROp], source_body.materialize_ops(name))
             func_entry: dict[str, Any] = {
                 "name": module_init_symbol
                 if name == "molt_main" and module_init_symbol is not None

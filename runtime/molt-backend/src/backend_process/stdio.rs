@@ -29,6 +29,8 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
     }
 }
@@ -41,9 +43,11 @@ pub(super) fn serve_protocol_syntax_facts(
     owners: &mut OwnerSession,
 ) -> (DaemonResponse, Option<PendingRecords>) {
     match syntax_facts::serve_syntax_facts(request, owners) {
-        Ok((facts, records)) => (
+        Ok((facts, bodies, records)) => (
             DaemonResponse {
                 syntax_facts: Some(facts),
+                source_body_records: bodies.records,
+                source_body_write_errors: bodies.write_errors,
                 health,
                 ..response(None, false)
             },

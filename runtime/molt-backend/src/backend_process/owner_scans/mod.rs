@@ -1,6 +1,7 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
 mod program;
+pub(super) mod source_bodies;
 mod transfer;
 
 use std::sync::Arc;

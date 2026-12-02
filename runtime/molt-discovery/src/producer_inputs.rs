@@ -21,6 +21,16 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+const SOURCE_BODY_INPUTS: &[&str] = &[
+    "runtime/molt-backend/src/source_bodies.rs",
+    "runtime/molt-ir/src/call_binding.rs",
+    "runtime/molt-ir/src/frame_entry.rs",
+    "runtime/molt-ir/src/ir.rs",
+    "runtime/molt-ir/src/lib.rs",
+    "runtime/molt-ir/src/tir/numeric_facts.rs",
+    "runtime/molt-ir/src/tir/op_kinds_generated.rs",
+];
+
 /// The files that decide stored tables, in a fixed order: the crate's own
 /// inputs, then the admission inputs. `crate_root` is this crate's manifest
 /// directory, two levels below the workspace root.
@@ -33,6 +43,7 @@ pub fn producer_inputs(crate_root: &Path) -> io::Result<Vec<PathBuf>> {
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
     files_with_extension(&carrier.join("owner_scans"), "rs", &mut inputs)?;
+    inputs.extend(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)));
     let unicode = workspace.join("runtime/molt-obj-model/src");
     inputs.push(unicode.join("unicode.rs"));
     inputs.push(unicode.join("unicode_generated.rs"));
@@ -95,7 +106,7 @@ pub fn feed_producer_inputs(
 
 #[cfg(test)]
 mod tests {
-    use super::{feed_producer_inputs, producer_inputs, workspace_root};
+    use super::{SOURCE_BODY_INPUTS, feed_producer_inputs, producer_inputs, workspace_root};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -144,6 +155,9 @@ mod tests {
         write(&protocol, "pub struct OwnerScanAnswer {}\n");
         write(&carrier.join("syntax_facts.rs"), "\n");
         write(&carrier.join("owner_scans/mod.rs"), "\n");
+        for input in SOURCE_BODY_INPUTS {
+            write(&workspace.join(input), "\n");
+        }
         let (clean_inputs, clean_bytes) = covered(&crate_root);
         assert_eq!(
             clean_inputs,
@@ -155,13 +169,18 @@ mod tests {
                 protocol,
                 carrier.join("syntax_facts.rs"),
                 carrier.join("owner_scans/mod.rs"),
+            ]
+            .into_iter()
+            .chain(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)))
+            .chain([
                 unicode.join("unicode.rs"),
                 unicode.join("unicode_generated.rs"),
                 names.join("Cargo.toml"),
                 names.join("build.rs"),
                 names.join("src/lib.rs"),
                 names.join("data/UnicodeData.txt"),
-            ]
+            ])
+            .collect::<Vec<_>>()
         );
 
         // What tools leave behind: the generator's publication lock and other

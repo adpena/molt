@@ -606,3 +606,12 @@ pub(crate) struct LinkPrepareResponse {
 pub(crate) struct LinkReleaseRequest {
     pub(crate) generation: u64,
 }
+
+/// A content-addressed binary callable companion to an admitted syntax record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredSourceBody {
+    pub(crate) source_key: String,
+    pub(crate) size: u64,
+    pub(crate) digest: String,
+}

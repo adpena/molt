@@ -409,30 +409,33 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            self._prebox_scope_cell_vars(
-                cell_plan.captured, private_cells=cell_plan.private
-            )
-            # Only captured locals have cells (boxed just above). Every other
-            # local is unbound until its first store, as its home is: a read
-            # that may precede that store loads the home, so no missing value
-            # seeds its SSA transport.
-            self._emit_frame_home_prologue(params)
-            self._publish_python_frame_context()
-            self._push_qualname(python_definition_name(node), True, qualname=qualname)
-            body_terminated = False
-            try:
-                for item in reachable_statement_prefix(
-                    node.body, self.python_binding_index
-                ):
-                    self.block_terminated = False
-                    self.visit(item)
-                    if self.block_terminated:
-                        body_terminated = True
-                        break
-            finally:
-                self._pop_qualname()
-            if not body_terminated:
-                self._emit_implicit_return(node.body[-1])
+            if not self._adopt_source_callable(node, generated=is_gpu_kernel):
+                self._prebox_scope_cell_vars(
+                    cell_plan.captured, private_cells=cell_plan.private
+                )
+                # Only captured locals have cells (boxed just above). Every other
+                # local is unbound until its first store, as its home is: a read
+                # that may precede that store loads the home, so no missing value
+                # seeds its SSA transport.
+                self._emit_frame_home_prologue(params)
+                self._publish_python_frame_context()
+                self._push_qualname(
+                    python_definition_name(node), True, qualname=qualname
+                )
+                body_terminated = False
+                try:
+                    for item in reachable_statement_prefix(
+                        node.body, self.python_binding_index
+                    ):
+                        self.block_terminated = False
+                        self.visit(item)
+                        if self.block_terminated:
+                            body_terminated = True
+                            break
+                finally:
+                    self._pop_qualname()
+                if not body_terminated:
+                    self._emit_implicit_return(node.body[-1])
         if is_gpu_kernel:
             descriptor_val = MoltValue(self.next_var(), type_hint="str")
             self.emit(
@@ -716,19 +719,20 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            self._prebox_scope_cell_vars(
-                cell_plan.captured, private_cells=cell_plan.private
-            )
-            # A lambda's locals live in its frame home, as a function's do.
-            self._emit_frame_home_prologue(params)
-            self._publish_python_frame_context()
-            self._push_qualname("<lambda>", True)
-            try:
-                val = self.visit(node.body)
-            finally:
-                self._pop_qualname()
-            if val is None:
-                val = MoltValue(self.next_var(), type_hint="None")
-                self.emit(MoltOp(kind="CONST_NONE", args=[], result=val))
-            self._emit_return_value(val, node.body)
+            if not self._adopt_source_callable(node):
+                self._prebox_scope_cell_vars(
+                    cell_plan.captured, private_cells=cell_plan.private
+                )
+                # A lambda's locals live in its frame home, as a function's do.
+                self._emit_frame_home_prologue(params)
+                self._publish_python_frame_context()
+                self._push_qualname("<lambda>", True)
+                try:
+                    val = self.visit(node.body)
+                finally:
+                    self._pop_qualname()
+                if val is None:
+                    val = MoltValue(self.next_var(), type_hint="None")
+                    self.emit(MoltOp(kind="CONST_NONE", args=[], result=val))
+                self._emit_return_value(val, node.body)
         return func_val

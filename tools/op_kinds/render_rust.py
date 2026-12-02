@@ -13,6 +13,7 @@ from .runtime_calls import render_runtime_calls
 from .runtime_requirements import (
     INTEGER_SEMANTIC_ROLES,
     integer_semantics_by_kind,
+    runtime_callable_attribute_requirement_masks,
     runtime_symbol_requirement_masks,
     runtime_kind_requirement_masks,
     target_runtime_requirement_masks,
@@ -1376,6 +1377,21 @@ def _render_simpleir_runtime_semantics(data: dict) -> str:
     symbol_masks = runtime_symbol_requirement_masks(data)
     for symbol, bits in sorted(symbol_masks.items()):
         lines.append(f'        "{symbol}" => SimpleIrRuntimeRequirements({bits}),\n')
+    lines.extend(
+        [
+            "        _ => SimpleIrRuntimeRequirements::NONE,\n",
+            "    }\n",
+            "}\n\n",
+            "/// Required capabilities for acquisition through a dynamic Python attribute.\n",
+            "#[inline]\n",
+            "pub fn simpleir_runtime_attribute_requirements(name: &str) -> SimpleIrRuntimeRequirements {\n",
+            "    match name {\n",
+        ]
+    )
+    for attr, bits in sorted(
+        runtime_callable_attribute_requirement_masks(data).items()
+    ):
+        lines.append(f'        "{attr}" => SimpleIrRuntimeRequirements({bits}),\n')
     lines.extend(
         [
             "        _ => SimpleIrRuntimeRequirements::NONE,\n",
