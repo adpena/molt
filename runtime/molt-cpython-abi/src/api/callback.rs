@@ -10,6 +10,79 @@ use crate::bridge::GLOBAL_BRIDGE;
 use std::os::raw::c_int;
 use std::ptr;
 
+fn synchronize_operands(
+    custody: &crate::hooks::ForeignExecutionGuard,
+    operands: impl Iterator<Item = *mut PyObject>,
+) -> bool {
+    custody.validate();
+    let mut synchronized = true;
+    // Keep the first error in its original channel and observe its presence
+    // independently of C-view projection.
+    // Later observations run with both exact channels preserved on their
+    // own stacks, so one failure never skips publication of other operands.
+    for operand in operands {
+        if operand.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(operand).is_none() {
+            continue;
+        }
+        let observe = || {
+            let observed = GLOBAL_BRIDGE.observed_handle_for_pyobj(operand).is_some();
+            if !observed {
+                unsafe {
+                    crate::bridge::ensure_result_error(
+                        c"native callback operand synchronization failed",
+                    )
+                };
+            }
+            observed && !errors::raised_error_pending()
+        };
+        let observed = if errors::raised_error_pending() {
+            errors::with_preserved_error(observe)
+        } else {
+            observe()
+        };
+        synchronized &= observed;
+    }
+    synchronized
+}
+
+unsafe fn complete_callable_result(
+    custody: &crate::hooks::ForeignExecutionGuard,
+    operands: impl Iterator<Item = *mut PyObject>,
+    result: *mut PyObject,
+    operation: &str,
+) -> *mut PyObject {
+    custody.validate();
+    let result = unsafe { errors::check_callable_result(result, operation) };
+    if synchronize_operands(custody, operands) {
+        result
+    } else {
+        unsafe { refcount::Py_XDECREF(result) };
+        ptr::null_mut()
+    }
+}
+
+/// Complete a fixed-arity vector call using the ingress's existing owners.
+///
+/// # Safety
+/// Each view must have a strong reference owned by the ingress before the
+/// callback runs, through this operation. The fixed vector owns the pointers
+/// independently of any objects the callback may mutate. A non-null result
+/// must be an owned reference returned by the callback.
+#[doc(hidden)]
+pub unsafe fn complete_owned_vector_callable_result(
+    custody: &crate::hooks::ForeignExecutionGuard,
+    views: &[*mut PyObject],
+    result: *mut PyObject,
+    operation: &str,
+) -> *mut PyObject {
+    let operands = views
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, view)| (!views[..index].contains(&view)).then_some(view));
+    unsafe { complete_callable_result(custody, operands, result, operation) }
+}
+
 /// Internal cross-crate runtime integration; not a C-API surface.
 #[doc(hidden)]
 pub struct CallbackOperands<const N: usize> {
@@ -159,41 +232,16 @@ impl<const N: usize> CallbackOperands<N> {
         Some(operands)
     }
 
-    fn synchronize(&self) -> bool {
-        self.custody.validate();
-        let mut synchronized = true;
-        // Keep the first error in its original channel and observe its presence
-        // independently of C-view projection.
-        // Later observations run with both exact channels preserved on their
-        // own stacks, so one failure never skips publication of other operands.
-        for &operand in self
-            .roots
+    fn operands(&self) -> impl Iterator<Item = *mut PyObject> {
+        self.roots
             .iter()
             .chain(&self.inline[..self.inline_len])
             .chain(&self.spill)
-        {
-            if operand.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(operand).is_none() {
-                continue;
-            }
-            let observe = || {
-                let observed = GLOBAL_BRIDGE.observed_handle_for_pyobj(operand).is_some();
-                if !observed {
-                    unsafe {
-                        crate::bridge::ensure_result_error(
-                            c"native callback operand synchronization failed",
-                        )
-                    };
-                }
-                observed && !errors::raised_error_pending()
-            };
-            let observed = if errors::raised_error_pending() {
-                errors::with_preserved_error(observe)
-            } else {
-                observe()
-            };
-            synchronized &= observed;
-        }
-        synchronized
+            .copied()
+    }
+
+    fn synchronize(&self) -> bool {
+        synchronize_operands(&self.custody, self.operands())
     }
 
     /// Validate the native result and publish captured mutable projections.
@@ -217,9 +265,7 @@ impl<const N: usize> CallbackOperands<N> {
         result: *mut PyObject,
         operation: &str,
     ) -> *mut PyObject {
-        self.custody.validate();
-        let result = unsafe { errors::check_callable_result(result, operation) };
-        unsafe { self.synchronize_result(result) }
+        unsafe { complete_callable_result(&self.custody, self.operands(), result, operation) }
     }
 
     unsafe fn synchronize_result(&self, result: *mut PyObject) -> *mut PyObject {
