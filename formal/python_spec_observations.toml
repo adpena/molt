@@ -337,9 +337,16 @@ checker = "formal/tests/check_python_descriptor_read.py"
 next = "Compare the existing compiled case and diagnose any target-specific cache or property dispatch divergence."
 
 [[fixtures.observations]]
-id = "object.property-write-and-class-mutation"
-description = "Reject setting a property without a setter and respect a later replacement of a class attribute."
-next = "Model writes and replacement of the selected class definition, separate from a descriptor-type slot mutation."
+id = "object.property-without-setter"
+description = "An owning property without a setter rejects assignment without falling back to the instance dictionary."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Verify the actual compiled property mutation path on admitted targets."
+
+[[fixtures.observations]]
+id = "object.selected-class-definition-mutation"
+description = "Respect replacing a selected class attribute with a property."
+next = "Model replacement of the selected class definition, separate from updating a descriptor type's slot."
 
 [[fixtures]]
 path = "tests/differential/basic/metaclass_descriptor_precedence.py"

@@ -876,3 +876,16 @@ and distinguishes missing attributes from descriptor failures.
 This does not model writes, explicit metaclass getattribute
 overrides, `super`, or namespace lookups during class creation.
 See [CPython class attribute reads](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6184-L6283).
+
+`object.descriptor_write` shares descriptor ownership and nearest-class
+selection with the read model. Generic instance assignment and deletion
+ask the owning descriptor first, even if the instance dictionary already
+holds the key. A descriptor that owns mutations but lacks the requested
+setter or deleter raises instead of falling back. An admitted callback
+may explicitly update the dictionary; that side effect survives even
+if the callback raises. The oracle calls the actual generic
+`object.__setattr__` and `object.__delattr__` methods and checks callback
+receiver/value identity, the returned result, and the underlying
+dictionary. Custom mutation hooks, metaclass writes, and object release
+order are outside this model.
+See [CPython generic mutation](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c#L1893-L1994).

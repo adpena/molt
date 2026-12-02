@@ -8,6 +8,7 @@ import tempfile
 
 from conformance_evidence import compare_rows, read_reply, require_equal
 from descriptor_reference import cases, class_cases, observe, observe_class
+from descriptor_write_reference import observe_write, write_cases
 
 
 def check(checker, op, rows, oracle, malformed):
@@ -38,6 +39,8 @@ def main():
            ("action", "unknown"), ("mutation", "drop-set")))
     check(checker, "object.class_descriptor_read", list(class_cases()), observe_class,
           (("meta", "invalid"), ("fallback", 1), ("action", "unknown")))
+    check(checker, "object.descriptor_write", list(write_cases()), observe_write,
+          (("nearest", "invalid"), ("present", 0), ("action", "unknown"), ("operation", "read")))
 
 
 if __name__ == "__main__":

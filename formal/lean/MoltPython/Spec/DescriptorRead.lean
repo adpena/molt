@@ -6,7 +6,7 @@ set_option autoImplicit false
 namespace MoltPython.Spec
 
 private inductive DescriptorKind where
-  | absent | plain | nondata | setData | deleteData | setOnly | nullGet
+  | absent | plain | nondata | setData | deleteData | setOnly | nullGet | readOnlyProperty
   deriving DecidableEq
 
 private def DescriptorKind.parse : String → Except String DescriptorKind
@@ -19,13 +19,16 @@ private def DescriptorKind.parse : String → Except String DescriptorKind
   | "null-get" => pure .nullGet
   | _ => throw "unknown descriptor kind"
 
-private def DescriptorKind.isReadData : DescriptorKind → Bool
-  | .setData | .deleteData => true
+private def DescriptorKind.ownsMutation : DescriptorKind → Bool
+  | .setData | .deleteData | .setOnly | .readOnlyProperty => true
   | _ => false
 
 private def DescriptorKind.hasGet : DescriptorKind → Bool
-  | .nondata | .setData | .deleteData | .nullGet => true
+  | .nondata | .setData | .deleteData | .nullGet | .readOnlyProperty => true
   | _ => false
+
+private def DescriptorKind.isReadData (kind : DescriptorKind) : Bool :=
+  kind.hasGet && kind.ownsMutation
 
 private inductive Selection where
   | missing | instance | invoke (label : String) (kind : DescriptorKind)
@@ -128,5 +131,59 @@ private def classProbe (row : Lean.Json) : Except String Lean.Json := do
 
 def classDescriptorReadOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM classProbe
+
+private inductive Mutator where
+  | set | delete
+  deriving DecidableEq
+
+private def DescriptorKind.hasMutator : DescriptorKind → Mutator → Bool
+  | .setData, .set | .setOnly, .set | .deleteData, .delete => true
+  | _, _ => false
+
+private inductive WritePlan where
+  | descriptor | refuse | ordinarySet | ordinaryDelete
+  deriving DecidableEq
+
+private def chooseWrite (kind : DescriptorKind) (op : Mutator) : WritePlan :=
+  if kind.ownsMutation then
+    if kind.hasMutator op then .descriptor else .refuse
+  else if op == .set then .ordinarySet else .ordinaryDelete
+
+private theorem missing_mutator_does_not_use_dictionary (kind : DescriptorKind)
+    (op : Mutator) (owner : kind.ownsMutation = true) (missing : kind.hasMutator op = false) :
+    chooseWrite kind op = .refuse := by
+  simp [chooseWrite, owner, missing]
+
+private def readWriteKind (name : String) : Except String DescriptorKind :=
+  if name == "property" then pure .readOnlyProperty else DescriptorKind.parse name
+
+private def writeProbe (row : Lean.Json) : Except String Lean.Json := do
+  let nearest ← row.getObjValAs? String "nearest" >>= readWriteKind
+  let inherited ← row.getObjValAs? String "inherited" >>= readWriteKind
+  let present ← row.getObjValAs? Bool "present"
+  let action ← row.getObjValAs? String "action"
+  if !["return", "raise", "mutate-return", "mutate-raise"].contains action then
+    throw "unknown descriptor mutation result"
+  let op ← match (← row.getObjValAs? String "operation") with
+    | "set" => pure Mutator.set
+    | "delete" => pure Mutator.delete
+    | _ => throw "unknown attribute mutation"
+  let (kind, label) := theDefinition nearest inherited
+  let old := if present then Lean.toJson "old" else Lean.Json.null
+  let err (name : String) := Lean.toJson ["raise", name]
+  let ok := Lean.Json.arr #[Lean.toJson "return", Lean.toJson true]
+  let (events, outcome, field) :=
+    match chooseWrite kind op with
+    | .descriptor =>
+      (#[Lean.Json.arr #[Lean.toJson "callback", Lean.toJson label, Lean.toJson true, Lean.toJson true]],
+        if action.endsWith "raise" then err "RuntimeError" else ok,
+        if action.startsWith "mutate-" then Lean.toJson "callback" else old)
+    | .refuse => (#[], err "AttributeError", old)
+    | .ordinarySet => (#[], ok, Lean.toJson "inserted")
+    | .ordinaryDelete => (#[], if present then ok else err "AttributeError", Lean.Json.null)
+  return Lean.Json.arr #[Lean.Json.arr events, outcome, field]
+
+def descriptorWriteOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM writeProbe
 
 end MoltPython.Spec
