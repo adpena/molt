@@ -7,17 +7,11 @@ pub(crate) fn missing_bits(_py: &PyToken<'_>) -> u64 {
 }
 
 pub(crate) fn is_missing_bits(_py: &PyToken<'_>, bits: u64) -> bool {
-    let Some(ptr) = maybe_ptr_from_bits(bits) else {
-        return false;
-    };
-    runtime_state(_py)
-        .canonical_objects
-        .is_published_missing(ptr)
-        || unsafe {
-            object_type_id(ptr) == TYPE_ID_OBJECT
-                && object_class_bits(ptr) == 0
-                && object_payload_size(ptr) == 0
-        }
+    maybe_ptr_from_bits(bits).is_some_and(|ptr| {
+        runtime_state(_py)
+            .canonical_objects
+            .is_published_missing(ptr)
+    })
 }
 
 pub(crate) fn not_implemented_bits(_py: &PyToken<'_>) -> u64 {
@@ -70,6 +64,12 @@ mod tests {
             assert!(!is_missing_bits(_py, ellipsis_bits(_py)));
             let missing = missing_bits(_py);
             assert!(is_missing_bits(_py, missing));
+            // A future with no captured locals can have the same physical
+            // shape as the sentinel and still be an ordinary field value.
+            let future = crate::molt_future_new_attached_body(_py, 0, 0);
+            assert!(obj_from_bits(future).as_ptr().is_some());
+            assert!(!is_missing_bits(_py, future));
+            dec_ref_bits(_py, future);
             assert_immortal_singleton(_py, missing, TYPE_ID_OBJECT, builtins.object);
             assert_immortal_singleton(
                 _py,
