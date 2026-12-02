@@ -2,7 +2,174 @@
 //! Mapping subscription and iterator exhaustion have different contracts.
 use crate::BuiltinExc;
 use crate::object::class_storage::class_native_protocols;
+use crate::object::foreign::NativeObjectOwner;
 use crate::*;
+use molt_cpython_abi::api::abstract_sequence::{PySequence_Size, SsizeArgFunc, sequence_item_slot};
+use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
+use molt_cpython_abi::hooks::{DecodedHandleResult, NativeProtocolSlot};
+
+/// Sequence slot selection for a caller that supplies nonnegative indices.
+/// A physical item slot is retained across callbacks, as CPython does for
+/// repeated bisection probes. Keep either receiver alive through the last read.
+pub(crate) struct SequenceIndexReader<'py>(SequenceIndexSource<'py>);
+
+enum SequenceIndexSource<'py> {
+    Builtin {
+        receiver: u64,
+        _owner: PtrDropGuard<'py>,
+    },
+    Protocol {
+        receiver: NativeObjectOwner,
+        item: SsizeArgFunc,
+    },
+}
+
+impl<'py> SequenceIndexReader<'py> {
+    pub(crate) fn prepare(
+        py: &'py PyToken<'py>,
+        receiver: u64,
+        needs_length: bool,
+    ) -> Option<(Self, Option<i64>)> {
+        if let Some(ptr) = obj_from_bits(receiver).as_ptr()
+            && unsafe { crate::object::object_is_exact_builtin_list(py, ptr) }
+        {
+            inc_ref_bits(py, receiver);
+            let length = needs_length.then(|| unsafe { list_len(ptr) as i64 });
+            let reader = Self(SequenceIndexSource::Builtin {
+                receiver,
+                _owner: PtrDropGuard::new(py, ptr),
+            });
+            return Some((reader, length));
+        }
+
+        if let Some(ptr) = obj_from_bits(receiver).as_ptr()
+            && unsafe { object_type_id(ptr) } != TYPE_ID_FOREIGN
+        {
+            let class = type_of_bits(py, receiver);
+            if let Some(class_ptr) = obj_from_bits(class).as_ptr()
+                && let Some(protocols) = unsafe { class_native_protocols(class_ptr) }
+            {
+                let length = if needs_length {
+                    Some(builtin_sequence_length(py, receiver, class, protocols)?)
+                } else {
+                    None
+                };
+                if protocols & NativeProtocolSlot::SequenceItem.bit() == 0 {
+                    let name = class_name_for_error(class);
+                    let message = if protocols & NativeProtocolSlot::MappingSubscript.bit() != 0 {
+                        format!("{name} is not a sequence")
+                    } else {
+                        format!("'{name}' object does not support indexing")
+                    };
+                    return raise_exception(py, BuiltinExc::TypeError, &message);
+                }
+                inc_ref_bits(py, receiver);
+                let reader = Self(SequenceIndexSource::Builtin {
+                    receiver,
+                    _owner: PtrDropGuard::new(py, ptr),
+                });
+                return Some((reader, length));
+            }
+        }
+
+        let object = unsafe {
+            NativeObjectOwner::from_owned(GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(receiver))
+        };
+        let ptr = object.as_ptr();
+        if ptr.is_null() {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "sequence receiver");
+            return None;
+        }
+        // Length dispatch precedes item admission only when the bound is absent.
+        let length = if needs_length {
+            let length = unsafe { PySequence_Size(ptr) };
+            if length < 0 {
+                crate::cpython_abi_hooks::propagate_native_failure(py, "sequence length");
+                return None;
+            }
+            Some(length as i64)
+        } else {
+            None
+        };
+        let Some(item) = (unsafe { sequence_item_slot(ptr) }) else {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "sequence item slot");
+            return None;
+        };
+        Some((
+            Self(SequenceIndexSource::Protocol {
+                receiver: object,
+                item,
+            }),
+            length,
+        ))
+    }
+
+    pub(crate) fn read(&self, py: &PyToken<'_>, index: isize) -> u64 {
+        match &self.0 {
+            SequenceIndexSource::Builtin { receiver, .. } => {
+                with_boxed_index(py, index as i64, |key| {
+                    crate::object::ops::index_impl(py, *receiver, key, true, false)
+                        .unwrap_or_else(|()| MoltObject::none().bits())
+                })
+            }
+            SequenceIndexSource::Protocol { receiver, item } => {
+                let result =
+                    unsafe { owned_native_result_to_runtime(item(receiver.as_ptr(), index)) };
+                match result.decode() {
+                    DecodedHandleResult::Ok(bits) => bits,
+                    _ => {
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "sequence item");
+                        MoltObject::none().bits()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Managed builtins declare both protocol families at class construction.
+/// Their sequence operations use managed storage even if the C shell is bare.
+fn builtin_sequence_length(
+    py: &PyToken<'_>,
+    receiver: u64,
+    class: u64,
+    protocols: u64,
+) -> Option<i64> {
+    if protocols & NativeProtocolSlot::SequenceLength.bit() == 0 {
+        let name = class_name_for_error(class);
+        let message = if protocols & NativeProtocolSlot::MappingLength.bit() != 0 {
+            format!("{name} is not a sequence")
+        } else {
+            format!("object of type '{name}' has no len()")
+        };
+        return raise_exception(py, BuiltinExc::TypeError, &message);
+    }
+    let bits = crate::object::ops_sys::molt_len_builtin_attached_body(py, receiver);
+    let _owner = obj_from_bits(bits)
+        .as_ptr()
+        .map(|ptr| PtrDropGuard::new(py, ptr));
+    if exception_pending(py) {
+        return None;
+    }
+    to_i64(obj_from_bits(bits)).or_else(|| {
+        raise_exception(
+            py,
+            BuiltinExc::OverflowError,
+            "cannot fit 'int' into an index-sized integer",
+        )
+    })
+}
+
+fn with_boxed_index(py: &PyToken<'_>, index: i64, read: impl FnOnce(u64) -> u64) -> u64 {
+    let bits = int_bits_from_i64(py, index);
+    let _owner = obj_from_bits(bits)
+        .as_ptr()
+        .map(|ptr| PtrDropGuard::new(py, ptr));
+    if exception_pending(py) {
+        return MoltObject::none().bits();
+    }
+    read(bits)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum SequenceReadSlot {
@@ -126,14 +293,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             index += length;
         }
     }
-    let index_bits = int_bits_from_i64(py, index);
-    let _index_owner = obj_from_bits(index_bits)
-        .as_ptr()
-        .map(|__ptr| PtrDropGuard::new(py, __ptr));
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    match slot {
+    with_boxed_index(py, index, |index_bits| match slot {
         SequenceReadSlot::Builtin => {
             crate::object::ops::molt_sequence_item_builtin(receiver, index_bits)
         }
@@ -161,5 +321,5 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             dec_ref_bits(py, method);
             value
         }
-    }
+    })
 }

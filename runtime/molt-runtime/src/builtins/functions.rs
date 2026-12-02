@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::builtins::numbers::optional_index_ssize_from_obj;
 use crate::object::ops_compare::{CompareBoolOutcome, CompareOp, rich_compare_op_bool};
+use crate::object::sequence_index::SequenceIndexReader;
 use crate::{
     FunctionCallAbi, PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_CODE, TYPE_ID_FUNCTION, TYPE_ID_MODULE,
     TYPE_ID_STRING, TYPE_ID_TUPLE, alloc_bound_method_obj, alloc_code_obj, alloc_dict_with_pairs,
@@ -27,9 +28,9 @@ use crate::{
     dict_get_in_place, dynamic_attr_name_bits, ensure_function_code_bits, exception_pending,
     function_globals_bits, function_set_closure_bits, function_set_globals_bits,
     function_set_trampoline_ptr, inc_ref_bits, index_ssize_from_obj, int_bits_from_i64, is_truthy,
-    missing_bits, module_dict_bits, molt_getattr_builtin_attached_body,
-    molt_getitem_method_attached_body, molt_iter_attached_body, obj_from_bits, object_class_bits,
-    object_type_id, raise_exception, string_obj_to_owned, to_i64, type_name,
+    missing_bits, module_dict_bits, molt_getattr_builtin_attached_body, molt_iter_attached_body,
+    obj_from_bits, object_class_bits, object_type_id, raise_exception, string_obj_to_owned, to_i64,
+    type_name,
 };
 mod compile_codeop;
 mod function_abi;
@@ -700,31 +701,14 @@ fn bisect_find_index(
     if lo < 0 {
         return raise_exception(py, BuiltinExc::ValueError, "lo must be non-negative");
     }
-    if hi == -1 {
-        let len_bits = crate::molt_len_attached_body(py, seq_bits);
-        if exception_pending(py) {
-            return None;
-        }
-        let len = to_i64(obj_from_bits(len_bits));
-        dec_ref_bits(py, len_bits);
-        let Some(len) = len else {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                "object has no usable length for bisect",
-            );
-        };
-        hi = len;
+    let (reader, length) = SequenceIndexReader::prepare(py, seq_bits, hi == -1)?;
+    if let Some(length) = length {
+        hi = length;
     }
     let has_key = !obj_from_bits(key_bits).is_none();
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let mid_bits = int_bits_from_i64(py, mid);
-        if exception_pending(py) {
-            return None;
-        }
-        let item_bits = molt_getitem_method_attached_body(py, seq_bits, mid_bits);
-        dec_ref_bits(py, mid_bits);
+        let item_bits = reader.read(py, mid as isize);
         if exception_pending(py) {
             return None;
         }
