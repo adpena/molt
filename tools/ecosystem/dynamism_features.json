@@ -3,19 +3,17 @@
   "_status_vocabulary": {
     "supported": "Feature is supported natively, with file:line evidence in the tree. -> verdict class 'compatible'.",
     "typed-shim": "Forbidden in raw form, but molt re-expresses its intent through a supported primitive; the shim is a first-class, tested artifact. -> verdict class 'compatible-via-typed-shim'.",
-    "bridge": "Reachable only through the (gated, allowlisted) CPython-ABI dlopen bridge or libmolt recompile. -> verdict class 'compatible-via-bridge'. NOTE: the bridge vs 0215-spec is an OPEN USER DECISION (doc 24 OQ1/OQ2); verdicts that reduce to this class carry a policy-decision-pending note.",
     "partial": "Doc 24 marks the feature PARTIAL: works at import / on a pure subset, but not on the full required call path; a named arc/baton converts it to a higher class. -> verdict class 'partial'. Fail-closed: a partial-required package is NOT claimed 'compatible'.",
     "unsupported": "Explicit verified-subset exclusion (today). MUST name 'excluded_feature' and 'tracking'. -> verdict class 'incompatible-by-design'."
   },
   "_status_to_verdict_class": {
     "supported": "compatible",
     "typed-shim": "compatible-via-typed-shim",
-    "bridge": "compatible-via-bridge",
     "partial": "partial",
     "unsupported": "incompatible-by-design"
   },
   "_interpretation_notes": [
-    "INTERPRETATION (flagged): doc 24's mission enumerates FOUR verdict classes (compatible / compatible-via-typed-shim / compatible-via-bridge / incompatible-by-design), but doc 24 Lane C assigns the verdict 'PARTIAL' to ~8 of the 25 packages (import-green / pure-path-OK, blocked on a named arc for full function). Collapsing those into any of the four would either falsely assert support (compatible*) or falsely assert a permanent exclusion (incompatible-by-design). To stay fail-closed AND faithful to doc 24's findings, a FIFTH verdict class 'partial' is introduced, ordered strictly between 'compatible-via-bridge' and 'incompatible-by-design'. The four mission classes remain the canonical-named set; 'partial' is the honest representation of doc 24's PARTIAL rows. This is the one taxonomy interpretation added to make the audit machine-checkable.",
+    "The classes describe source-feature triage. A partial result records a requirement whose full call path still needs implementation or qualification.",
     "INTERPRETATION (flagged): D20 (async/await) is 'compatible (runtime-light) / PARTIAL (runtime-heavy, wasm)' in doc 24. A single feature cannot hold two statuses, and the fail-closed rule forbids rounding the dual state UP to 'supported'. D20 is encoded as 'partial' (the worse of the two states governs, since a package that requires async on the runtime-heavy/wasm path is not reliably compatible). The native runtime-light support is recorded in notes.",
     "INTERPRETATION (flagged): D7 ('compatible (registry)') and D8/D9 ('PARTIAL -> shim-able') — D7 is encoded 'supported' (doc 24 LANE A.2 lists abc.register as PRESENT via the registry path); D8 and D9 are encoded 'partial' (doc 24 explicitly: 'full structural subtyping incomplete' / '_ProtocolMeta instancecheck partial'). 'shim-able' is the future arc, not today's status; fail-closed keeps them 'partial' today.",
     "INTERPRETATION (flagged): D17 (import-time monkeypatching) is doc-24 'PARTIAL' -> encoded 'partial'. D16/D19/D26 are 'incompatible-by-design (TODAY) -> shim-able/arc'; the TODAY status governs (fail-closed), encoded 'unsupported' with the conversion arc recorded in 'tracking'."
@@ -141,12 +139,11 @@
       "tracking": "doc 24 LANE A.5 verified-subset policy boundary — permanent exclusion (CLAUDE.md: no runtime monkeypatching). Tracked as a documented design exclusion, not a gap."
     },
     "D19": {
-      "name": "Generators / yield / yield from / async generators",
-      "status": "unsupported",
-      "evidence": "excluded today; generator-fusion keystone docs/design/generator_fusion.md is the planned lift",
-      "excluded_feature": "generators / yield (TODAY)",
-      "notes": "Used by trio, tenacity (some), SQLAlchemy, starlette, tornado. Doc 24: 'incompatible-by-design (TODAY) -> keystone arc'. Largest shared blocker (LANE D rank 1).",
-      "tracking": "doc 24 LANE F Arc 5 (D19 generators) + docs/design/generator_fusion.md keystone; LANE D rank 1 (very high effort, 50+ pkgs)."
+      "name": "Generators, yield, yield from and async generators",
+      "status": "partial",
+      "evidence": "docs/design/typed_suspension_state_machines.md, phase 2 differential evidence: 167 generator, coroutine, async-generator and related cells on macOS arm64 native and LLVM; 14 programs also failed on comparison main e6bac83fe7. docs/spec/areas/compat/surfaces/language/generator_api_coverage.generated.md maps individual protocol tests.",
+      "notes": "Suspension and delegation are implemented. The recorded campaign covers Python 3.12 on two native backends. Its results do not qualify every generator operation, Python version or host.",
+      "tracking": "[Suspension implementation and campaign results](../../../../../design/typed_suspension_state_machines.md) and [generator protocol coverage](../language/generator_api_coverage.generated.md). Full cross-target conformance remains open."
     },
     "D20": {
       "name": "async/await core",
@@ -170,11 +167,11 @@
       "tracking": "doc 24 LANE D rank 9 (D22 ctypes/cffi FFI completeness) + COMPILE-PROBE item 7 (CDLL/Structure/c_int round-trip)."
     },
     "D23": {
-      "name": "CPython C-API extension (binary .so)",
-      "status": "bridge",
-      "evidence": "runtime/molt-cpython-abi/ Track-2 dlopen bridge (~6258 lines, gated feature cext_loader, runtime-wired platform.rs:3652)",
-      "notes": "Used by binary-wheel bridge experiments for scipy, pandas, lxml, pillow, orjson, pydantic-core, and similar packages. Doc 24: 'compatible-via-bridge (gated, unproven)'. POLICY DECISION PENDING: 0215 spec says 'no CPython ABI compatibility' but the bridge does exactly that (doc 24 OQ1/OQ2). No-host Molt binaries must prefer the separate D28 source-recompiled libmolt extension path.",
-      "tracking": "doc 24 LANE F Arc 3 (finish + prove + reconcile-policy the CPython-ABI bridge: real-wheel proof + two-track policy doc + capability gating); LANE D rank 2. Bridge is ~70% built, gated OFF, unproven against a real published wheel."
+      "name": "Use an existing CPython extension wheel binary",
+      "status": "unsupported",
+      "evidence": "docs/spec/areas/compat/contracts/libmolt_extension_abi_contract.md, §3 Explicit Exclusions; docs/spec/areas/compat/contracts/cpython_bridge_policy.md, Python Execution Boundary",
+      "excluded_feature": "Binary compatibility with an existing CPython extension wheel.",
+      "tracking": "The supported extension strategy rebuilds upstream source against libmolt (D28)."
     },
     "D24": {
       "name": "Entry-points / plugin discovery (importlib.metadata.entry_points)",
@@ -209,7 +206,7 @@
       "name": "Source-recompiled libmolt extension package",
       "status": "partial",
       "evidence": "NumPy headers now come from source-recompiled package custody; include/molt/Python.h and docs/spec/areas/tooling/0215_MOLT_EXTENSION_BUILD_PIPELINE.md route the libmolt recompile path; bench/friends/manifest.toml registers pinned numpy_off_the_shelf with custody-only source audit, isolated public API workloads, explicit module.extension.exec capability in the Molt runner, all-loaded-`numpy.*` module-origin custody, and a status-aware `molt extension scan --source {suite_root}/numpy --fail-on-missing` C-API closure gauge that separates runtime_backed, source_compile_only, fail_fast, and missing symbols; tests/cli/test_cli_extension_commands.py exercises directory-source scanning, scan status classification, and package-header custody smoke; tests/cli/test_cli_import_collection.py exercises MOLT_EXTERNAL_STATIC_PACKAGES package-local native artifact sidecar validation, graph/wrapper/backend cache fingerprinting, deterministic native build publication under external_static_packages/<plan-digest>/, staged shim/package-init custody, generated native-binary runtime-root injection, final link fingerprinting of staged bytes, fail-closed unsupported target modes, and fail-closed drift detection after validation. No Molt no-host source-recompiled NumPy compile/import proof has passed yet.",
-      "notes": "Canonical no-host extension path for NumPy/scientific Python: rebuild extension sources against libmolt and Molt shim headers, package native modules into Molt artifacts, and fail closed when a required C-API symbol/package-loader/module-origin boundary is missing. This is intentionally separate from D23 CPython binary-wheel bridging.",
+      "notes": "Canonical no-host extension path for NumPy/scientific Python: rebuild extension sources against libmolt and Molt shim headers, package native modules into Molt artifacts, and fail closed when a required C-API symbol/package-loader/module-origin boundary is missing.",
       "tracking": "NumPy off-the-shelf compile lane: finish libmolt source-recompiled package build orchestration, status-aware NumPy C-API symbol closure, all-loaded module-origin custody, and pinned bench/friends numpy_off_the_shelf no-host compile/import/runtime-load proof without host-Python fallback."
     }
   }

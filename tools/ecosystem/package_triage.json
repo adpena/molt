@@ -4,7 +4,7 @@
   "_interpretation_notes": [
     "INTERPRETATION (flagged): doc 24 Lane C's 'Hardest required feature' column is NOT a complete required-feature set and sometimes names OPTIONAL features. To make verdicts DERIVABLE and equal to doc 24's stated verdicts, required vs optional is reconstructed from doc 24's per-row Notes + Lane B's path-scope rule. Every required/optional choice below is justified against doc 24 text in the package's 'source_basis'.",
     "INTERPRETATION (flagged, TIGHTENING): doc 24 Lane C lists rich = 'PARTIAL', but doc 24's OWN feature-level evidence contradicts that summary cell: D16 (module-level __getattr__) is 'incompatible-by-design (TODAY)' AND rich's note says 'D16 gap bites at import' AND Lane D rank 3 says D16 blocks 'the import of ... rich'. PARTIAL means 'works at import'; rich does not. Per the fail-closed doctrine (a feature that blocks the required path => worst class), rich is DERIVED 'incompatible-by-design'. This is a stricter (safe-direction) reconciliation of an internal doc-24 inconsistency, grounded in doc 24's own Lane B/D evidence over its lossy Lane C summary cell.",
-    "INTERPRETATION (flagged): httpx and anyio are doc-24 'PARTIAL' yet doc 24 names D19 (generators, unsupported) for both. The ONLY way to derive PARTIAL (not incompatible) is to treat D19 as not-required-on-the-scoped-path for these two (doc 24: httpx 'sync path closer'; anyio import-green). D19 is therefore recorded as optional (the async-generator/streaming heavy path) and D20 (async core, partial) governs. Faithful to doc 24's chosen PARTIAL verdict.",
+    "The assessed httpx and anyio paths require the async core (D20). Streaming and generator-based scopes use D19, which is recorded separately for those paths. Both feature assessments are partial.",
     "INTERPRETATION (flagged): werkzeug is doc-24 'PARTIAL' but its hardest-cell names only D2+D12 (both supported), which would derive 'compatible' and CONTRADICT doc 24. doc 24's werkzeug Notes ('functional serve = socket/async') and the flask row ('werkzeug routing ... functional serve = socket/async') identify D20 as the functional blocker. D20 is added to werkzeug's required set so the derived verdict matches doc 24's PARTIAL.",
     "INTERPRETATION (flagged): empty required_features (certifi, toml/tomli, and the capability-offering six/tqdm) derive 'compatible' — a package requiring no non-supported dynamism feature is trivially compatible (top of the lattice). hardest_feature is null in that case."
   ],
@@ -92,30 +92,30 @@
     },
     "pyyaml": {
       "required_features": ["D22"],
-      "optional_features": ["D26", "D23"],
+      "optional_features": ["D26", "D28"],
       "verdict": "partial",
       "hardest_feature": "D22",
       "source": "doc-24 paper triage",
       "compile_probe_status": "pending",
-      "source_basis": "doc 24 Lane C: 'PARTIAL'; 'pure-Python SafeLoader likely OK; C-accel via Track-2/1; regex resolver patterns MAY hit D26'. D26 is path-avoidable (pure SafeLoader) and D23 (C _yaml) is optional accel -> both optional; D22 (FFI for the C path / the realizable partial functional state) governs."
+      "source_basis": "The paper assessment scopes the SafeLoader path. Its optional C accelerator needs a source rebuild (D28). The full FFI path (D22) remains partial and advanced regex patterns (D26) depend on the selected resolver."
     },
     "markupsafe": {
-      "required_features": ["D23"],
+      "required_features": ["D28"],
       "optional_features": [],
-      "verdict": "compatible-via-bridge",
-      "hardest_feature": "D23",
-      "source": "doc-24 paper triage",
+      "verdict": "partial",
+      "hardest_feature": "D28",
+      "source": "MarkupSafe 3.0.3 source",
       "compile_probe_status": "pending",
-      "source_basis": "doc 24 Lane C: 'compatible-via-bridge (C) or PARTIAL'; hardest 'D23 (C speedups)'. Primary verdict is compatible-via-bridge; pure-Python fallback exists but the speedup path needs the extension track."
+      "source_basis": "This assessment covers the accelerated escape path. MarkupSafe 3.0.3 imports _speedups and uses its Python implementation when that import fails (https://github.com/pallets/markupsafe/blob/3.0.3/src/markupsafe/__init__.py). The accelerator needs a source rebuild against libmolt. Package execution on either path awaits a probe."
     },
     "numpy": {
       "required_features": ["D16", "D28"],
-      "optional_features": ["D23"],
+      "optional_features": [],
       "verdict": "partial",
       "hardest_feature": "D28",
       "source": "explicit scientific-python priority",
       "compile_probe_status": "pending",
-      "source_basis": "NumPy is a first-order ecosystem target, not just an incidental transitive dependency. Top-level NumPy uses lazy module-level attribute/import behavior (D16, now supported), but the canonical no-host path is source-recompiled libmolt extension packaging plus NumPy C-API symbol closure (D28). The repo routes NumPy headers through source-recompiled package custody rather than include/numpy/, and carries libmolt C-API docs, a pinned numpy_off_the_shelf friend lane, tools/numpy_off_shelf_adapter.py for source-tree custody, public API workloads, and all-loaded-`numpy.*` module-origin custody, plus a manifest-owned status-aware `molt extension scan --source {suite_root}/numpy --fail-on-missing` C-API closure gauge. MOLT_EXTERNAL_STATIC_PACKAGES now validates and cache-fingerprints package-local native artifact sidecars across graph, wrapper, and backend object-cache identity at build admission, and native builds publish validated artifacts, sidecars, package __init__.py files, and runtime shim candidates under deterministic external_static_packages/<plan-digest>/ roots, inject those roots before runtime startup, and include staged bytes in final link reuse decisions. Source-recompiled package build orchestration, NumPy C-API closure, and no-host NumPy compile/import proof remain open. D23 CPython binary-wheel bridging is recorded as optional/non-canonical for NumPy because Molt binaries must not rely on a host Python installation."
+      "source_basis": "NumPy is a first-order ecosystem target, not just an incidental transitive dependency. Top-level NumPy uses lazy module-level attribute/import behavior (D16, now supported), but the canonical no-host path is source-recompiled libmolt extension packaging plus NumPy C-API symbol closure (D28). The repo routes NumPy headers through source-recompiled package custody rather than include/numpy/, and carries libmolt C-API docs, a pinned numpy_off_the_shelf friend lane, tools/numpy_off_shelf_adapter.py for source-tree custody, public API workloads, and all-loaded-`numpy.*` module-origin custody, plus a manifest-owned status-aware `molt extension scan --source {suite_root}/numpy --fail-on-missing` C-API closure gauge. MOLT_EXTERNAL_STATIC_PACKAGES now validates and cache-fingerprints package-local native artifact sidecars across graph, wrapper, and backend object-cache identity at build admission, and native builds publish validated artifacts, sidecars, package __init__.py files, and runtime shim candidates under deterministic external_static_packages/<plan-digest>/ roots, inject those roots before runtime startup, and include staged bytes in final link reuse decisions. Source-recompiled package build orchestration, NumPy C-API closure, and no-host NumPy compile/import proof remain open."
     },
     "jinja2": {
       "required_features": ["D15"],
@@ -160,16 +160,16 @@
       "hardest_feature": "D20",
       "source": "doc-24 paper triage",
       "compile_probe_status": "pending",
-      "source_basis": "doc 24 Lane C: 'PARTIAL'; hardest 'D20 + D19'; 'async abstraction; generator-based scopes'. Verdict PARTIAL (not incompatible) requires D19 off the scoped path -> optional; D20 governs."
+      "source_basis": "The assessed import and async abstraction path requires D20. Generator-based scopes additionally use D19. Both feature assessments are partial."
     },
     "pydantic-v2": {
-      "required_features": ["D23", "D11"],
+      "required_features": ["D28", "D11"],
       "optional_features": [],
       "verdict": "incompatible-by-design",
       "hardest_feature": "D11",
       "source": "doc-24 paper triage",
       "compile_probe_status": "pending",
-      "source_basis": "doc 24 Lane C: 'incompatible-by-design (today)'; hardest 'D23 (pydantic-core Rust ext) + D11 (forward-refs)'; 'core is a compiled Rust extension; pure-Python validators ALSO hit D11' -> both required. D11 (unsupported) is the min."
+      "source_basis": "pydantic-core requires a native extension and a Molt source build (D28). The assessed validator path also evaluates forward-reference annotations (D11)."
     },
     "flask": {
       "required_features": ["D24", "D2", "D20"],
@@ -196,7 +196,7 @@
       "hardest_feature": "D11",
       "source": "doc-24 paper triage",
       "compile_probe_status": "pending",
-      "source_basis": "doc 24 Lane C: 'incompatible-by-design (today)'; hardest 'D19 (lazy-load generators) + D11 (2.0 Mapped[]) + D4'; 'decl-base metaclass works (D4); query/lazy + Mapped typing are the wall'. D11 and D19 both unsupported; D11 is the lowest-id min."
+      "source_basis": "The assessed query and declarative mapping paths use metaclasses (D4), generator-based lazy loading (D19, partial) and forward-reference annotation evaluation (D11). D11 governs the feature assessment."
     },
     "rich": {
       "required_features": ["D16", "D12"],

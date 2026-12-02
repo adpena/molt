@@ -4,24 +4,27 @@
      the guard fails if this file is stale. Regenerate after changing a
      feature status or a package's required features. -->
 
-# Ecosystem Compatibility Matrix (derived)
+# Ecosystem package assessments
 
-> Verdicts are DERIVED as the min over each package's required dynamism features (doc 24 Lane B/C). `compatible-via-bridge` involves the CPython-ABI bridge whose policy is an OPEN USER DECISION (doc 24 OQ1). All `compile_probe` are `pending` — no package is molt-build-verified yet (fail-closed).
+These assessments apply the catalog from an earlier [ecosystem audit](../../../../../design/foundation/24_ecosystem_compat_gap_audit.md) to each package’s recorded import and call paths. The [current Python contract](../../contracts/verified_subset_contract.md) owns language exclusions. A `compatible` assessment means the catalog lists no required feature blocker. The compile probe records the separate package build check. Qualifying a workload also requires execution on its named configuration. [Compatibility evidence](../../README.md)
 
-## Verdict distribution
+Extensions must be rebuilt from source against libmolt. [Extension ABI](../../contracts/libmolt_extension_abi_contract.md) · [Python execution policy](../../contracts/cpython_bridge_policy.md)
 
-| Verdict class | Count |
+Pending package compile probes: **26 of 26**.
+
+## Feature assessment distribution
+
+| Feature assessment | Packages |
 |---|---|
 | compatible | 11 |
 | compatible-via-typed-shim | 3 |
-| compatible-via-bridge | 1 |
-| partial | 8 |
+| partial | 9 |
 | incompatible-by-design | 3 |
 | **TOTAL** | **26** |
 
 ## Packages
 
-| Package | Verdict | Hardest feature | Required | Optional | Probe |
+| Package | Feature assessment | Hardest feature | Required | Optional | Compile probe |
 |---|---|---|---|---|---|
 | anyio | partial | D20 | D20 | D19 | pending |
 | attrs | compatible-via-typed-shim | D14 | D14 | - | pending |
@@ -33,13 +36,13 @@
 | httpx | partial | D20 | D20 | D19 | pending |
 | idna | compatible | D2 | D10, D2 | - | pending |
 | jinja2 | incompatible-by-design | D15 | D15 | - | pending |
-| markupsafe | compatible-via-bridge (policy decision pending — doc 24 OQ1) | D23 | D23 | - | pending |
+| markupsafe | partial | D28 | D28 | - | pending |
 | marshmallow | compatible-via-typed-shim | D14 | D10, D14 | - | pending |
-| numpy | partial | D28 | D16, D28 | D23 | pending |
+| numpy | partial | D28 | D16, D28 | - | pending |
 | packaging | compatible | D2 | D10, D2 | - | pending |
-| pydantic-v2 | incompatible-by-design | D11 | D11, D23 | - | pending |
+| pydantic-v2 | incompatible-by-design | D11 | D11, D28 | - | pending |
 | python-dateutil | compatible | D2 | D2 | - | pending |
-| pyyaml | partial | D22 | D22 | D23, D26 | pending |
+| pyyaml | partial | D22 | D22 | D26, D28 | pending |
 | requests | partial | D20 | D20, D22 | - | pending |
 | rich | compatible | D12 | D12, D16 | - | pending |
 | six | compatible | - | (none) | D17 | pending |
@@ -72,11 +75,11 @@
 | D16 Module-level __getattr__ (PEP 562) — lazy top-level imports | supported | compatible | - |
 | D17 Import-time monkeypatching (module.__dict__[x]=... at import) | partial | partial | doc 24 LANE B.1 D17 — characterize which import-time mutations are deterministically capturable vs genuinely runtime; no dedicated arc yet (planning input). |
 | D18 Runtime monkeypatching / mock.patch / fixture injection | unsupported | incompatible-by-design | doc 24 LANE A.5 verified-subset policy boundary — permanent exclusion (CLAUDE.md: no runtime monkeypatching). Tracked as a documented design exclusion, not a gap. |
-| D19 Generators / yield / yield from / async generators | unsupported | incompatible-by-design | doc 24 LANE F Arc 5 (D19 generators) + docs/design/generator_fusion.md keystone; LANE D rank 1 (very high effort, 50+ pkgs). |
+| D19 Generators, yield, yield from and async generators | partial | partial | [Suspension implementation and campaign results](../../../../../design/typed_suspension_state_machines.md) and [generator protocol coverage](../language/generator_api_coverage.generated.md). Full cross-target conformance remains open. |
 | D20 async/await core | partial | partial | doc 24 LANE D rank 6 (D20 asyncio runtime-heavy + wasm) + docs/design/foundation/18_asyncio-wasm-event-loop-fix-plan.md. |
 | D21 threading primitives | partial | partial | doc 24 LANE B.1 D21 — full threading-primitive parity arc (pending); wasm threads out of scope. |
 | D22 ctypes / cffi FFI | partial | partial | doc 24 LANE D rank 9 (D22 ctypes/cffi FFI completeness) + COMPILE-PROBE item 7 (CDLL/Structure/c_int round-trip). |
-| D23 CPython C-API extension (binary .so) | bridge | compatible-via-bridge | doc 24 LANE F Arc 3 (finish + prove + reconcile-policy the CPython-ABI bridge: real-wheel proof + two-track policy doc + capability gating); LANE D rank 2. Bridge is ~70% built, gated OFF, unproven against a real published wheel. |
+| D23 Use an existing CPython extension wheel binary | unsupported | incompatible-by-design | The supported extension strategy rebuilds upstream source against libmolt (D28). |
 | D24 Entry-points / plugin discovery (importlib.metadata.entry_points) | supported | compatible | - |
 | D25 Exception __traceback__ chain object model | partial | partial | doc 24 LANE F Arc 5 (D25 traceback object model) + LANE D rank 8. |
 | D26 Regex advanced (lookahead, named groups, backrefs, flag scoping) | unsupported | incompatible-by-design | doc 24 LANE F Arc 5 (D26 regex) + LANE D rank 5 (native engine feature arc). |

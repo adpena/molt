@@ -39,10 +39,12 @@ reports timing and read-only Developer Tools information without changing settin
 
 ### Local repo workflow
 
-Run from the cloned repository root. The commands below work in PowerShell and
-POSIX shells without activating a virtual environment:
+Clone the compiler repository, then create its development environment. In
+PowerShell or a POSIX shell, run:
 
 ```bash
+git clone https://github.com/adpena/molt.git
+cd molt
 uv sync --locked --group dev
 ```
 
@@ -81,7 +83,7 @@ for physical disk admission, Linux filesystem UUID prerequisites and the WSL
 settings boundary.
 The Mac landing runner can opt into Linux gate execution with
 `MOLT_LANDING_GATE_HOST=molt-gate`; see the
-[remote landing contract](design/trunk_loop.md#opt-in-remote-landing-gates).
+[remote landing contract](design/trunk_loop.md#remote-landing-gates).
 The Mac continues to own the queue, merge and push.
 
 For the LLVM backend, follow the [pinned SDK contract](spec/areas/tooling/0001-toolchains.md#canonical-llvm-sdk-readiness);
@@ -100,7 +102,7 @@ one step:
 uv run molt run examples/hello.py
 ```
 
-The first build may compile the compiler backend and runtime. To produce an
+The example prints `42`. The first build may compile the compiler backend and runtime. To produce an
 optimized binary at an explicit path and run it directly on macOS/Linux:
 
 ```bash
@@ -205,8 +207,9 @@ policy. A frontend older than the target compiles every source it can parse:
 CPython's grammar grows by addition, so such a source means the same under the
 target. Source that uses newer syntax needs a frontend at least as new as the
 target, and the build error names the command.
-`molt compare` resolves a matching CPython oracle for that target and refuses an
-explicit interpreter whose exact release differs from the pinned target, before either workload runs.
+`molt compare` requests the pinned CPython release by default. If you supply an
+interpreter path, its major and minor must match the selected target. Record
+the exact interpreter version when sharing a comparison.
 The compiler build continues under the invoking frontend. Numeric `--python`
 selections retain their explicit target shorthand; interpreter paths do not
 silently select a different guest target.
@@ -242,6 +245,10 @@ uv run python -m molt.cli run examples/hello.py
 ```
 
 ## Common Pitfalls
+
+Reassigning a class's `__bases__` raises `TypeError` in a compiled program.
+Declare the intended base in the class definition so the compiler can determine
+its layout and method resolution order. See the [dynamic execution contract](spec/areas/compat/contracts/dynamic_execution_policy_contract.md).
 
 - For a Python/toolchain failure, retain the exact version, platform, command,
   and diagnostic; do not assume a failure on one version applies to all builds.

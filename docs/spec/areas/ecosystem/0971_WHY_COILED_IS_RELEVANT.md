@@ -41,7 +41,7 @@ Coiled is effective because:
 - the developer does not have to redesign their whole system
 
 For Molt, the analogous wedge is:
-- `pip install molt_accel`
+- from the source checkout, `uv sync --locked --extra accel`
 - `@molt_offload(...)`
 - your endpoint/job runs in a Molt worker and you see the win
 

@@ -13,7 +13,7 @@ supports — never asserted as tribal knowledge. Two machine-readable manifests
 encode doc 24's audit:
 
   * tools/ecosystem/dynamism_features.json  — the SINGLE SOURCE OF TRUTH for
-    every dynamism feature's status (supported / typed-shim / bridge / partial /
+    every dynamism feature's status (supported / typed-shim / partial /
     unsupported), each with file:line evidence carried over from doc 24.
   * tools/ecosystem/package_triage.json     — the audited packages, each with
     the features it REQUIRES on its import + commonly-used path.
@@ -29,12 +29,11 @@ The verdict lattice (best -> worst), and the feature-status -> verdict-class map
 
     supported   -> compatible
     typed-shim  -> compatible-via-typed-shim
-    bridge      -> compatible-via-bridge
     partial     -> partial
     unsupported -> incompatible-by-design
 
 `compatible` is the top: a package requiring NO non-supported feature (empty
-required set) is trivially compatible.
+required set) has no modeled feature blocker; its compile probe is separate.
 
 What this guard enforces (fail-closed everywhere)
 -------------------------------------------------
@@ -121,7 +120,6 @@ MATRIX_PATH = (
 VERDICT_ORDER = [
     "compatible",
     "compatible-via-typed-shim",
-    "compatible-via-bridge",
     "partial",
     "incompatible-by-design",
 ]
@@ -133,7 +131,6 @@ VERDICT_RANK = {v: i for i, v in enumerate(VERDICT_ORDER)}
 STATUS_TO_VERDICT = {
     "supported": "compatible",
     "typed-shim": "compatible-via-typed-shim",
-    "bridge": "compatible-via-bridge",
     "partial": "partial",
     "unsupported": "incompatible-by-design",
 }
@@ -396,7 +393,14 @@ def verdict_distribution_for_names(
 def load_baseline() -> dict:
     if not BASELINE_PATH.exists():
         return {}
-    return json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    # The retired CPython bridge never verified an extension. Its historical
+    # rows count toward partial when comparing against the source-rebuild model.
+    for entry in baseline["packages"].values():
+        if entry["verdict"] == "compatible-via-bridge":
+            entry["verdict"] = "partial"
+            baseline["partial_ceiling"] += 1
+    return baseline
 
 
 def _baseline_payload(derived: dict[str, dict]) -> dict:
@@ -667,20 +671,32 @@ MATRIX_HEADER = (
 )
 
 
-def render_matrix(derived: dict[str, dict], features: dict[str, dict]) -> str:
-    triage = load_triage()
+def render_matrix(
+    derived: dict[str, dict], features: dict[str, dict], triage: dict[str, dict]
+) -> str:
     dist = verdict_distribution(derived)
     lines: list[str] = [MATRIX_HEADER]
-    lines.append("# Ecosystem Compatibility Matrix (derived)\n")
+    lines.append("# Ecosystem package assessments\n")
     lines.append(
-        "> Verdicts are DERIVED as the min over each package's required dynamism "
-        "features (doc 24 Lane B/C). `compatible-via-bridge` involves the CPython-"
-        "ABI bridge whose policy is an OPEN USER DECISION (doc 24 OQ1). All "
-        "`compile_probe` are `pending` — no package is molt-build-verified yet "
-        "(fail-closed).\n"
+        "These assessments apply the catalog from an earlier "
+        "[ecosystem audit](../../../../../design/foundation/24_ecosystem_compat_gap_audit.md) "
+        "to each package’s recorded import and call paths. The "
+        "[current Python contract](../../contracts/verified_subset_contract.md) owns "
+        "language exclusions. A `compatible` assessment means the "
+        "catalog lists no required feature blocker. The compile probe records the "
+        "separate package build check. Qualifying a workload also requires execution "
+        "on its named configuration. "
+        "[Compatibility evidence](../../README.md)\n"
     )
-    lines.append("## Verdict distribution\n")
-    lines.append("| Verdict class | Count |")
+    lines.append(
+        "Extensions must be rebuilt from source against libmolt. "
+        "[Extension ABI](../../contracts/libmolt_extension_abi_contract.md) · "
+        "[Python execution policy](../../contracts/cpython_bridge_policy.md)\n"
+    )
+    pending = sum(pkg["compile_probe_status"] == "pending" for pkg in triage.values())
+    lines.append(f"Pending package compile probes: **{pending} of {len(triage)}**.\n")
+    lines.append("## Feature assessment distribution\n")
+    lines.append("| Feature assessment | Packages |")
     lines.append("|---|---|")
     for v in VERDICT_ORDER:
         lines.append(f"| {v} | {dist[v]} |")
@@ -688,7 +704,7 @@ def render_matrix(derived: dict[str, dict], features: dict[str, dict]) -> str:
     lines.append("")
     lines.append("## Packages\n")
     lines.append(
-        "| Package | Verdict | Hardest feature | Required | Optional | Probe |"
+        "| Package | Feature assessment | Hardest feature | Required | Optional | Compile probe |"
     )
     lines.append("|---|---|---|---|---|---|")
     for name in sorted(derived):
@@ -697,11 +713,8 @@ def render_matrix(derived: dict[str, dict], features: dict[str, dict]) -> str:
         req = ", ".join(sorted(pkg.get("required_features", []))) or "(none)"
         opt = ", ".join(sorted(pkg.get("optional_features", []))) or "-"
         hf = d["hardest_feature"] or "-"
-        note = ""
-        if d["verdict"] == "compatible-via-bridge":
-            note = " (policy decision pending — doc 24 OQ1)"
         lines.append(
-            f"| {name} | {d['verdict']}{note} | {hf} | {req} | {opt} | "
+            f"| {name} | {d['verdict']} | {hf} | {req} | {opt} | "
             f"{pkg.get('compile_probe_status')} |"
         )
     lines.append("")
@@ -732,7 +745,7 @@ def cmd_update_matrix() -> int:
         )
         return 1
     MATRIX_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _write_text_lf(MATRIX_PATH, render_matrix(derived, features))
+    _write_text_lf(MATRIX_PATH, render_matrix(derived, features, triage))
     print(f"matrix regenerated: {MATRIX_PATH.relative_to(ROOT)}")
     return 0
 
@@ -742,7 +755,7 @@ def cmd_matrix() -> int:
     triage = load_triage()
     _f = validate_features(features)
     _t, derived = validate_triage(triage, features)
-    print(render_matrix(derived, features))
+    print(render_matrix(derived, features, triage))
     return 0
 
 

@@ -200,7 +200,7 @@ rejected before admission or evidence interpretation, not collapsed by a decoder
 Provider v4 records lexical compiler entrypoints, content images, target commands,
 the managed WASI SDK generation and the selected SDK compiler-rt archive.
 Native and freestanding C/C++ roles also retain their required compiler-phase
-helpers through the shared [development tool capture authority](../spec/areas/tooling/0001-toolchains.md#native-c-processes-in-development-proofs). Capture
+helpers through the shared [development tool capture authority](../spec/areas/tooling/0001-toolchains.md#native-cc-processes-in-development-proofs). Capture
 uses the explicit selected environment; validation consumes recorded identities.
 The child consumes the captured archive through the queue-owned link-input
 contract instead of rediscovering it. The strict v2 link-input contract lives in

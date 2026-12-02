@@ -22,7 +22,7 @@ required_markers = [
 [[authority]]
 path = "ROADMAP.md"
 required_markers = [
-  "Molt's first public release is v0.1 (owner decision 2026-11-05)",
+  "v0.1 is the planned preview under the current acceptance contract (owner decision 2026-11-05)",
   "String-literal identity is absolute poison",
   "typed refusal",
   "No import-system redesign lands unless the `test_importlib` cell",

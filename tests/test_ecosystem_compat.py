@@ -95,12 +95,17 @@ def test_committed_manifests_pass(guard):
 def test_committed_matrix_is_not_stale(guard, tmp_path, monkeypatch):
     # The generated matrix must equal a fresh render of the committed manifests.
     features = guard.load_features()
-    _problems, derived = guard.validate_triage(guard.load_triage(), features)
-    fresh = guard.render_matrix(derived, features)
+    triage = guard.load_triage()
+    _problems, derived = guard.validate_triage(triage, features)
+    fresh = guard.render_matrix(derived, features, triage)
     committed = guard.MATRIX_PATH.read_text(encoding="utf-8")
     assert fresh == committed, (
         "ecosystem_compat_matrix.generated.md is stale; regenerate with --update-matrix"
     )
+    triage["markupsafe"]["compile_probe_status"] = "fail"
+    updated = guard.render_matrix(derived, features, triage)
+    assert "**25 of 26**" in updated
+    assert "| markupsafe | partial | D28 | D28 | - | fail |" in updated
 
 
 def test_distribution_is_deterministic(guard):
@@ -114,19 +119,42 @@ def test_distribution_is_deterministic(guard):
     # Live distribution after D16 (module-level __getattr__, PEP 562) graduated
     # unsupported -> supported: rich flipped incompatible -> compatible.
     assert dist["compatible"] == 11
-    assert dist["compatible-via-bridge"] == 1
     assert dist["incompatible-by-design"] == 3
-    assert dist["partial"] == 8
+    assert dist["partial"] == 9
+
+
+def test_extension_rows_distinguish_binary_and_source_paths(guard):
+    features = guard.load_features()
+    triage = guard.load_triage()
+    assert guard.derive_verdict(["D23"], features) == ("incompatible-by-design", "D23")
+    assert guard.derive_verdict(
+        triage["markupsafe"]["required_features"], features
+    ) == ("partial", "D28")
+    assert triage["markupsafe"]["compile_probe_status"] == "pending"
+
+
+def test_retired_bridge_baseline_preserves_existing_ratchet(sandbox, guard):
+    sandbox.make_baseline()
+    prior = sandbox.load(sandbox.BASELINE_PATH)
+    prior["packages"]["markupsafe"]["verdict"] = "compatible-via-bridge"
+    prior["partial_ceiling"] -= 1
+    sandbox.save(sandbox.BASELINE_PATH, prior)
+    assert guard.cmd_update_baseline() == 0
+    assert (
+        sandbox.load(sandbox.BASELINE_PATH)["packages"]["markupsafe"]["verdict"]
+        == "partial"
+    )
 
 
 def test_min_is_worst_class(guard):
     # A package mixing supported + unsupported must derive incompatible (min).
-    # Uses D19 (generators, still unsupported) as the worst feature — D16
-    # graduated to supported, so it no longer drives an incompatible verdict.
+    # Source-recompiled extensions and suspension have partial evidence. A
+    # requirement for an existing CPython wheel stays a design exclusion.
     features = guard.load_features()
-    verdict, hardest = guard.derive_verdict(["D2", "D19", "D12"], features)
+    assert guard.derive_verdict(["D2", "D19", "D12"], features) == ("partial", "D19")
+    verdict, hardest = guard.derive_verdict(["D28", "D23", "D19"], features)
     assert verdict == "incompatible-by-design"
-    assert hardest == "D19"
+    assert hardest == "D23"
     # Empty required set is the top of the lattice.
     assert guard.derive_verdict([], features) == ("compatible", None)
     # Numeric (not lexicographic) tie-break: D2 wins over D10, not "D10".
@@ -188,8 +216,8 @@ def test_fail_unsupported_missing_excluded_feature(sandbox, guard):
 def test_fail_unsupported_missing_tracking(sandbox, guard):
     sandbox.make_baseline()
     f = sandbox.load(sandbox.FEATURES_PATH)
-    # D19 (generators) is still unsupported; its tracking must be present.
-    f["features"]["D19"]["tracking"] = ""  # anti-parking-lot
+    # Loading an existing CPython extension wheel is excluded.
+    f["features"]["D23"]["tracking"] = ""
     sandbox.save(sandbox.FEATURES_PATH, f)
     assert guard.cmd_check(False) == 1
 
