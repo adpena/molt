@@ -1755,3 +1755,11 @@ release successful leases; an acquisition failure does not try iteration.
 This observation excludes allocation failure, mutable initializers,
 length-hint callbacks, and encoded text. See [CPython bytes](https://github.com/python/cpython/blob/v3.15.2/Objects/bytesobject.c)
 and [bytearray](https://github.com/python/cpython/blob/v3.15.2/Objects/bytearrayobject.c).
+
+`class.subscription` observes metaclass item-hook precedence, optional
+lookup of `__class_getitem__`, inherited class binding, and error custody.
+A metaclass result of `NotImplemented` is returned rather than triggering
+fallback. An absent or None class hook does not make the class generic.
+Exact built-in `type` and `list` produce aliases with their original
+arguments; plain `str` does not. See [PEP 560](https://peps.python.org/pep-0560/)
+and [CPython subscript dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).

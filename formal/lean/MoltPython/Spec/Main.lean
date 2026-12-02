@@ -108,6 +108,7 @@ private def response (args : Json) : Except String Json := do
     | "object.optional_attribute" => args.getObjValAs? (List Json) "inputs" >>= optionalAttributeOutputs
     | "object.fallback_capture" => args.getObjValAs? (List Json) "inputs" >>= fallbackCaptureOutputs
     | "object.class_hooks" => args.getObjValAs? (List Json) "inputs" >>= classHookOutputs
+    | "class.subscription" => args.getObjValAs? (List Json) "inputs" >>= classIndexOutputs
     | "object.class_keywords" => args.getObjValAs? (List Json) "inputs" >>= classKeywordOutputs
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs

@@ -856,3 +856,15 @@ model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
 checker = "formal/tests/check_python_bytes_construction.py"
 reference_operation = "builtin.bytes_construction"
 next = "Run existing count controls in compiled guests; route richer one-source cases separately."
+
+[[fixtures]]
+path = "tests/differential/basic/class_inline_construction.py"
+sha256 = "77ee688fdfa7825818ceee73715682bea61578560d425d30693c1d318c3a68ca"
+
+[[fixtures.observations]]
+id = "class.subscript-hook"
+description = "Select a class indexing hook and pass the original key to its bound receiver."
+model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
+checker = "formal/tests/check_python_class_subscription.py"
+reference_operation = "class.subscription"
+next = "Run ordinary and optional metaclass lookup cases in compiled native and Wasm guests."

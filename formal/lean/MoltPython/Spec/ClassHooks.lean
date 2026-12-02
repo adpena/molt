@@ -113,4 +113,41 @@ end ClassKeywords
 def classKeywordOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM ClassKeywords.probe
 
+private def classIndexProbe (row : Lean.Json) : Except String Lean.Json := do
+  let metaChoice ← row.getObjValAs? String "meta"
+  let hook ← row.getObjValAs? String "hook"
+  let lookup ← row.getObjValAs? String "lookup"
+  let target ← row.getObjValAs? String "target"
+  if !["omit", "return", "error", "notimpl"].contains metaChoice ||
+      !["omit", "return", "error", "none", "noncallable"].contains hook ||
+      !["ordinary", "missing", "error", "supply"].contains lookup ||
+      !["base", "derived", "type", "list", "str"].contains target ||
+      (["type", "list", "str"].contains target &&
+        (metaChoice != "omit" || hook != "omit" || lookup != "ordinary")) then
+    throw "unsupported class indexing observation"
+  let result (trace : List Lean.Json) (value : List Lean.Json) :=
+    Lean.Json.arr #[Lean.toJson trace, Lean.Json.arr (value.toArray)]
+  let failed (trace : List Lean.Json) (kind : String) (same : Bool := false) :=
+    result trace [Lean.toJson "raise", Lean.toJson kind, Lean.toJson same, Lean.toJson true]
+  let ok (trace : List Lean.Json) (which : String) :=
+    result trace [Lean.toJson "return", Lean.toJson which, Lean.toJson true]
+  let binding (which : String) := Lean.Json.arr #[Lean.toJson which, Lean.toJson true, Lean.toJson true]
+  if ["type", "list"].contains target then
+    return result [] [Lean.toJson "alias", Lean.toJson true, Lean.toJson true, Lean.toJson true]
+  if target == "str" then return failed [] "TypeError"
+  let metaTrace := [binding "meta"]
+  if metaChoice == "return" then return ok metaTrace "marker"
+  if metaChoice == "notimpl" then return ok metaTrace "notimpl"
+  if metaChoice == "error" then return failed metaTrace "LookupError" true
+  let trace := if lookup == "ordinary" then [] else [Lean.toJson ["lookup"]]
+  if lookup == "error" then return failed trace "LookupError" true
+  if lookup == "missing" then return failed trace "TypeError"
+  if lookup == "supply" then return ok (trace ++ [binding "provided"]) "marker"
+  if hook == "return" then return ok (trace ++ [binding "class"]) "marker"
+  if hook == "error" then return failed (trace ++ [binding "class"]) "LookupError" true
+  return failed trace "TypeError"
+
+def classIndexOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM classIndexProbe
+
 end MoltPython.Spec
