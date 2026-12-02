@@ -121,6 +121,57 @@ the public command's wall time. Imre's checked CLI rejected this SQLGlot
 input at the sealed export `builtins.type`; it supplies no equivalent cold
 build timing.
 
+### Work that can disappear across compiler stages
+
+The Rust port has three opportunities to change how much work the product
+performs. The SQLGlot fixture gives each one a falsifiable test.
+
+1. **Discover dependencies once per semantic change.** Cold discovery
+   parsed 181 sources. It recorded 51,167 import-query observations over
+   5,899 distinct scopes. Its 1,961 resident owner batches spent 4.09 s in
+   measured round trips. The expensive question is which changes require
+   another binding or demand computation. A resident Rust query can retain
+   the exact dependencies it read, including absent providers and namespace
+   writes. A revision that changes their answer must reach the consumers.
+   A different revision that preserves the answer should stop there. Check
+   the resulting graph against a fresh solve after addition, withdrawal,
+   rebinding and reversal. Incremental whole-program lattice analysis
+   makes the sensitivity of the result to an edit an empirical question.
+   [Szabó et al., PLDI 2021](https://doi.org/10.1145/3453483.3454026)
+2. **Keep declarations and their effects distinct.** In the edited
+   61,990,440-byte native executable, module initializers and their chunks
+   occupy 12,740,104 of 53,716,432 machine-code bytes. Python callable
+   bodies occupy another 39,858,952. Bloaty and Mach-O function starts
+   independently give these linked text sizes. Represent code identity, parameter
+   layout and source positions once. Keep default evaluation, decorator
+   calls, class namespace stores and failure order in the executable
+   sequence wherever Python can observe them. Count eliminated operations
+   at frontend publication, terminal IR and linked text. Validate the
+   native and Wasm outputs with a custom class namespace that observes
+   stores and a getter or decorator that raises.
+3. **Carry semantic identity to the consumer that can use it.** In the
+   edited fixture, an ARM64 call in `_traverse_ctes_poll` loads
+   `scope.ctes` with the generic attribute cache. The source declares
+   `scope: Scope`, and `Scope` is decorated. The annotation identifies
+   a candidate class. The live class, attribute hooks and descriptor
+   determine the actual lookup. A guarded lookup can reuse the selection
+   and still invoke the current getter on each access. Check replacing
+   the descriptor or changing a base between generator resumptions, and
+   passing an unrelated receiver. This is also a test of which facts
+   survive suspension and cross-module publication. Profile-guided
+   receiver selection has precedent in SELF.
+   [Hölzle and Ungar, PLDI 1994](https://bibliography.selflanguage.org/_static/type-feedback.pdf)
+
+An edit also shows where the backend can stop earlier. LLVM workers reused
+370 of 372 application objects, yet the backend spent 41.42 s and prepared
+a terminal plan covering 4,013 functions. Three functions went to the two
+new worker jobs. Identify what changed in the existing plan before
+reconstructing all constituents. Code slots, shared ABI, callbacks, import
+registry entries and externally reachable functions are part of the proof.
+Use a fresh build and an independently executed guest to check the result.
+Report cold compilation, edit latency, startup, repeated guest execution,
+peak memory and deployed bytes separately for native and linked Wasm.
+
 ### Sharing the parsed module with ty
 
 For each admitted file and target Python version, the resident Rust frontend can hold
