@@ -1147,3 +1147,11 @@ Callbacks which mutate the dictionary, subclass `__missing__`, resize races,
 and general table behavior are outside this observation. The existing
 plain-key fixture is associated only with insertion order, not all of these
 key and hook observations. No compiled Molt target is claimed.
+
+`dict.missing` shares the ordered dictionary model. Only an absent subscription
+can consult the subclass's class-defined hook; a normal attribute lookup or
+instance binding is not used. The hook may return without inserting, explicitly
+insert a different value, or propagate the same exception. The four-version
+CPython checker also distinguishes a noncallable descriptor and confirms that
+`get`, `pop`, `setdefault`, and membership do not consult the hook. Lean proves
+the dispatch guard; descriptor code and compiled Molt parity are separate.

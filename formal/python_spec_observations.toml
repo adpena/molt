@@ -473,3 +473,15 @@ model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_key_identity.py"
 reference_operation = "dict.key_identity"
 next = "Run the exact compiled fixture separately; this plain-key fixture is not an oracle for effectful equality or key object identity."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_subclass_missing.py"
+sha256 = "2c9b17cbd9d8bec092ba76669c3ec833d5b01d03f9a74a3265da4e3646e36af7"
+
+[[fixtures.observations]]
+id = "dict.subclass-missing-subscription"
+description = "A dict subclass subscription of an absent key may dispatch to a class-defined __missing__."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_missing.py"
+reference_operation = "dict.missing"
+next = "Verify the exact compiled fixture separately; it does not cover descriptor errors, callback mutation, or direct dictionary methods."

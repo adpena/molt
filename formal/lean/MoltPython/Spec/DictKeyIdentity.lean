@@ -1,6 +1,6 @@
 import Lean.Data.Json
 
-/-! Ordered exact dictionaries with pure controlled key probes. -/
+/-! Ordered dictionary entries and exact/subclass lookup observations. -/
 set_option autoImplicit false
 
 namespace MoltPython.Spec.DictKeyIdentity
@@ -80,5 +80,60 @@ private def probe (row : Json) : Except String Json := do
 
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM probe
+
+private inductive MissingOperation where
+  | subscript | get | pop | popDefault | setDefault | contains
+  deriving DecidableEq
+
+private def decodeMissingOperation (op : String) : Except String MissingOperation :=
+  match op with
+  | "getitem" => .ok .subscript
+  | "get" => .ok .get
+  | "pop" => .ok .pop
+  | "pop-default" => .ok .popDefault
+  | "setdefault" => .ok .setDefault
+  | "contains" => .ok .contains
+  | _ => .error "unknown dictionary missing operation"
+
+private def consultMissing (op : MissingOperation) (present : Bool) : Bool :=
+  !present && decide (op = .subscript)
+
+private theorem consultMissing_iff (op : MissingOperation) (present : Bool) :
+    consultMissing op present = true ↔ present = false ∧ op = .subscript := by
+  cases present <;> cases op <;> decide
+
+private def methodError (name : String) (original : Bool := false) : Json :=
+  .arr #[toJson "error", toJson name, toJson original]
+
+private def probeMissing (row : Json) : Except String Json := do
+  let op ← decodeMissingOperation (← row.getObjValAs? String "operation")
+  let hook ← row.getObjValAs? String "hook"
+  let present ← row.getObjValAs? Bool "present"
+  if !["absent", "bound", "raises", "inserts", "instance", "noncallable"].contains hook then
+    throw "unknown dictionary missing hook"
+  let oneEntry (value : Nat) : List Entry := [⟨"key", value⟩]
+  let entries := if present then oneEntry 5 else []
+  let answerValue (value : Json) (next : List Entry := entries) :=
+    answer [] (returnValue value) next
+  let five := toJson (5 : Nat)
+  if consultMissing op present then
+    let descriptor := toJson "descriptor"
+    let called := [descriptor, toJson "missing-call"]
+    return match hook with
+    | "bound" => answer called (returnValue (toJson (42 : Nat))) entries
+    | "raises" => answer called (methodError "RuntimeError" true) entries
+    | "inserts" => answer called (returnValue (toJson (42 : Nat))) (oneEntry 81)
+    | "noncallable" => answer [descriptor] (methodError "TypeError") entries
+    | _ => answer [] (methodError "KeyError") entries
+  return match op with
+  | .subscript => answerValue five
+  | .get => answerValue (if present then five else toJson "fallback")
+  | .pop => if present then answerValue five [] else answer [] (methodError "KeyError") []
+  | .popDefault => answerValue (if present then five else toJson "fallback") []
+  | .setDefault => if present then answerValue five else answerValue (toJson (9 : Nat)) (oneEntry 9)
+  | .contains => answerValue (toJson present)
+
+def missingOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM probeMissing
 
 end MoltPython.Spec.DictKeyIdentity
