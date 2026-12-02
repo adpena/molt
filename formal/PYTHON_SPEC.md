@@ -1245,3 +1245,11 @@ original ambient context. The default is returned by identity, and
 [CPython's optional accessor](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c#L1393-L1450)
 and [fallback slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160)
 are the reference. Module hooks and synthetic error metadata are separate.
+
+`object.fallback_capture` separates the fallback selected at lookup entry
+from class edits performed by an executing getter. The current lookup still
+calls its original fallback on a miss, including when the getter replaced
+or removed it. A fallback installed during a lookup without one is visible
+only to a later lookup. A returned value or non-attribute failure calls no
+fallback. These are observable obligations for descriptor caches and direct
+field paths. See [CPython's fallback slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160).

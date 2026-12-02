@@ -240,4 +240,63 @@ private def optionalProbe (row : Lean.Json) : Except String Lean.Json := do
 def optionalAttributeOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM optionalProbe
 
+private inductive FallbackHook where
+  | absent | old | fresh
+  deriving DecidableEq
+
+private inductive HookEdit where
+  | install | remove | keep
+
+private def editedHook (hook : FallbackHook) : HookEdit → FallbackHook
+  | .install => .fresh
+  | .remove => .absent
+  | .keep => hook
+
+private def selectFallback (initial : FallbackHook) (result : String) : FallbackHook :=
+  if result == "missing" then initial else .absent
+
+private theorem nonmissing_never_calls_fallback (hook : FallbackHook)
+    (result : String) (guard : result ≠ "missing") :
+    selectFallback hook result = .absent := by
+  simp [selectFallback, guard]
+
+private def stepRead (before : FallbackHook) (edit : HookEdit) (result : String) :
+    FallbackHook × FallbackHook :=
+  (selectFallback before result, editedHook before edit)
+
+private theorem firstLookupUsesCapturedHook (before : FallbackHook) (edit : HookEdit) :
+    (stepRead before edit "missing").1 = before := rfl
+
+private def observeCapturedRead (hook : FallbackHook) (result : String) (first : Bool) :
+    List Lean.Json × Lean.Json :=
+  let getter : Lean.Json := .arr #[Lean.toJson "getter", Lean.toJson first]
+  let ret (label : String) := Lean.toJson ["return", label]
+  let fail (name : String) := Lean.toJson ["error", name]
+  match hook with
+  | .absent =>
+    ([getter], if result == "missing" then fail "AttributeError"
+      else if result == "failure" then fail "RuntimeError" else ret "property")
+  | .old | .fresh =>
+    let label := if hook == .old then "old" else "new"
+    ([getter, Lean.toJson ["fallback", label, "x"]], ret label)
+
+private def captureProbe (row : Lean.Json) : Except String Lean.Json := do
+  let dispatch ← row.getObjValAs? String "dispatch"
+  if !["property", "override"].contains dispatch then throw "unknown lookup dispatch"
+  let initial := if (← row.getObjValAs? Bool "original") then FallbackHook.old else .absent
+  let edit ← match (← row.getObjValAs? String "edit") with
+    | "install" => pure HookEdit.install
+    | "remove" => pure HookEdit.remove
+    | "keep" => pure HookEdit.keep
+    | _ => throw "unknown fallback edit"
+  let result ← row.getObjValAs? String "result"
+  if !["missing", "value", "failure"].contains result then throw "unknown getter result"
+  let (captured, current) := stepRead initial edit result
+  let (firstTrace, first) := observeCapturedRead captured result true
+  let (nextTrace, next) := observeCapturedRead (selectFallback current result) result false
+  return .arr #[Lean.toJson (firstTrace ++ nextTrace), Lean.toJson [first, next]]
+
+def fallbackCaptureOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM captureProbe
+
 end MoltPython.Spec

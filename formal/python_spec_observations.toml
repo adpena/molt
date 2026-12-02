@@ -570,3 +570,15 @@ model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
 checker = "formal/tests/check_python_optional_attribute.py"
 reference_operation = "object.optional_attribute"
 next = "Verify compiled exact fixture; this association does not cover the module protocol, isinstance, or generated missing-attribute metadata."
+
+[[fixtures]]
+path = "tests/differential/basic/descriptor_dispatch_mutation.py"
+sha256 = "225e64b0c96369a1a674ab041452426af2f02a58b82bc497670d30e413bb3e4d"
+
+[[fixtures.observations]]
+id = "attribute.captured-fallback-survives-edit"
+description = "Retain the original class fallback for the current miss even when the getter publishes another hook during that lookup."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_attribute_fallback_capture.py"
+reference_operation = "object.fallback_capture"
+next = "Run the exact application fixture separately; the captured-fallback observation does not cover its other descriptor mutation routes."
