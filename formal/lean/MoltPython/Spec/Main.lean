@@ -90,6 +90,7 @@ private def response (args : Json) : Except String Json := do
     | "syntax.nested_assignment" => args.getObjValAs? (List Json) "inputs" >>= nestedAssignmentOutputs
     | "syntax.nested_delete" => args.getObjValAs? (List Json) "inputs" >>= nestedDeleteOutputs
     | "control.handler_target" => args.getObjValAs? (List Json) "inputs" >>= handlerTargetOutputs
+    | "control.handler_suspension" => args.getObjValAs? (List Json) "inputs" >>= handlerSuspensionOutputs
     | "object.class_descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= classDescriptorReadOutputs
     | "object.descriptor_write" => args.getObjValAs? (List Json) "inputs" >>= descriptorWriteOutputs
     | "object.optional_attribute" => args.getObjValAs? (List Json) "inputs" >>= optionalAttributeOutputs

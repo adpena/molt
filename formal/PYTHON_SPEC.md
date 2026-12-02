@@ -1599,3 +1599,14 @@ the outgoing exception identity and context, and covers normal exit,
 return, break, continue, explicit raise and bare raise. It does not yet
 cover suspension or module-level binding by this operation.
 See [Python's exception clause rules](https://docs.python.org/3/reference/compound_stmts.html#except-clause).
+
+`control.handler_suspension` combines the named-cell cleanup rule with a
+synchronous generator suspended inside an exception handler. A closure
+read while suspended still sees the alias, including a replacement. Normal
+resumption via next or send restores the handled exception; close and
+throw leave through the handler cleanup without running the usual resumed
+body. The outer finally observes an empty alias but the correct current
+exception. The checker retains the injected exception identity and context.
+See [the exception clause](https://docs.python.org/3/reference/compound_stmts.html#except-clause)
+and [PEP 342](https://peps.python.org/pep-0342/).
+It does not establish garbage-collection finalization or guest execution.

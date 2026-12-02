@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.ControlProtocol
 
 /-! Bounded synchronous generator control with a live exception handler and
 comparison of return payloads across the 3.13 close result change. -/
@@ -78,4 +79,56 @@ private def probe (row : Lean.Json) : Except String Lean.Json := do
 def generatorControlOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probe
 
+end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace SuspendedHandler
+
+/-- Use the named handler cleanup only when control leaves the scope.
+    Suspension itself leaves both the captured cell and handled state live. -/
+def pausedCell (rebound : Bool) : CellStore String :=
+  [some (if rebound then "replacement" else "held")]
+
+def observeCell (store : CellStore String) : String :=
+  match readCell .free ((store.read 0).join) with
+  | .ok value => value
+  | .error _ => "unbound"
+
+theorem suspended_target_retains_rebound_value :
+    observeCell (pausedCell true) = "replacement" := rfl
+
+theorem resumed_exit_clears_target (rebound : Bool) :
+    (HandlerTarget.clearNamed (pausedCell rebound) 0).map observeCell = some "unbound" := by
+  cases rebound <;> rfl
+
+private def observe (action : Action) (rebound : Bool) : Json :=
+  let paused := pausedCell rebound
+  let retained := observeCell paused
+  let after := ((HandlerTarget.clearNamed paused 0).map observeCell).getD "unbound"
+  let yielded : Json := .arr #[toJson "before-yield", toJson retained, toJson true]
+  let closeOrThrow := action == .close || action == .throwError
+  let resume : Json := .arr #[toJson "resumed", toJson retained, toJson true,
+    if action == .sendValue then toJson (19 : Nat) else .null]
+  let pending : Json := if action == .close then toJson "GeneratorExit"
+    else if action == .throwError then toJson "LookupError" else .null
+  let events := [yielded] ++ (if closeOrThrow then [] else [resume]) ++
+    [.arr #[toJson "finally", toJson after, pending]]
+  let result : Json := match action with
+    | .close => toJson ["return"]
+    | .throwError => .arr #[toJson "raise", toJson true, toJson true]
+    | _ => .arr #[toJson "stop", toJson true]
+  .arr #[toJson events, toJson retained, result, toJson after]
+
+private def probe (row : Json) : Except String Json := do
+  let ending ← row.getObjValAs? String "ending"
+  let action : Action ← if ending == "send" then pure .sendValue else Action.parse ending
+  unless ["next", "send", "close", "throw"].contains ending do throw "unsupported suspended handler action"
+  return observe action (← row.getObjValAs? Bool "replace")
+
+end SuspendedHandler
+
+def handlerSuspensionOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM SuspendedHandler.probe
 end MoltPython.Spec
