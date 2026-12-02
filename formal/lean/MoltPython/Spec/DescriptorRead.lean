@@ -299,4 +299,66 @@ private def captureProbe (row : Lean.Json) : Except String Lean.Json := do
 def fallbackCaptureOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM captureProbe
 
+
+/-- Stage MATCH_CLASS reads. Optional lookup supplies values or failure; this
+    rule does not choose descriptors or recursively evaluate subpatterns. -/
+private def patternNames (shape : String) : Option (List String) :=
+  match shape with
+  | "exact" => some ["x", "y"]
+  | "name-subclass" => some ["x", ""]
+  | "duplicate" => some ["x", "x"]
+  | "empty" | "absent" => some []
+  | _ => none
+
+private def stagePatternAttrs (names seen events : List String) (route : String) :
+    List String × List String :=
+  match names with
+  | [] => (events, ["match"])
+  | name :: later =>
+    if name == "" then (events, ["type", "name"])
+    else if seen.contains name then (events, ["type", "duplicate"])
+    else
+      let next := events ++ [name]
+      if name == "x" && route == "missing" then (next, ["miss"])
+      else if name == "x" && route == "failure" then (next, ["error", "same"])
+      else stagePatternAttrs later (name :: seen) next route
+
+private theorem duplicate_pattern_name_does_not_read (name : String) (later seen trace : List String)
+    (route : String) (nonempty : name ≠ "") (seenName : name ∈ seen) :
+    stagePatternAttrs (name :: later) seen trace route = (trace, ["type", "duplicate"]) := by
+  simp [stagePatternAttrs, nonempty, seenName]
+
+private def classPatternProbe (row : Lean.Json) : Except String Lean.Json := do
+  let shape ← row.getObjValAs? String "shape"
+  let route ← row.getObjValAs? String "route"
+  let count ← row.getObjValAs? Nat "positional"
+  let kw ← row.getObjValAs? String "keyword"
+  let mode ← row.getObjValAs? String "mode"
+  let literal ← row.getObjValAs? Bool "literal"
+  let admitted ← row.getObjValAs? Bool "admitted"
+  if !["exact", "name-subclass", "duplicate", "empty", "absent", "tuple-subclass"].contains shape ||
+    !["normal", "missing", "failure", "edit"].contains route || count > 3 ||
+    !["none", "x", "z"].contains kw || !["ordinary", "int-child"].contains mode ||
+    (literal && count == 0) then throw "unsupported class pattern scenario"
+  let keywords := if kw == "none" then [] else [kw]
+  let (events, status) :=
+    if !admitted then ([], ["miss"])
+    else if count == 0 then stagePatternAttrs keywords [] [] route
+    else
+      match patternNames shape with
+      | none => ([], ["type", "tuple"])
+      | some names =>
+        if shape == "absent" && mode == "int-child" then
+          if count == 1 then
+            let (trace, action) := stagePatternAttrs keywords [] [] route
+            (trace, if action == ["match"] then ["self"] else action)
+          else ([], ["type", "arity"])
+        else if count > names.length then ([], ["type", "arity"])
+        else stagePatternAttrs (names.take count ++ keywords) [] [] route
+  let result := if literal && (status == ["match"] || status == ["self"]) then ["miss"] else status
+  return Lean.toJson [events, result]
+
+def classPatternOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM classPatternProbe
+
 end MoltPython.Spec

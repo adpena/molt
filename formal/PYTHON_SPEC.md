@@ -1391,3 +1391,17 @@ original still supplies the hint. Fixed unpack has no list or hint stage.
 An early prefix stop skips the hint, and callback failures preserve their
 identity. The bounded oracle exercises both source forms and a star-only
 pattern. See [CPython's unpack helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L2358-L2453).
+
+`pattern.class_attributes` checks the attribute batch after the instance
+test. A keyword-only match skips `__match_args__`. A positional match
+retains one exact tuple even when an attribute callback replaces it on
+the class, and consumed names must be exact strings. A duplicate is
+rejected when reached, before reading that attribute again. A missing
+attribute makes the pattern miss; other lookup errors keep their identity.
+Attributes are collected before checking the literal subpattern. The
+inherited built-in match-self rule applies only when `__match_args__`
+is absent. The bounded oracle covers ordinary classes and an int subtype;
+it does not model arbitrary instance checks, metaclass lookup, or
+recursive class patterns. See [CPython's class-match helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L663).
+Molt's frontend currently tests tuple/string membership rather than exact
+types at this boundary; that is a source/IR finding, not a guest result.
