@@ -1,0 +1,109 @@
+"""Count the tracked Python implementation in the compiler migration at a Git revision."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+import subprocess
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+AREAS = ("src/molt/frontend", "src/molt/compiler_analysis", "src/molt/cli")
+
+
+@dataclass
+class Count:
+    files: int = 0
+    lines: int = 0
+    generated_files: int = 0
+    generated_lines: int = 0
+
+
+def git(*args: str, stdin: bytes | None = None) -> bytes:
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], input=stdin)
+
+
+def area(path: Path) -> str:
+    package = path.parts[2]
+    if package == "frontend":
+        return "frontend/" + (path.parts[3] if len(path.parts) > 4 else "package")
+    if package == "cli" and path.name.startswith("frontend_"):
+        return "cli/frontend_*"
+    return "cli/other" if package == "cli" else package
+
+
+def snapshot(revision: str) -> tuple[str, dict[str, Count]]:
+    commit = (
+        git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+        .decode()
+        .strip()
+    )
+    manifest = tomllib.loads(
+        git("show", f"{commit}:tools/generator_manifest.toml").decode()
+    )
+    generated = {path for entry in manifest["generator"] for path in entry["outputs"]}
+    empty_tree = git("hash-object", "-t", "tree", "--stdin", stdin=b"").decode().strip()
+    records = git(
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        empty_tree,
+        commit,
+        "--",
+        *AREAS,
+    )
+    counts: dict[str, Count] = defaultdict(Count)
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        added, _, encoded = record.split(b"\t", 2)
+        path = Path(encoded.decode())
+        if path.suffix != ".py":
+            continue
+        count = counts[area(path)]
+        if path.as_posix() in generated:
+            count.generated_files += 1
+            count.generated_lines += int(added)
+        else:
+            count.files += 1
+            count.lines += int(added)
+    return commit, dict(sorted(counts.items()))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("revision", nargs="?", default="HEAD")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    commit, rows = snapshot(args.revision)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "commit": commit,
+                    "areas": {key: asdict(row) for key, row in rows.items()},
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"Commit {commit}")
+        print(
+            f"{'Area':24} {'Files':>7} {'Lines':>9} {'Generated files':>16} {'Generated lines':>16}"
+        )
+        for key, row in rows.items():
+            print(
+                f"{key:24} {row.files:7,d} {row.lines:9,d} {row.generated_files:16,d} {row.generated_lines:16,d}"
+            )
+
+
+if __name__ == "__main__":
+    main()

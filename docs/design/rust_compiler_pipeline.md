@@ -138,6 +138,42 @@ None of them produces the typed, per-module, incremental design the targets need
 - **Optimizing the Python implementation.** Kept only as bridge work that the Rust design reuses
   (the discovery lane's typed premise questions, M1). The measured floor is still ~70 s.
 
+## Python producer burndown
+
+Run `python3 tools/frontend_burndown.py <commit>` from the checkout to count the
+tracked Python at any migration revision. The counter reads Git blobs through
+Git's line-counting diff and uses that revision's generator manifest. Each
+file belongs to one row. Lines include comments, docstrings and blanks.
+
+| Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
+| --- | ---: | ---: | ---: |
+| Frontend visitors | 25 | 15,897 | 0 |
+| Frontend lowering helpers | 37 | 19,500 | 5,578 |
+| Frontend package and semantic analysis | 14 | 4,020 | 3,411 |
+| Compiler analysis | 31 | 34,551 | 2,242 |
+| CLI modules named `frontend_*` | 6 | 5,372 | 0 |
+| Other CLI | 219 | 132,305 | 42 |
+
+The frontend package totals **39,417 hand-maintained lines in 76 files**.
+The same count at `e61f3e472e` was 39,417. Over that interval, the CLI rows
+grew by 612 lines. CLI orchestration includes packaging and user commands
+outside the lowering migration.
+
+The cold SQLGlot baseline captured 181 Python-produced module lowering
+records, containing 7,139 emitted bodies and 1,881,413 operations. The
+production source-to-body Rust count for that capture was zero. Emitted
+bodies include compiler-generated functions. Record source functions and
+emitted bodies separately when a producer owns only part of a module.
+
+For each source-lowering landing, record the revision, workload and target,
+Python and Rust body counts, module-cache hits, fallback or refusal reasons,
+and operations emitted by each producer. Attribute a migrated body when the
+ordinary build skips Python's body visitor and consumes the Rust-produced
+body. Record native and Wasm output and the same workload's cold and one-edit
+timings. A source count measures maintenance and a producer count measures
+live migration; file moves or a downstream IR rewrite alone cannot establish
+that a Python producer was retired.
+
 ## Order
 
 By measured share of user compile latency; each query states its before and after numbers. The
