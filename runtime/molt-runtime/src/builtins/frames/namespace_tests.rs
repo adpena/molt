@@ -48,7 +48,12 @@ fn class_frame_keeps_its_mapping_and_pre_base_builtins_without_function_bindings
         unsafe {
             assert!(dict_set_in_place(py, globals_ptr, key, replacement));
         }
-        molt_code_set_class_body_attached_body(py, class_code);
+        unsafe {
+            crate::object::layout::code_set_scope_kind(
+                obj_from_bits(class_code).as_ptr().unwrap(),
+                crate::object::layout::CodeScopeKind::ClassBody,
+            );
+        }
         crate::test_support::publish_test_code_slot(py, class_code, globals);
         crate::molt_class_frame_enter_attached_body(py, class_code, globals, captured);
         assert!(!exception_pending(py));

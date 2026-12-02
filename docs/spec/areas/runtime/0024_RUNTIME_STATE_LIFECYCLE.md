@@ -490,6 +490,13 @@ Backend assembly consumes already-lowered modules, not source paths or a second
 frontend-lowering context. This ownership also preserves logical filenames and
 removes startup ordering derived from an eager-module set.
 
+Each class statement has a dedicated code-owner symbol. Its
+`class_code_compiled` operation takes the immutable declaration and location
+table and returns an owned code object. Repeated evaluations share that
+object. Each evaluation still prepares its own namespace and executes its
+class body. The class frame retains the current evaluation's globals and
+builtins.
+
 The generated operation schema admits code metadata before backend emission:
 `code_new` has exactly nine operands, `code_slot_set` exactly two (code, globals),
 and `code_slots_init`/`trace_enter_slot` no operands. Slot counts are explicit

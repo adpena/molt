@@ -485,7 +485,12 @@ _Reference = tuple[str, int, int | None, str]
 _Entry = tuple[tuple[str, int], bool]
 # Ops that name a function's code without running it.
 _INERT_REFERENCES = frozenset(
-    {"code_slot_set", "function_init_compiled", "trace_enter_slot"}
+    {
+        "code_slot_set",
+        "class_code_compiled",
+        "function_init_compiled",
+        "trace_enter_slot",
+    }
 )
 # Ops that name a function and also hold its object as an operand: a guarded
 # or keyword call (the callee word) and a generator frame allocation (the

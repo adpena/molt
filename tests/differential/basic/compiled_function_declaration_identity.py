@@ -80,3 +80,22 @@ else:
 assert events[-2:] == [("default", 13), ("raise", "rejected")]
 assert ("store", "rejected") not in events
 print("compiled callable declarations preserve code identity and Python effects")
+
+
+def class_factory():
+    import sys
+
+    class Body:
+        code = sys._getframe().f_code
+
+    return Body
+
+
+first_class = class_factory()
+second_class = class_factory()
+assert first_class is not second_class
+assert first_class.code is second_class.code
+assert first_class.code.co_qualname == "class_factory.<locals>.Body"
+assert first_class.code.co_name == "Body"
+assert first_class.code.co_varnames == ()
+assert "f_code" in first_class.code.co_names

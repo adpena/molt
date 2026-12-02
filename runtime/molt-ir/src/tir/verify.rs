@@ -1992,6 +1992,7 @@ mod tests {
             }
             let symbol = match shape.kind {
                 crate::OpKind::CodeSlotSet
+                | crate::OpKind::ClassCodeCompiled
                 | crate::OpKind::FunctionInitCompiled
                 | crate::OpKind::TraceEnterSlot => Some("preserved_shape"),
                 crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase => Some("fixture.module"),

@@ -123,7 +123,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_class_prepare_statement" => Some(crate::molt_class_prepare_statement as *const ()),
         "molt_class_finish_statement" => Some(crate::molt_class_finish_statement as *const ()),
         "molt_class_body_builtins" => Some(crate::molt_class_body_builtins as *const ()),
-        "molt_code_set_class_body" => Some(crate::molt_code_set_class_body as *const ()),
         "molt_class_frame_enter" => Some(crate::molt_class_frame_enter as *const ()),
         "molt_class_frame_exit" => Some(crate::molt_class_frame_exit as *const ()),
         "molt_frame_class_locals_set" => Some(crate::molt_frame_class_locals_set as *const ()),

@@ -45,16 +45,6 @@ pub unsafe extern "C" fn molt_class_body_builtins(__context: u64, globals_bits: 
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_class_body_builtins_attached_body(_py, globals_bits)
 }
-#[unsafe(export_name = "molt_code_set_class_body__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_code_set_class_body(__context: u64, code_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_code_set_class_body,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_code_set_class_body_attached_body(_py, code_bits)
-}
 #[unsafe(export_name = "molt_class_frame_set_location__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_class_frame_set_location(__context: u64, index_bits: u64) -> u64 {

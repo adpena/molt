@@ -251,6 +251,8 @@ pub enum OpKind {
     CheckedMul,
     #[serde(rename = "chr")]
     Chr,
+    #[serde(rename = "class_code_compiled")]
+    ClassCodeCompiled,
     #[serde(rename = "class_def")]
     ClassDef,
     #[serde(rename = "class_layout_field_count")]
@@ -1158,6 +1160,7 @@ impl OpKind {
         Self::CheckedAdd,
         Self::CheckedMul,
         Self::Chr,
+        Self::ClassCodeCompiled,
         Self::ClassDef,
         Self::ClassLayoutFieldCount,
         Self::ClassLayoutSlotCount,
@@ -1672,6 +1675,7 @@ impl OpKind {
             Self::CheckedAdd => "checked_add",
             Self::CheckedMul => "checked_mul",
             Self::Chr => "chr",
+            Self::ClassCodeCompiled => "class_code_compiled",
             Self::ClassDef => "class_def",
             Self::ClassLayoutFieldCount => "class_layout_field_count",
             Self::ClassLayoutSlotCount => "class_layout_slot_count",
@@ -2197,6 +2201,7 @@ impl std::str::FromStr for OpKind {
             "checked_add" => Ok(Self::CheckedAdd),
             "checked_mul" => Ok(Self::CheckedMul),
             "chr" => Ok(Self::Chr),
+            "class_code_compiled" => Ok(Self::ClassCodeCompiled),
             "class_def" => Ok(Self::ClassDef),
             "class_layout_field_count" => Ok(Self::ClassLayoutFieldCount),
             "class_layout_slot_count" => Ok(Self::ClassLayoutSlotCount),
@@ -2734,6 +2739,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -3343,6 +3349,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -3863,6 +3870,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -4382,6 +4390,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -4900,6 +4909,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -5419,6 +5429,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -5938,6 +5949,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -6456,6 +6468,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -6976,6 +6989,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -7494,6 +7508,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -8013,6 +8028,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -8528,6 +8544,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -9050,6 +9067,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -9569,6 +9587,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -10084,6 +10103,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -10605,6 +10625,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -11128,6 +11149,7 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -11652,6 +11674,7 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -12168,6 +12191,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -12683,6 +12707,7 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -13212,6 +13237,7 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::CastStr
         | OpKind::CheckException
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -13731,6 +13757,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -14247,6 +14274,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -14757,6 +14785,12 @@ pub const SIMPLEIR_OP_SHAPES: &[SimpleIrOpShape] = &[
     },
     SimpleIrOpShape {
         kind: OpKind::CodeSlotSet,
+        family: "code_metadata",
+        operands: 2,
+        value_rule: SimpleIrOpValueRule::Unconstrained,
+    },
+    SimpleIrOpShape {
+        kind: OpKind::ClassCodeCompiled,
         family: "code_metadata",
         operands: 2,
         value_rule: SimpleIrOpValueRule::Unconstrained,
@@ -15309,14 +15343,15 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::Yield
         | OpKind::YieldFrom
         | OpKind::Zip => None,
-        OpKind::Box => Some(&SIMPLEIR_OP_SHAPES[23]),
-        OpKind::BoxFromRawInt => Some(&SIMPLEIR_OP_SHAPES[24]),
-        OpKind::BytearrayFillRange => Some(&SIMPLEIR_OP_SHAPES[22]),
+        OpKind::Box => Some(&SIMPLEIR_OP_SHAPES[24]),
+        OpKind::BoxFromRawInt => Some(&SIMPLEIR_OP_SHAPES[25]),
+        OpKind::BytearrayFillRange => Some(&SIMPLEIR_OP_SHAPES[23]),
         OpKind::CallargsPushMethodReceiver => Some(&SIMPLEIR_OP_SHAPES[0]),
-        OpKind::ClassSetDefinition => Some(&SIMPLEIR_OP_SHAPES[19]),
+        OpKind::ClassCodeCompiled => Some(&SIMPLEIR_OP_SHAPES[17]),
+        OpKind::ClassSetDefinition => Some(&SIMPLEIR_OP_SHAPES[20]),
         OpKind::CodeNew => Some(&SIMPLEIR_OP_SHAPES[15]),
         OpKind::CodeSlotSet => Some(&SIMPLEIR_OP_SHAPES[16]),
-        OpKind::CodeSlotsInit => Some(&SIMPLEIR_OP_SHAPES[20]),
+        OpKind::CodeSlotsInit => Some(&SIMPLEIR_OP_SHAPES[21]),
         OpKind::FrameContextSet => Some(&SIMPLEIR_OP_SHAPES[5]),
         OpKind::FrameHomeCell => Some(&SIMPLEIR_OP_SHAPES[8]),
         OpKind::FrameHomeClear => Some(&SIMPLEIR_OP_SHAPES[12]),
@@ -15325,16 +15360,16 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         OpKind::FrameHomeStore => Some(&SIMPLEIR_OP_SHAPES[7]),
         OpKind::FrameHomeTake => Some(&SIMPLEIR_OP_SHAPES[11]),
         OpKind::FrameSetLocation => Some(&SIMPLEIR_OP_SHAPES[6]),
-        OpKind::FunctionInitCompiled => Some(&SIMPLEIR_OP_SHAPES[17]),
-        OpKind::GuardLayout => Some(&SIMPLEIR_OP_SHAPES[18]),
+        OpKind::FunctionInitCompiled => Some(&SIMPLEIR_OP_SHAPES[18]),
+        OpKind::GuardLayout => Some(&SIMPLEIR_OP_SHAPES[19]),
         OpKind::ModuleSlot => Some(&SIMPLEIR_OP_SHAPES[13]),
         OpKind::Pos => Some(&SIMPLEIR_OP_SHAPES[1]),
         OpKind::StateTransition => Some(&SIMPLEIR_OP_SHAPES[4]),
         OpKind::StaticCellBase => Some(&SIMPLEIR_OP_SHAPES[14]),
-        OpKind::TraceEnterSlot => Some(&SIMPLEIR_OP_SHAPES[21]),
+        OpKind::TraceEnterSlot => Some(&SIMPLEIR_OP_SHAPES[22]),
         OpKind::UnaryPos => Some(&SIMPLEIR_OP_SHAPES[2]),
-        OpKind::Unbox => Some(&SIMPLEIR_OP_SHAPES[25]),
-        OpKind::UnboxToRawInt => Some(&SIMPLEIR_OP_SHAPES[26]),
+        OpKind::Unbox => Some(&SIMPLEIR_OP_SHAPES[26]),
+        OpKind::UnboxToRawInt => Some(&SIMPLEIR_OP_SHAPES[27]),
         OpKind::WarnStderr => Some(&SIMPLEIR_OP_SHAPES[3]),
     }
 }
@@ -15480,6 +15515,7 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::CastStr
         | OpKind::CheckException
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -16342,6 +16378,7 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::BuiltinType
         | OpKind::CallargsNew
         | OpKind::CallargsPushPos
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
         | OpKind::ClassSetDefinition
@@ -16801,6 +16838,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -17327,6 +17365,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -17850,6 +17889,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -18369,6 +18409,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -18889,6 +18930,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -19382,6 +19424,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::CastInt
         | OpKind::CastStr
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -20236,6 +20279,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -20984,6 +21028,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::CallargsPushKw
         | OpKind::CallargsPushPos
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassSetDefinition
         | OpKind::ClassmethodNew
@@ -21277,6 +21322,7 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -21794,6 +21840,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -22310,6 +22357,7 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -22825,6 +22873,7 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -23342,6 +23391,7 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -23858,6 +23908,7 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -24373,6 +24424,7 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -25742,6 +25794,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -26259,6 +26312,7 @@ pub const fn copy_kind_is_nothrow_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -26776,6 +26830,7 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -27281,6 +27336,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -27808,6 +27864,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -28327,6 +28384,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -28845,6 +28903,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -29362,6 +29421,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -29881,6 +29941,7 @@ impl OpKind {
             | OpKind::CheckedAdd
             | OpKind::CheckedMul
             | OpKind::Chr
+            | OpKind::ClassCodeCompiled
             | OpKind::ClassDef
             | OpKind::ClassLayoutFieldCount
             | OpKind::ClassLayoutSlotCount
@@ -44090,6 +44151,7 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -44596,6 +44658,7 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -45114,6 +45177,7 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -45638,6 +45702,7 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -46328,6 +46393,7 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
@@ -46847,6 +46913,7 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount
         | OpKind::ClassSetDefinition
@@ -47366,6 +47433,7 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::CheckedAdd
         | OpKind::CheckedMul
         | OpKind::Chr
+        | OpKind::ClassCodeCompiled
         | OpKind::ClassDef
         | OpKind::ClassLayoutFieldCount
         | OpKind::ClassLayoutSlotCount

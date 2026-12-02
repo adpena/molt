@@ -703,7 +703,6 @@ pub enum RuntimeCallable {
     molt_code_new = 0xFFFFFFD276FEBE0F,
     molt_code_positions = 0xFFFFFFB75616AC15,
     molt_code_replace = 0xFFFFFF8DB9C74DFD,
-    molt_code_set_class_body = 0xFFFFFF318A43404A,
     molt_code_slot_set = 0xFFFFFFD4CD956AC3,
     molt_code_slots_init = 0xFFFFFF5F7EA348A7,
     molt_codecs_bom_utf16_be = 0xFFFFFFAA64FBF817,
@@ -3877,7 +3876,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_code_new.key() == runtime_callable_key("molt_code_new"));
     assert!(RuntimeCallable::molt_code_positions.key() == runtime_callable_key("molt_code_positions"));
     assert!(RuntimeCallable::molt_code_replace.key() == runtime_callable_key("molt_code_replace"));
-    assert!(RuntimeCallable::molt_code_set_class_body.key() == runtime_callable_key("molt_code_set_class_body"));
     assert!(RuntimeCallable::molt_code_slot_set.key() == runtime_callable_key("molt_code_slot_set"));
     assert!(RuntimeCallable::molt_code_slots_init.key() == runtime_callable_key("molt_code_slots_init"));
     assert!(RuntimeCallable::molt_codecs_bom_utf16_be.key() == runtime_callable_key("molt_codecs_bom_utf16_be"));

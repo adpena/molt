@@ -825,11 +825,14 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                     "out": op.result.name,
                 }
             )
-        elif op.kind == FrontendKinds.FUNCTION_INIT_COMPILED:
+        elif op.kind in {
+            FrontendKinds.CLASS_CODE_COMPILED,
+            FrontendKinds.FUNCTION_INIT_COMPILED,
+        }:
             metadata = op.metadata or {}
             ctx.json_ops.append(
                 {
-                    "kind": "function_init_compiled",
+                    "kind": frontend_wire_kind(op.kind),
                     "s_value": ctx.code_owner_symbol(metadata["code_symbol"]),
                     "args": [arg.name for arg in op.args],
                     "out": op.result.name,

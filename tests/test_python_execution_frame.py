@@ -50,10 +50,12 @@ def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
     definitions = {op["out"]: op for op in main if op.get("out")}
     enter = next(op for op in main if op.get("s_value") == "molt_class_frame_enter")
     code = definitions[enter["args"][0]]
-    assert definitions[code["args"][1]]["s_value"] == oracle.co_name
-    first_line = definitions[code["args"][2]]["value"]
-    assert first_line == oracle.co_firstlineno
-    table = bytes(definitions[code["args"][3]]["bytes"])
+    assert code["kind"] == "class_code_compiled"
+    declaration = compiled_declaration(bytes(definitions[code["args"][0]]["bytes"]))
+    assert declaration.name == oracle.co_name
+    assert declaration.qualname == oracle.co_qualname
+    assert declaration.first_line == oracle.co_firstlineno
+    table = bytes(definitions[code["args"][1]]["bytes"])
     positions = list(oracle.replace(co_linetable=table).co_positions())
     published = [
         positions[definitions[op["args"][0]]["value"]]

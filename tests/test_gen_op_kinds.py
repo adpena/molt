@@ -348,6 +348,7 @@ def test_simpleir_operation_shapes_own_wire_and_preserved_tir_admission() -> Non
         "frame_home_clear": 0,
         "code_new": 9,
         "function_init_compiled": 6,
+        "class_code_compiled": 2,
         "module_slot": 0,
         "static_cell_base": 0,
         "guard_layout": 2,

@@ -119,10 +119,11 @@ def publish_frame_locations(
                 linetable_index = 3
                 first_line = definitions[code["args"][2]].get("value", 0)
             elif (
-                code["kind"] == WireKinds.FUNCTION_INIT_COMPILED
+                code["kind"]
+                in {WireKinds.FUNCTION_INIT_COMPILED, WireKinds.CLASS_CODE_COMPILED}
                 and code["s_value"] == op["s_value"]
             ):
-                linetable_index = 5
+                linetable_index = len(code["args"]) - 1
                 first_line = code.pop("value")
             else:
                 raise ValueError("compiled code slot must publish its code constructor")

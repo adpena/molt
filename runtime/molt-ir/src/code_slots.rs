@@ -97,6 +97,7 @@ impl CodeSlotBindings {
                 let violation = match op.kind {
                     _ if unbound_class_definition => Some(OpShapeViolation::UnboundClassDefinition),
                     crate::OpKind::CodeSlotSet
+                    | crate::OpKind::ClassCodeCompiled
                     | crate::OpKind::FunctionInitCompiled
                     | crate::OpKind::TraceEnterSlot
                         if op

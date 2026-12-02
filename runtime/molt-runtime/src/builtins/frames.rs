@@ -1049,33 +1049,6 @@ pub(crate) fn molt_class_body_builtins_attached_body(
     })
 }
 
-pub(crate) fn molt_code_set_class_body_attached_body(
-    _py: &crate::PyToken<'_>,
-    code_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(ptr) = obj_from_bits(code_bits).as_ptr().filter(|ptr| unsafe {
-            object_type_id(*ptr) == TYPE_ID_CODE
-                && crate::object::layout::code_frame_slot_id(*ptr).is_none()
-                && crate::object::layout::code_scope_kind(*ptr)
-                    == crate::object::layout::CodeScopeKind::Function
-        }) else {
-            return raise_exception::<_>(
-                py,
-                BuiltinExc::SystemError,
-                "class body code must be marked before its compiled slot is published",
-            );
-        };
-        unsafe {
-            crate::object::layout::code_set_scope_kind(
-                ptr,
-                crate::object::layout::CodeScopeKind::ClassBody,
-            );
-        }
-        MoltObject::none().bits()
-    })
-}
-
 /// Inline class regions retain the enclosing function's homes. Their source
 /// sites belong to the class frame, never the enclosing homes' location word.
 pub(crate) fn molt_class_frame_set_location_attached_body(

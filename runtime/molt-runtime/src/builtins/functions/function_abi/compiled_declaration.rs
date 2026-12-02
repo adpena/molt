@@ -60,6 +60,53 @@ impl Declaration<'_> {
             .then_some((positional, keyword_only))
     }
 
+    fn allocate_code<'a, 'py>(
+        &self,
+        py: &'a PyToken<'py>,
+        name: u64,
+        varnames: u64,
+        locations: u64,
+    ) -> Option<Owned<'a, 'py>> {
+        let filename = own_ptr(py, alloc_string(py, self.filename))?;
+        let names = self.code_names.allocate(py)?;
+        own_ptr(
+            py,
+            alloc_code_obj(
+                py,
+                filename.bits(),
+                name,
+                i64::from(self.first_line),
+                locations,
+                varnames,
+                names.bits(),
+                u64::from(self.positional),
+                u64::from(self.posonly),
+                u64::from(self.keyword_only),
+            ),
+        )
+    }
+
+    fn create_class_code<'a, 'py>(
+        &self,
+        py: &'a PyToken<'py>,
+        locations: u64,
+    ) -> Option<Owned<'a, 'py>> {
+        use crate::object::layout::{
+            CodeScopeKind, code_publish_declaration_metadata, code_set_scope_kind,
+        };
+        let name = own_ptr(py, alloc_string(py, self.name))?;
+        let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
+        let varnames = self.varnames.allocate(py)?;
+        let code = self.allocate_code(py, name.bits(), varnames.bits(), locations)?;
+        let ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
+        unsafe {
+            code_set_scope_kind(ptr, CodeScopeKind::ClassBody);
+            code_publish_declaration_metadata(py, ptr, qualname.bits(), MoltObject::none().bits())
+                .ok()?;
+        }
+        Some(code)
+    }
+
     fn create<'a1, 'py>(
         &self,
         py: &'a1 PyToken<'py>,
@@ -80,13 +127,11 @@ impl Declaration<'_> {
         };
         let name = own_ptr(py, alloc_string(py, self.name))?;
         let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
-        let filename = own_ptr(py, alloc_string(py, self.filename))?;
         let doc = match self.doc {
             Some(text) => Some(own_ptr(py, alloc_string(py, text))?),
             None => None,
         };
         let varnames = self.varnames.allocate(py)?;
-        let code_names = self.code_names.allocate(py)?;
         let freevars = self.freevars.allocate(py)?;
         let cellvars = self.cellvars.allocate(py)?;
         let varnames_ptr = obj_from_bits(varnames.bits())
@@ -113,21 +158,7 @@ impl Declaration<'_> {
             })
         }
         .expect("allocated exact tuple")?;
-        let code = own_ptr(
-            py,
-            alloc_code_obj(
-                py,
-                filename.bits(),
-                name.bits(),
-                i64::from(self.first_line),
-                locations,
-                varnames.bits(),
-                code_names.bits(),
-                u64::from(self.positional),
-                u64::from(self.posonly),
-                u64::from(self.keyword_only),
-            ),
-        )?;
+        let code = self.allocate_code(py, name.bits(), varnames.bits(), locations)?;
         initialize_function_metadata(
             py,
             function,
@@ -218,6 +249,63 @@ fn reconcile_reentrant_publication<'a, 'py>(
     (!exception_pending(py)).then_some(published)
 }
 
+fn compiled_slot(
+    py: &PyToken<'_>,
+    id: u64,
+) -> Option<&'static crate::builtins::frames::CompiledCodeSlot> {
+    let slot = runtime_state(py)
+        .code_slots
+        .get()
+        .and_then(|slots| slots.get(usize::try_from(id).ok()?));
+    if slot.is_none() {
+        raise_exception::<()>(
+            py,
+            BuiltinExc::SystemError,
+            "compiled declaration has no slot",
+        );
+    }
+    slot
+}
+
+fn with_declaration(py: &PyToken<'_>, bits: u64, run: impl FnOnce(Declaration<'_>) -> u64) -> u64 {
+    let declaration = obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_BYTES })
+        .and_then(|ptr| {
+            Declaration::read(unsafe {
+                std::slice::from_raw_parts(bytes_data(ptr), bytes_len(ptr))
+            })
+        });
+    match declaration {
+        Some(declaration) => run(declaration),
+        None => raise_exception::<u64>(py, BuiltinExc::SystemError, "invalid compiled declaration"),
+    }
+}
+
+pub(super) fn class_code(py: &PyToken<'_>, code_id: u64, declaration: u64, locations: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    let Some(slot) = compiled_slot(py, code_id) else {
+        return none;
+    };
+    let published = slot.acquire_code(py);
+    if published != 0 {
+        return published;
+    }
+    with_declaration(py, declaration, |declaration| {
+        let Some(code) = declaration.create_class_code(py, locations) else {
+            return none;
+        };
+        // Allocating the metadata can run a finalizer which evaluates this
+        // declaration recursively. Keep whichever code was first published.
+        let published = slot.acquire_code(py);
+        if published == 0 {
+            code.into_bits()
+        } else {
+            published
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
 pub(super) fn initialize(
     py: &PyToken<'_>,
@@ -240,16 +328,8 @@ pub(super) fn initialize(
             "expected fresh compiled function",
         );
     }
-    let Some(slot) = runtime_state(py).code_slots.get().and_then(|slots| {
-        usize::try_from(code_id)
-            .ok()
-            .and_then(|index| slots.get(index))
-    }) else {
-        return raise_exception::<u64>(
-            py,
-            BuiltinExc::SystemError,
-            "compiled declaration has no slot",
-        );
+    let Some(slot) = compiled_slot(py, code_id) else {
+        return none;
     };
     let published = slot.acquire_code(py);
     if published != 0 {
@@ -267,23 +347,14 @@ pub(super) fn initialize(
             none
         };
     }
-    let declaration = obj_from_bits(declaration)
-        .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_BYTES })
-        .and_then(|ptr| {
-            Declaration::read(unsafe {
-                std::slice::from_raw_parts(bytes_data(ptr), bytes_len(ptr))
-            })
-        });
-    let Some(declaration) = declaration else {
-        return raise_exception::<u64>(py, BuiltinExc::SystemError, "invalid compiled declaration");
-    };
-    let Some(code) =
-        declaration.create(py, function, module, defaults, keyword_defaults, locations)
-    else {
-        return none;
-    };
-    reconcile_reentrant_publication(py, slot, function, code).map_or(none, Owned::into_bits)
+    with_declaration(py, declaration, |declaration| {
+        let Some(code) =
+            declaration.create(py, function, module, defaults, keyword_defaults, locations)
+        else {
+            return none;
+        };
+        reconcile_reentrant_publication(py, slot, function, code).map_or(none, Owned::into_bits)
+    })
 }
 
 #[cfg(test)]

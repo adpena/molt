@@ -6,16 +6,19 @@ from struct import unpack_from
 
 @dataclass(frozen=True)
 class Declaration:
+    first_line: int
     name: str
     qualname: str
     kind: int
     positional_count: int
+    posonly_count: int
+    varnames: tuple[str, ...]
     freevars: tuple[str, ...]
     cellvars: tuple[str, ...]
 
 
 def compiled_declaration(value: bytes) -> Declaration:
-    (positional_count,) = unpack_from("<I", value, 8)
+    first_line, posonly_count, positional_count = unpack_from("<III", value)
     kind = value[16]
     offset = 18
 
@@ -44,7 +47,17 @@ def compiled_declaration(value: bytes) -> Declaration:
         return tuple(items)
 
     name, qualname, _, _ = (text() for _ in range(4))
-    _, _, freevars, cellvars = (names() for _ in range(4))
+    varnames, _, freevars, cellvars = (names() for _ in range(4))
     assert offset == len(value)
     assert name is not None and qualname is not None
-    return Declaration(name, qualname, kind, positional_count, freevars, cellvars)
+    return Declaration(
+        first_line,
+        name,
+        qualname,
+        kind,
+        positional_count,
+        posonly_count,
+        varnames,
+        freevars,
+        cellvars,
+    )
