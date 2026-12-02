@@ -111,6 +111,38 @@ def test_class_cell_requirement_is_a_lexical_authority_fact(source, required):
     assert authority.summary(owner).class_cell_required is required
 
 
+@pytest.mark.parametrize(
+    ("declaration", "rebound"),
+    [
+        ("nonlocal __class__\n        __class__ = type", True),
+        ("if False:\n            nonlocal __class__", True),
+        ("async def inner():\n            nonlocal __class__", True),
+        (
+            "class Inner:\n            def change(self):\n                nonlocal __class__",
+            True,
+        ),
+        ("global __class__\n        return __class__", False),
+        ("return __class__", False),
+        ("return [(__class__ := item) for item in ()]", False),
+    ],
+)
+def test_class_cell_rebinding_reaches_methods_before_the_declaration(
+    declaration: str, rebound: bool
+) -> None:
+    source = (
+        "class Sibling:\n"
+        "    def change(self):\n"
+        "        nonlocal __class__\n"
+        "class Owner:\n"
+        "    def first(self): return super()\n"
+        "    def last(self):\n"
+        f"        {declaration}\n"
+    )
+    generator, _ = _compile(source)
+    assert (OWNER in generator.class_cell_rebound) is rebound
+    assert ClassId("__main__", "Sibling") in generator.class_cell_rebound
+
+
 def test_nested_class_separates_default_outer_cell_from_method_inner_cell():
     _compile(
         "class Outer:\n"
