@@ -348,8 +348,10 @@ def synchronous_entry(ops: list[MoltOp]) -> int:
         (index, op) for index, op in enumerate(ops) if op.kind == "TRACE_ENTER_SLOT"
     ]
     assert len(entry.args) == 2 and entry.args[1] >= 0
-    slots = {op.metadata["slot"] for op in ops if op.kind.startswith("FRAME_HOME_")}
-    assert all(slot < entry.args[1] & 0xFFFF_FFFF for slot in slots)
+    for op in ops:
+        if op.kind.startswith("FRAME_HOME_"):
+            assert op.metadata is not None
+            assert op.metadata["slot"] < entry.args[1] & 0xFFFF_FFFF
     return index
 
 
@@ -431,8 +433,10 @@ def storage_owner(ops: list[MoltOp], value: MoltValue) -> tuple[object, ...]:
     if producer.kind in {"BINDING_ALIAS", "IDENTITY_ALIAS"}:
         return storage_owner(ops, producer.args[0])
     if producer.kind == "LOAD_VAR":
+        assert producer.metadata is not None
         return ("local", producer.metadata["var"])
     if producer.kind in {"FRAME_HOME_STORE", "FRAME_HOME_LOAD"}:
+        assert producer.metadata is not None
         return ("frame-home", producer.metadata["slot"])
     if producer.kind == "LOAD_CLOSURE":
         return ("task", producer.args[0], producer.args[1])
@@ -452,6 +456,7 @@ def storage_owner(ops: list[MoltOp], value: MoltValue) -> tuple[object, ...]:
 )
 def test_argzero_is_source_positional_not_transport_or_keyword(signature, expected):
     node = ast.parse(f"def function({signature}): pass").body[0]
+    assert isinstance(node, ast.FunctionDef)
     assert FunctionLifecycleMixin._python_first_positional_arg(node.args) == expected
     source = f"def function({signature}): return super()\n"
     generator, _ = compile_source(source)
@@ -891,8 +896,15 @@ def annotation_evaluator_tree(kind, *, in_class):
         source = "class Owner:\n    " + source
     tree = ast.parse(source)
     if kind == "default":
-        owner = tree.body[0].body[0] if in_class else tree.body[0]
-        owner.type_params[0].default_value = ast.parse("super()", mode="eval").body
+        owner = tree.body[0]
+        if in_class:
+            assert isinstance(owner, ast.ClassDef)
+            owner = owner.body[0]
+        assert isinstance(owner, ast.FunctionDef)
+        parameter = owner.type_params[0]
+        assert isinstance(parameter, ast.TypeVar)
+        # The host's 3.12 AST has no declared default_value field.
+        setattr(parameter, "default_value", ast.parse("super()", mode="eval").body)
     return tree
 
 
