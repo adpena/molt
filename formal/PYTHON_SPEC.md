@@ -1912,3 +1912,15 @@ bounds. Wide integer conversion, subclass overrides and compiled guest
 behavior remain open. See
 [3.12 real accumulation](https://github.com/python/cpython/blob/v3.12.16/Python/bltinmodule.c#L2609)
 and [3.15 real and complex accumulation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L2974).
+
+### Round dispatch and digit conversion
+
+`builtin.round_dispatch` models omitted and explicit `None` digits as
+zero arguments to the type-level hook. Other digit arguments reach a user
+hook unchanged; the hook need not return a number. The independent
+reference observes binding and callback failures, instance shadowing, and
+the difference from the declaring exact integer operation, which owns
+index conversion. The fixed integer 125 is only an effect witness, not
+a specification of general numeric rounding or its floating endpoints.
+See [Python's builtins implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c)
+and [PEP 3141](https://peps.python.org/pep-3141/).

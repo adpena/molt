@@ -968,3 +968,15 @@ model = "formal/lean/MoltPython/Spec/SumCompensated.lean"
 checker = "formal/tests/check_python_sum_compensated.py"
 reference_operation = "builtin.sum_compensated"
 next = "Check native and Wasm phase decisions for exact floating starts, integer-to-floating entry, wide or subclass inputs, and generic callback exits."
+
+[[fixtures]]
+path = "tests/differential/basic/number_index_round.py"
+sha256 = "e027e86b5840623231fb31b1a0c4a1248e32c144c814e54ad11530f76da4ae89"
+
+[[fixtures.observations]]
+id = "round.callback-arity-and-index-ownership"
+description = "Distinguish the custom hook's unchanged argument and arbitrary result from the exact integer's index conversion."
+model = "formal/lean/MoltPython/Spec/RoundDispatch.lean"
+checker = "formal/tests/check_python_round_dispatch.py"
+reference_operation = "builtin.round_dispatch"
+next = "Verify compiled native and Wasm dispatch and arity; model general numeric domains and error text separately."
