@@ -220,7 +220,7 @@ profiles retain their normal optimization. No end-to-end speedup is claimed.
 
 The daemon and TIR memory tier share `molt_passes::resident_cache::ResidentCache`.
 It uses the already pinned [hashlink ordered map](https://docs.rs/hashlink/0.12.2/hashlink/linked_hash_map/struct.LinkedHashMap.html)
-with Rust's randomized hasher: one lookup promotes a live node in place, and
+with Rust's randomized hasher: an LRU lookup promotes a live node in place, and
 oldest removal drops its key/value owners immediately. Both custom heaps and
 logical clocks are deleted. Warm hits allocate nothing and retain no historical
 generations. Expected lookup/promotion is constant work after key hashing;
@@ -243,12 +243,16 @@ entry is refused before it can evict unrelated work; replacement retires the old
 value even when the new one cannot be retained. Zero-sized payloads still pay
 for metadata; byte arithmetic cannot overflow admission.
 
-Shared contexts/outputs are conservatively charged per entry. This can retain
-fewer artifacts than unique-allocation accounting, in exchange for avoiding a
-second ownership registry, pointer-identity bookkeeping and synchronization on
-every cache operation. Artifact buffers remain shared, not copied. The budget
-is explicitly an ownership charge: allocator headers/slack, table capacity
-rounding, active compiles, flight waiters and outputs retained by callers are
+The daemon charges each published archive and its emission provenance once.
+An index maps module and function lookup keys to the same immutable LRU
+generation. Either key promotes the generation. Each lookup key charges its
+typed key, context and index entry. The index adds a numeric LRU lookup to an
+archive hit.
+Replacing a key unlinks just that lookup. Eviction unlinks every remaining key
+in the generation. In-flight readers retain their own `Arc` to the original
+emission; a later lookup can only see a currently admitted generation.
+The budget is explicitly an ownership charge: allocator headers/slack, table
+capacity rounding, active compiles, flight waiters and outputs retained by callers are
 not process RSS. The mutation reclamation rule bounds historical table/free-node
 capacity relative to live entries. Health `cache_bytes` and TIR
 `resident_bytes` report that same charge; their configured limits use those
@@ -258,8 +262,7 @@ Native artifact capture reserves the observed output length, hashes the bytes
 during the read, and moves the completed buffer into the shared cache generation.
 The generation owns both the boxed bytes and their emission origin. Cache hits
 share that generation. If the reservation fails, capture continues to verify
-the output and reports that it skipped memory retention. A module key and a
-function key that share a generation each incur its full retention charge.
+the output and reports that it skipped memory retention.
 
 The ownership weighers destructure the closed key/context/target types without
 `..`; adding a field fails the weigher until its allocation policy is explicit.

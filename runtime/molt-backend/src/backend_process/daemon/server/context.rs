@@ -300,7 +300,7 @@ impl DaemonState {
 
     pub(crate) fn health(&self) -> DaemonHealthResponse {
         let stats = self.stats();
-        let (cache_entries, cache_bytes) = self.cache.usage();
+        let (cache_entries, cache_bytes, resident_functions) = self.cache.health_usage();
         DaemonHealthResponse {
             protocol_version: BACKEND_DAEMON_PROTOCOL_VERSION,
             pid: std::process::id(),
@@ -312,7 +312,7 @@ impl DaemonState {
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64,
             cache_entries,
-            resident_functions: self.cache.function_entries(),
+            resident_functions,
             cache_bytes,
             cache_max_bytes: self.cache.max_bytes(),
             request_limit_bytes: Some(self.request_limit_bytes),

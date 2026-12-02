@@ -10,12 +10,5 @@ pub(crate) fn insert_daemon_cache_entries(
     function_cache_key: Option<&Arc<DaemonCacheKey>>,
     entry: Arc<DaemonCacheEntry>,
 ) {
-    if let Some(key) = cache_key {
-        cache.insert(Arc::clone(key), Arc::clone(&entry));
-    }
-    if let Some(key) = function_cache_key
-        && function_cache_key != cache_key
-    {
-        cache.insert(Arc::clone(key), entry);
-    }
+    cache.insert_artifact(cache_key, function_cache_key, entry);
 }
