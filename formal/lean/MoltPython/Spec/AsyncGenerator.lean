@@ -87,4 +87,55 @@ private def probeAsync (row : Lean.Json) : Except String Lean.Json := do
 def asyncGeneratorOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeAsync
 
+/-! Cancellation while a child awaits a pending Future. Only the observed
+single cancellation delivery is modeled, not event-loop scheduling. -/
+
+private inductive CancellationHandler where
+  | propagate | recover | replace
+
+private structure CancellationOutcome where
+  result : Lean.Json
+  taskCancelled : Bool
+  frameClosed : Bool
+
+private def handleCancellation : CancellationHandler → CancellationOutcome
+  | .propagate =>
+      ⟨Lean.Json.mkObj [("raise", Lean.toJson "CancelledError"), ("same", Lean.toJson true)],
+        true, true⟩
+  | .recover => ⟨Lean.Json.mkObj [("yield", Lean.toJson "recovered")], false, false⟩
+  | .replace =>
+      ⟨Lean.Json.mkObj [("raise", Lean.toJson "LookupError"), ("context_same", Lean.toJson true)],
+        false, true⟩
+
+private def generatorCleanup (closed : Bool) : List String :=
+  if closed then [] else ["generator_finally"]
+
+private theorem cleanup_is_not_repeated_after_cancellation (handler : CancellationHandler) :
+    generatorCleanup (!(handleCancellation handler).frameClosed) ++
+    generatorCleanup (handleCancellation handler).frameClosed = ["generator_finally"] := by
+  cases handler <;> rfl
+
+private def probeAsyncCancellation (row : Lean.Json) : Except String Lean.Json := do
+  let mode ← row.getObjValAs? String "mode"
+  let handler ← match mode with
+    | "propagate" => pure CancellationHandler.propagate
+    | "recover" => pure CancellationHandler.recover
+    | "replace" => pure CancellationHandler.replace
+    | _ => throw "unmodeled cancellation handler"
+  let message ← row.getObjValAs? (Option String) "message"
+  let result := handleCancellation handler
+  return Lean.Json.mkObj [
+    ("events", Lean.toJson (["generator_enter", "child_enter", "child_finally", "cancel_caught"] ++
+      generatorCleanup (!result.frameClosed))),
+    ("args", Lean.toJson (message.toList)),
+    ("result", result.result),
+    ("task_cancelled", Lean.toJson result.taskCancelled),
+    ("child_cancelled", Lean.toJson true),
+    ("frame_closed", Lean.toJson result.frameClosed),
+    ("close_events", Lean.toJson (generatorCleanup result.frameClosed))]
+
+def asyncGeneratorCancellationOutputs (inputs : List Lean.Json) :
+    Except String (List Lean.Json) :=
+  inputs.mapM probeAsyncCancellation
+
 end MoltPython.Spec

@@ -42,6 +42,7 @@ private def response (args : Json) : Except String Json := do
     | "generator.control" => args.getObjValAs? (List Json) "inputs" >>= generatorControlOutputs
     | "generator.delegation" => args.getObjValAs? (List Json) "inputs" >>= generatorDelegationOutputs
     | "generator.async_awaitable" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorOutputs
+    | "generator.async_cancellation" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorCancellationOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs

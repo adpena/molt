@@ -596,3 +596,15 @@ python3 formal/tests/check_async_generator_custody.py /tmp/custody-0.itf.json
 The checker observes all four competing awaitable constructors. This
 bounded projection does not establish compiled runtime or scheduler
 conformance, cancellation, or asynchronous generator finalization.
+
+`generator.async_cancellation` observes delivery of one
+[task cancellation](https://docs.python.org/3.15/library/asyncio-task.html#asyncio.Task.cancel)
+while an async generator's child coroutine awaits a pending Future.
+Child cleanup precedes the generator's handler. The handler may
+propagate the same exception, yield a recovery value, or raise a new
+exception with the cancellation as its context. The checker compares
+the cancelled flags, frame state, cancellation message payload and
+the order of cleanup. The theorem checks that the projected generator
+cleanup runs once across delivery and explicit close. This projection
+does not model concurrent cancellation, shielding, event-loop
+scheduling choices or shutdown hooks.
