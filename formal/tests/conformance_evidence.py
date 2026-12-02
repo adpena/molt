@@ -34,6 +34,20 @@ def _same_observation(expected, observed):
     return expected == observed
 
 
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _write_receipt(directory, name, encoded):
+    output = Path(directory)
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / f"{name}-{sha256(encoded).hexdigest()}.json"
+    with tempfile.NamedTemporaryFile(mode="wb", dir=output, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(encoded + b"\n")
+    temporary.replace(target)
+
+
 def require_equal(
     executable, operation, case, expected, observed, *,
     boundary="lean_spec", kind="behavior_mismatch", index=None,
@@ -59,13 +73,7 @@ def require_equal(
     print("MOLT_CONFORMANCE_DIVERGENCE " + encoded, file=sys.stderr)
     output = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
     if output:
-        directory = Path(output)
-        directory.mkdir(parents=True, exist_ok=True)
-        record_hash = sha256(encoded.encode()).hexdigest()
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
-            temporary = Path(handle.name)
-            handle.write(encoded + "\n")
-        temporary.replace(directory / f"{boundary}-{record_hash}.json")
+        _write_receipt(output, boundary, encoded.encode())
     raise AssertionError(f"{boundary} {operation}: {kind} at case {index} ({case_hash[:12]})")
 
 
@@ -93,6 +101,41 @@ def read_reply(executable, operation, result, count):
 def compare_rows(executable, operation, cases, expected, observed):
     for index, (case, wanted, actual) in enumerate(zip(cases, expected, observed, strict=True)):
         require_equal(executable, operation, case, wanted, actual, index=index)
+
+
+def record_reference_pass(executable, operation, cases, expected, observed, source_paths):
+    """Record an exact successful reference batch, never a compiled product run."""
+    directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
+    if not directory:
+        return
+    root = Path(__file__).resolve().parents[2]
+    sources = {}
+    for location in source_paths:
+        path = Path(location).resolve(strict=True)
+        relative = path.relative_to(root).as_posix()
+        if not relative.startswith("formal/") or relative in sources:
+            raise ValueError(f"invalid or duplicate formal reference input: {relative}")
+        sources[relative] = sha256(path.read_bytes()).hexdigest()
+    if not cases or len(cases) != len(expected) or len(cases) != len(observed):
+        raise ValueError("a positive reference batch requires nonempty, complete inputs and outputs")
+    expected_hash = sha256(_canonical(expected)).hexdigest()
+    observed_hash = sha256(_canonical(observed)).hexdigest()
+    if expected_hash != observed_hash:
+        raise ValueError("a positive reference batch must have identical typed outputs")
+    record = {
+        "schema": "molt.conformance.reference-pass.v1",
+        "boundary": "lean_spec",
+        "operation": operation,
+        "version": sys.version.split()[0],
+        "model_executable_sha256": binary_digest(executable),
+        "oracle_executable_sha256": binary_digest(sys.executable),
+        "claimed_revision": os.environ.get("MOLT_CONFORMANCE_REVISION"),
+        "inputs_sha256": sha256(_canonical(cases)).hexdigest(),
+        "output_sha256": expected_hash,
+        "case_count": len(cases),
+        "sources": dict(sorted(sources.items())),
+    }
+    _write_receipt(directory, "reference-pass", _canonical(record))
 
 
 def read_sccp_reply(executable, pairs, *, timeout=60):

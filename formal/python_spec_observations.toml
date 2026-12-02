@@ -422,6 +422,7 @@ id = "stdlib.bisect-call-order"
 description = "Observe length defaults, index conversion, search and insertion callback effects; reject nonindexable sequences even for an empty search."
 model = "formal/lean/MoltPython/Spec/BisectProtocol.lean"
 checker = "formal/tests/check_python_bisect_protocol.py"
+reference_operation = "stdlib.bisect_protocol"
 next = "Run the exact compiled fixture and independently verify runtime sequence-admission distinctions."
 
 [[fixtures.observations]]
@@ -438,4 +439,5 @@ id = "stdlib.weakref-hash-after-death"
 description = "Retain an earlier successful per-reference hash after referent death; a first hash after death fails."
 model = "formal/lean/MoltPython/Spec/WeakrefObservation.lean"
 checker = "formal/tests/check_python_weakref_observation.py"
+reference_operation = "stdlib.weakref_observation"
 next = "Verify exact Rust and compiled native and Wasm conformance; do not transfer this evidence to weakref construction or subclass attributes."

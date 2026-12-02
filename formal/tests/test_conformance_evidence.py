@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from conformance_evidence import read_sccp_reply, require_equal
+from conformance_evidence import read_sccp_reply, record_reference_pass, require_equal
 
 
 class SccpEvidenceTests(unittest.TestCase):
@@ -82,6 +82,27 @@ class ObservedValueTypeTests(unittest.TestCase):
         with (patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": ""}),
               redirect_stderr(StringIO()), self.assertRaises(AssertionError)):
             require_equal(sys.executable, "wire.value", "list-order", left, right)
+
+
+    def test_reference_pass_is_never_written_for_different_wire_outputs(self):
+        script = Path(__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": tmp}):
+                with self.assertRaisesRegex(ValueError, "identical typed outputs"):
+                    record_reference_pass(sys.executable, "wire.value", ["input"],
+                                          [True], [1], [script])
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                record_reference_pass(sys.executable, "wire.value", ["input"],
+                                      [True], [True], [script])
+            [receipt] = Path(tmp).glob("reference-pass-*.json")
+            record = json.loads(receipt.read_bytes())
+            self.assertEqual(record["boundary"], "lean_spec")
+            self.assertEqual(record["schema"], "molt.conformance.reference-pass.v1")
+            self.assertEqual(record["case_count"], 1)
+            self.assertEqual(record["sources"]["formal/tests/" + script.name],
+                             sha256(script.read_bytes()).hexdigest())
+            self.assertTrue(receipt.name.endswith(sha256(receipt.read_bytes()[:-1]).hexdigest()
+                                                  + ".json"))
 
 
 if __name__ == "__main__":

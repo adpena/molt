@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 from weakref_observation_reference import cases, observe
 
 
@@ -24,11 +24,19 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        compare_rows(checker, op, rows, [observe(*row) for row in rows], reply)
+        expected = [observe(*row) for row in rows]
+        compare_rows(checker, op, rows, expected, reply)
         for invalid in (["hash", "same-ref"], ["hash", "unknown", "live", "none"],
                         ["eq", "same-ref", "live", True]):
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec_sources = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, op, rows, expected, reply, [
+        script, script.with_name("weakref_observation_reference.py"),
+        script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
+        spec_sources / "WeakrefObservation.lean",
+    ])
     print(f"{len(rows)} weak reference observations matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 

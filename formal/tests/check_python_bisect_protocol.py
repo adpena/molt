@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 from bisect_protocol_reference import cases, observe
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
 def main():
@@ -24,11 +24,19 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        compare_rows(checker, op, rows, [observe(row) for row in rows], reply)
+        expected = [observe(row) for row in rows]
+        compare_rows(checker, op, rows, expected, reply)
         for key, value in (("operation", "invalid"), ("minor", 16), ("hi", True)):
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec_sources = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, op, rows, expected, reply, [
+        script, script.with_name("bisect_protocol_reference.py"),
+        script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
+        spec_sources / "BisectProtocol.lean",
+    ])
     print(f"{len(rows)} bisect protocol traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 

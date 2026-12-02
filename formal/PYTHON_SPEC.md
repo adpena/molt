@@ -1004,3 +1004,19 @@ format; any order that Python exposes must be encoded by the relevant
 observation in a list. Comparisons against an incorrect value of another type
 produce the same source and binary bound divergence receipt as other
 behavioral mismatches.
+
+### Reference comparison receipts in the inventory
+
+The bisect and retained weak reference checkers can emit successful reference
+comparison receipts into `MOLT_CONFORMANCE_EVIDENCE_DIR` after their semantic
+and protocol controls pass. Each record carries the actual interpreter and
+model executable digests, input and output batch digests, case count, and
+source digests for the selected model, oracle, checker, and shared boundary.
+
+Pass `--reference-evidence-dir DIR` to `formal/tests/python_spec_inventory.py`
+to attach matching records. Only a current fixture association with an
+explicitly named operation can receive the reference result. A changed fixture
+blocks the association; a changed checker or model makes the reference receipt
+stale. These are local comparison records, not signed artifacts and not
+evidence that the referenced fixture itself ran or that compiled Molt matched.
+Proof, host runtime, and compiled target receipts remain distinct.

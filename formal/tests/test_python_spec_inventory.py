@@ -1,9 +1,11 @@
 """Checks for the observation join, not a second compatibility inventory."""
+from hashlib import sha256
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from python_spec_inventory import associate_observations
+from python_spec_inventory import associate_observations, read_reference_passes
 
 
 class ObservationJoinTests(unittest.TestCase):
@@ -53,6 +55,71 @@ class ObservationJoinTests(unittest.TestCase):
         self.spec["fixtures"][0]["observations"][1]["id"] = "one"
         with self.assertRaisesRegex(ValueError, "observation ID"):
             associate_observations(self.records, self.spec, {}, self.root)
+
+
+    def make_receipt(self, **changes):
+        directory = self.root / "receipt"
+        directory.mkdir(exist_ok=True)
+        fields = (
+            "model_executable_sha256", "oracle_executable_sha256", "inputs_sha256", "output_sha256"
+        )
+        record = {
+            "schema": "molt.conformance.reference-pass.v1",
+            "boundary": "lean_spec",
+            "operation": "shape.trace",
+            "version": "3.15.2",
+            "case_count": 2,
+            **dict.fromkeys(fields, "a" * 64),
+            "sources": {
+                name: sha256((self.root / name).read_bytes()).hexdigest()
+                for name in ("formal/model.lean", "formal/checker.py")
+            },
+            **changes,
+        }
+        data = json.dumps(record, sort_keys=True).encode()
+        receipt = directory / f"reference-pass-{sha256(data).hexdigest()}.json"
+        receipt.write_bytes(data + b"\n")
+        return receipt
+
+    def test_reference_keeps_a_named_boundary_and_withdraws_on_source_edit(self):
+        self.spec["fixtures"][0]["observations"][0]["reference_operation"] = "shape.trace"
+        receipt = self.make_receipt()
+        def read():
+            return list(read_reference_passes(receipt.parent, self.root))
+
+        evidence = read()
+        self.assertTrue(evidence[0]["current_sources"])
+        associate_observations(self.records, self.spec, {}, self.root, evidence)
+        modeled, unopened = self.records[0]["observations"]
+        self.assertEqual(modeled["cpython_receipts"][0]["version"], "3.15.2")
+        self.assertEqual(modeled["product_receipts"], [])
+        self.assertIsNone(modeled["proof_receipt"])
+        self.assertEqual(unopened["cpython_receipts"], [])
+        self.records[0].pop("observations")
+        self.records[0]["source_sha256"] = "changed"
+        associate_observations(self.records, self.spec, {}, self.root, evidence)
+        self.assertEqual(self.records[0]["observations"][0]["cpython_receipts"], [])
+        self.records[0].pop("observations")
+        self.records[0]["source_sha256"] = "one"
+        (self.root / "formal/checker.py").write_text("new source")
+        current = read()
+        self.assertFalse(current[0]["current_sources"])
+        associate_observations(self.records, self.spec, {}, self.root, current)
+        self.assertEqual(self.records[0]["observations"][0]["cpython_receipts"], [])
+
+    def test_reference_rejects_tampering_outside_paths_and_wrong_boundary(self):
+        receipt = self.make_receipt()
+        receipt.write_bytes(receipt.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            list(read_reference_passes(receipt.parent, self.root))
+        receipt.unlink()
+        receipt = self.make_receipt(sources={"formal/../outside": "a" * 64})
+        with self.assertRaisesRegex(ValueError, "invalid reference comparison source"):
+            list(read_reference_passes(receipt.parent, self.root))
+        receipt.unlink()
+        receipt = self.make_receipt(boundary="wasm")
+        with self.assertRaisesRegex(ValueError, "invalid reference comparison receipt"):
+            list(read_reference_passes(receipt.parent, self.root))
 
 
 if __name__ == "__main__":
