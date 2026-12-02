@@ -124,6 +124,9 @@ impl DaemonResponse {
                     .collect(),
             ),
         );
+        if self.held_link {
+            obj.insert("held_link".into(), JsonValue::Bool(true));
+        }
         if let Some(error) = &self.error {
             obj.insert("error".to_string(), JsonValue::String(error.clone()));
         }
@@ -134,6 +137,12 @@ impl DaemonResponse {
             obj.insert(
                 "syntax_facts".to_string(),
                 serde_json::to_value(facts).expect("generated protocol types serialize"),
+            );
+        }
+        if let Some(report) = &self.link_prepare {
+            obj.insert(
+                "link_prepare".into(),
+                serde_json::to_value(report).expect("generated protocol types serialize"),
             );
         }
         if let Some(batch) = &self.program_revision {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from molt.compilation_target import Target, is_wasm_target
 from molt.cli.syntax_facts import (
+    SyntaxFactsTable,
     build_syntax_facts_table,
     close_producer_host,
     operation_syntax_facts_table,
@@ -194,6 +195,7 @@ class _PreparedFrontendPipelineBundle:
     record_binary_image_analysis: Callable[[str, Mapping[str, Any] | None], None]
     artifacts_root: Path
     native_artifact_plan: _ExternalPackageNativeArtifactPlan
+    syntax_facts: SyntaxFactsTable | None = None
     namespace_declarations: Mapping[str, SourceModuleNames] = field(
         default_factory=dict
     )
@@ -1441,6 +1443,7 @@ def _prepare_frontend_pipeline(
             record_binary_image_analysis=record_binary_image_analysis,
             artifacts_root=artifacts_root,
             native_artifact_plan=import_plan.native_artifact_plan,
+            syntax_facts=import_plan.module_resolution_cache.syntax_facts,
             namespace_declarations=prepared_frontend_analysis.namespace_declarations,
         ),
         None,

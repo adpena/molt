@@ -368,18 +368,33 @@ def _cache_payload_digest(
     sorted MessagePack bytes. Function order and header/body boundaries matter.
     """
     functions = payload_ir.get("functions")
-    digest = hashlib.sha256(_PAYLOAD_DIGEST_TAG)
     if not isinstance(functions, list):
+        digest = hashlib.sha256(_PAYLOAD_DIGEST_TAG)
         digest.update(b"\0")
         digest.update(hashlib.sha256(_cache_json_payload_bytes(payload_ir)).digest())
         return digest.hexdigest()
     owner = function_digests if function_digests is not None else FunctionDigests()
     header = {key: value for key, value in payload_ir.items() if key != "functions"}
+    return _cache_payload_digest_for_function_digests(
+        header,
+        function_count=len(functions),
+        function_digests=(owner.digest(function) for function in functions),
+    )
+
+
+def _cache_payload_digest_for_function_digests(
+    header: Mapping[str, Any],
+    *,
+    function_count: int,
+    function_digests: Iterable[bytes],
+) -> str:
+    """Hash an admitted header and an ordered projection of exact body digests."""
+    digest = hashlib.sha256(_PAYLOAD_DIGEST_TAG)
     digest.update(b"\1")
     digest.update(hashlib.sha256(_cache_json_payload_bytes(header)).digest())
-    digest.update(len(functions).to_bytes(8, "big"))
-    for function in functions:
-        digest.update(owner.digest(function))
+    digest.update(function_count.to_bytes(8, "big"))
+    for function_digest in function_digests:
+        digest.update(function_digest)
     return digest.hexdigest()
 
 

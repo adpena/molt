@@ -44,3 +44,10 @@ pub(crate) use native_batch::*;
 pub(crate) use shared_stdlib_cache::*;
 pub(crate) use stdio::run_stdio;
 use stdio::serve_protocol_syntax_facts;
+
+#[cfg(feature = "native-backend")]
+mod job_response;
+#[cfg(feature = "native-backend")]
+mod native_job;
+#[cfg(feature = "native-backend")]
+mod prepared_link;

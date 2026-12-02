@@ -54,6 +54,7 @@ from molt.cli.cache_keys import (
     ObjectCacheFingerprints,
     FunctionDigests,
     _cache_key,
+    _cache_payload_digest_for_function_digests,
     _sorted_ir_functions,
 )
 from molt.cli.link_input_observation import CompilationCacheRecord
@@ -2001,9 +2002,22 @@ def _shared_stdlib_cache_payload_ir(
             stdlib_functions.append(func)
     stdlib_functions = _sorted_ir_functions(stdlib_functions)
     return {
+        **_shared_stdlib_cache_header(
+            ir, stdlib_modules=stdlib_modules, fingerprints=fingerprints
+        ),
+        "functions": stdlib_functions,
+    }
+
+
+def _shared_stdlib_cache_header(
+    ir: Mapping[str, Any],
+    *,
+    stdlib_modules: Collection[str],
+    fingerprints: ObjectCacheFingerprints,
+) -> dict[str, Any]:
+    return {
         "cache_schema": _SHARED_STDLIB_CACHE_SCHEMA_VERSION,
         "compiler_fingerprint": fingerprints.shared_stdlib,
-        "functions": stdlib_functions,
         "profile": ir.get("profile"),
         "stdlib_modules": sorted(set(stdlib_modules)),
     }
@@ -2035,6 +2049,33 @@ def _shared_stdlib_cache_key(
         payload_ir=payload_ir,
         fingerprints=fingerprints,
         function_digests=function_digests,
+    )
+
+
+def _shared_stdlib_cache_key_for_projection(
+    ir: Mapping[str, Any],
+    *,
+    stdlib_modules: Collection[str],
+    target_triple: str | None,
+    cache_variant: str,
+    fingerprints: ObjectCacheFingerprints,
+    body_digests: Sequence[bytes],
+) -> str:
+    """The same key over a receiver's ordered, admitted archive body digests."""
+    header = _shared_stdlib_cache_header(
+        ir, stdlib_modules=stdlib_modules, fingerprints=fingerprints
+    )
+    payload_digest = _cache_payload_digest_for_function_digests(
+        header, function_count=len(body_digests), function_digests=body_digests
+    )
+    return _cache_key(
+        cast(dict[str, Any], ir),
+        TargetKind.NATIVE,
+        target_triple,
+        f"native-stdlib:{cache_variant}",
+        payload_ir=header,
+        payload_digest=payload_digest,
+        fingerprints=fingerprints,
     )
 
 

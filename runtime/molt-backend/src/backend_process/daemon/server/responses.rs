@@ -7,12 +7,14 @@ pub(crate) fn daemon_error_response(
     DaemonResponse {
         ok: false,
         pong: false,
+        held_link: false,
         jobs: Vec::new(),
         error: Some(error.into()),
         health,
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        link_prepare: None,
     }
 }
 
@@ -20,12 +22,14 @@ pub(crate) fn daemon_ping_response(health: DaemonHealthResponse) -> DaemonRespon
     DaemonResponse {
         ok: true,
         pong: true,
+        held_link: true,
         jobs: Vec::new(),
         error: None,
         health: Some(health),
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        link_prepare: None,
     }
 }
 
@@ -34,12 +38,14 @@ pub(crate) fn daemon_retire_response(health: DaemonHealthResponse) -> DaemonResp
     DaemonResponse {
         ok: true,
         pong: false,
+        held_link: false,
         jobs: Vec::new(),
         error: None,
         health: Some(health),
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        link_prepare: None,
     }
 }
 
@@ -51,11 +57,13 @@ pub(crate) fn daemon_jobs_response(
     DaemonResponse {
         ok: all_ok,
         pong: false,
+        held_link: false,
         jobs,
         error: None,
         health,
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        link_prepare: None,
     }
 }

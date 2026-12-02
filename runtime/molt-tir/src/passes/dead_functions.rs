@@ -92,15 +92,24 @@ pub fn reachable_functions(
 pub fn reachable_with_callees(
     functions: &[crate::FunctionIR],
     extra_roots: &BTreeSet<String>,
-    mut callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
+    callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
-    let mut reachable = FunctionSet::with_capacity(functions.len());
     if backend_env::var(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM).is_ok() {
+        let mut reachable = FunctionSet::with_capacity(functions.len());
         for index in 0..functions.len() {
             reachable.insert(FunctionId::from_index(index));
         }
         return reachable;
     }
+    reachable_from_roots(functions, extra_roots, callees)
+}
+
+pub(super) fn reachable_from_roots(
+    functions: &[crate::FunctionIR],
+    extra_roots: &BTreeSet<String>,
+    mut callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
+) -> FunctionSet {
+    let mut reachable = FunctionSet::with_capacity(functions.len());
     if functions.is_empty() {
         return reachable;
     }

@@ -576,3 +576,33 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) layout_hits: Vec<ProgramLayoutHit>,
     pub(crate) splices: Vec<ProgramSplice>,
 }
+
+/// Admit the finalized program for pre-link policy and hold it for compilation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkPrepareRequest {
+    pub(crate) ir_path: String,
+    pub(crate) target_triple: Option<String>,
+    pub(crate) compiled_symbol_prefixes: Vec<String>,
+    pub(crate) entry_module: String,
+    pub(crate) stdlib_modules: Vec<String>,
+    pub(crate) stdlib_roots: Vec<String>,
+}
+
+/// A connection-owned program generation or the missing positions it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkPrepareResponse {
+    pub(crate) generation: Option<u64>,
+    pub(crate) missing_functions: Vec<u32>,
+    pub(crate) runtime_symbols: Vec<String>,
+    pub(crate) compiled_call_issue: Option<String>,
+    pub(crate) stdlib_body_positions: Vec<u32>,
+}
+
+/// Discard a held program after a failed or already satisfied build.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkReleaseRequest {
+    pub(crate) generation: u64,
+}
