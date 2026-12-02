@@ -2714,14 +2714,12 @@ def test_wasm_abi_deletes_pre_emission_import_dependency_table() -> None:
 
     assert "op_import_dep" not in data
     assert op_loop_calls["module_cache_del"]["required_imports"] == ["module_cache_del"]
-    assert op_loop_calls["context_enter"]["required_imports"] == [
-        "context_enter",
-        "context_exit",
-        "context_depth",
-        "context_closing",
-        "context_null",
-        "context_unwind",
-        "context_unwind_to",
+    assert op_loop_calls["asyncgen_new"]["required_imports"] == [
+        "asyncgen_hooks_get",
+        "asyncgen_hooks_set",
+        "asyncgen_locals",
+        "asyncgen_new",
+        "stateful_locals_register",
     ]
     assert "thread_submit" not in op_loop_calls
     assert op_loop_calls["gpu_thread_id"]["required_imports"] == ["gpu_thread_id"]

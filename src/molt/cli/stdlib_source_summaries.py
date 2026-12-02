@@ -1,4 +1,8 @@
-"""Release-built source identities, namespace syntax and stdlib initializer requests."""
+"""Release-built source identities and stdlib initializer requests.
+
+The raw namespace summaries the initializer scans read come from the Rust
+producer's syntax facts (HF-938 Q1); the archive never stores them.
+"""
 
 from __future__ import annotations
 
@@ -18,9 +22,7 @@ from molt.cli.cache_fingerprints import (
 )
 from molt.cli.json_cache import SOURCE_ANALYSIS_CACHE_MAX_BYTES
 from molt.cli.module_graph_cache import (
-    _decode_namespace_summary,
     _import_scan_payload,
-    _encode_namespace_summary,
     _import_scan_cache_key,
 )
 from molt.cli.module_source import PythonSourceSnapshot
@@ -28,7 +30,6 @@ from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.cli.syntax_facts import default_syntax_facts_table
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
 from molt.compiler_analysis.python_source_keys import (
     PythonAstLineIdentity,
     _PythonAstDigestAdmission,
@@ -43,7 +44,7 @@ from molt.target_python import (
     _SUPPORTED_TARGET_PYTHON_VERSIONS,
 )
 
-_SCHEMA = "molt.stdlib-namespace-syntax.v3"
+_SCHEMA = "molt.stdlib-namespace-syntax.v4"
 NAMESPACE_SYNTAX_MEMBER = "namespace-syntax.json"
 _INITIALIZERS = "initializers/"
 _INITIALIZER_MEMBER = re.compile(r"initializers/[0-9a-f]{24}")
@@ -119,7 +120,7 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
     from molt.cli.python_import_resolution import python_package_child_names
     from molt.cli.python_import_topology import PythonImportTopology
 
-    records: dict[_Key, tuple[str, dict[str, object], int]] = {}
+    records: dict[_Key, int] = {}
     line_identities: dict[PythonAstLineIdentity, int] = {}
     archive_bytes = io.BytesIO()
     topology = PythonImportTopology()
@@ -127,17 +128,24 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
     captures = {path: PythonSourceSnapshot.capture(path) for path in paths}
     syntax_facts = default_syntax_facts_table()
     # One wave per target minor describes the whole standard library.
+    packages = {
+        path: ".".join(path.relative_to(stdlib_root).parts[:-1]) for path in paths
+    }
     for target in _SUPPORTED_TARGET_PYTHON_VERSIONS:
-        for captured in captures.values():
+        for path, captured in captures.items():
             syntax_facts.expect(
-                captured.text, target, captured.path, utf8_file=captured.utf8_file
+                captured.text,
+                target,
+                captured.path,
+                utf8_file=captured.utf8_file,
+                package=packages[path],
             )
     syntax_facts.flush()
     with ZipFile(archive_bytes, "w") as archive:
         for path in paths:
             captured = captures[path]
             relative = path.relative_to(stdlib_root).parts
-            package = ".".join(relative[:-1])
+            package = packages[path]
             module = _module_name_from_relative_parts(relative, fallback_parent="")
             is_package = path.name == "__init__.py"
             children = (
@@ -172,19 +180,17 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
                 identity_id = line_identities.setdefault(
                     parsed_identity, len(line_identities)
                 )
-                admission = _PythonAstDigestAdmission(tree)
-                summary = python_namespace_summary(
-                    tree,
-                    package=package,
-                    target_python=target.feature_version,
-                    ast_digest_admission=admission,
-                )
-                records[target.tag, captured.sha256, package] = (
-                    admission.digest,
-                    _encode_namespace_summary(summary),
-                    identity_id,
-                )
+                records[target.tag, captured.sha256, package] = identity_id
                 if module:
+                    admission = _PythonAstDigestAdmission(tree)
+                    syntax_facts.seed_namespace_summary(
+                        admission,
+                        captured.text,
+                        target,
+                        captured.path,
+                        utf8_file=captured.utf8_file,
+                        package=package,
+                    )
                     context = _InitializerContext(
                         module_name=module,
                         is_package=is_package,
@@ -205,7 +211,7 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
             "producer": _import_scan_tooling_fingerprint(),
             "parser": sys.version,
             "lines": [identity.record() for identity in line_identities],
-            "rows": [[*key, *record] for key, record in sorted(records.items())],
+            "rows": [[*key, record] for key, record in sorted(records.items())],
         }
         archive.writestr(
             ZipInfo(NAMESPACE_SYNTAX_MEMBER),
@@ -217,8 +223,6 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
 
 @dataclass(frozen=True, slots=True)
 class _SourceSyntax:
-    ast_digest: str
-    namespace_summary: object
     line_identity: PythonAstLineIdentity
 
 
@@ -270,21 +274,18 @@ class InstalledStdlibSourceSummaries:
         records: dict[_Key, _SourceSyntax] = {}
         previous: _Key | None = None
         for row in document["rows"]:
-            if not isinstance(row, list) or len(row) != 6:
+            if not isinstance(row, list) or len(row) != 4:
                 raise ValueError("Invalid installed stdlib namespace syntax row")
-            target, source, package, ast_digest, summary, identity_id = row
+            target, source, package, identity_id = row
             if (
                 not isinstance(target, str)
                 or target not in _TARGET_TAGS
                 or not isinstance(source, str)
                 or _SHA256.fullmatch(source) is None
                 or not isinstance(package, str)
-                or not isinstance(ast_digest, str)
-                or _SHA256.fullmatch(ast_digest) is None
                 or type(identity_id) is not int
                 or not 0 <= identity_id < len(identities)
                 or identities[identity_id] is None
-                or not isinstance(summary, dict)
             ):
                 raise ValueError("Invalid installed stdlib namespace syntax identity")
             key = (target, source, package)
@@ -293,7 +294,7 @@ class InstalledStdlibSourceSummaries:
             previous = key
             line_identity = identities[identity_id]
             assert line_identity is not None
-            records[key] = _SourceSyntax(ast_digest, summary, line_identity)
+            records[key] = _SourceSyntax(line_identity)
             referenced.add(identity_id)
         if len(referenced) != len(identities):
             raise ValueError("Installed stdlib syntax has unreferenced line identities")
@@ -337,20 +338,3 @@ class InstalledStdlibSourceSummaries:
             return None
         row = syntax.records.get((target.tag, snapshot.sha256, package))
         return None if row is None else row.line_identity
-
-    def seed(
-        self,
-        snapshot: PythonSourceSnapshot,
-        *,
-        package: str,
-        target: TargetPythonVersion,
-        admission: _PythonAstDigestAdmission,
-    ) -> None:
-        context = (target.feature_version, package)
-        if context in admission.namespace_summaries:
-            return
-        row = self._syntax.records.get((target.tag, snapshot.sha256, package))
-        if row is not None and row.ast_digest == admission.digest:
-            admission.namespace_summaries[context] = _decode_namespace_summary(
-                row.namespace_summary
-            )

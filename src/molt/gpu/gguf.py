@@ -61,9 +61,7 @@ class GGUFModel:
             return Tensor(values, shape=tuple(shape))
         elif dtype == GGUF_TYPE_F16:
             n = len(data) // 2
-            values = [
-                _f16_to_f32(struct.unpack_from("<H", data, i * 2)[0]) for i in range(n)
-            ]
+            values = list(struct.unpack_from(f"<{n}e", data))
             return Tensor(values, shape=tuple(shape))
         elif dtype in (GGUF_TYPE_Q8_0, GGUF_TYPE_Q8_1):
             # Q8 block dequantization
@@ -218,18 +216,6 @@ def _read_meta_value_by_type(f, vtype, version):
         raise ValueError(f"Unsupported GGUF metadata type: {vtype}")
 
 
-def _f16_to_f32(h):
-    sign = (h >> 15) & 1
-    exp = (h >> 10) & 0x1F
-    frac = h & 0x3FF
-    if exp == 0:
-        return (-1) ** sign * 2 ** (-14) * (frac / 1024)
-    elif exp == 31:
-        return float("-inf") if sign else float("inf") if frac == 0 else float("nan")
-    else:
-        return (-1) ** sign * 2 ** (exp - 15) * (1 + frac / 1024)
-
-
 def _dequantize_q8(data, dtype):
     # Q8_0: block_size=32, each block = 1 f16 scale + 32 int8 values
     block_size = 32
@@ -238,7 +224,7 @@ def _dequantize_q8(data, dtype):
     values = []
     for i in range(n_blocks):
         offset = i * header_size
-        scale = _f16_to_f32(struct.unpack_from("<H", data, offset)[0])
+        scale = struct.unpack_from("<e", data, offset)[0]
         for j in range(block_size):
             q = struct.unpack_from("b", data, offset + 2 + j)[0]
             values.append(q * scale)
@@ -253,7 +239,7 @@ def _dequantize_q4(data, dtype):
     values = []
     for i in range(n_blocks):
         offset = i * header_size
-        scale = _f16_to_f32(struct.unpack_from("<H", data, offset)[0])
+        scale = struct.unpack_from("<e", data, offset)[0]
         for j in range(block_size // 2):
             byte = data[offset + 2 + j]
             lo = (byte & 0x0F) - 8

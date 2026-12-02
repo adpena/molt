@@ -1,10 +1,9 @@
 //! Hash-consing: each distinct value is stored once and named by a dense id,
 //! so equality is an integer comparison and copies are free.
 
-use std::collections::HashMap;
+use indexmap::{Equivalent, IndexSet};
 use std::hash::Hash;
 use std::marker::PhantomData;
-use std::rc::Rc;
 
 /// A dense id of an interned `T`.
 pub struct Id<T>(u32, PhantomData<fn() -> T>);
@@ -44,38 +43,31 @@ impl<T> std::fmt::Debug for Id<T> {
 
 /// One table of interned values.
 pub struct Interner<T> {
-    values: Vec<Rc<T>>,
-    ids: HashMap<Rc<T>, u32>,
+    values: IndexSet<T>,
 }
 
 impl<T: Hash + Eq> Default for Interner<T> {
     fn default() -> Self {
         Self {
-            values: Vec::new(),
-            ids: HashMap::new(),
+            values: IndexSet::new(),
         }
     }
 }
 
 impl<T: Hash + Eq> Interner<T> {
     pub fn intern(&mut self, value: T) -> Id<T> {
-        if let Some(&id) = self.ids.get(&value) {
-            return Id(id, PhantomData);
-        }
-        let id = u32::try_from(self.values.len()).expect("fewer than 2**32 interned values");
-        let value = Rc::new(value);
-        self.values.push(Rc::clone(&value));
-        self.ids.insert(value, id);
-        Id(id, PhantomData)
+        let (index, _) = self.values.insert_full(value);
+        Id::from_index(u32::try_from(index).expect("fewer than 2**32 interned values"))
     }
 
     pub fn get(&self, id: Id<T>) -> &T {
         &self.values[id.index()]
     }
 
-    /// A shared handle to the value, for walks that intern while reading.
-    pub fn shared(&self, id: Id<T>) -> Rc<T> {
-        Rc::clone(&self.values[id.index()])
+    pub fn find<Q: Hash + Equivalent<T> + ?Sized>(&self, value: &Q) -> Option<Id<T>> {
+        self.values
+            .get_index_of(value)
+            .map(|index| Id::from_index(u32::try_from(index).expect("an interned id")))
     }
 
     pub fn len(&self) -> usize {
@@ -84,5 +76,11 @@ impl<T: Hash + Eq> Interner<T> {
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+impl Interner<Box<str>> {
+    pub fn intern_str(&mut self, text: &str) -> Id<Box<str>> {
+        self.find(text).unwrap_or_else(|| self.intern(text.into()))
     }
 }

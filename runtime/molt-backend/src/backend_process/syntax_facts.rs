@@ -1,8 +1,10 @@
-//! Module-local syntax facts for one discovery wave (HF-938 R2).
+//! Module-local syntax facts for one discovery wave (HF-938 R2, Q1).
 //!
-//! Each source is described once per producer, target minor and content: a
-//! stored record is read back without parsing, and a miss parses the source
-//! with `molt-discovery`, writes its record and answers. Sources are
+//! Each source is described once per producer, target minor, content,
+//! package and support selection: a stored record is read back without
+//! parsing, and a miss parses the source with `molt-discovery`, writes its
+//! record and answers. A record holds the module's namespace declarations
+//! and its raw namespace-write summary. Sources are
 //! independent, so a wave runs on every available core. The daemon and the
 //! stdio child serve the same message (`protocol::schema_generated`).
 
@@ -13,13 +15,19 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use molt_discovery::{ModuleNames, TargetMinor, lower, module_names, parse_module};
+use super::owner_scans::{OwnerSession, PreparedSource};
+use molt_discovery::closed_world::program::ProgramSyntax;
+use molt_discovery::namespace_summary::{
+    NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
+};
+use molt_discovery::{ModuleNames, TargetMinor, support_slice};
 use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
-    CallableCandidate, ModuleNamesFacts, ModuleSyntaxFacts, SourceKey, SyntaxFactsOutcome,
-    SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource,
-    SyntaxFactsStoreRead,
+    BorrowRequirement, CallableCandidate, ModuleNamesFacts, ModuleSyntaxFacts,
+    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StringBound,
+    SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
+    SyntaxFactsSource, SyntaxFactsStoreRead,
 };
 
 /// The records one wave computed. The carrier sends the response first and
@@ -39,6 +47,7 @@ impl PendingRecords {
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
+    owners: &mut OwnerSession,
 ) -> Result<(SyntaxFactsResponse, PendingRecords), String> {
     let started = Instant::now();
     let target = TargetMinor::from_minor(request.target_minor).ok_or_else(|| {
@@ -93,10 +102,19 @@ pub(crate) fn serve_syntax_facts(
             })
             .collect()
     };
+    if let Some(operation) = request.operation {
+        owners.begin(operation);
+    }
     let mut records = Vec::new();
     let results = described
         .into_iter()
-        .map(|item| {
+        .zip(&request.sources)
+        .map(|(item, source)| {
+            if request.operation.is_some()
+                && let Some(program) = item.program
+            {
+                owners.admit(target, source, program);
+            }
             if let Some(record) = item.record {
                 records.push(record);
             }
@@ -121,41 +139,83 @@ fn parallelism() -> usize {
 /// One source's answer and, when it was computed, the record to persist.
 struct Described {
     result: SyntaxFactsResult,
+    program: Option<PreparedSource>,
     record: Option<(PathBuf, ModuleSyntaxFacts)>,
 }
 
-fn is_sha256(text: &str) -> bool {
+pub(super) fn is_sha256(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn record_path(store: &Path, key: &str) -> PathBuf {
-    store.join(&key[..2]).join(format!("{key}.json"))
+/// One record per text, package and support selection. The selection
+/// digest keeps the file name short and filesystem-safe.
+fn record_path(store: &Path, source: &SyntaxFactsSource) -> PathBuf {
+    let mut selection = Sha256::new();
+    selection.update(source.package.as_deref().unwrap_or("").as_bytes());
+    for root in &source.support_roots {
+        selection.update(b"\0");
+        selection.update(root.as_bytes());
+    }
+    let selection: String = selection.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let key = &source.key;
+    let package = if source.package.is_some() { "p" } else { "n" };
+    store
+        .join(&key[..2])
+        .join(format!("{key}.{package}{selection}.json"))
 }
 
-fn text_key(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+pub(super) fn text_key(text: &str) -> String {
+    content_digest(text.as_bytes())
+}
+
+pub(super) fn content_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
+#[cfg(test)]
+pub(super) fn inline_test_request(source: &str) -> SyntaxFactsRequest {
+    SyntaxFactsRequest {
+        operation: None,
+        target_minor: 15,
+        store: None,
+        sources: vec![SyntaxFactsSource {
+            key: text_key(source),
+            path: None,
+            text: Some(source.to_owned()),
+            package: None,
+            support_roots: Vec::new(),
+        }],
+    }
+}
+
 fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path>) -> Described {
     let read = match store {
         None => SyntaxFactsStoreRead::Disabled,
-        Some(store) => match fs::read(record_path(store, &source.key)) {
+        Some(store) => match fs::read(record_path(store, source)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => SyntaxFactsStoreRead::Absent,
             Err(_) => SyntaxFactsStoreRead::InvalidRecord,
             Ok(bytes) => match serde_json::from_slice::<ModuleSyntaxFacts>(&bytes) {
-                Ok(facts) if facts.key == source.key => {
+                Ok(facts)
+                    if facts.key == source.key
+                        && facts.package == source.package
+                        && facts.support_roots == source.support_roots =>
+                {
                     return Described {
                         result: SyntaxFactsResult {
                             facts: Some(facts),
                             store: SyntaxFactsStoreRead::Hit,
                         },
                         record: None,
+                        program: None,
                     };
                 }
                 _ => SyntaxFactsStoreRead::InvalidRecord,
@@ -169,11 +229,13 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
                 store: read,
             },
             record: None,
+            program: None,
         };
     };
-    let facts = compute(&source.key, &text, target);
+    let (facts, program) = compute(source, &text, target);
     Described {
-        record: store.map(|store| (record_path(store, &source.key), facts.clone())),
+        program,
+        record: store.map(|store| (record_path(store, source), facts.clone())),
         result: SyntaxFactsResult {
             facts: Some(facts),
             store: read,
@@ -184,7 +246,7 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
 /// The source text, normalized as `PythonSourceSnapshot.text` is: UTF-8
 /// without its BOM and with `\n` line ends. `None` when a file's text no
 /// longer has the requested key (it changed, or it is not UTF-8).
-fn source_text(source: &SyntaxFactsSource) -> Option<String> {
+pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<String> {
     if let Some(text) = &source.text {
         return Some(text.clone());
     }
@@ -199,34 +261,154 @@ fn source_text(source: &SyntaxFactsSource) -> Option<String> {
     (text_key(&text) == source.key).then_some(text)
 }
 
-fn compute(key: &str, text: &str, target: TargetMinor) -> ModuleSyntaxFacts {
-    let refused = |outcome, message: String| ModuleSyntaxFacts {
-        key: key.to_string(),
+fn compute(
+    source: &SyntaxFactsSource,
+    text: &str,
+    target: TargetMinor,
+) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
+    let record = |outcome, names, namespace, refusal| ModuleSyntaxFacts {
+        key: source.key.clone(),
+        package: source.package.clone(),
+        support_roots: source.support_roots.clone(),
         outcome,
-        names: None,
-        refusal: Some(message),
+        names,
+        namespace,
+        refusal,
     };
-    let parsed = match parse_module(text, target) {
-        Ok(parsed) => parsed,
-        Err(refusal) => return refused(SyntaxFactsOutcome::ParseRefused, format!("{refusal:?}")),
+    let syntax = match ProgramSyntax::parse(text, target) {
+        Ok(syntax) => syntax,
+        Err(refusal) => {
+            return (
+                record(
+                    SyntaxFactsOutcome::ParseRefused,
+                    None,
+                    None,
+                    Some(format!("{refusal:?}")),
+                ),
+                None,
+            );
+        }
     };
-    let tree = lower::lower_module(parsed.parsed.syntax(), text);
-    match module_names(&tree, target) {
-        None => refused(
+    let names = syntax.declarations();
+    let (outcome, refusal) = if names.is_some() {
+        (SyntaxFactsOutcome::Facts, None)
+    } else {
+        (
             SyntaxFactsOutcome::SymtableRefused,
-            String::from("the symbol table refuses the module"),
-        ),
-        Some(names) => ModuleSyntaxFacts {
-            key: key.to_string(),
-            outcome: SyntaxFactsOutcome::Facts,
-            names: Some(names_facts(names)),
-            refusal: None,
-        },
+            Some(String::from("the symbol table refuses the module")),
+        )
+    };
+    let retain = source.support_roots.is_empty()
+        && names
+            .as_ref()
+            .is_some_and(|n| !n.transfer_owners.is_empty());
+    let mut tree = match syntax.into_program() {
+        Ok(program) if retain => {
+            let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
+            let prepared = PreparedSource::new(program, &summary);
+            return (
+                record(
+                    outcome,
+                    names.map(names_facts),
+                    Some(namespace_facts(summary)),
+                    refusal,
+                ),
+                Some(prepared),
+            );
+        }
+        Ok(program) => program.into_tree(),
+        Err(refusal) => refusal.0,
+    };
+    let roots: Vec<Box<str>> = source
+        .support_roots
+        .iter()
+        .map(|root| root.as_str().into())
+        .collect();
+    let summary =
+        if roots.is_empty() || support_slice::prune_support_slice(&mut tree, &roots).is_ok() {
+            Some(namespace_facts(namespace_summary(
+                &tree,
+                source.package.as_deref(),
+                target,
+            )))
+        } else {
+            None
+        };
+    (
+        record(outcome, names.map(names_facts), summary, refusal),
+        None,
+    )
+}
+
+pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {
+    SourceKey {
+        line: key.line,
+        col: key.col,
+        end_line: key.end_line,
+        end_col: key.end_col,
+        kind: key.kind.to_string(),
+    }
+}
+
+fn construct(construct: WriteConstruct) -> NamespaceWriteConstruct {
+    match construct {
+        WriteConstruct::Attribute => NamespaceWriteConstruct::Attribute,
+        WriteConstruct::Setattr => NamespaceWriteConstruct::Setattr,
+        WriteConstruct::Namespace => NamespaceWriteConstruct::Namespace,
+        WriteConstruct::ImportHooks => NamespaceWriteConstruct::ImportHooks,
+        WriteConstruct::ImportBinding => NamespaceWriteConstruct::ImportBinding,
+        WriteConstruct::GuardedImport => NamespaceWriteConstruct::GuardedImport,
+        WriteConstruct::Reflection => NamespaceWriteConstruct::Reflection,
+        WriteConstruct::Code => NamespaceWriteConstruct::Code,
+        WriteConstruct::MemberStore => NamespaceWriteConstruct::MemberStore,
+        WriteConstruct::LocalDefinitionStore => NamespaceWriteConstruct::LocalDefinitionStore,
+        WriteConstruct::ComputedMemberStore => NamespaceWriteConstruct::ComputedMemberStore,
+        WriteConstruct::FrameLocals => NamespaceWriteConstruct::FrameLocals,
+        WriteConstruct::ModuleEscape => NamespaceWriteConstruct::ModuleEscape,
+        WriteConstruct::OwnModuleEscape => NamespaceWriteConstruct::OwnModuleEscape,
+    }
+}
+
+fn write_row(row: WriteRow) -> NamespaceWriteRow {
+    NamespaceWriteRow {
+        module: row.module.map(String::from),
+        name: row.name.map(String::from),
+        construct: construct(row.construct),
+        line: row.line,
+        source_owner: row.source_owner.map(source_key),
+        source_site: row.source_site.map(source_key),
+        key_bound: row.key_bound.map(|bound| StringBound {
+            prefix: bound.prefix.into(),
+            suffix: bound.suffix.into(),
+            minimum: bound.minimum,
+        }),
+        initialized: row.initialized.into_iter().map(String::from).collect(),
+        key_source: row.key_source.map(source_key),
+        borrowed_if: row
+            .borrowed_if
+            .into_iter()
+            .map(|(call, position)| BorrowRequirement {
+                call: source_key(call),
+                position,
+            })
+            .collect(),
+    }
+}
+
+fn namespace_facts(summary: NamespaceSummary) -> NamespaceSummaryFacts {
+    NamespaceSummaryFacts {
+        own_names: summary
+            .own_names
+            .map(|names| names.into_iter().map(String::from).collect()),
+        foreign_writes: summary.foreign_writes.into_iter().map(write_row).collect(),
+        own_reflection_line: summary.own_reflection_line,
+        own_namespace_line: summary.own_namespace_line,
     }
 }
 
 fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
     ModuleNamesFacts {
+        transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
         universe: names.universe.into_iter().map(String::from).collect(),
         initializer_bindings: names
             .initializer_bindings
@@ -238,13 +420,7 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
             .callable_candidates
             .into_iter()
             .map(|(key, name)| CallableCandidate {
-                key: SourceKey {
-                    line: key.line,
-                    col: key.col,
-                    end_line: key.end_line,
-                    end_col: key.end_col,
-                    kind: key.kind.to_string(),
-                },
+                key: source_key(key),
                 name: String::from(name),
             })
             .collect(),
@@ -253,9 +429,13 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
 
 /// Publish one record atomically: a reader sees the whole record or none.
 fn write_record(path: &Path, facts: &ModuleSyntaxFacts) -> io::Result<()> {
+    let bytes = serde_json::to_vec(facts).map_err(io::Error::other)?;
+    write_record_bytes(path, &bytes)
+}
+
+pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().expect("records live in a shard directory");
     fs::create_dir_all(parent)?;
-    let bytes = serde_json::to_vec(facts).map_err(io::Error::other)?;
     static WRITES: AtomicUsize = AtomicUsize::new(0);
     let temporary = parent.join(format!(
         ".{}.{}.{}.tmp",
@@ -266,7 +446,7 @@ fn write_record(path: &Path, facts: &ModuleSyntaxFacts) -> io::Result<()> {
         WRITES.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = fs::File::create(&temporary)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     drop(file);
     fs::rename(&temporary, path)
 }

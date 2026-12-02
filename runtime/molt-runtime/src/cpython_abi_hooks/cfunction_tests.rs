@@ -8,6 +8,38 @@ use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 use std::cell::RefCell;
 
 #[test]
+fn extension_ingress_releases_inline_views_after_the_last_c_owner() {
+    use molt_cpython_abi::api::refcount::{Py_DECREF, Py_INCREF};
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    assert!(register_cpython_hooks());
+    let _execution = RuntimeExecutionGuard::enter();
+    for value in [
+        MoltObject::from_int(98_765_431),
+        MoltObject::from_float(-67.125),
+    ] {
+        let bits = value.bits();
+        assert_eq!(
+            GLOBAL_BRIDGE.managed_handle_is_uniquely_referenced(bits),
+            None
+        );
+        let mut first = CExtIngress::new();
+        let pointer = unsafe { first.push_borrowed_bits(bits) }.unwrap();
+        unsafe { Py_INCREF(pointer) }; // Retained by native code across calls.
+        drop(first);
+        let mut second = CExtIngress::new();
+        assert_eq!(unsafe { second.push_borrowed_bits(bits) }, Some(pointer));
+        unsafe { Py_DECREF(pointer) };
+        assert_eq!(GLOBAL_BRIDGE.managed_handle_for_pyobj(pointer), Some(bits));
+        drop(second);
+        assert_eq!(
+            GLOBAL_BRIDGE.managed_handle_is_uniquely_referenced(bits),
+            None
+        );
+    }
+}
+
+#[test]
 fn managed_exception_class_creation_and_calls_use_runtime_authority() {
     use molt_cpython_abi::abi_types::{PyExc_ValueError, PyType_Type};
     use molt_cpython_abi::api::{errors, object, refcount, typeobj};
@@ -596,7 +628,7 @@ fn cext_fixed_conventions_reject_wrong_widths_across_call_routes() {
             let callable_bits = register(target, flags, MoltObject::none().bits());
             assert_ne!(callable_bits, 0);
             let callable = refcount::OwnedPyObject::from_owned(
-                cext_new_pyobject_from_borrowed_bits(callable_bits),
+                GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(callable_bits),
             );
             assert!(!callable.as_ptr().is_null());
             let positional = [10, 20];
@@ -847,8 +879,8 @@ fn cext_raw_cmethod_releases_runtime_closure_owners() {
         assert!(!receiver.is_null());
         let receiver_bits = MoltObject::from_ptr(receiver).bits();
         let class_ptr = MoltObject::from_bits(class).as_ptr().unwrap();
-        let receiver_view = cext_new_pyobject_from_borrowed_bits(receiver_bits);
-        let class_view = cext_new_pyobject_from_borrowed_bits(class);
+        let receiver_view = GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(receiver_bits);
+        let class_view = GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(class);
         assert!(!receiver_view.is_null() && !class_view.is_null());
         let receiver_refs = (*header_from_obj_ptr(receiver)).ref_count_snapshot();
         let class_refs = (*header_from_obj_ptr(class_ptr)).ref_count_snapshot();
@@ -1211,13 +1243,14 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
             "the independent setup must actually exercise colliding subclass callbacks"
         );
         let dict_bits = MoltObject::from_ptr(dict).bits();
-        let kwargs =
-            refcount::OwnedPyObject::from_owned(cext_new_pyobject_from_borrowed_bits(dict_bits));
+        let kwargs = refcount::OwnedPyObject::from_owned(
+            GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(dict_bits),
+        );
         let positional = refcount::OwnedPyObject::from_owned(sequences::PyTuple_New(0));
         let names_bits = MoltObject::from_ptr(crate::alloc_tuple(py, &keys)).bits();
         let names = refcount::OwnedPyObject::from_owned(cext_owned_pyobject_from_bits(names_bits));
         let c_values = values.map(|value| {
-            refcount::OwnedPyObject::from_owned(cext_new_pyobject_from_borrowed_bits(value))
+            refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(value))
         });
         let mut flat = c_values.each_ref().map(|value| value.as_ptr());
         // A managed Python function consumes the vector directly. Its parameter
@@ -1268,7 +1301,7 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         let bound_callable =
             refcount::OwnedPyObject::from_owned(cext_owned_pyobject_from_bits(bound_bits));
         let physical_func = refcount::OwnedPyObject::from_owned(
-            cext_new_pyobject_from_borrowed_bits(bound_python_bits),
+            GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(bound_python_bits),
         );
         let physical_self = refcount::OwnedPyObject::from_owned(numeric::PyLong_FromLong(7));
         let physical_method = refcount::OwnedPyObject::from_owned(object::PyMethod_New(
@@ -1299,7 +1332,7 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         let custom_callable =
             refcount::OwnedPyObject::from_owned(cext_owned_pyobject_from_bits(callable_instance));
         let custom_type = refcount::OwnedPyObject::from_owned(
-            cext_new_pyobject_from_borrowed_bits(callable_class),
+            GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(callable_class),
         );
         assert!(object::PyVectorcall_Function(custom_callable.as_ptr()).is_none());
         assert!(object::PyVectorcall_Function(custom_type.as_ptr()).is_none());
@@ -1405,9 +1438,9 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         // Exact wrapper construction rejects these keywords without rebuilding
         // the supplied mapping. The old snapshot->dict lane invoked both user
         // callbacks before the native initializer could reject the call.
-        let wrapper = refcount::OwnedPyObject::from_owned(cext_new_pyobject_from_borrowed_bits(
-            builtins.staticmethod,
-        ));
+        let wrapper = refcount::OwnedPyObject::from_owned(
+            GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(builtins.staticmethod),
+        );
         INGRESS_HASHES.set(0);
         INGRESS_EQUALS.set(0);
         let rejected =
@@ -1591,7 +1624,7 @@ unsafe extern "C" fn ingress_constructor_init(
         assert!(!value.is_null());
         assert_eq!(numeric::PyLong_AsLongLong(value), 83);
         CONSTRUCTOR_PHASES.set(2);
-        cext_new_pyobject_from_borrowed_bits(MoltObject::none().bits())
+        GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(MoltObject::none().bits())
     }
 }
 
@@ -1631,7 +1664,7 @@ fn constructor_phases_preserve_original_mapping_and_observe_new_mutation() {
         // The real metaclass, rather than a helper-only target, owns type_call.
         assert!(!crate::exception_pending(py));
         let callable =
-            refcount::OwnedPyObject::from_owned(cext_new_pyobject_from_borrowed_bits(class));
+            refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(class));
         let args = refcount::OwnedPyObject::from_owned(sequences::PyTuple_New(0));
         let kwargs = refcount::OwnedPyObject::from_owned(mapping::PyDict_New());
         CONSTRUCTOR_MAPPING.set(kwargs.as_ptr() as usize);
@@ -1676,7 +1709,7 @@ unsafe fn publication_write_list(list: *mut PyObject) -> *mut PyObject {
             );
             ptr::null_mut()
         } else {
-            cext_new_pyobject_from_borrowed_bits(MoltObject::none().bits())
+            GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(MoltObject::none().bits())
         }
     }
 }
@@ -1796,7 +1829,7 @@ fn runtime_cext_completion_publishes_direct_operands_on_success_and_error() {
                 // exposing that item must recover the exact C-origin pointer,
                 // whose independent C numeric conversion still reads 907.
                 let exposed_owner = molt_cpython_abi::api::refcount::OwnedPyObject::from_owned(
-                    cext_new_pyobject_from_borrowed_bits(actual.bits()),
+                    GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(actual.bits()),
                 );
                 let exposed = exposed_owner.as_ptr();
                 assert!(!exposed.is_null());

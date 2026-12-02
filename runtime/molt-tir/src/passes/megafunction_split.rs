@@ -681,128 +681,89 @@ fn plan_large_function_split(
     //    with the original region or brought in as a balanced cloned suffix.
     // ---------------------------------------------------------------
 
-    // Build forbidden ranges: for every generated label-reference role,
-    // find the span covering the reference(s) and the label definition, and forbid splitting
-    // within that range.
-    //
-    // This is critical after TIR optimization, which replaces structured
-    // loop markers (loop_start/loop_end/loop_break_if_*) with
-    // unstructured label/jump/br_if ops.  Without this protection, the
-    // depth tracker sees depth=0 everywhere (no loop_start/loop_end to
-    // increment/decrement) and the splitter can cut through the middle
-    // of a linearized loop body, producing chunk functions whose control
-    // flow falls through to Cranelift trap instructions (SIGILL).
-    let mut label_positions: std::collections::BTreeMap<i64, usize> =
-        std::collections::BTreeMap::new();
-    let mut label_refs: std::collections::BTreeMap<i64, (usize, usize)> =
-        std::collections::BTreeMap::new();
-    for (idx, op) in all_ops.iter().enumerate() {
-        if op.kind.is_verifier_label_definition() {
-            let Some(id) = op.value else {
-                return Err(SplitRefusal::Body(
-                    Box::new(func),
-                    Some(SplitRefusalReason::MalformedControl),
-                ));
-            };
-            if label_positions.insert(id, idx).is_some() {
-                return Err(SplitRefusal::Body(
-                    Box::new(func),
-                    Some(SplitRefusalReason::MalformedControl),
-                ));
-            }
-        } else if op.kind.is_verifier_label_reference() {
-            let Some(id) = split_control_target(op) else {
-                return Err(SplitRefusal::Body(
-                    Box::new(func),
-                    Some(SplitRefusalReason::MalformedControl),
-                ));
-            };
-            let entry = label_refs.entry(id).or_insert((idx, idx));
-            entry.0 = entry.0.min(idx);
-            entry.1 = entry.1.max(idx);
+    let mut label_positions = BTreeMap::new();
+    for (offset, op) in all_ops.iter().enumerate() {
+        if op.kind.is_verifier_label_definition()
+            && op
+                .value
+                .is_none_or(|id| label_positions.insert(id, offset).is_some())
+        {
+            return Err(SplitRefusal::Body(
+                Box::new(func),
+                Some(SplitRefusalReason::MalformedControl),
+            ));
         }
     }
-    // Compute forbidden ranges: a split point at index `sp` is forbidden
-    // if it falls strictly between a label reference and its definition.
-    let mut label_forbidden_ranges: Vec<(usize, usize, i64, usize)> = Vec::new();
-    // A suffix is cloneable only when it has no value-return terminator.
-    // One reverse location replaces a full suffix scan for every label.
-    let last_value_return = all_ops.iter().rposition(simple_ir_return_has_value);
-    let cloneable_suffix_labels: BTreeMap<i64, usize> = label_positions
-        .iter()
-        .filter_map(|(&label_id, &label_idx)| {
-            (top_level[label_idx] && last_value_return.is_none_or(|last| last < label_idx))
-                .then_some((label_id, label_idx))
-        })
-        .collect();
-    for (label_id, (earliest_ref, latest_ref)) in &label_refs {
-        if let Some(&label_idx) = label_positions.get(label_id) {
-            let range_start = (*earliest_ref).min(label_idx);
-            let range_end = (*latest_ref).max(label_idx);
-            label_forbidden_ranges.push((range_start, range_end, *label_id, label_idx));
-        }
+    struct ControlReference {
+        offset: usize,
+        target: Option<usize>,
+        earliest_remaining_target: usize,
     }
-
-    let suffix_can_clone_into_range =
-        |label_id: i64, chunk_start: usize, chunk_end: usize| -> bool {
-            let Some(&label_idx) = cloneable_suffix_labels.get(&label_id) else {
-                return false;
-            };
-            if label_idx < chunk_end {
-                return false;
-            }
-            // Linear live-in facts are precisely the suffix's reads before
-            // local definition. Query sparse events without cloning an entire
-            // available-name set at every candidate boundary.
-            name_index.live_names(label_idx).all(|name| {
-                parameter_names.contains(name)
-                    || name_index.is_live_before(name, chunk_start)
-                    || name_index.is_defined_in(name, chunk_start, chunk_end)
-            })
+    // A cut cannot leave a jump on its right targeting a label on its left.
+    // The minimum target of the remaining references answers this in one lookup,
+    // including jumps from code beyond the next proposed chunk.
+    let mut references = Vec::new();
+    let mut earliest = all_ops.len();
+    for (offset, op) in all_ops.iter().enumerate().rev() {
+        if !op.kind.is_verifier_label_reference() {
+            continue;
+        }
+        let Some(id) = split_control_target(op) else {
+            return Err(SplitRefusal::Body(
+                Box::new(func),
+                Some(SplitRefusalReason::MalformedControl),
+            ));
         };
+        let target = label_positions.get(&id).copied();
+        if let Some(target) = target {
+            earliest = earliest.min(target);
+        }
+        references.push(ControlReference {
+            offset,
+            target,
+            earliest_remaining_target: earliest,
+        });
+    }
+    references.reverse();
 
-    let chunk_refs_label = |chunk_start: usize, chunk_end: usize, label_id: i64| -> bool {
-        all_ops[chunk_start..chunk_end]
-            .iter()
-            .any(|op| split_control_target(op) == Some(label_id))
-    };
-
-    let chunk_has_external_control_without_safe_clone =
-        |chunk_start: usize, chunk_end: usize| -> bool {
-            for op in &all_ops[chunk_start..chunk_end] {
-                let Some(target_id) = split_control_target(op) else {
-                    continue;
-                };
-                let Some(&label_idx) = label_positions.get(&target_id) else {
-                    return true;
-                };
-                if (chunk_start..chunk_end).contains(&label_idx) {
-                    continue;
-                }
-                if label_idx >= chunk_end
-                    && suffix_can_clone_into_range(target_id, chunk_start, chunk_end)
-                {
-                    continue;
-                }
+    let last_value_return = all_ops.iter().rposition(simple_ir_return_has_value);
+    let mut admitted_suffixes = BTreeMap::new();
+    let is_forbidden = |end: usize, start: usize| -> bool {
+        let after = references.partition_point(|r| r.offset < end);
+        if references
+            .get(after)
+            .is_some_and(|r| r.earliest_remaining_target < end)
+        {
+            return true;
+        }
+        let first = references[..after].partition_point(|r| r.offset < start);
+        let mut external = BTreeSet::new();
+        for reference in &references[first..after] {
+            let Some(target) = reference.target else {
+                return true;
+            };
+            if target < start {
                 return true;
             }
-            false
-        };
-
-    let is_forbidden = |sp: usize, chunk_start: usize| -> bool {
-        for &(start, end, label_id, label_idx) in &label_forbidden_ranges {
-            if start < sp && sp <= end {
-                if label_idx < sp {
-                    return true;
-                }
-                if chunk_refs_label(chunk_start, sp, label_id)
-                    && !suffix_can_clone_into_range(label_id, chunk_start, sp)
+            if target >= end && external.insert(target) {
+                // All edges to this target have the same chunk entry, definitions
+                // and suffix. Validate that obligation once for the candidate.
+                if !top_level[target]
+                    || last_value_return.is_some_and(|last| last >= target)
+                    || !name_index.live_names(target).all(|name| {
+                        parameter_names.contains(name)
+                            || name_index.is_live_before(name, start)
+                            || name_index.is_defined_in(name, start, end)
+                    })
                 {
                     return true;
                 }
             }
         }
-        chunk_has_external_control_without_safe_clone(chunk_start, sp)
+        if let Some(&target) = external.first() {
+            admitted_suffixes.insert((start, end), target);
+        }
+        false
     };
 
     // Split only at top-level statement boundaries. A raw depth==0 op index is
@@ -932,18 +893,9 @@ fn plan_large_function_split(
         // later in the original function, clone that suffix into the chunk so
         // every generated label-reference role stays valid after splitting.
         let mut normal_skip_label_for_cloned_suffix = None;
-        let suffix_clone_start = chunk_ops
-            .iter()
-            .filter_map(|op| {
-                let target_id = split_control_target(op)?;
-                if chunk_labels.contains(&target_id) {
-                    return None;
-                }
-                let &label_idx = cloneable_suffix_labels.get(&target_id)?;
-                (label_idx >= end && suffix_can_clone_into_range(target_id, start, end))
-                    .then_some(label_idx)
-            })
-            .min();
+        // Nonterminal cuts were admitted against these exact bounds. The
+        // terminal chunk has no later target and accordingly has no suffix.
+        let suffix_clone_start = admitted_suffixes.get(&(start, end)).copied();
         if let Some(suffix_start) = suffix_clone_start {
             let Some(skip_label) = split_label_id(&mut occupied_labels, &mut next_synthetic_label)
             else {
@@ -1093,6 +1045,7 @@ fn plan_large_function_split(
             // A piece of a run-once body runs once: chunks keep the owner's
             // temperature, so splitting never trades size for speed.
             code_temperature: func.code_temperature,
+            execution_kind: func.execution_kind,
             execution_context: chunk_execution_context,
             // A chunk is a transport, never a Python entry: it borrows every
             // parameter, and the stub's calls to it adopt nothing.
@@ -1253,6 +1206,7 @@ fn plan_large_function_split(
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: func.code_temperature,
+        execution_kind: func.execution_kind,
         execution_context,
         // The stub is the callable entry: it keeps the source's custody.
         parameter_custody: func.parameter_custody,

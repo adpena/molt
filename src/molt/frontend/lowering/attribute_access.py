@@ -891,6 +891,21 @@ class AttributeAccessMixin(GeneratorMixinBase):
         )
         return pair
 
+    def _emit_special_method_load(self, obj: MoltValue, name: str) -> MoltValue:
+        """CPython's LOAD_SPECIAL in LOAD_METHOD's pair form: `name` found by
+        type-only lookup, which an instance attribute never intercepts
+        (HF-1025). A missing method raises the protocol's TypeError."""
+        pair = MoltValue(self.next_var())
+        self.emit(
+            MoltOp(
+                kind="LOAD_SPECIAL_METHOD",
+                args=[obj, name],
+                result=pair,
+                metadata={"self_or_null": self.next_var()},
+            )
+        )
+        return pair
+
     def _emit_generic_attribute_load(
         self,
         obj: MoltValue,
@@ -917,10 +932,13 @@ class AttributeAccessMixin(GeneratorMixinBase):
         generic: bool = False,
         method_load: bool = False,
     ) -> MoltValue:
-        # Set expression-level col_offset from the Attribute AST node so
-        # that get_attr ops carry the correct column range for traceback
-        # caret annotations (e.g. `x.upper` not `x.upper()`).
+        # A method lookup can finish several lines before its call. Keep its
+        # line and column ranges together, including on the exceptional edge.
         _prev_expr_col = getattr(self, "_expr_col", None)
+        previous_line = self._expr_line
+        line = getattr(node, "lineno", None)
+        if line is not None:
+            self._expr_line = (line, getattr(node, "end_lineno", line) or line)
         _attr_col = getattr(node, "col_offset", None)
         _attr_end_col = getattr(node, "end_col_offset", None)
         if _attr_col is not None and _attr_end_col is not None:
@@ -936,6 +954,7 @@ class AttributeAccessMixin(GeneratorMixinBase):
             )
         finally:
             self._expr_col = _prev_expr_col
+            self._expr_line = previous_line
 
     def _emit_attribute_load_inner(
         self,

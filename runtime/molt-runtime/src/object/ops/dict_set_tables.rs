@@ -1072,10 +1072,9 @@ pub(crate) fn dict_presize_capacity(entries: usize) -> Option<usize> {
     }
 }
 
-/// The table of a literal whose `entries` string keys all arrive at once:
-/// every entry fits, so no insert resizes. CPython's `_PyDict_FromItems`
-/// presizes by `_PyDict_NewPresized`, whose small dicts start empty and then
-/// grow on the first insert; the final table is the same.
+/// Initial literal capacity for `entries` pairs. Small literals start with
+/// the table CPython's `_PyDict_FromItems` reaches on its first insert.
+/// Literals above the presize cap retain ordinary table growth.
 pub(crate) fn dict_literal_capacity(entries: usize) -> Option<usize> {
     if entries == 0 {
         Some(0)
@@ -2038,7 +2037,44 @@ pub(crate) unsafe fn dict_set_in_place(
     key_bits: u64,
     val_bits: u64,
 ) -> bool {
-    match unsafe { dict_set_deferred(_py, ptr, key_bits, val_bits) } {
+    unsafe {
+        dict_set_in_place_with_allocation(
+            _py,
+            ptr,
+            key_bits,
+            val_bits,
+            DictAllocationFailure::Fallible,
+        )
+    }
+}
+
+/// A compiled literal owns fixed allocation failure even if the capped
+/// presize does not cover all of its pairs. Python callback failures retain
+/// their usual exception path.
+#[derive(Clone, Copy)]
+pub(crate) enum DictAllocationFailure {
+    Fallible,
+    FixedLiteral(usize),
+}
+
+impl DictAllocationFailure {
+    fn admit(self, succeeded: bool) -> bool {
+        if !succeeded && let Self::FixedLiteral(pairs) = self {
+            crate::object::fatal_allocation_failure(crate::object::AllocationKind::Dict, pairs);
+        }
+        succeeded
+    }
+}
+
+#[must_use]
+pub(crate) unsafe fn dict_set_in_place_with_allocation(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    key: u64,
+    value: u64,
+    allocation: DictAllocationFailure,
+) -> bool {
+    match unsafe { dict_set_deferred_with_allocation(py, ptr, key, value, allocation) } {
         Ok(retired) => {
             drop(retired);
             true
@@ -2057,6 +2093,24 @@ pub(crate) unsafe fn dict_set_deferred<'a, 'py>(
     val_bits: u64,
 ) -> Result<DetachedDictReferences<'a, 'py>, ()> {
     unsafe {
+        dict_set_deferred_with_allocation(
+            _py,
+            ptr,
+            key_bits,
+            val_bits,
+            DictAllocationFailure::Fallible,
+        )
+    }
+}
+
+unsafe fn dict_set_deferred_with_allocation<'a, 'py>(
+    _py: &'a PyToken<'py>,
+    ptr: *mut u8,
+    key_bits: u64,
+    val_bits: u64,
+    allocation: DictAllocationFailure,
+) -> Result<DetachedDictReferences<'a, 'py>, ()> {
+    unsafe {
         crate::gil_assert();
         if !dict_require_writable(_py, ptr) {
             return Err(());
@@ -2065,10 +2119,17 @@ pub(crate) unsafe fn dict_set_deferred<'a, 'py>(
         // hashability validation, and refcounting overhead.
         let key_obj = obj_from_bits(key_bits);
         if let Some(i) = key_obj.as_int() {
-            return dict_set_with_hash_deferred(_py, ptr, key_bits, val_bits, hash_int(i) as u64);
+            return dict_set_with_hash_deferred(
+                _py,
+                ptr,
+                key_bits,
+                val_bits,
+                hash_int(i) as u64,
+                allocation,
+            );
         }
         let hash = dict_key_hash(_py, key_bits).ok_or(())?;
-        dict_set_with_hash_deferred(_py, ptr, key_bits, val_bits, hash)
+        dict_set_with_hash_deferred(_py, ptr, key_bits, val_bits, hash, allocation)
     }
 }
 
@@ -2081,7 +2142,16 @@ pub(crate) unsafe fn dict_set_with_hash_in_place(
     val_bits: u64,
     hash: u64,
 ) -> bool {
-    match unsafe { dict_set_with_hash_deferred(_py, ptr, key_bits, val_bits, hash) } {
+    match unsafe {
+        dict_set_with_hash_deferred(
+            _py,
+            ptr,
+            key_bits,
+            val_bits,
+            hash,
+            DictAllocationFailure::Fallible,
+        )
+    } {
         Ok(retired) => {
             drop(retired);
             true
@@ -2096,6 +2166,7 @@ unsafe fn dict_set_with_hash_deferred<'a, 'py>(
     key_bits: u64,
     val_bits: u64,
     hash: u64,
+    allocation: DictAllocationFailure,
 ) -> Result<DetachedDictReferences<'a, 'py>, ()> {
     let hash = admit_stored_hash(_py, hash).ok_or(())?;
     unsafe {
@@ -2107,7 +2178,10 @@ unsafe fn dict_set_with_hash_deferred<'a, 'py>(
         let exact_str = exact_string_bytes(_py, key_bits);
         let convert_after_lookup =
             exact_str.is_none() && crate::object::ops_sys::runtime_target_at_least(_py, 3, 13);
-        if exact_str.is_none() && !convert_after_lookup && !dict_prepare_key(_py, ptr, key_bits) {
+        if exact_str.is_none()
+            && !convert_after_lookup
+            && !allocation.admit(dict_prepare_key(_py, ptr, key_bits))
+        {
             return Err(());
         }
         let found = dict_find_entry_with_key_bytes(_py, ptr, key_bits, hash.get(), exact_str)?;
@@ -2116,10 +2190,10 @@ unsafe fn dict_set_with_hash_deferred<'a, 'py>(
             return Ok(dict_commit_value_replacement(_py, ptr, val_idx, val_bits));
         }
 
-        if convert_after_lookup && !dict_prepare_key(_py, ptr, key_bits) {
+        if convert_after_lookup && !allocation.admit(dict_prepare_key(_py, ptr, key_bits)) {
             return Err(());
         }
-        if !dict_reserve_entries(_py, ptr, 1, &mut []) {
+        if !allocation.admit(dict_reserve_entries(_py, ptr, 1, &mut [])) {
             return Err(());
         }
         dict_append_reserved_entry(_py, ptr, key_bits, val_bits, hash);

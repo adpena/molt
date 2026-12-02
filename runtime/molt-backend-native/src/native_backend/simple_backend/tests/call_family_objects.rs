@@ -42,6 +42,7 @@ fn func(name: &str, ops: Vec<OpIR>) -> FunctionIR {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     }
@@ -79,6 +80,7 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
                     frame_locals_exposed: false,
                     entries_resolved: false,
                     code_temperature: Default::default(),
+                    execution_kind: Default::default(),
                     parameter_custody: Vec::new(),
                     ..func("callee_leaf", vec![ret("value")])
                 },
@@ -140,6 +142,7 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
                     frame_locals_exposed: false,
                     entries_resolved: false,
                     code_temperature: Default::default(),
+                    execution_kind: Default::default(),
                     parameter_custody: Vec::new(),
                     ..func("internal_target", vec![ret("value")])
                 },

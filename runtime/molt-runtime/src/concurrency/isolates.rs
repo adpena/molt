@@ -1450,7 +1450,7 @@ mod bootstrap_failure_tests {
             assert!(!late.is_null());
             let bits = MoltObject::from_ptr(late).bits();
             SHARED_DRAIN_LATE_BITS.store(bits, AtomicOrdering::Release);
-            crate::CONTEXT_STACK.with(|stack| stack.borrow_mut().push(bits));
+            crate::ACTIVE_EXCEPTION_STACK.with(|stack| stack.borrow_mut().push(bits));
             // The old C dictionary is already detached. Republish both domains
             // from its finalizer coordinate, then require WorkerEnd to revisit.
             assert!(!unsafe { molt_cpython_abi::api::sys::PyThreadState_GetDict() }.is_null());
@@ -1487,7 +1487,7 @@ mod bootstrap_failure_tests {
                             // These observations precede every native TLS
                             // destructor and any new runtime entry boundary.
                             assert_eq!(SHARED_DRAIN_CALLBACKS.load(AtomicOrdering::Acquire), 1);
-                            assert!(crate::CONTEXT_STACK.with(|stack| stack.borrow().is_empty()));
+                            assert!(crate::ACTIVE_EXCEPTION_STACK.with(|stack| stack.borrow().is_empty()));
                             assert!(!molt_cpython_abi::api::object::current_thread_has_retained_runtime_state());
                         }).unwrap();
                         {
@@ -1531,7 +1531,7 @@ mod bootstrap_failure_tests {
             late_tls, 0,
             "isolate shutdown reentry lost its late TLS owner"
         );
-        crate::CONTEXT_STACK.with(|stack| stack.borrow_mut().push(late_tls));
+        crate::ACTIVE_EXCEPTION_STACK.with(|stack| stack.borrow_mut().push(late_tls));
 
         // The first dictionary was already detached from the record before this
         // hook ran. Publishing another one here forces the shutdown owner to
@@ -2541,6 +2541,10 @@ fn run_shared_thread(
         let payload_failed =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(payload)).is_err();
         handle.release_call(execution.token());
+        crate::state::thread_state::detach_current(
+            execution.token(),
+            crate::runtime_state(execution.token()),
+        );
         drop(execution);
         payload_failed
     }));

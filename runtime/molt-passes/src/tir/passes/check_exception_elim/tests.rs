@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
@@ -684,7 +685,7 @@ fn a_comparison_proven_nothrow_by_exact_types_carries_the_proof() {
         .find(|op| op.opcode == OpCode::Gt)
         .unwrap()
         .clone();
-    assert!(compare.has_nothrow_proof());
+    assert!(compare.has_proof(ProofKind::Nothrow));
     // Facts a later pass loses: the same op, with no exact operand types.
     let weakened = make_func_with_block(vec![compare.clone()]);
     assert!(!RaiseFacts::of(&weakened).op_may_raise(&compare));
@@ -696,7 +697,7 @@ fn a_comparison_proven_nothrow_by_exact_types_carries_the_proof() {
     ]);
     let stats = run(&mut unknown);
     assert_eq!(stats.ops_removed, 0);
-    assert!(!unknown.blocks[&BlockId(0)].ops[0].has_nothrow_proof());
+    assert!(!unknown.blocks[&BlockId(0)].ops[0].has_proof(ProofKind::Nothrow));
 }
 
 #[test]
@@ -728,7 +729,11 @@ fn a_shift_by_a_constant_machine_count_cannot_raise_and_says_so() {
                 usize::from(!raises),
                 "{opcode:?} by {count}"
             );
-            assert_eq!(shift.has_nothrow_proof(), !raises, "{opcode:?} by {count}");
+            assert_eq!(
+                shift.has_proof(ProofKind::Nothrow),
+                !raises,
+                "{opcode:?} by {count}"
+            );
         }
     }
 }

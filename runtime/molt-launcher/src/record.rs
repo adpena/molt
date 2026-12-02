@@ -1,0 +1,700 @@
+//! The build-record check: "this invocation's record still holds" (HF-250).
+//!
+//! This is the one implementation of the check (invariant I1). Python writes a
+//! record after an eligible build; the native launcher reads it here before any
+//! Python process starts. A hit needs every row to hold; the lowest changed row
+//! decides the miss, independent of thread timing (I5).
+
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Cursor, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
+use crate::schema_generated::{
+    BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
+    MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, ProbeKind, ProbeRow, RECORD_REFRESH_INTERVAL_NS,
+    SCHEMA_DIGEST, StatToken,
+};
+
+/// A current record: what the success line names, and the environment stamp
+/// a hit renews.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub consumer: PathBuf,
+    pub quiet: bool,
+    pub use_stamp: Option<PathBuf>,
+}
+
+/// Why a record does not hold: the first failing check, and its path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Miss {
+    pub kind: MissKind,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Hit(Hit),
+    Miss(Miss),
+}
+
+fn miss(kind: MissKind, path: Option<&Path>) -> Verdict {
+    Verdict::Miss(Miss {
+        kind,
+        path: path.map(Path::to_path_buf),
+    })
+}
+
+/// The token of `path`, following links (`molt.input_report.stat_token`).
+pub fn stat_token(path: &Path) -> Option<StatToken> {
+    metadata_token(&fs::metadata(path).ok()?)
+}
+
+fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
+    if metadata.ino() == 0 {
+        return None;
+    }
+    Some(StatToken {
+        inode_hi: 0,
+        inode_lo: metadata.ino(),
+        mode: metadata.mode(),
+        size: metadata.size(),
+        mtime_ns: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
+        ctime_ns: metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
+    })
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
+    // A concurrently substituted FIFO must never block the launcher.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// The SHA-256 of a regular file whose open handle and pathname held still.
+fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
+    let mut file = open_regular(path).ok()?;
+    let initial = file.metadata().ok()?;
+    if metadata_token(&initial).as_ref() != Some(current) {
+        return None;
+    }
+    let size = current.size;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    let mut read = 0u64;
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        read += count as u64;
+        if read > size {
+            return None;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let same_file = |metadata: Metadata| {
+        metadata.dev() == initial.dev() && metadata_token(&metadata).as_ref() == Some(current)
+    };
+    (read == size && same_file(file.metadata().ok()?) && same_file(fs::metadata(path).ok()?))
+        .then(|| digest.finalize().into())
+}
+
+fn decoded_paths(record: &BuildRecord) -> Option<Vec<PathBuf>> {
+    let mut paths: Vec<Vec<u8>> = Vec::with_capacity(record.paths.len());
+    let mut bytes_total = 0;
+    for (index, node) in record.paths.iter().enumerate() {
+        if node.name.contains(&0) || node.name.contains(&b'/') {
+            return None;
+        }
+        let path = if node.parent == NO_PATH {
+            node.name.to_vec()
+        } else if (node.parent as usize) < index {
+            let mut path = paths[node.parent as usize].clone();
+            path.push(b'/');
+            path.extend_from_slice(&node.name);
+            path
+        } else {
+            return None;
+        };
+        bytes_total += path.len();
+        if path.len() >= libc::PATH_MAX as usize
+            || bytes_total > MAX_BUILD_RECORD_BYTES as usize * 4
+        {
+            return None;
+        }
+        paths.push(path);
+    }
+    Some(
+        paths
+            .into_iter()
+            .map(|bytes| PathBuf::from(<std::ffi::OsString as OsStringExt>::from_vec(bytes)))
+            .collect(),
+    )
+}
+
+/// A publication journal or journal stage left beside a product.
+fn publication_residue(directory: &Path) -> io::Result<Option<PathBuf>> {
+    let mut first = None;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if crate::publication::is_residue_name(entry.file_name().as_bytes()) {
+            let path = entry.path();
+            if first.as_ref().is_none_or(|previous| &path < previous) {
+                first = Some(path);
+            }
+        }
+    }
+    Ok(first)
+}
+
+fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
+    let mut entries: Vec<ListingEntry> = fs::read_dir(directory)
+        .ok()?
+        .map(|entry| {
+            let entry = entry.ok()?;
+            let mut file_type = entry.file_type().ok()?;
+            if file_type.is_symlink() {
+                match fs::metadata(entry.path()) {
+                    Ok(target) => file_type = target.file_type(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return None,
+                }
+            }
+            let kind = if file_type.is_dir() {
+                EntryKind::Directory
+            } else if file_type.is_file() {
+                EntryKind::File
+            } else {
+                EntryKind::Other
+            };
+            Some(ListingEntry {
+                name: serde_bytes::ByteBuf::from(entry.file_name().as_bytes().to_vec()),
+                kind,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    Some(entries)
+}
+
+fn probe_outcome(row: &ProbeRow, paths: &[PathBuf]) -> Option<ProbeOutcome> {
+    Some(match row.kind {
+        ProbeKind::Absent => ProbeOutcome::Absent,
+        ProbeKind::Failed => ProbeOutcome::Failed(row.errno),
+        ProbeKind::Resolved => ProbeOutcome::Resolved {
+            path: paths
+                .get(row.target as usize)?
+                .as_os_str()
+                .as_bytes()
+                .to_vec(),
+            file_type: row.file_type,
+        },
+    })
+}
+
+/// One row of the record, in row-index order.
+enum Row<'a> {
+    File(&'a crate::schema_generated::FileRow),
+    Directory(&'a crate::schema_generated::DirectoryRow),
+    Probe(&'a ProbeRow),
+    Listing(&'a crate::schema_generated::ListingRow),
+}
+
+impl Row<'_> {
+    fn path(&self) -> u32 {
+        match self {
+            Row::File(row) => row.path,
+            Row::Directory(row) => row.path,
+            Row::Probe(row) => row.path,
+            Row::Listing(row) => row.path,
+        }
+    }
+
+    /// The miss this row reports, or None while it holds.
+    fn changed(&self, paths: &[PathBuf], cwd: &Path, memo: &mut LstatMemo) -> Option<MissKind> {
+        let Some(path) = paths.get(self.path() as usize) else {
+            return Some(MissKind::Unreadable);
+        };
+        let anchored;
+        let path = if path.is_absolute() {
+            path
+        } else {
+            anchored = cwd.join(path);
+            &anchored
+        };
+        match self {
+            Row::File(row) => {
+                let current = stat_token(path);
+                let digest_holds = || {
+                    row.sha256.as_ref().is_some_and(|expected| {
+                        current.as_ref().is_some_and(|token| {
+                            token.size == row.token.size
+                                && stable_sha256(path, token).as_ref() == Some(&**expected)
+                        })
+                    })
+                };
+                let holds = match row.validation {
+                    FileValidation::Checksum => digest_holds(),
+                    FileValidation::Metadata => {
+                        current.as_ref() == Some(&row.token) || digest_holds()
+                    }
+                };
+                (!holds).then_some(MissKind::FileChanged)
+            }
+            Row::Directory(row) => (stat_token(path).as_ref() != Some(&row.token))
+                .then_some(MissKind::DirectoryChanged),
+            Row::Probe(row) => {
+                let expected = probe_outcome(row, paths);
+                let current = resolved_probe(
+                    path.as_os_str().as_bytes(),
+                    cwd.as_os_str().as_bytes(),
+                    memo,
+                );
+                (expected.as_ref() != Some(&current)).then_some(MissKind::LookupChanged)
+            }
+            Row::Listing(row) => {
+                (listing(path).as_ref() != Some(&row.entries)).then_some(MissKind::ListingChanged)
+            }
+        }
+    }
+}
+
+const WORKERS: usize = 8;
+
+/// Check every row over scoped threads; the lowest changed index and its kind.
+fn first_changed_row(rows: &[Row<'_>], paths: &[PathBuf], cwd: &Path) -> Option<(usize, MissKind)> {
+    let lowest = AtomicU32::new(u32::MAX);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, WORKERS)
+        .min(rows.len().max(1));
+    let chunk = rows.len().div_ceil(workers).max(1);
+    let found: Vec<Option<(usize, MissKind)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .chunks(chunk)
+            .enumerate()
+            .map(|(part, slice)| {
+                let lowest = &lowest;
+                std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let mut memo = LstatMemo::default();
+                    for (offset, row) in slice.iter().enumerate() {
+                        let index = part * chunk + offset;
+                        if index as u32 > lowest.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        if let Some(kind) = row.changed(paths, cwd, &mut memo) {
+                            lowest.fetch_min(index as u32, Ordering::Relaxed);
+                            return Some((index, kind));
+                        }
+                    }
+                    None
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.map_or(Some((0, MissKind::Unreadable)), |thread| {
+                    thread.join().unwrap_or(Some((0, MissKind::Unreadable)))
+                })
+            })
+            .collect()
+    });
+    found.into_iter().flatten().min_by_key(|(index, _)| *index)
+}
+
+fn now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos() as i64)
+}
+
+/// The one build-record check (I1, I5, I6). Never panics.
+pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
+    check_before_close(record_path, key, cwd, || {})
+}
+
+fn check_before_close(
+    record_path: &Path,
+    key: &[u8; 32],
+    cwd: &Path,
+    before_close: impl FnOnce(),
+) -> Verdict {
+    let record_file = match open_regular(record_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return miss(MissKind::NoRecord, None);
+        }
+        _ => return miss(MissKind::Unreadable, Some(record_path)),
+    };
+    let limit = u64::from(MAX_BUILD_RECORD_BYTES);
+    let Ok(metadata) = record_file.metadata() else {
+        return miss(MissKind::Unreadable, Some(record_path));
+    };
+    if metadata.len() > limit {
+        return miss(MissKind::Unreadable, Some(record_path));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    if (&record_file)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > limit
+    {
+        return miss(MissKind::Unreadable, Some(record_path));
+    }
+    let unchanged = |current: Metadata| {
+        current.dev() == metadata.dev() && metadata_token(&current) == metadata_token(&metadata)
+    };
+    if !record_file.metadata().is_ok_and(&unchanged)
+        || !fs::metadata(record_path).is_ok_and(unchanged)
+    {
+        return miss(MissKind::Unreadable, Some(record_path));
+    }
+    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes));
+    let record = match BuildRecord::deserialize(&mut decoder) {
+        Ok(record) if decoder.position() == bytes.len() as u64 => record,
+        _ => return miss(MissKind::Unreadable, Some(record_path)),
+    };
+    if *record.schema_digest != SCHEMA_DIGEST {
+        return miss(MissKind::SchemaMismatch, None);
+    }
+    if &*record.key != key {
+        return miss(MissKind::KeyMismatch, None);
+    }
+    let Some(paths) = decoded_paths(&record) else {
+        return miss(MissKind::Unreadable, Some(record_path));
+    };
+    let path = |index: u32| paths.get(index as usize).filter(|path| path.is_absolute());
+    let (Some(output), Some(consumer)) = (path(record.output), path(record.consumer)) else {
+        return miss(MissKind::Unreadable, Some(record_path));
+    };
+    if stat_token(output).as_ref() != Some(&record.output_token) {
+        return miss(MissKind::OutputChanged, Some(output.as_path()));
+    }
+    if record.consumer != record.output
+        && !record
+            .products
+            .iter()
+            .any(|row| row.path == record.consumer)
+    {
+        return miss(MissKind::Unreadable, Some(record_path));
+    }
+    let mut parents: Vec<&Path> = output.parent().into_iter().collect();
+    for row in &record.products {
+        let Some(product) = path(row.path) else {
+            return miss(MissKind::Unreadable, Some(record_path));
+        };
+        if stat_token(product).as_ref() != Some(&row.token) {
+            return miss(MissKind::ProductChanged, Some(product.as_path()));
+        }
+        if let Some(parent) = product.parent()
+            && !parents.contains(&parent)
+        {
+            parents.push(parent);
+        }
+    }
+    for parent in parents {
+        match publication_residue(parent) {
+            Ok(Some(residue)) => return miss(MissKind::PublicationResidue, Some(&residue)),
+            Ok(None) => {}
+            Err(_) => return miss(MissKind::Unreadable, Some(parent)),
+        }
+    }
+    let rows: Vec<Row<'_>> = record
+        .files
+        .iter()
+        .map(Row::File)
+        .chain(record.directories.iter().map(Row::Directory))
+        .chain(record.probes.iter().map(Row::Probe))
+        .chain(record.listings.iter().map(Row::Listing))
+        .collect();
+    if let Some((index, kind)) = first_changed_row(&rows, &paths, cwd) {
+        return miss(
+            kind,
+            paths.get(rows[index].path() as usize).map(PathBuf::as_path),
+        );
+    }
+    let now = now_ns();
+    if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
+        return miss(MissKind::MaintenanceDue, None);
+    }
+    before_close();
+    // A different build can publish a journal-free atomic replacement while
+    // input validation runs. Fence every published generation at the decision.
+    if stat_token(output).as_ref() != Some(&record.output_token) {
+        return miss(MissKind::OutputChanged, Some(output));
+    }
+    for row in &record.products {
+        let Some(product) = path(row.path) else {
+            return miss(MissKind::Unreadable, Some(record_path));
+        };
+        if stat_token(product).as_ref() != Some(&row.token) {
+            return miss(MissKind::ProductChanged, Some(product));
+        }
+    }
+    if metadata
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > Duration::from_nanos(RECORD_REFRESH_INTERVAL_NS as u64))
+    {
+        // Keep the nonblocking admitted handle: reopening the pathname for
+        // writing could block on a FIFO substituted after the check.
+        let _ = record_file.set_modified(SystemTime::now());
+    }
+    Verdict::Hit(Hit {
+        consumer: consumer.clone(),
+        quiet: record.quiet,
+        use_stamp: record
+            .use_stamp
+            .as_ref()
+            .map(|stamp| PathBuf::from(std::ffi::OsStr::from_bytes(stamp))),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema_generated::{DirectoryRow, FileRow, PathNode, ProductRow};
+    use serde_bytes::{ByteArray, ByteBuf};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let artifacts = crate::cargo_test_artifacts::CargoTestArtifacts::new(&format!(
+                "molt-launcher-record-{name}"
+            ))
+            .expect("Cargo-owned scratch");
+            Self(artifacts.path().to_path_buf())
+        }
+    }
+
+    /// A record over one source file, its directory and one absent lookup,
+    /// interning each path as the Python writer does (one node per component).
+    fn record_for(root: &Path, output: &Path, source: &Path, key: [u8; 32]) -> BuildRecord {
+        let mut nodes: Vec<PathNode> = Vec::new();
+        let mut intern = |path: &Path| -> u32 {
+            let mut parent = NO_PATH;
+            for name in path.as_os_str().as_bytes().split(|&byte| byte == b'/') {
+                let found = nodes
+                    .iter()
+                    .position(|node| node.parent == parent && node.name.as_slice() == name);
+                parent = match found {
+                    Some(index) => index as u32,
+                    None => {
+                        nodes.push(PathNode {
+                            parent,
+                            name: ByteBuf::from(name.to_vec()),
+                        });
+                        (nodes.len() - 1) as u32
+                    }
+                };
+            }
+            parent
+        };
+        let output_id = intern(output);
+        let source_id = intern(source);
+        let directory_id = intern(root);
+        let absent_id = intern(&root.join("absent.py"));
+        BuildRecord {
+            schema_digest: ByteArray::new(SCHEMA_DIGEST),
+            key: ByteArray::new(key),
+            paths: nodes,
+            output: output_id,
+            output_token: stat_token(output).expect("output token"),
+            consumer: output_id,
+            quiet: false,
+            products: Vec::<ProductRow>::new(),
+            files: vec![FileRow {
+                path: source_id,
+                token: stat_token(source).expect("source token"),
+                validation: FileValidation::Checksum,
+                sha256: Some(ByteArray::new(
+                    stable_sha256(source, &stat_token(source).expect("source token"))
+                        .expect("digest"),
+                )),
+            }],
+            directories: vec![DirectoryRow {
+                path: directory_id,
+                token: stat_token(root).expect("directory token"),
+            }],
+            probes: vec![ProbeRow {
+                path: absent_id,
+                kind: ProbeKind::Absent,
+                errno: 0,
+                target: NO_PATH,
+                file_type: 0,
+            }],
+            listings: Vec::new(),
+            use_stamp: None,
+            maintained_at_ns: now_ns(),
+        }
+    }
+
+    #[test]
+    fn a_record_holds_until_one_of_its_rows_changes() {
+        let scratch = Scratch::new("rows");
+        let root = scratch.0.join("project");
+        fs::create_dir_all(&root).expect("project");
+        let source = root.join("app.py");
+        fs::write(&source, b"print(1)\n").expect("source");
+        let output = scratch.0.join("app");
+        fs::write(&output, b"binary").expect("output");
+        let key = [7u8; 32];
+        let record_path = scratch.0.join("record.rec");
+        let record = record_for(&root, &output, &source, key);
+        fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
+
+        let hit = check(&record_path, &key, &scratch.0);
+        assert_eq!(
+            hit,
+            Verdict::Hit(Hit {
+                consumer: output.clone(),
+                quiet: false,
+                use_stamp: None
+            })
+        );
+        let kind = |verdict: Verdict| match verdict {
+            Verdict::Miss(miss) => Some(miss.kind),
+            Verdict::Hit(_) => None,
+        };
+        assert_eq!(
+            kind(check(&record_path, &[8u8; 32], &scratch.0)),
+            Some(MissKind::KeyMismatch)
+        );
+        assert_eq!(
+            kind(check(&scratch.0.join("missing.rec"), &key, &scratch.0)),
+            Some(MissKind::NoRecord)
+        );
+        // The lowest changed row decides: the file row precedes the directory.
+        fs::write(root.join("absent.py"), b"").expect("create the absent lookup");
+        assert_eq!(
+            kind(check(&record_path, &key, &scratch.0)),
+            Some(MissKind::DirectoryChanged)
+        );
+        fs::write(&source, b"print(2)\n").expect("edit");
+        assert_eq!(
+            kind(check(&record_path, &key, &scratch.0)),
+            Some(MissKind::FileChanged)
+        );
+
+        let mut foreign = record.clone();
+        foreign.schema_digest = ByteArray::new([0u8; 32]);
+        fs::write(&record_path, rmp_serde::to_vec(&foreign).expect("encode")).expect("record");
+        assert_eq!(
+            kind(check(&record_path, &key, &scratch.0)),
+            Some(MissKind::SchemaMismatch)
+        );
+        fs::write(&record_path, b"\xc1 not a record").expect("garbage");
+        assert_eq!(
+            kind(check(&record_path, &key, &scratch.0)),
+            Some(MissKind::Unreadable)
+        );
+    }
+
+    #[test]
+    fn malformed_rows_and_expired_maintenance_refuse_replay() {
+        let scratch = Scratch::new("malformed");
+        let source = scratch.0.join("app.py");
+        let output = scratch.0.join("app");
+        let record_path = scratch.0.join("record.rec");
+        fs::write(&source, b"print(1)\n").expect("source");
+        fs::write(&output, b"binary").expect("output");
+        fs::write(&record_path, b"").expect("record coordinate");
+        let key = [7u8; 32];
+        let mut record = record_for(&scratch.0, &output, &source, key);
+        record.maintained_at_ns -= MAINTENANCE_INTERVAL_NS + 1;
+        let reason = |record: &BuildRecord| {
+            fs::write(&record_path, rmp_serde::to_vec(record).expect("encode")).expect("record");
+            match check(&record_path, &key, &scratch.0) {
+                Verdict::Miss(miss) => miss.kind,
+                Verdict::Hit(_) => panic!("invalid record hit"),
+            }
+        };
+        assert_eq!(reason(&record), MissKind::MaintenanceDue);
+        record.maintained_at_ns = now_ns();
+        record.files[0].path = NO_PATH;
+        assert_eq!(reason(&record), MissKind::Unreadable);
+    }
+
+    #[test]
+    fn a_publisher_replacing_any_product_during_validation_refuses_replay() {
+        for additional in [false, true] {
+            let scratch = Scratch::new("replacement");
+            let source = scratch.0.join("app.py");
+            let output = scratch.0.join("app");
+            let product = scratch.0.join("linked");
+            let record_path = scratch.0.join("record.rec");
+            fs::write(&source, b"print(1)\n").expect("source");
+            fs::write(&output, b"binary").expect("output");
+            fs::write(&product, b"linked binary").expect("product");
+            fs::write(&record_path, b"").expect("record coordinate");
+            let key = [7u8; 32];
+            let mut record = record_for(&scratch.0, &output, &source, key);
+            if additional {
+                let index = record.paths.len() as u32;
+                record.paths.push(PathNode {
+                    parent: record.paths[record.output as usize].parent,
+                    name: ByteBuf::from(b"linked".to_vec()),
+                });
+                record.products.push(ProductRow {
+                    path: index,
+                    token: stat_token(&product).expect("product token"),
+                });
+            }
+            fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
+            let replaced = if additional { &product } else { &output };
+            let verdict = check_before_close(&record_path, &key, &scratch.0, || {
+                // A legal single-output publisher can atomically replace its
+                // destination without leaving a multi-product journal.
+                let stage = scratch.0.join("replacement");
+                fs::write(&stage, b"another build's binary").expect("stage");
+                fs::rename(stage, replaced).expect("publish");
+            });
+            let Verdict::Miss(reason) = verdict else {
+                panic!("replaced product replayed");
+            };
+            assert_eq!(
+                reason.kind,
+                if additional {
+                    MissKind::ProductChanged
+                } else {
+                    MissKind::OutputChanged
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_publication_journal_beside_a_product_is_residue() {
+        let scratch = Scratch::new("residue");
+        let output = scratch.0.join("app.wasm");
+        fs::write(&output, b"module").expect("output");
+        fs::write(
+            scratch
+                .0
+                .join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json"),
+            b"{}",
+        )
+        .expect("journal");
+        assert!(publication_residue(&scratch.0).expect("listing").is_some());
+    }
+}

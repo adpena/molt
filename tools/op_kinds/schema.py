@@ -312,6 +312,7 @@ _CHECKED_DEMOTION_RULES = {
 }
 _METHOD_LOOKUP_RULES = {
     "own": "Own",
+    "special": "Special",
     "zero_argument_super": "ZeroArgumentSuper",
 }
 _SSA_S_VALUE_ATTR_KEYS = {"module", "name", "method"}
@@ -433,7 +434,11 @@ _SIMPLEIR_CALL_TARGET_ROLES = {
 }
 # Roles of `simpleir_function_reference_roles` (HF-847 slice 1). The Rust
 # projection is `FunctionReferenceRole`; an unlisted kind is `None`.
-FUNCTION_REFERENCE_ROLES = {"required": "Required", "optional": "Optional"}
+FUNCTION_REFERENCE_ROLES = {
+    "required": "Required",
+    "optional": "Optional",
+    "published": "Published",
+}
 _PASS_DELTA_FACT_FIELDS = (
     ("pass_delta_box_opcodes", "box_op"),
     ("pass_delta_unbox_opcodes", "unbox_op"),

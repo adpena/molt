@@ -5072,7 +5072,6 @@ unsafe fn dec_ref_ptr_terminal_body(
                     | HeapDropPolicy::DictView
                     | HeapDropPolicy::TracebackPayload
                     | HeapDropPolicy::Exception
-                    | HeapDropPolicy::ContextManager
                     | HeapDropPolicy::Enumerate
                     | HeapDropPolicy::Filter
                     | HeapDropPolicy::Iter

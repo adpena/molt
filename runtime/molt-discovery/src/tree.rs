@@ -870,6 +870,9 @@ pub struct Tree {
     pub(crate) nodes: Vec<Node>,
     pub(crate) positions: Vec<Option<Position>>,
     pub(crate) parents: Vec<Option<NodeId>>,
+    /// Import aliases whose root binding private-name resolution changed
+    /// (`python_import_binding`); see [`crate::canonical`].
+    pub(crate) import_bindings: std::collections::HashMap<NodeId, Box<str>>,
 }
 
 impl Tree {
@@ -894,6 +897,21 @@ impl Tree {
     /// The node's `lineno`, or 0 when CPython gives the node none.
     pub fn line(&self, id: NodeId) -> u32 {
         self.positions[id.index()].map_or(0, |position| position.line)
+    }
+
+    /// `python_import_binding`: the name an `import` alias binds.
+    pub fn import_binding(&self, alias: NodeId) -> &str {
+        if let Some(binding) = self.import_bindings.get(&alias) {
+            return binding;
+        }
+        match self.node(alias) {
+            Node::Alias {
+                asname: Some(asname),
+                ..
+            } => asname,
+            Node::Alias { name, .. } => name.split('.').next().unwrap_or(name),
+            _ => "",
+        }
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {

@@ -205,3 +205,57 @@ def test_changed_mode_checks_a_pushed_branch_against_the_integration_target(
         Path("staged.rs"),
         Path("untracked.rs"),
     )
+
+
+def test_resolved_merge_checks_the_lane_and_its_resolution(tmp_path: Path) -> None:
+    from tools.git_identity import branch_changed_paths
+
+    def read_git(args: list[str]) -> str:
+        return run_guarded_test_process(
+            ["git", *args],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "compiler@example.org")
+    _git(tmp_path, "config", "user.name", "compiler")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    _git(tmp_path, "config", "core.hooksPath", "/dev/null")
+    common = tmp_path / "common.rs"
+    common.write_bytes(b"base\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "lane")
+    (tmp_path / "upstream-only.rs").write_bytes(b"trunk\n")
+    common.write_bytes(b"upstream\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "upstream")
+    _git(tmp_path, "switch", "-q", "lane")
+    (tmp_path / "owned.rs").write_bytes(b"lane\n")
+    common.write_bytes(b"lane\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "lane")
+    conflict = run_guarded_test_process(
+        ["git", "merge", "--no-commit", "main"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert conflict.returncode == 1
+    assert "common.rs" in branch_changed_paths("main", run_git=read_git)
+    common.write_bytes(b"resolved\n")
+    _git(tmp_path, "add", "common.rs")
+    (tmp_path / "later.rs").write_bytes(b"unstaged\n")
+    (tmp_path / "renamed.rs").write_bytes((tmp_path / "owned.rs").read_bytes())
+    _git(tmp_path, "add", "renamed.rs")
+    (tmp_path / "renamed.rs").unlink()
+    assert branch_changed_paths("main", run_git=read_git) == [
+        "common.rs",
+        "later.rs",
+        "owned.rs",
+        "renamed.rs",
+    ]

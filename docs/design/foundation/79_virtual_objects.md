@@ -99,8 +99,10 @@ function can reach a set of SSA values, allocated only where something can obser
    `Mixed`, with whether the home slot holds the object (`Holds`, `Stale`, `Mixed`); a write
    of a `Real` object the slot holds is dropped, one the slot may not hold writes it again. A
    web whose sites read the object (an escape, or a write the slot may not hold) carries the
-   object, or `None` where it is still virtual, through each merge; any other web carries the
-   `bool` flag V3 built, which costs no reference count in a loop. A web parameter that some
+   object, or `None` where it is still virtual, through each merge. At a single-predecessor
+   block, the transfer binds the incoming object's state to the original web parameter,
+   even after its block arguments have been expanded into field values. Other webs carry
+   the `bool` flag V3 built, which costs no reference count in a loop. A web parameter that some
    edge passes `None` (a binding before its loop's first iteration) carries a presence flag, so
    `d = None; for ...: d = {...}; return d` builds the dict once after the loop, or returns
    `None` when the loop never ran. A guarded site (a `Mixed` or presence test) splits its block

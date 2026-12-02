@@ -3,11 +3,13 @@
 //!
 //! It speaks the daemon protocol (`protocol`: the same framing, request
 //! parser and response encoder) for the messages that need no resident
-//! daemon state. Compile jobs stay with the daemon, whose cache owns them.
+//! daemon state and for prepared link operations on the held program.
+//! Direct cache-addressed compile jobs stay with the daemon.
 
 use std::io::{self, Write};
 
 use super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
+use super::owner_scans::OwnerSession;
 use super::protocol::schema_generated::SyntaxFactsRequest;
 use super::protocol::{
     DaemonHealthResponse, DaemonRequest, DaemonResponse, daemon_response_payload,
@@ -20,20 +22,25 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
     DaemonResponse {
         ok: error.is_none(),
         pong,
+        held_link: pong && cfg!(feature = "native-backend"),
         jobs: Vec::new(),
         error,
         health: None,
         syntax_facts: None,
+        owner_scans: None,
+        program_revision: None,
+        link_prepare: None,
     }
 }
 
 /// Answer one syntax-facts request on either carrier, with the records to
 /// persist once the response is on its way.
-pub(crate) fn serve_protocol_syntax_facts(
+pub(super) fn serve_protocol_syntax_facts(
     request: &SyntaxFactsRequest,
     health: Option<DaemonHealthResponse>,
+    owners: &mut OwnerSession,
 ) -> (DaemonResponse, Option<PendingRecords>) {
-    match syntax_facts::serve_syntax_facts(request) {
+    match syntax_facts::serve_syntax_facts(request, owners) {
         Ok((facts, records)) => (
             DaemonResponse {
                 syntax_facts: Some(facts),
@@ -52,7 +59,65 @@ pub(crate) fn serve_protocol_syntax_facts(
     }
 }
 
-fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
+#[derive(Default)]
+struct StdioSession {
+    owners: OwnerSession,
+    #[cfg(feature = "native-backend")]
+    prepared: super::prepared_link::PreparedLinkSession,
+}
+
+#[cfg(feature = "native-backend")]
+impl StdioSession {
+    fn prepare_link(
+        &mut self,
+        request: &super::protocol::schema_generated::LinkPrepareRequest,
+    ) -> Result<super::protocol::schema_generated::LinkPrepareResponse, String> {
+        let (document, input) = super::read_captured_msgpack(Some(&request.ir_path))
+            .map_err(|error| error.to_string())?;
+        self.prepared.prepare(request, Box::new(document), input)
+    }
+
+    fn compile_link(
+        &mut self,
+        job: super::protocol::DaemonJobRequest,
+    ) -> super::protocol::DaemonJobResponse {
+        use super::job_response::{daemon_job_error_response, daemon_job_success_response};
+        use super::native_job::{CompiledJobOutput, ResolvedJobTarget};
+        use super::origin::{EmissionOrigin, ProducerKind};
+        let compile = || -> Result<EmissionOrigin, String> {
+            let super::protocol::DaemonIrSource::Prepared(generation) = job.ir_source else {
+                return Err("stdio requires a prepared link generation".into());
+            };
+            let target = ResolvedJobTarget::resolve(&job)?;
+            let held = self.prepared.take(generation, &job.target)?;
+            let CompiledJobOutput::WrittenToPath { codegen, output } =
+                target.compile(*held.document, "MOLT_BACKEND(stdio)")?;
+            Ok(EmissionOrigin::new(
+                ProducerKind::OneShot,
+                held.input,
+                output,
+                codegen,
+            ))
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(compile)) {
+            Ok(Ok(origin)) => daemon_job_success_response(job.id, Vec::new(), origin),
+            Ok(Err(error)) => daemon_job_error_response(job.id, error),
+            Err(panic) => {
+                let detail = panic
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("non-string panic payload");
+                daemon_job_error_response(job.id, format!("backend compile panicked: {detail}"))
+            }
+        }
+    }
+}
+
+fn handle_answer(
+    raw: &[u8],
+    session: &mut StdioSession,
+) -> (DaemonResponse, Option<PendingRecords>) {
     let request = match DaemonRequest::from_json_bytes(raw) {
         Ok(request) => request,
         Err(error) => {
@@ -77,8 +142,100 @@ fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
     if request.ping.unwrap_or(false) {
         return (response(None, true), None);
     }
+    #[cfg(feature = "native-backend")]
+    if let Some(link) = &request.link_release {
+        if request.jobs.is_some()
+            || request.link_prepare.is_some()
+            || request.program_revision.is_some()
+            || request.owner_scans.is_some()
+            || request.syntax_facts.is_some()
+        {
+            return (
+                response(
+                    Some("link release requires a separate request".into()),
+                    false,
+                ),
+                None,
+            );
+        }
+        return (
+            response(session.prepared.release(link.generation).err(), false),
+            None,
+        );
+    }
+    #[cfg(feature = "native-backend")]
+    if let Some(link) = &request.link_prepare {
+        if request.jobs.is_some()
+            || request.program_revision.is_some()
+            || request.owner_scans.is_some()
+            || request.syntax_facts.is_some()
+        {
+            return (
+                response(
+                    Some("link preparation requires a separate request".into()),
+                    false,
+                ),
+                None,
+            );
+        }
+        let _scope =
+            molt_backend::backend_environment::enter(std::sync::Arc::clone(&request.environment));
+        return (
+            match session.prepare_link(link) {
+                Ok(report) => DaemonResponse {
+                    link_prepare: Some(report),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
+    }
+    let owners = &mut session.owners;
+    if let Some(batch) = &request.program_revision {
+        return (
+            match owners.settle_program(batch) {
+                Ok(batch) => DaemonResponse {
+                    program_revision: Some(batch),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
+    }
+    if let Some(batch) = &request.owner_scans {
+        return (
+            match owners.answer(batch) {
+                Ok(batch) => DaemonResponse {
+                    owner_scans: Some(batch),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
+    }
     if let Some(facts) = &request.syntax_facts {
-        return serve_protocol_syntax_facts(facts, None);
+        return serve_protocol_syntax_facts(facts, None, owners);
+    }
+    #[cfg(feature = "native-backend")]
+    if let Some(mut jobs) = request.jobs
+        && jobs.len() == 1
+        && matches!(
+            jobs[0].ir_source,
+            super::protocol::DaemonIrSource::Prepared(_)
+        )
+    {
+        let _scope = molt_backend::backend_environment::enter(request.environment);
+        let job = session.compile_link(jobs.pop().expect("one prepared job"));
+        return (
+            DaemonResponse {
+                jobs: vec![job],
+                ..response(None, false)
+            },
+            None,
+        );
     }
     (
         response(
@@ -94,6 +251,7 @@ fn handle_answer(raw: &[u8]) -> (DaemonResponse, Option<PendingRecords>) {
 /// Serve requests until stdin closes.
 pub(crate) fn run_stdio() -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
+    let mut session = StdioSession::default();
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut out = io::stdout().lock();
@@ -102,7 +260,7 @@ pub(crate) fn run_stdio() -> io::Result<()> {
         if raw.is_empty() {
             return Ok(());
         }
-        let (answer, records) = handle_answer(&raw);
+        let (answer, records) = handle_answer(&raw, &mut session);
         let mut payload = daemon_response_payload(&answer)?;
         payload.push(b'\n');
         out.write_all(&payload)?;
@@ -117,16 +275,19 @@ pub(crate) fn run_stdio() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
-    fn request(body: &str) -> serde_json::Value {
-        let raw = format!("{{\"version\":{BACKEND_DAEMON_PROTOCOL_VERSION},{body}}}");
-        let payload = daemon_response_payload(&handle_answer(raw.as_bytes()).0).expect("encodes");
+    fn request(mut body: Value) -> Value {
+        body["version"] = json!(BACKEND_DAEMON_PROTOCOL_VERSION);
+        let raw = serde_json::to_vec(&body).expect("request encodes");
+        let payload = daemon_response_payload(&handle_answer(&raw, &mut StdioSession::default()).0)
+            .expect("encodes");
         serde_json::from_slice(&payload).expect("one JSON object")
     }
 
     #[test]
     fn ping_answers_pong_without_daemon_health() {
-        let response = request("\"ping\":true");
+        let response = request(json!({"ping": true}));
         assert_eq!(response["ok"], true);
         assert_eq!(response["pong"], true);
         assert!(response.get("health").is_none());
@@ -135,16 +296,12 @@ mod tests {
     #[test]
     fn syntax_facts_answer_inline_text_in_request_order() {
         let source = "import os\nX = 1\n";
-        let key = syntax_facts_key(source);
-        let response = request(&format!(
-            "\"syntax_facts\":{{\"target_minor\":15,\"store\":null,\"sources\":[\
-             {{\"key\":\"{key}\",\"path\":null,\"text\":{}}}]}}",
-            serde_json::to_string(source).expect("json string")
-        ));
+        let syntax = syntax_facts::inline_test_request(source);
+        let response = request(json!({"syntax_facts": syntax}));
         assert_eq!(response["ok"], true, "{response}");
         let result = &response["syntax_facts"]["results"][0];
         assert_eq!(result["store"], "disabled");
-        assert_eq!(result["facts"]["key"], key.as_str());
+        assert_eq!(result["facts"]["key"], syntax.sources[0].key.as_str());
         assert_eq!(result["facts"]["outcome"], "facts");
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
@@ -152,11 +309,17 @@ mod tests {
 
     #[test]
     fn a_wrong_version_and_compile_jobs_are_refused() {
-        let payload = daemon_response_payload(&handle_answer(b"{\"version\":1,\"ping\":true}").0)
-            .expect("encodes");
+        let payload = daemon_response_payload(
+            &handle_answer(
+                b"{\"version\":1,\"ping\":true}",
+                &mut StdioSession::default(),
+            )
+            .0,
+        )
+        .expect("encodes");
         let response: serde_json::Value = serde_json::from_slice(&payload).expect("json");
         assert_eq!(response["ok"], false);
-        let response = request("\"jobs\":[]");
+        let response = request(json!({"jobs": []}));
         assert_eq!(response["ok"], false);
         assert!(
             response["error"]
@@ -164,13 +327,5 @@ mod tests {
                 .is_some_and(|error| error.contains("need the daemon")),
             "{response}"
         );
-    }
-
-    fn syntax_facts_key(text: &str) -> String {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
     }
 }

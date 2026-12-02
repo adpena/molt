@@ -2270,6 +2270,32 @@ def test_the_repository_has_no_scratch_authority_bypass():
     assert SA.probe_scratch_authority_bypasses(ROOT) == []
 
 
+def test_native_selector_projects_dx_but_cannot_derive_another_root(
+    tmp_path: Path,
+) -> None:
+    relative = "runtime/molt-launcher/src/selection_generated.rs"
+    declaration = 'pub(crate) const ARTIFACT_ROOT_ENV: &str = "MOLT_EXT_ROOT";\n'
+    assert _scratch_bypass_count(tmp_path, relative, declaration) == 0
+    assert (
+        _scratch_bypass_count(
+            tmp_path, relative, declaration + 'let x = root.join("tmp");\n'
+        )
+        == 1
+    )
+    assert (
+        _scratch_bypass_count(
+            tmp_path, relative, declaration + 'let x = env("MOLT_EXT_ROOT");\n'
+        )
+        == 1
+    )
+    assert (
+        _scratch_bypass_count(
+            tmp_path, "runtime/another/src/selection_generated.rs", declaration
+        )
+        == 1
+    )
+
+
 def test_glob_compatibility_source_coordinates_are_version_specific(tmp_path):
     protocol = SA.compatibility_errors
     import json

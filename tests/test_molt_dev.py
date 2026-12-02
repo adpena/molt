@@ -63,6 +63,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 from tests.process_guard_common import (
     HUNG_CHILD_SOURCE,
     install_module_os_view,
@@ -721,12 +722,13 @@ def test_bisect_finds_the_first_failing_commit_at_every_position(length: int) ->
     assert queue.bisect_culprit(["green"], lambda _c: True) is None
 
 
-@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("verdict", ["confirmed", "flake", "inconclusive"])
 def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
-    confirmed: bool,
+    verdict: str,
+    tmp_path: Path,
 ) -> None:
     """Chromium's auto-revert rule: a culprit that fails twice while its parent
     passes is reverted on current main; an unconfirmed one is only reported."""
@@ -745,13 +747,21 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     bad = commits[1]
     calls: list[str] = []
 
-    def fails(_sandbox: object, commit: str, _tests: object) -> bool:
+    environment = object()
+
+    def fails(
+        _sandbox: object, commit: str, _tests: object, selected: object, _evidence: Path
+    ) -> bool:
+        assert selected is environment
         calls.append(commit)
-        if not confirmed and commit == bad and calls.count(bad) > 1:
+        if verdict == "inconclusive" and commit == bad:
+            raise queue.DriverError("probe did not execute the requested test")
+        if verdict == "flake" and commit == bad and calls.count(bad) > 1:
             return False  # A flake: the confirmation run passes.
         merged = _git(work, "merge-base", "--is-ancestor", bad, commit, check=False)
         return merged.returncode == 0
 
+    monkeypatch.setattr(queue, "_culprit_environment", lambda *_args: environment)
     monkeypatch.setattr(queue, "_tests_fail_at", fails)
     git = drv.Git(work)
     outcome = queue.find_and_revert_culprit(
@@ -759,13 +769,14 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
         git,
         green,
         head,
-        ["tests/test_x.py::test_y"],
+        {"tests/test_x.py::test_y": queue.PytestFailure("boom", "")},
+        evidence=tmp_path,
         remote="origin",
         branch="main",
     )
-    assert outcome["culprit"] == bad
+    assert outcome["culprit"] == (None if verdict == "inconclusive" else bad)
     main = _git(origin, "rev-parse", "main").stdout.strip()
-    if confirmed:
+    if verdict == "confirmed":
         assert outcome["reverted"] == main != head
         subject = _git(origin, "log", "-1", "--format=%s", "main").stdout.strip()
         assert subject.startswith(f"Revert {bad[:12]}")
@@ -775,10 +786,169 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
         )
     else:
         assert outcome["reverted"] is None and main == head
-        assert "not confirmed" in str(outcome["reason"])
+        reason = "inconclusive" if verdict == "inconclusive" else "not confirmed"
+        assert reason in str(outcome["reason"])
 
 
-def test_many_failing_tests_get_no_automatic_culprit() -> None:
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("pass", False),
+        ("fail", True),
+        ("missing", None),
+        ("wrong-node", None),
+        ("wrong-failure", None),
+        ("skipped", None),
+        ("collection-error", None),
+        ("setup-error", None),
+        ("guard-failed", None),
+        ("low-before", None),
+        ("low-after", None),
+        ("wrong-scratch", None),
+    ],
+)
+def test_culprit_probe_requires_exact_executed_tests_and_admitted_storage(
+    drv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal[
+        "pass",
+        "fail",
+        "missing",
+        "wrong-node",
+        "wrong-failure",
+        "skipped",
+        "collection-error",
+        "setup-error",
+        "guard-failed",
+        "low-before",
+        "low-after",
+        "wrong-scratch",
+    ],
+    expected: bool | None,
+) -> None:
+    from types import SimpleNamespace
+
+    from molt import disk_capacity, dx, temporary_artifacts
+    from tools import harness_memory_guard, molt_dev_queue as queue
+    from tools.driver_errors import DriverError
+
+    node = "tests/test_x.py::test_y"
+    env = ProcessEnvironment(
+        {
+            "MOLT_SCRATCH_STORAGE": f"disk:{tmp_path}",
+            "CARGO_TARGET_DIR": str(tmp_path / "target"),
+        }
+    )
+    sandbox = SimpleNamespace(repo=tmp_path, _run=lambda _: None)
+    context = SimpleNamespace(python_root=None)
+    capacity_checks = []
+    runs = []
+
+    def require_capacity(paths: Sequence[Path], **_kwargs: object) -> None:
+        capacity_checks.append(tuple(paths))
+        if (mode == "low-before" and len(capacity_checks) == 1) or (
+            mode == "low-after" and len(capacity_checks) == 2
+        ):
+            raise disk_capacity.DiskCapacityError("fixture capacity rejected", {})
+
+    def run(
+        command: Sequence[str], **_kwargs: object
+    ) -> harness_memory_guard.GuardedCompletedProcess[str]:
+        runs.append(command)
+        report = Path(
+            next(
+                item.split("=", 1)[1]
+                for item in command
+                if item.startswith("--junitxml=")
+            )
+        )
+        code = (
+            0 if mode in {"pass", "skipped"} else 2 if mode == "collection-error" else 1
+        )
+        if mode != "missing":
+            _junit_report(
+                report,
+                {
+                    "tests/test_x.py::test_other" if mode == "wrong-node" else node: {
+                        "pass": "passed",
+                        "skipped": "skipped",
+                    }.get(mode, "failed")
+                },
+            )
+        if mode == "setup-error":
+            report.write_text(
+                report.read_text(encoding="utf-8")
+                .replace("<failure", "<error")
+                .replace("</failure", "</error"),
+                encoding="utf-8",
+            )
+        receipt = tmp_path.parent if mode == "wrong-scratch" else tmp_path
+        return harness_memory_guard.GuardedCompletedProcess(
+            command,
+            code,
+            None,
+            None,
+            elapsed_s=0.1,
+            child_returncode=code,
+            child_stderr=None,
+            descendants_closed=mode != "guard-failed",
+            temporary_artifacts={"receipt": str(receipt / "owner.json")},
+        )
+
+    monkeypatch.setattr(
+        drv, "_gate_environment", lambda command, *_args: (command, env)
+    )
+    monkeypatch.setattr(
+        dx.RunContext, "materialize_environment", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(dx, "artifact_root", lambda *_args: tmp_path)
+    monkeypatch.setattr(
+        temporary_artifacts, "scratch_roots", lambda *_args: (tmp_path,)
+    )
+    monkeypatch.setattr(disk_capacity, "require_build_capacity", require_capacity)
+    monkeypatch.setattr(
+        harness_memory_guard.HarnessExecutionContext,
+        "from_env",
+        lambda *_args, **_kwargs: SimpleNamespace(run=run),
+    )
+
+    failures = {
+        node: queue.PytestFailure("other" if mode == "wrong-failure" else "boom", "")
+    }
+    if expected is None:
+        with pytest.raises((DriverError, ValueError)):
+            queue._tests_fail_at(
+                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+            )
+    else:
+        assert (
+            queue._tests_fail_at(
+                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+            )
+            is expected
+        )
+    assert bool(runs) == (mode != "low-before")
+    assert tmp_path in capacity_checks[0]
+
+
+def test_culprit_failure_must_have_stable_local_evidence(tmp_path: Path) -> None:
+    from tools import molt_dev_queue as queue
+    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+
+    node = "tests/test_x.py::test_y"
+    _junit_report(tmp_path / "gate-001.junit.xml", {node: "failed"})
+    assert queue._culprit_failures(tmp_path, [node]) == {
+        node: queue.PytestFailure("boom", "")
+    }
+    farm = tmp_path / FARM_EVIDENCE_DIRECTORY
+    farm.mkdir()
+    _junit_report(farm / "gate-001.junit.xml", {node: "failed"})
+    with pytest.raises(queue.DriverError, match="matched farm provider"):
+        queue._culprit_failures(tmp_path, [node])
+
+
+def test_many_failing_tests_get_no_automatic_culprit(tmp_path: Path) -> None:
     from tools import molt_dev_queue as queue
 
     outcome = queue.find_and_revert_culprit(
@@ -786,7 +956,11 @@ def test_many_failing_tests_get_no_automatic_culprit() -> None:
         None,  # type: ignore[arg-type]
         "g",
         "h",
-        [f"t{i}" for i in range(queue.CULPRIT_MAX_TESTS + 1)],
+        {
+            f"t{i}": queue.PytestFailure("boom", "")
+            for i in range(queue.CULPRIT_MAX_TESTS + 1)
+        },
+        evidence=tmp_path,
         remote="origin",
         branch="main",
     )
@@ -15897,10 +16071,19 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "tests/test_a.py::test_one"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
         ),
         molt_dev_policy.SelectedGate(
             command=("python", "-m", "pytest", "-q", "tests/test_b.py"),
             toolchains=("python",),
+            pytest=True,
+            try_run=True,
+        ),
+        molt_dev_policy.SelectedGate(
+            command=("python", "-m", "pytest", "tests/test_c.py"),
+            toolchains=("python",),
+            pytest=True,
         ),
         molt_dev_policy.SelectedGate(command="python tools/check.py", toolchains=()),
     ]

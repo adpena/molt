@@ -68,7 +68,7 @@ not choose guest semantics.
 
 ## Platform Pitfalls
 - **macOS SDK/versioning**: Xcode CLT must be installed; if linking fails, confirm `xcrun --show-sdk-version` works and set `MACOSX_DEPLOYMENT_TARGET` for cross-linking.
-- **macOS arm64 + Python 3.14**: uv-managed 3.14 can hang; install system `python3.14` and use `--no-managed-python` when needed (see [docs/spec/STATUS.md](docs/spec/STATUS.md)).
+- **macOS arm64 + Python 3.14**: uv-managed 3.14 can hang; install system `python3.14` and use `--no-managed-python` when needed (see [docs/spec/STATUS.md](spec/STATUS.md)).
 - **Windows toolchain conflicts**: avoid mixing MSVC and clang in the same build; keep one toolchain active.
 - **Windows path lengths**: keep repo/build paths short; avoid deeply nested output folders.
 - **Dirty-tree hand merge coverage**: before pushing a replay from a dirty source checkout through a clean side worktree, run `python tools/dirty_tree_landing_audit.py --source-root <dirty-checkout> --landed-root <side-worktree> --base-ref <old-main-sha> --head-ref HEAD`. The audit fails if an owned dirty source path is missing from the landed range, while still allowing conflict-resolved content to differ from the dirty checkout. Use repeated `--owned <path-or-glob>` filters when preserving unrelated WIP, and `--json-output <path>` to leave a capsule artifact.
@@ -744,7 +744,23 @@ python tools/molt_dev.py storage migrate --repo /primary/checkout --dry-run \
   --legacy-temp-root /original/host/temp
 ```
 
-Review every `keep`/`live-lock` row before approving `--apply`. Unknown preimages,
+Review every `keep`/`live-lock` row before approving `--apply`.
+
+Hot state moves to a dedicated build volume (an APFS volume excluded from Time
+Machine; `docs/design/storage_authority.md`, "Dedicated build volume") with one
+command, dry run first:
+
+```sh
+python tools/molt_dev.py storage rebind --repo /primary/checkout \
+  --home /Volumes/MoltHot --reserve-gb 10 --dry-run
+```
+
+Run `--apply` only while no landing, gate or build is running. A running job
+keeps the root it resolved at start, and the storage-write check then refuses
+its writes there (2026-11-30: a landing's red-test gate failed 287 tests this
+way). The `--apply` run replaces the record. Then stop the kache daemon
+(`kache daemon stop`): a restart keeps the environment it started with, so it
+would keep the former store; the next Molt build starts it on the new one. Unknown preimages,
 active/referenced lanes, locked landings and recent use remain. Named replaced
 repository layouts use the same last-use collector in daily GC; historical user
 cache and host-temp inspection require explicit operator scope. Legacy temp

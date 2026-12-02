@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
     _collect_imports_for_graph,
@@ -25,14 +27,19 @@ def test_core_io_has_no_extension_or_compiler_dependency(
     version: str, module: str
 ) -> None:
     path = ROOT / "src/molt/stdlib" / f"{module}.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    target_python = _parse_target_python_version(version)
     # Full scans also cover deferred bodies and conservative reentrant branches.
     projection = _collect_imports_for_graph(
         tree,
         module_name=module,
         import_scan_mode="full",
-        target_python=_parse_target_python_version(version),
+        target_python=target_python,
         purpose=SourceImportPurpose.INVENTORY,
+        ast_digest_admission=seeded_admission(
+            source, tree, module_name=module, target_python=target_python
+        ),
     )
     assert not {
         name for name in projection.imports if name.split(".")[0] in {"molt", "moltlib"}

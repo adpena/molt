@@ -7,6 +7,7 @@ locking and cache reuse. No shared hand-maintained venv or activation is needed.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
 import os
@@ -167,7 +168,14 @@ def _prepare_environment(
     return python
 
 
-def main() -> None:
+BundleEncoder = Callable[
+    [str, str, str, Sequence[str], Sequence[str], Mapping[str, str]], bytes
+]
+
+
+def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
+    if admission is not None:
+        os.set_inheritable(admission[0], False)
     if sys.implementation.name != "cpython" or sys.version_info < (3, 12):
         raise SystemExit("molt: CPython 3.12+ is required")
     uv = shutil.which("uv")
@@ -175,14 +183,18 @@ def main() -> None:
         raise SystemExit(
             "molt: uv is required; install it from https://docs.astral.sh/uv/"
         )
-    if len(sys.argv) < 2:
+    arguments = tuple(sys.argv[1:])
+    if not arguments:
         raise SystemExit("molt: native launcher must supply the bundle root")
+    compiler_args = arguments[1:]
     try:
-        root = Path(sys.argv.pop(1)).resolve(strict=True)
+        root = Path(arguments[0]).resolve(strict=True)
         home, identity = _release_inputs(root)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"molt: invalid release bundle: {exc}") from exc
     env = os.environ.copy()
+    # Only the native launcher can issue a handoff to the final compiler.
+    env.pop("MOLT_BUILD_RECORD_HANDOFF", None)
     # User project/resolver/install policy cannot alter the shipped dependency
     # closure. Keep only uv's operational cache/offline controls.
     for name in tuple(env):
@@ -204,7 +216,7 @@ def main() -> None:
         for event in (signal.SIGINT, signal.SIGBREAK):
             signal.signal(event, lambda _signum, _frame: None)
     try:
-        install = sys.argv[1:] == ["setup", "--install-cli-dependencies"]
+        install = compiler_args == ("setup", "--install-cli-dependencies")
         python = _prepare_environment(
             uv, root, home / "environments" / identity, env, install=install
         )
@@ -230,8 +242,15 @@ def main() -> None:
         "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
         "runpy.run_module('molt.cli',run_name='__main__',alter_sys=True)",
         str(root / "source" / "src"),
-        *sys.argv[1:],
+        *compiler_args,
     ]
+    if admission is not None:
+        descriptor, encode = admission
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(
+                encode(identity, str(python), os.getcwd(), args[1:], compiler_args, env)
+            )
+        return
     if os.name == "nt":
         # Windows CRT exec overlays detach and report success before the child
         # exits. Keep custody and propagate the actual CLI status instead.

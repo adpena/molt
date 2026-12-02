@@ -298,8 +298,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_http_status_reason": ("molt_http_status_reason", 1),
     "molt_http_status_constants": ("molt_http_status_constants", 0),
     "molt_http_status_responses": ("molt_http_status_responses", 0),
-    "molt_context_null": ("molt_context_null", 1),
-    "molt_contextlib_closing": ("molt_contextlib_closing", 1),
     "molt_contextlib_aclosing_enter": ("molt_contextlib_aclosing_enter", 1),
     "molt_contextlib_aclosing_exit": ("molt_contextlib_aclosing_exit", 1),
     "molt_contextlib_abstract_enter": ("molt_contextlib_abstract_enter", 1),
@@ -2405,7 +2403,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0x91aa5ffbb4205776
+INTRINSIC_MANIFEST_FINGERPRINT = 0x40637a7d91bd4857
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

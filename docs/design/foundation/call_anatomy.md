@@ -31,11 +31,11 @@ bench_struct 0.115, bench_itertools_tee 0.136, bench_gc_pressure 0.163, bench_ge
 |---|---|---|---|---|
 | 1 frame records | partial | per-statement line call removed on every backend (5014f2612f, 9c911e5ff8); the frame-record chain is the runtime's one frame authority (`frames/records.rs`, `ThreadRecord.frame_top`); a synchronous function pushes and pops its record inline on Cranelift, LLVM and WASM (`molt-codegen-abi` `frame_record`), and `molt_trace_enter_slot`, `molt_trace_exit` and `molt_frame_homes` are deleted; a value that crosses a suspension rides in a frame slot one shared TIR pass places, for every backend (`lower_from_simple/frame_split.rs`; section 4.3, "Stateful frame values"); a generator, coroutine or async-generator resume links its task's persistent record inline and its suspension unlinks it, from one generator (`generate_stateful_frame_link`), and a stateful frame publishes no context: `gen_for` -24.1% instructions on LLVM, -23.0% on Cranelift (section 4.3, "Slice 2") | per-resume exception state and poll scaffolding (section 4.3, "Slice 2", what remains); no record for a leaf no observer can reach | HF-185, HF-261 |
 | 2 thread-record state | partial | nested entry borrows custody, pending-exception byte inline (92f85fbfca, 821ca692c2); the recursion charge of every compiled Python call is inline from one generator (`thread_record::generate_recursion_*`), and the four runtime recursion entries are deleted (de182f8720, section 4.2); compiled code runs on a 1 GiB lazily committed program stack on every thread (d2d2ebd5d1, section 4.2); the per-thread exception state (handler and active stacks, baseline, last exception, raise flags) lives in the thread record, and activation enter/exit, depth alignment and the exception-stack ABI entries reach it through the execution context with no thread-local read (generator profile: `_tlv_get_addr` 67 samples, almost all exception state, before) | attached execution context (lane hf198-attached-context); SP stack guard in the prologue | HF-198, HF-205, HF-442 |
-| 3 compile-time binding | partial | direct runtime calls (2c9c0c1493); typed literal IDs (1752480285); literal-table design (1f72bfa18a); module global slot tables and compiled global slot reads and stores on Cranelift, LLVM and WASM (lane module-slots; section 4.5); closed-world module attribute calls: a proven `m.f(args)` is one direct intrinsic call, `bench_math_numeric` -89.5% instructions on LLVM, -86.9% on Cranelift (section 4.5a); module globals as static cells for cell-eligible modules: a store is an inline swap, no runtime call, `bench_math_numeric` a further -62.1% on LLVM and -44.2% on Cranelift, `bench_method_defaults` -50.5% and -33.0% (section 4.5a); init-dominated cell reads are one load: `bench_math_numeric` a further -19.3% on LLVM and -17.2% on Cranelift (HF-846 slice 1, section 4.5a); list item reads and stores inline on every backend from one generator: `fannkuch_redux.py 9` -17.2% instructions on LLVM, -10.4% on Cranelift (section 4.5a, "List items"); a proven builtin called with plain positional arguments is one direct runtime call, no function object, name lookup or binder: `bench_itertools_tee` -81.4% instructions on LLVM; a proven pair loop steps and unpacks in one call with no new tuple: an `enumerate` loop -31.0%, phase C of `bench_dict_comprehension` -20.1% instructions on LLVM (section 4.5a, "Pair loops") ; keyword calls of proven callees bind at compile time into the proven positional call, and a keyword call of a known function that does not bind takes `molt_call_vector_owned` (HF-670 slice 1: `two_args(i, memo=None)` 7,134 -> 189 instructions per iteration on LLVM, 7,245 -> 271 on Cranelift; section 4.2, "Argument binding") | guarded call promotion design (HF-773 slice D); the late-TIR float `sqrt` (HF-843); compiled foreign cell sites (HF-845); stdlib cell eligibility (HF-844) | HF-507, HF-79, HF-200 |
+| 3 compile-time binding | partial | direct runtime calls (2c9c0c1493); typed literal IDs (1752480285); literal-table design (1f72bfa18a); module global slot tables and compiled global slot reads and stores on Cranelift, LLVM and WASM (lane module-slots; section 4.5); closed-world module attribute calls: a proven `m.f(args)` is one direct intrinsic call, `bench_math_numeric` -89.5% instructions on LLVM, -86.9% on Cranelift (section 4.5a); module globals as static cells for cell-eligible modules: a store is an inline swap, no runtime call, `bench_math_numeric` a further -62.1% on LLVM and -44.2% on Cranelift, `bench_method_defaults` -50.5% and -33.0% (section 4.5a); init-dominated cell reads are one load: `bench_math_numeric` a further -19.3% on LLVM and -17.2% on Cranelift (HF-846 slice 1, section 4.5a); list item reads and stores inline on every backend from one generator: `fannkuch_redux.py 9` -17.2% instructions on LLVM, -10.4% on Cranelift (section 4.5a, "List items"); a proven builtin called with plain positional arguments is one direct runtime call, no function object, name lookup or binder: `bench_itertools_tee` -81.4% instructions on LLVM; a proven pair loop steps and unpacks in one call with no new tuple: an `enumerate` loop -31.0%, phase C of `bench_dict_comprehension` -20.1% instructions on LLVM (section 4.5a, "Pair loops") ; keyword calls of proven callees bind at compile time into the proven positional call, and a keyword call of a known function that does not bind takes `molt_call_vector_owned` (HF-670 slice 1: `two_args(i, memo=None)` 7,134 -> 189 instructions per iteration on LLVM, 7,245 -> 271 on Cranelift; section 4.2, "Argument binding"). Public bisection reexports the private callables and shares CPython bounds and comparison behavior, 9,742.6 → 9,490.5 instructions per iteration on Cranelift (section 4.2). Canonical from-imports carry the captured function signature to the live-default binder, 9,744.7 → 6,702.6 instructions per iteration on the bisect Cranelift cell (section 4.2) | guarded call promotion design (HF-773 slice D); the late-TIR float `sqrt` (HF-843); compiled foreign cell sites (HF-845); stdlib cell eligibility (HF-844) | HF-507, HF-79, HF-200 |
 | 4 inline caches | partial | method sites on Cranelift, LLVM and WASM: an inline class-version guard against a per-site record, a direct call of the recorded entry with up to two trailing defaults, `molt_load_method` and the thread-local method cache deleted (section 4.5, "Implementation (method sites)"); closed-world constructor sites: a proven `C(args)` allocates inline and enters the compiled `__init__` directly, `bench_struct` -73.5% instructions on LLVM, -73.3% on Cranelift (section 4.5, "Implementation (constructor sites)"); a proven field read or store is machine code on Cranelift and LLVM from one generator, `molt_codegen_abi::field_slot` (section 4.5, "Implementation (field slots)") ; constructor results stay exact when no code can assign `__class__` (`bench_struct` -29.4% on LLVM, -27.8% on Cranelift; section 4.5, "Exact construction results"); a property read on an exact receiver is the field load or a direct getter call, and `@property` and operators on instances no longer expose a class (`bench_descriptor_property` -98.6% on LLVM, -97.3% on Cranelift; section 4.5, "Closed-world properties"); a method call binds its receiver, and a method whose every entry binds an instance of one class compiles with an exact `self`, whose field accesses need no guard (`method_call` -79.1% instructions on LLVM, -70.0% on Cranelift; `78_whole_program_type_flow.md` 5.6); each sealed class carries a lifecycle plan, a plain instance holding no pointer frees outside the bounded-release frame, and an exact `object()` is never GC-tracked (`bench_struct` -39.3% instructions on LLVM, -37.7% on Cranelift; section 4.5, "Implementation (object lifecycle)", S1); a plain class allocates from its plan with no re-validation (`bench_struct` a further -54.2% on LLVM, -52.3% on Cranelift; S2); compiled code allocates and frees a plain instance inline and tracks a heap-class instance through the runtime's GC record (`bench_struct` a further -39.2% on LLVM; S3, S4); a proven `C()` compiles its plan in, and `type(x)` and the `object` reference are header and thread-record loads (`object()` probe -28.2% on LLVM, `bench_struct` -13.1%; S4b, S5); an instance holding references frees inline, its fields' references dropping first (`Pair` probe -67.3% on LLVM, -60.2% on Cranelift; S6); a class declaring empty `__slots__` constructs inline (`Plain()` loop -94.4% on LLVM; S7); a field read on an exact receiver carries the join of every store to that field, so a loop adds it as a raw int (`bench_descriptor_property` 61 -> 38 instructions per iteration on LLVM, 97 -> 60 on Cranelift; section 4.5a, "Field facts"); an unproven `for` loop over an exact list, tuple or unit-step range steps inline from one generator (`bench_generator_chain` -34.6% on LLVM; section 4.5a, "Sequence iterator steps"); `next` on a proven `itertools.tee` reader steps inline from one generator (`itertools_tee` C-bar cell 1,735 -> 424 instructions per iteration on LLVM, 1,796 -> 513 on Cranelift; section 4.5a, "Tee readers"); the missing sentinel is a thread-record load, and a `next` over a range is typed `int` (`itertools_tee` 424 -> 295 on LLVM, 516 -> 385 on Cranelift; section 4.5a, "Tee readers") | direct calls of methods resolved at compile time and inlining them (closed-world objects lane, HF-847; `GuardedFieldGet/Set` stay runtime calls where `self` is not exact); an identity test `type(x) is C` exposes `C` and keeps its class call (HF-971) | HF-202, HF-206 |
-| 5 exceptions | partial | faster raise path (2c9c0c1493); normal try completion split from dispatch (87036f1ea6); builtin exception slot rendering (38dd361449); builtin handler class-code matching (S0); local transfer to shared dispatch (430daa171e); lazy-args rendering and exact-string integer parsing (stage 5, "Rendering and parsing in a handler"); shared builtin constructor projections and inline integer arguments (stage 5, "Typed constructor arguments"); a caught local raise stays virtual until an observer needs it: `bench_exception_heavy` 2,731 -> 310 instructions per iteration on LLVM (C: 318), 2,819 -> 385 on Cranelift (stage 5, "Virtual local exceptions") | handler-entry push (I2); typed readers for `repr(e)`, `e.args`, `type(e)`, `isinstance` | HF-561, HF-207, HF-906 |
+| 5 exceptions | partial | faster raise path (2c9c0c1493); normal try completion split from dispatch (87036f1ea6); builtin exception slot rendering (38dd361449); builtin handler class-code matching (S0); local transfer to shared dispatch (430daa171e); lazy-args rendering and exact-string integer parsing (stage 5, "Rendering and parsing in a handler"); shared builtin constructor projections and inline integer arguments (stage 5, "Typed constructor arguments"); a caught local raise stays virtual until an observer needs it: `bench_exception_heavy` 2,731 -> 310 instructions per iteration on LLVM (C: 318), 2,819 -> 385 on Cranelift (stage 5, "Virtual local exceptions"); normal try paths leave handler levels unopened until handlers execute, and synchronous with retains its type-resolved special-method pair across exits (HF-561, HF-1025). On the December 1 native LLVM witness the median fell from 10,628 to 328 retired instructions per iteration, against 1,403 on CPython 3.15.2 | handler-entry push (I2); typed readers for `repr(e)`, `e.args`, `type(e)`, `isinstance` | HF-561, HF-207, HF-906, HF-1025 |
 | 6 unboxed loop carriers | partial | counted loops whose bodies branch get raw induction variables (2ddc51c3dc: `for i in range(N)` with an `if` in the body, LLVM 14.57G -> 2.09G instructions over 30M iterations, Cranelift 6.98G -> 5.06G); exact-int accumulators in any loop body are full-range raw carriers through loop versioning with exact transfer (`checked_int_loops`, HF-857 slice 1: the same loop 2.09G -> 1.72G, no tag guard or reference count left in the fast loop); an innermost loop writes its frame homes and location word only where a reader can run, home stores that box nothing are nothrow and lose their checks (`frame_home_placement`, section 4.7: `while_counter` 32.0 -> 17.0 instructions per iteration on LLVM); a loop over a function-built tuple runs one body per item and a range loop is counted by its iterator's producer, so a fused `chain(range(a), range(b))` runs counted inner loops (`bench_generator_chain` 262 -> 103 instructions per element on LLVM; section 4.5a, "Fused tuple loops and range loops by producer"); an accumulator that enters a loop boxed is tested once at the entry and the fast loop carries its payload (103 -> 35 with the builtin-iterator bracket pruning and the retired spliced poll; section 4.5a, "Fused counted loops") ; a release of a binding that holds only exact builtin scalars is no frame reader, so the fused loop writes its homes on cold paths (35 -> 28; section 4.5a, "Builtin-scalar joins release no finalizer") | the per-element spliced-frame observed test and the poll-address reload | HF-229, HF-857, HF-866, HF-847 |
-| 7 TIR inlining | partial | proven guarded calls are static call-graph edges, and a body no observer can reach links no frame record, so the inliner splices a nothrow type-flow clone on LLVM (`78_whole_program_type_flow.md` 5.5) | inline frames for callees that can raise (HF-824); Cranelift (late stage, HF-821) | HF-773, HF-824 |
+| 7 TIR inlining | partial | proven guarded calls are static call-graph edges, and a body no observer can reach links no frame record, so the inliner splices a nothrow type-flow clone on LLVM (`78_whole_program_type_flow.md` 5.5); a home whose binding joins raw scalars at a block, as a versioned loop's exit does, gets a block parameter in the spliced copy (`spliced_frames.md`) | inline frames for callees that can raise (HF-824); Cranelift (late stage, HF-821) | HF-773, HF-824 |
 
 Outside the call path, contained runtime-library costs dominate some of the worst cells (measured
 2026-11-09 against the same baseline, symbolized `sample` profiles; each attribution checked against
@@ -975,17 +975,148 @@ keyword call went through a heap `CallArgs` builder that matched keyword strings
 Now each `def`'s `PythonSignature` rides on its `func_new`, a call with named keywords (no `*` or
 `**`) of a name the frontend knows as a function crosses the wire as one `call_keywords`
 (operands in source order plus `KeywordNames`), and the
-module phase's first step (`passes/call_binding.rs`) binds every call whose callee the program
-proves through the one compile-time binder (`molt_ir::call_binding::bind_static_call`) into the
+whole-program and object-constituent pipelines both pass proven calls through the compile-time
+binder (`molt_ir::call_binding::bind_static_call`, in `passes/call_binding.rs`) before
+terminal lifetime placement. A constituent reads the signature carried with the published target
+and the external declaration's physical arity. Binding produces the
 ordinary proven positional call: operands permuted into entry order, so evaluation order is
 unchanged and no name is compared at run time. A call it cannot bind keeps its keyword form and
 takes `molt_call_vector_owned(callable, words, npos, nkw)`, whose spilled words are the adopted
 values then the keyword-name literals: no builder, no tuple. The refusal is a build diagnostic
-(`MOLT_INLINE_STATS=1`, `tir/call_binding.txt`), never an error. Keyword-only defaults are never
-bound (`__kwdefaults__` mutates in place). Keyword calls of other callees keep the builder until
+(`MOLT_INLINE_STATS=1`, `tir/call_binding.txt`), never an error. Keyword calls that omit a keyword-only default
+use the vector binder, which reads the mutable `__kwdefaults__` at call time. Keyword calls of other callees keep the builder until
 slice 4 moves them to the vector entry. Slices 2-6 (positional defaults through
 `function_default`, fixed-shape `*t`/`**d`, keyword calls of unknown callees, unknown-shape stars,
 unknown-callee inline admission) are in `docs/agent/V1_HANDOFF_FINDINGS.md`, HF-670.
+
+**Shared stdlib qualification (HF-847, HF-670, 2026-12-01).** In the vendored FASTA workload,
+`bisect.bisect_right` calls `_bisect.bisect_right` across modules with four positional arguments
+and an explicit `key`. The initializer proof supplies the target and its Python signature before
+partitioning. An object constituent binds the arguments before terminal drops and emits a direct
+branch to the declared entry. Its recursion, exception, frame and argument ownership behavior
+follow the existing proven positional call. Each supplied argument's custody must match the
+physical entry, excluding its captured callable and any lexical closure transport.
+
+At `n=100000` on macOS arm64, both release backends removed 800,000 vector helper entries.
+The original and candidate printed all 1,016,745 bytes emitted by CPython 3.12.16. Following one
+warmup, eight alternating pairs produced these medians on the complete executable.
+
+| Backend | Retired instructions, before → after | Wall ms, before → after | Machine-code section bytes, before → after |
+| --- | ---: | ---: | ---: |
+| LLVM | 12,450,488,972 → 9,360,480,703 | 422.49 → 321.72 | 7,070,584 → 7,070,392 |
+| Cranelift | 12,774,043,919 → 9,593,753,673 | 432.16 → 324.54 | 7,963,000 → 7,966,968 |
+
+At this first-slice revision, each binary resumed the globally retained generator 800,000 times
+and executed 800,000 bisections. The outer call through the local `bb` still used the generic
+entry for its omitted positional and keyword-only defaults. Three LLVM product builds with prebuilt tools and a fresh compiler
+cache per sample took median 5.65 s before and 6.01 s after within the compiler. The backend
+subprocess took median 1.90 s and 1.92 s. Guarded process-tree peak RSS medians were 914.0 MB
+and 967.9 MB. A shared-cache provider-edit witness checked both qualified and from-import calls
+through a stable definition, decoration and rebinding, mutation of `__code__` and
+`__kwdefaults__`, and restoration of the original source. Each generation matched CPython on
+large integers, subclass overrides, binding errors, exception flow and finalizer ordering.
+
+**Captured functions and live defaults (HF-847, HF-670, 2026-12-01).** In the complete
+document Rust links an init-dominated static cell read to the unique synchronous, closure-free
+`func_new` stored there. Its definition must dominate that store on normal and exceptional
+paths, and no parameter, mutable variable write or second store may provide another value.
+The read carries the function table identity and the definition's `PythonSignature`. Object
+partitioning projects that identity to a local body or an external declaration. Static cell
+eligibility already excludes observable namespace and code rebinding.
+
+A source-order keyword call in a module body can instead capture the result of its own
+`func_new`. The compiler admits that producer when the successful allocation continuation
+dominates the call, its operand has no alternate definition, and the namespace premise
+rules out code rebinding. This permits the existing TIR binder to reorder the evaluated
+arguments into entry order without requiring an InitOnce module cell. A store to the
+module binding does not replace an already captured function object.
+
+Before lifetime placement, the binder follows the existing SSA value-forwarding relation from
+the captured callable, including frame-home stores. It checks the physical entry and supplied
+argument custody and binds fixed positional and keyword-only parameters in entry order.
+After all supplied arguments are evaluated, it reads omitted positional arguments from the
+current defaults tuple, relative to its end. It looks up each omitted keyword-only argument
+by its code-object name in the current keyword defaults. In-place dictionary changes need no
+function version change.
+
+Each probe retains its result, so its ABI permits a refcount write. A missing default, a rich
+key that might invoke Python, a keyword dictionary subclass, or a default equal to the
+callable sends the original arguments to the ordinary binder. Free-threaded execution takes
+that path for omitted defaults. The ordinary binder keeps its dictionary alive through a
+reentrant equality callback and reads the current dictionary again for each later parameter.
+Fast and fallback calls keep the same source location, exception handler and result custody.
+
+The vendored FASTA captures `bb = bisect.bisect`, then calls it with `lo`, `hi` and `key`
+omitted. At size 100,000 both native backends emitted direct calls to the published
+`bisect_right` and matched 1,016,745 CPython 3.12.16 bytes. Against public `dffacf93e668`,
+eight alternating pairs after warmup gave these complete-process medians.
+
+| Backend | Retired instructions, before → after | Wall ms, before → after | Machine-code section bytes, before → after |
+| --- | ---: | ---: | ---: |
+| LLVM | 9,270,473,806 → 6,557,663,386 | 365.26 → 265.69 | 7,067,832 → 7,045,432 |
+| Cranelift | 9,527,568,414 → 6,824,713,348 | 382.24 → 276.48 | 7,964,728 → 7,943,928 |
+
+Each product reduced general positional call entries from 1,600,013 to 800,013. Each added
+1,600,000 positional and 800,000 keyword-default probes, increasing total counted runtime
+entries from 5,070,200 to 6,670,200. Both still resume the globally retained generator and
+run the bisection 800,000 times. Four fresh application-cache builds per backend with prebuilt
+tools took median LLVM 7.83 s → 7.92 s and Cranelift 4.07 s → 4.33 s. Backend subprocess medians were
+2.41 s → 2.47 s and 0.55 s → 0.59 s, and guarded peak process-tree RSS medians were
+1102 MB → 1086 MB and 701 MB → 704 MB, respectively. Provider-only edits, rebindings, changed signatures
+and restoration through one application cache tested both native backends.
+
+LLVM's linked Wasm also matched the byte oracle. Linked size was 8,376,673 → 8,381,605 bytes. Eight paired Node 26.13.0 executions, including startup and JIT, took median 1015.62 → 761.44 ms. The relocatable application contains three direct call relocations to the external `bisect_right` entry after live default checks.
+
+In a lexical inventory of 690 CPython 3.12.16 standard-library files, 605 calls use a local
+attribute capture. Sixteen spell an imported module, and two match a fixed Python source
+definition with the observed positional shape. Both supply every parameter. The ten bundled
+CLBG programs have nine such capture sites, including the two FASTA sites with omitted defaults.
+On the sealed SQLGlot application input, 272 observed cross-file calls to matching-name,
+undecorated fixed Python functions omitted defaults, including 117 that omitted at least two.
+The corresponding HTML5 plain-function cohort had zero. The ordinary method cohorts had 2,302
+and 9,495 such events, respectively. Receiver and descriptor identity, inter-module catalog
+publication and shared resolution of several defaults remain open.
+
+**Bisection callable identity and bounds (2026-12-02).** The public module
+reexports the private callables, matching CPython's identity and eliminating
+the additional compiled wrapper. The runtime resolves length only at the
+omitted or `-1` upper bound. It preserves the target version's conversion and
+key-callback order, uses native-width indices and the shared truth-valued
+comparison. Release Cranelift differential output on Darwin arm64 matched
+exact CPython 3.12.16 and 3.15.2. Five alternating pairs on the 3.15 C-bar
+workload at `fd8e3aa670` and the candidate measured 9,742.6 → 9,490.5 retired
+instructions per iteration and 12,945,600 → 12,909,664 executable bytes.
+Both matched the oracle at 0 and 200,000 iterations. The historical C
+reference is 87.9 instructions per iteration. In this first candidate,
+the initializer's captured function reaches TIR as an ordinary function
+object and the call uses runtime binding.
+
+**Canonical from-import publications (HF-670, 2026-12-02).** The existing
+initializer proof follows a completed canonical from-import through admitted
+reexport cells. The frontend gives the consuming cell read the canonical
+function declaration and signature. The Rust function table resolves its
+identity before partitioning. Ordinary positional and guarded calls use the
+captured-function binder when callable and argument custody agree with the
+declaration. Guard mismatches and unproven cells use ordinary binding.
+Callbacks in supplied arguments run before the live-default probes.
+
+On Darwin arm64 release Cranelift targeting Python 3.15, five alternating
+pairs of the bisect C-bar program measured 9,744.7 to 6,702.6 retired
+instructions per iteration. Executable size grew from 12,944,784 to
+12,961,600 bytes. Both variants used the same Rust consumer at
+`ebfb16924d`, and both matched exact CPython 3.15.2 at 0 and 200,000
+iterations. The control used the original frontend publication transport.
+The candidate's sampled generic `molt_call_func_owned` stacks all belonged
+to module initialization. The native default differential observed an
+argument callback that changed defaults, multiple changes during argument
+evaluation, and a rebound callable.
+
+The stacked candidate deletes the private module's helper through its
+lexical binding. The closed namespace proof can then admit the private
+module and resolve the reexport directly to `py._bisect.bisect_left`.
+Three additional alternating pairs measured 6,686.2 to 6,459.9 retired
+instructions per iteration and 12,961,600 to 12,909,792 executable bytes.
+Both variants matched the oracle. HF-670 remains open.
 
 **Invariant J2 (call refinement).** For every site, when its guard holds, the native call and the
 generic call produce the same observable result, exceptions and reference effects. Check: a test
@@ -2234,7 +2365,7 @@ slice 2) and inline construction (slice 3).
 (no closure), `S`'s def is synchronous with positional parameters only (the typed
 `OpIR::direct_shape` fact the frontend puts on that `func_new`), the call passes exactly `S`'s
 arity, and `S`'s entry adopts its arguments exactly when the call does (a zero-argument call
-adopts nothing). Integration (`static_module_cells.prove_init_once_calls`) marks it
+adopts nothing). Integration (`static_module_cells.prove_resolved_calls`) marks it
 `proven_target`; any other such call gets a `closed_world_binding_fallbacks` diagnostic naming
 the failed fact. An exact positional call of a positional-only def binds nothing, so no writer
 fact for `__defaults__` or `__kwdefaults__` is needed; `__code__` cannot change, because a

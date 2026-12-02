@@ -85,7 +85,7 @@ role = "maintained upstream compression primitive; workspace membership supplies
 name = "molt-launcher"
 runtime_layer = "outside"
 layer = 0
-role = "native release launcher over the embedded Python bootstrap; no workspace dependencies"
+role = "native molt launcher and build-record reader over the embedded Python bootstrap; no workspace dependencies"
 
 [[crate]]
 name = "molt-ir"

@@ -9,8 +9,11 @@ and module chunk reset paths.
 
 from __future__ import annotations
 
+from molt._python_release_generated import CPYTHON_C_MODULES
+
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
@@ -316,6 +319,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         module_source_role: ModuleSourceRole = "user",
         namespace_premise: PythonNamespacePremise | None = None,
         binding_namespace_view: PythonNamespacePremise | None = None,
+        namespace_own_writes: PythonOwnNamespaceWrites | None = None,
         enable_phi: bool = True,
         known_modules: set[str] | None = None,
         direct_call_modules: set[str] | None = None,
@@ -455,8 +459,21 @@ class GeneratorStateMixin(GeneratorMixinBase):
         if module_source_role not in {"user", "stdlib"}:
             raise ValueError(f"invalid source provider role: {module_source_role!r}")
         self.module_source_role: ModuleSourceRole = module_source_role
+        # SourceOwner.C_GLUE (HF-1035): a stdlib module standing in for one
+        # CPython implements in C runs as C-level code. Its functions carry
+        # `execution_kind = native`.
+        self.c_glue_module: bool = (
+            module_source_role == "stdlib"
+            and module_name is not None
+            and module_name
+            in CPYTHON_C_MODULES[f"{target_python[0]}.{target_python[1]}"]
+        )
         self.namespace_premise: PythonNamespacePremise | None = namespace_premise
         self.binding_namespace_view = binding_namespace_view
+        # The module's own namespace writes for its selection (HF-938 Q1).
+        self.namespace_own_writes: PythonOwnNamespaceWrites | None = (
+            namespace_own_writes
+        )
         # A bundled stdlib module is identified by its logical source path,
         # which only the CLI's toolchain-root mapping assigns (HF-372).
         self.stdlib_hint_trust = source_path is not None and is_stdlib_logical_path(
@@ -466,7 +483,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.target_sys_platform = target_sys_platform
         self.global_dict_key_hints: dict[str, TypeHint] = {}
         self.global_dict_value_hints: dict[str, TypeHint] = {}
-        self.type_facts = type_facts
+        self.type_facts: TypeFacts | None = type_facts
         self._init_module_lifecycle_state(
             source_path=source_path,
             module_name=module_name,
@@ -479,7 +496,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
             stdlib_allowlist=stdlib_allowlist,
             target_python=target_python,
         )
-        self.type_facts_module = type_facts_module or self.module_name
+        self.type_facts_module: str = type_facts_module or self.module_name
         self.enable_phi = enable_phi
         self.known_func_defaults: dict[str, dict[str, dict[str, Any]]] = (
             known_func_defaults or {}
@@ -558,4 +575,4 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self._sema: SemaResult | None = None
         self._register_code_symbol("molt_main")
         self._emit_initial_module_object()
-        self._apply_type_facts("molt_main")
+        self._apply_type_facts(None)

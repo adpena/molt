@@ -10,6 +10,24 @@ import msgspec
 # What the Rust producer could say about one source.
 type SyntaxFactsOutcome = Literal["facts", "parse_refused", "symtable_refused"]
 
+# How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
+type NamespaceWriteConstruct = Literal[
+    "attribute",
+    "setattr",
+    "namespace",
+    "import_hooks",
+    "import_binding",
+    "guarded_import",
+    "reflection",
+    "code",
+    "member_store",
+    "local_definition_store",
+    "computed_member_store",
+    "frame_locals",
+    "module_escape",
+    "own_module_escape",
+]
+
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
 
@@ -25,6 +43,10 @@ class SyntaxFactsSource(
     path: str | None
     # The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file).
     text: str | None
+    # The module's `__package__`: the namespace summary resolves relative imports against it; null for none.
+    package: str | None
+    # A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice.
+    support_roots: tuple[str, ...]
 
 
 class SyntaxFactsRequest(
@@ -32,6 +54,8 @@ class SyntaxFactsRequest(
 ):
     """One discovery wave: every newly admitted source, described for one target minor."""
 
+    # Resident source operation, or null for a stateless query.
+    operation: int | None
     # The CPython 3.x minor whose grammar and symbol table apply (12-15).
     target_minor: int
     # The content-addressed table store root, or null for none.
@@ -71,17 +95,82 @@ class ModuleNamesFacts(
     isolate_spawn_line: int | None
     # Sorted by source key, then name.
     callable_candidates: tuple[CallableCandidate, ...]
+    # Deferred source keys that may admit a complete deferred owner transfer.
+    transfer_owners: tuple[SourceKey, ...]
+
+
+class StringBound(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`)."""
+
+    prefix: str
+    suffix: str
+    minimum: int
+
+
+class BorrowRequirement(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`)."""
+
+    call: SourceKey
+    position: int
+
+
+class NamespaceWriteRow(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One write to a module namespace (`PythonNamespaceWrite`)."""
+
+    # The receiver's absolute dotted spelling; null for a namespace a computed `sys.modules` key reaches.
+    module: str | None
+    # The written name; null when it is computed.
+    name: str | None
+    construct: NamespaceWriteConstruct
+    line: int
+    # The deferred body that runs the write; null at module or class execution.
+    source_owner: SourceKey | None
+    # An `import_binding` row's cache operation.
+    source_site: SourceKey | None
+    # The spelling bound of a computed import key or member name.
+    key_bound: StringBound | None
+    # A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted.
+    initialized: tuple[str, ...]
+    # The expression supplying a computed cache key or member name.
+    key_source: SourceKey | None
+    # Every use that must borrow for the module value to stay local, sorted.
+    borrowed_if: tuple[BorrowRequirement, ...]
+
+
+class NamespaceSummaryFacts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226)."""
+
+    # Sorted globals the module's deferred code may rebind; null when it reflects its own namespace.
+    own_names: tuple[str, ...] | None
+    # Rows in source order (`_source_order`).
+    foreign_writes: tuple[NamespaceWriteRow, ...]
+    # The first line that reflects the module's own namespace dynamically; 0 for none.
+    own_reflection_line: int
+    # The first line whose code reaches the module's own mapping; 0 for none.
+    own_namespace_line: int
 
 
 class ModuleSyntaxFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One source's module-local syntax facts for one target minor: the stored table record."""
+    """One source's module-local syntax facts for one target minor, package and selection: the stored table record."""
 
     key: str
+    package: str | None
+    support_roots: tuple[str, ...]
     outcome: SyntaxFactsOutcome
     # Present exactly when the outcome is `facts`.
     names: ModuleNamesFacts | None
+    # Present unless the outcome is `parse_refused` or a support root names no top-level binding.
+    namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table message of a refused source.
     refusal: str | None
 
@@ -106,3 +195,448 @@ class SyntaxFactsResponse(
     results: tuple[SyntaxFactsResult, ...]
     # Producer wall time for the wave, in microseconds.
     elapsed_us: int
+
+
+class OwnerScanArgument(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A finite string supplied to a declaration parameter."""
+
+    slot: int
+    value: str
+
+
+class DeferredOwnerQuery(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source key and proved argument values for one executable body."""
+
+    owner: SourceKey
+    arguments: tuple[OwnerScanArgument, ...]
+
+
+class OwnerScanPremise(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The local binding inputs shared by a batch from one admitted source."""
+
+    foreign_writes: tuple[str, ...] | None
+    foreign_universe: tuple[str, ...] | None
+    noncanonical_imports: tuple[str, ...]
+    member_writes: tuple[int, ...]
+    entry_member_writes: tuple[int, ...]
+    code_rebinding: bool
+    opaque_activation_sources: tuple[SourceKey, ...] | None
+
+
+class OwnerScansRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A batch from one source revision. The source descriptor identifies its normalized UTF-8 text."""
+
+    # The producer client operation that owns this source revision.
+    operation: int
+    target_minor: int
+    target_sys_platform: str | None
+    source: SyntaxFactsSource
+    module_name: str | None
+    is_package: bool
+    # Reference spellings used by the source execution resolver.
+    source_execution_names: tuple[str, ...]
+    premise: OwnerScanPremise
+    queries: tuple[DeferredOwnerQuery, ...]
+
+
+class OwnerKeyword(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A formal parameter accepting a keyword."""
+
+    name: str
+    key: int
+
+
+class OwnerDeclaration(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One declared callable. Integers select keys in the response dictionary."""
+
+    owner: int
+    kind: str
+    positional: tuple[int, ...]
+    vararg: int | None
+    keywords: tuple[OwnerKeyword, ...]
+    kwarg: int | None
+    required: tuple[int, ...]
+
+
+class OwnerResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Source origins returned or yielded by a callable."""
+
+    owner: int
+    returned: tuple[int, ...]
+    returned_exposed: tuple[int, ...]
+    yielded: tuple[int, ...]
+    yielded_exposed: tuple[int, ...]
+    returns_calls_only: bool
+
+
+class OwnerAttribute(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source member selection."""
+
+    owner: int
+    name: str
+    receivers: tuple[int, ...]
+
+
+class OwnerElement(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The value selected by one Python element protocol."""
+
+    owner: int
+    protocol: str
+    origins: tuple[int, ...]
+    key: str | None
+
+
+class OwnerCallable(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A read of a value that may be callable. The identity mask is little-word-first."""
+
+    owner: int
+    identity_words: tuple[int, ...]
+
+
+class OwnerCompletion(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source await or yield-from."""
+
+    owner: int
+    origins: tuple[int, ...]
+
+
+class OwnerWrite(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """An attribute write on a source receiver."""
+
+    source: int
+    owner: int | None
+    receivers: tuple[int, ...]
+    names: tuple[str, ...] | None
+
+
+class OwnerLiteralClass(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Known strings of an activation partition, or null for arbitrary strings."""
+
+    strings: tuple[str, ...] | None
+
+
+class OwnerPartition(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The literal classes of a declaration’s positional arguments."""
+
+    owner: int
+    classes: tuple[OwnerLiteralClass, ...]
+
+
+class OwnerDemand(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An observed use of a source value."""
+
+    source: int
+    phase: str
+    argument_count: int | None
+    owner: int | None
+    argument_call: int | None
+
+
+class OwnerExport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The source initializer’s export outcome."""
+
+    status: str
+    names: tuple[str, ...]
+    reason: str | None
+
+
+class OwnerCallOperand(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A positional, keyword or unpacked operand and its source values."""
+
+    position: int | None
+    keyword: str | None
+    direct: tuple[int, ...]
+    exposed: tuple[int, ...]
+
+
+class OwnerCall(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """A reached call with its argument and result provenance."""
+
+    owner: int
+    callees: tuple[int, ...]
+    intrinsic_result: tuple[int, ...]
+    arguments: tuple[OwnerCallOperand, ...]
+    argument_strings: tuple[str | None, ...]
+    bound_update_keys: tuple[str, ...] | None
+    unbound_update_keys: tuple[str, ...] | None
+    dispatch: str
+    frame: int | None
+
+
+class OwnerRuntimeCall(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A conditional call whose complete import request must be resolved at runtime."""
+
+    identities: tuple[int, ...]
+    site: int
+    returned_modules: tuple[str, ...]
+    returned_sources: tuple[int, ...]
+    returned_exposed: tuple[int, ...]
+
+
+class OwnerTransfer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Complete facts of an admitted deferred body, indexed in its source-key dictionary."""
+
+    declarations: tuple[OwnerDeclaration, ...]
+    result: OwnerResult | None
+    attributes: tuple[OwnerAttribute, ...]
+    elements: tuple[OwnerElement, ...]
+    callables: tuple[OwnerCallable, ...]
+    calls: tuple[OwnerCall, ...]
+    runtime_calls: tuple[OwnerRuntimeCall, ...]
+    completions: tuple[OwnerCompletion, ...]
+    attribute_writes: tuple[OwnerWrite, ...]
+    partitions: tuple[OwnerPartition, ...]
+    demands: tuple[OwnerDemand, ...]
+    exports: OwnerExport
+
+
+class OwnerScanAnswer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record."""
+
+    keys: tuple[SourceKey, ...]
+    read_opaque: bool
+    transfer: OwnerTransfer | None
+
+
+class OwnerScansResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source’s ordered answers. A changed path requests a fresh source snapshot."""
+
+    producer: str
+    source_key: str
+    source_missing: bool
+    source_parsed: bool
+    initializer_solves: int
+    foreign_slots: tuple[str, ...]
+    answers: tuple[OwnerScanAnswer, ...]
+
+
+class ProgramSourceInput(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source and binding policy admitted by the current resolver."""
+
+    name: str
+    source: SyntaxFactsSource
+    context_name: str | None
+    is_package: bool
+    canonical_imports: bool
+    namespace_reflected: bool
+    native_class_preparation: bool
+    premise: OwnerScanPremise
+
+
+class ProgramEntryRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The caller's last installed result for this entry, or null for a complete answer."""
+
+    name: str
+    since: int | None
+
+
+class ProgramSourceLayout(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The parser's source identity and compressed line/column slots for one immutable source and target."""
+
+    digest: str
+    shape: str
+    packed: str
+
+
+class ProgramLayoutHit(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A retained parser layout for the corresponding admitted source."""
+
+    group: int
+    locations: ProgramSourceLayout
+
+
+class ProgramProjectionGroup(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."""
+
+    source: str
+    layout: str | None
+    locations: ProgramSourceLayout | None
+    records: tuple[str, ...]
+    digests: tuple[str, ...]
+
+
+class ProgramProjections(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One publication's exact source record generations, qualified by the source encoder."""
+
+    producer: str
+    store: str | None
+    groups: tuple[ProgramProjectionGroup, ...]
+
+
+class ProgramProjectionHit(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A retained canonical source projection for the corresponding group and row of this request."""
+
+    group: int
+    row: int
+    digest: str
+
+
+class ProgramSpliceInput(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A live path and the immutable source generations on either side of a possible source-line insertion."""
+
+    path: str
+    source: str
+    prior: str
+    prior_size: int
+
+
+class ProgramSpliceInputs(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """All changed source generations considered by this replay operation."""
+
+    files: tuple[ProgramSpliceInput, ...]
+
+
+class ProgramSplice(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."""
+
+    source: str
+    prior: str
+    prior_suffix: int
+    current_suffix: int
+    release_sites: tuple[SourceKey, ...]
+
+
+class ProgramRevisionRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."""
+
+    operation: int
+    revision: int
+    previous: int | None
+    target_minor: int
+    target_sys_platform: str | None
+    changed: tuple[ProgramSourceInput, ...]
+    withdrawn: tuple[str, ...]
+    entries: tuple[ProgramEntryRequest, ...]
+    projections: ProgramProjections | None
+    splices: ProgramSpliceInputs | None
+
+
+class ProgramModuleResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."""
+
+    name: str
+    source_key: str
+    bodies: tuple[DeferredOwnerQuery, ...]
+    reads: tuple[SourceKey, ...]
+    requires_resolver: tuple[str, ...]
+
+
+class ProgramEntryResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Changed source results and removed modules for one entry relative to its prior result on this connection."""
+
+    entry: str
+    reset: bool
+    changed: tuple[ProgramModuleResult, ...]
+    withdrawn: tuple[str, ...]
+    open_demands: int
+
+
+class ProgramRevisionResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The resident program holds complete source coordinates and unresolved observations for each reported entry."""
+
+    revision: int
+    entries: tuple[ProgramEntryResult, ...]
+    projection_hits: tuple[ProgramProjectionHit, ...]
+    layout_hits: tuple[ProgramLayoutHit, ...]
+    splices: tuple[ProgramSplice, ...]
+
+
+class LinkPrepareRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Admit the finalized program for pre-link policy and hold it for compilation."""
+
+    ir_path: str
+    target_triple: str | None
+    compiled_symbol_prefixes: tuple[str, ...]
+    entry_module: str
+    stdlib_modules: tuple[str, ...]
+    stdlib_roots: tuple[str, ...]
+
+
+class LinkPrepareResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A connection-owned program generation or the missing positions it needs."""
+
+    generation: int | None
+    missing_functions: tuple[int, ...]
+    runtime_symbols: tuple[str, ...]
+    compiled_call_issue: str | None
+    stdlib_body_positions: tuple[int, ...]
+
+
+class LinkReleaseRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Discard a held program after a failed or already satisfied build."""
+
+    generation: int

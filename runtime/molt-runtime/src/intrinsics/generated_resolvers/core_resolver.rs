@@ -29,7 +29,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         }
         "molt_pow" => Some(crate::molt_pow as *const ()),
         "molt_pow_mod" => Some(crate::molt_pow_mod as *const ()),
-        "molt_context_null" => Some(crate::molt_context_null as *const ()),
         "molt_block_on" => Some(crate::molt_block_on as *const ()),
         "molt_pending" => Some(crate::molt_pending as *const ()),
         "molt_spawn" => Some(crate::molt_spawn as *const ()),

@@ -36,8 +36,11 @@ const GLOBAL_SLOT_KINDS: &[crate::OpKind] = &[
 ];
 /// A compiled method site's load and the call that consumes its pair
 /// (call_anatomy.md 4.5 "Methods").
-const METHOD_SITE_KINDS: &[crate::OpKind] =
-    &[crate::OpKind::LoadMethod, crate::OpKind::CallLoadedMethod];
+const METHOD_SITE_KINDS: &[crate::OpKind] = &[
+    crate::OpKind::LoadMethod,
+    crate::OpKind::LoadSpecialMethod,
+    crate::OpKind::CallLoadedMethod,
+];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpShapeViolation {
     ForbiddenVar,
@@ -448,6 +451,9 @@ pub fn validate_function_admission_op_shapes(
 /// Explicit maps must cover the saved state of each executable suspension;
 /// an omitted state is invalid, never permission to infer another dispatch map.
 pub const AWAIT_SLOT_ATTR: &str = "await_slot";
+/// The TIR attribute of a `try_start` whose region opens its handler level
+/// lazily (`OpCold::lazy_handler_level`).
+pub const LAZY_HANDLER_LEVEL_ATTR: &str = "lazy_handler_level";
 
 pub fn validate_state_dispatch(ops: &[OpIR]) -> Result<(), String> {
     use std::collections::BTreeSet;
@@ -718,6 +724,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             crate::OpKind::CallGuarded
                 | crate::OpKind::CallKeywords
                 | crate::OpKind::LoadMethod
+                | crate::OpKind::LoadSpecialMethod
                 | crate::OpKind::LoadSuperMethod
         )
     {
@@ -732,7 +739,18 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
         ) && op.cold().task_kind.is_none()
             && op.value == i64::try_from(signature.parameter_count()).ok();
         let proven_call = op.kind == crate::OpKind::CallKeywords && op.proven_target;
-        if !signature.is_well_formed() || !(creation || proven_call) {
+        // A stable cell load carries the actual function object and its shape.
+        // Wire fragments spell the target until decoded into their own table.
+        let published = matches!(
+            op.kind,
+            crate::OpKind::ModuleGetGlobal | crate::OpKind::StaticCellLoad
+        ) && op
+            .cold()
+            .global_slot
+            .as_ref()
+            .is_some_and(|slot| slot.cell && slot.init_once)
+            && (op.callee.is_some() || op.s_value.as_deref().is_some_and(|s| !s.is_empty()));
+        if !signature.is_well_formed() || !(creation || proven_call || published) {
             return Err(format!("invalid python_signature on op `{}`", op.kind));
         }
     }
@@ -790,7 +808,7 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     }
     // A typed callee belongs only to a function reference and replaces its
     // spelling (HF-847 slice 1, I2): after decode no op carries both.
-    match (op.kind.function_reference_role(), op.callee) {
+    match (op.function_reference_role(), op.callee) {
         (crate::FunctionReferenceRole::None, Some(_)) => {
             return Err(format!("op `{}` cannot carry a callee", op.kind));
         }

@@ -6,6 +6,7 @@ use crate::object::layout::{
     code_publish_lexical_metadata, code_publish_policy, code_published_execution_kind,
     code_set_frame_slot_id, code_set_signature_bits,
 };
+use crate::object::ops::{DictAllocationFailure, dict_set_in_place_with_allocation};
 use crate::object::{ClassEdgeOwnership, MoltAuxWord, object_init_class_edge_unpublished};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
@@ -347,8 +348,8 @@ enum TableSize {
     /// A capacity hint, bounded as CPython's `_PyDict_NewPresized` bounds it:
     /// up to five entries start with no table.
     Hint(usize),
-    /// Exactly this many string-keyed entries arrive at once (a literal), so
-    /// the table holds them all and the first insert never resizes.
+    /// The literal's actual pair count, subject to the same presize cap.
+    /// A nonempty literal starts with the table its first insert needs.
     Entries(usize),
 }
 
@@ -512,7 +513,7 @@ pub(crate) fn alloc_dict_from_items(
     if ptr.is_null() {
         return ptr;
     }
-    unsafe { fill_fresh_dict(py, ptr, unicode, items) }
+    unsafe { fill_fresh_dict(py, ptr, unicode, items, DictAllocationFailure::Fallible) }
 }
 
 /// Whether every key of `items` is an exact str.
@@ -523,8 +524,7 @@ fn dict_items_all_exact_str(py: &PyToken<'_>, items: &DictItems<'_>) -> bool {
 }
 
 /// A compiled dict literal `{k: v, ...}`: its pair count is a compile-time
-/// count, so its table is sized for every entry and no insert grows it. The
-/// one allocation is fixed-size, and a failure ends the process
+/// count, so its allocations use the fixed-size policy and a failure ends the process
 /// (`fatal_allocation_failure`); inserting a key can still raise (a user
 /// `__hash__` or `__eq__`). The final table is the one CPython's
 /// `_PyDict_FromItems` reaches (`dict_literal_capacity`).
@@ -539,7 +539,15 @@ pub(crate) fn alloc_dict_literal(py: &PyToken<'_>, items: DictItems<'_>) -> *mut
     if ptr.is_null() {
         super::fatal_allocation_failure(super::AllocationKind::Dict, items.len());
     }
-    unsafe { fill_fresh_dict(py, ptr, unicode, items) }
+    unsafe {
+        fill_fresh_dict(
+            py,
+            ptr,
+            unicode,
+            items,
+            DictAllocationFailure::FixedLiteral(items.len()),
+        )
+    }
 }
 
 /// Fill a fresh, unpublished dict with `items`, then publish it; releases it
@@ -549,6 +557,7 @@ unsafe fn fill_fresh_dict(
     ptr: *mut u8,
     unicode: bool,
     items: DictItems<'_>,
+    allocation: DictAllocationFailure,
 ) -> *mut u8 {
     unsafe {
         if !dict_table(ptr).is_empty() && !unicode {
@@ -567,7 +576,7 @@ unsafe fn fill_fresh_dict(
         }
         for index in 0..items.len() {
             let (key, value) = items.pair(index);
-            if !dict_set_in_place(py, ptr, key, value) {
+            if !dict_set_in_place_with_allocation(py, ptr, key, value, allocation) {
                 dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
                 return std::ptr::null_mut();
             }
@@ -2756,8 +2765,6 @@ pub(crate) fn alloc_super_obj(
     ptr
 }
 
-// Context stack helpers moved to runtime/molt-runtime/src/builtins/context.rs.
-
 // Frame stack helpers moved to runtime/molt-runtime/src/builtins/exceptions.rs.
 
 /// The only heap kinds whose payload is InlineBytesStorage, including its NUL.
@@ -3878,6 +3885,58 @@ mod sequence_builder_tests {
             drop(budget);
             dec_ref_bits(py, pending);
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dictionary_literal_growth_uses_the_fixed_allocation_policy() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        const CHILD: &str = "HF682_FIXED_DICT_GROWTH_CHILD";
+        let child = std::env::var_os(CHILD).is_some();
+        {
+            let _guard = crate::test_support::RuntimeTestTransaction::new();
+            crate::with_gil_entry_nopanic!(py, {
+                // An empty backing table reaches the same insertion reserve
+                // as a large literal that exhausted its capped presize.
+                let ptr = alloc_hash_aggregate_unpublished(py, 0, TYPE_ID_DICT);
+                assert!(!ptr.is_null());
+                unsafe { dict_storage(ptr).kind = DictKeyKind::General };
+                let pairs = [MoltObject::from_int(1).bits(), MoltObject::none().bits()];
+                let allocation = if child {
+                    DictAllocationFailure::FixedLiteral(1)
+                } else {
+                    DictAllocationFailure::Fallible
+                };
+                let budget = deny_allocations();
+                let result = unsafe {
+                    fill_fresh_dict(py, ptr, false, DictItems::Interleaved(&pairs), allocation)
+                };
+                assert!(!child, "a fixed allocation returned to its caller");
+                assert!(result.is_null());
+                crate::test_support::assert_and_clear_emergency_memory_error(py);
+                drop(budget);
+            });
+        }
+
+        let (_, module) = module_path!()
+            .split_once("::")
+            .expect("runtime test module");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::dictionary_literal_growth_uses_the_fixed_allocation_policy"),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{stderr}");
+        assert!(
+            stderr.contains("molt: fatal error: out of memory allocating a dict of 1 items"),
+            "{stderr}"
+        );
     }
 
     #[test]

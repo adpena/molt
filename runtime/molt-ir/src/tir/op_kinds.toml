@@ -95,6 +95,10 @@ primitive_operator_effect_cases = [
 #   - [[source_call_kind]] — per-SPELLING source Python call instructions
 #                  (design 20 §1.6): the spellings that may carry typed
 #                  `argument_custody`, and their first adoptable operand.
+#   - [[proof]] — every proof kind a pass records on an op so later passes or
+#                  codegen may remove work (HF-1029, typed_identity_state_machines.md
+#                  "Self-checking proofs"): its TIR attribute, claim and runtime
+#                  witness. A kind without a witness fails generation.
 #   - [[absorbing_kind]] — per-SPELLING result-absorption facts for Copy-lifted
 #                  constructors (`*_new`) whose result owns operand lifetimes
 #                  without becoming first-class [[kind]] aliases.
@@ -480,6 +484,8 @@ simpleir_function_reference_s_value_kinds = ["func_new", "func_new_closure"]
 # or external target (decoded at TIR ingest, HF-821 B1); `alloc_task` may name
 # a runtime poll function (`molt_async_sleep_poll`); `object_new_bound` names
 # the initializer its inline construction enters (design 79, fact 1).
+# `published`: only Rust's recovered function signature turns this cell read
+# into a required compiled reference. An ordinary read has no function edge.
 # Dead-function elimination retains exactly the ids these operations carry.
 simpleir_function_reference_roles = [
     { kind = "call", role = "optional" },
@@ -489,6 +495,8 @@ simpleir_function_reference_roles = [
     { kind = "call_class_candidate", role = "required" },
     { kind = "func_new", role = "required" },
     { kind = "func_new_closure", role = "required" },
+    { kind = "module_get_global", role = "published" },
+    { kind = "static_cell_load", role = "published" },
     { kind = "alloc_task", role = "optional" },
     { kind = "call_async", role = "optional" },
     { kind = "stateful_locals_register", role = "optional" },
@@ -561,7 +569,8 @@ simpleir_out_metadata_kinds = [
 ]
 simpleir_var_definition_kinds = ["delete_var", "store_fast", "store_var"]
 simpleir_var_result_kinds = [
-    "checked_add", "checked_mul", "iter_next_unboxed", "load_method", "load_super_method",
+    "checked_add", "checked_mul", "iter_next_unboxed", "load_method", "load_special_method",
+    "load_super_method",
 ]
 simpleir_var_metadata_when_args_kinds = ["copy_var", "load_var"]
 # Canonical shaped kinds whose args are their sole input carrier. Aliases
@@ -589,7 +598,8 @@ simpleir_object_model_semantics_kinds = [
     "set_item", "store_subscript", "store_index", "dict_set", "del_index",
     "dict_unpack", "dict_update", "dict_update_missing", "dict_update_kwstar", "dict_popitem",
     "get_attr", "load_attr", "get_attr_name", "get_attr_name_default",
-    "get_attr_generic_obj", "get_attr_generic_ptr", "load_method", "load_super_method",
+    "get_attr_generic_obj", "get_attr_generic_ptr", "load_method", "load_special_method",
+    "load_super_method",
     "set_attr", "store_attr", "set_attr_name", "set_attr_generic_obj", "set_attr_generic_ptr",
     "del_attr_name", "del_attr_generic_obj", "del_attr_generic_ptr",
     "zip", "sorted", "builtin_sorted", "reversed", "builtin_reversed",
@@ -739,6 +749,7 @@ ssa_s_value_attr_keys = [
     { opcode = "CallBuiltin", attr = "name" },
     { opcode = "CallMethod", attr = "method" },
     { opcode = "LoadMethod", attr = "name" },
+    { opcode = "LoadSpecialMethod", attr = "name" },
     { opcode = "LoadSuperMethod", attr = "name" },
 ]
 
@@ -931,8 +942,6 @@ classifier_owned_value = [
     "code_slots_init",
     "complex_from_obj",
     "contains",
-    "context_enter",
-    "context_exit",
     "dict_clear",
     "dict_copy",
     "dict_from_obj",
@@ -1397,6 +1406,7 @@ tir_verify_attr_rules = [
     { opcode = "CallBuiltin", rule = "call_callee" },
     { opcode = "CallMethod", rule = "call_method" },
     { opcode = "LoadMethod", rule = "method_load" },
+    { opcode = "LoadSpecialMethod", rule = "method_load" },
     { opcode = "LoadSuperMethod", rule = "method_load" },
     { opcode = "UnpackSequence", rule = "unpack_sequence_shape" },
 ]
@@ -1432,6 +1442,7 @@ checked_demotion_rules = [
 
 method_lookup_rules = [
     { opcode = "LoadMethod", rule = "own" },
+    { opcode = "LoadSpecialMethod", rule = "special" },
     { opcode = "LoadSuperMethod", rule = "zero_argument_super" },
 ]
 
@@ -1998,6 +2009,7 @@ alias_slot_direct_observer_opcodes = [
     "Index",
     "LoadAttr",
     "LoadMethod",
+    "LoadSpecialMethod",
     "LoadSuperMethod",
     "Raise",
     "StoreIndex",
@@ -3395,6 +3407,22 @@ result_absorbs_operands = false
 # operand 1 of CallLoadedMethod or CallargsPushMethodReceiver may consume it.
 [[opcode]]
 name = "LoadMethod"
+may_call_python = true
+operand_arity = 1
+operand_independent_result_types = ["dynbox", "dynbox"]
+may_throw = true
+allocation_failure = "sized"
+side_effecting = true
+purity = "impure"
+result_arity = "two"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+# CPython's LOAD_SPECIAL: a special method (`__enter__`, `__exit__`) found by
+# type-only lookup, never the instance, in LoadMethod's pair form:
+# [receiver] -> (callable, self_or_null). A missing method raises TypeError.
+[[opcode]]
+name = "LoadSpecialMethod"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["dynbox", "dynbox"]
@@ -5038,6 +5066,11 @@ aliases = []
 mapper_opcode = "LoadMethod"
 
 [[kind]]
+canonical = "load_special_method"
+aliases = []
+mapper_opcode = "LoadSpecialMethod"
+
+[[kind]]
 canonical = "load_super_method"
 aliases = []
 mapper_opcode = "LoadSuperMethod"
@@ -5804,6 +5837,10 @@ opcode = "CallMethod"
 [[frontend_raising_kind]]
 kind = "LOAD_METHOD"
 opcode = "LoadMethod"
+
+[[frontend_raising_kind]]
+kind = "LOAD_SPECIAL_METHOD"
+opcode = "LoadSpecialMethod"
 
 [[frontend_raising_kind]]
 kind = "LOAD_SUPER_METHOD"
@@ -6767,10 +6804,6 @@ kind = "EXCEPTION_MATCH_BUILTIN"
 reason = "structural: except-clause type match test (pure predicate)"
 
 [[frontend_check_exception_skip]]
-kind = "CONTEXT_EXIT"
-reason = "control-flow: propagation check is owned by with cleanup after exception frame release"
-
-[[frontend_check_exception_skip]]
 kind = "LINE"
 reason = "structural: source-line debug marker"
 
@@ -6997,3 +7030,63 @@ tag = 0
 name = "Unwind"
 wire = "unwind"
 tag = 1
+
+# Proof kinds (HF-1029). `attr` is the TIR attribute that carries the proof;
+# `witness` names the runtime check the checked build profile inserts beside
+# the op (one molt_codegen_abi generator per witness). Generation refuses a
+# kind without a witness, so no pass can record an unchecked proof.
+
+[[proof]]
+name = "Nothrow"
+attr = "nothrow_proof"
+claim = "The op cannot raise."
+witness = "no_pending_exception"
+
+[[proof]]
+name = "CallbackFree"
+attr = "callback_free_proof"
+claim = "The op runs no Python code."
+witness = "python_entry_count_unchanged"
+
+[[proof]]
+name = "ExactResult"
+attr = "exact_result_proof"
+claim = "The result has this exact scalar family or class."
+witness = "result_type_matches"
+
+[[proof]]
+name = "ExactResultRange"
+attr = "exact_result_range"
+claim = "The exact integer result lies in this range."
+witness = "result_in_range"
+
+[[proof]]
+name = "InlineInt"
+attr = "inline_int_proof"
+claim = "Every integer result fits the inline int47 window."
+witness = "result_fits_inline_int"
+
+[[proof]]
+name = "I64Exact"
+attr = "i64_exact_proof"
+claim = "The machine op on raw operands cannot wrap."
+witness = "no_overflow"
+
+[[proof]]
+name = "ReleaseUnobservable"
+attr = "release_unobservable"
+claim = "Releasing the allocated instance runs no finalizer and no weak-reference callback."
+witness = "release_unobservable"
+
+[[proof]]
+name = "BoundsChecked"
+attr = "bce_safe"
+claim = "The index is in bounds, so the access needs no bounds check."
+witness = "index_in_bounds"
+
+[[proof]]
+name = "StableInstanceClass"
+attr = "stable_instance_class"
+claim = "No code can assign the allocated instance's __class__."
+witness = "class_word_stable"
+

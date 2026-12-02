@@ -69,7 +69,8 @@ from molt.compiler_analysis.python_namespace_graph import (
     python_namespace_binding_policy,
 )
 from molt.compiler_analysis.python_namespace_writes import (
-    python_namespace_summary,
+    admitted_namespace_summary,
+    admitted_own_namespace_writes,
     PythonNamespaceSummary,
     refine_namespace_writes,
     python_package_name,
@@ -134,6 +135,7 @@ class SourceImportPurpose(Enum):
 
 def _source_binding_policy(
     *,
+    admission: _PythonAstDigestAdmission,
     target_sys_platform: str | None = None,
     target_python: TargetPythonVersion,
     module_name: str | None = None,
@@ -145,7 +147,10 @@ def _source_binding_policy(
         tuple[PythonSourceKey, PythonStringValue], ...
     ] = (),
 ) -> PythonBindingPolicy:
-    return python_namespace_binding_policy(
+    # Under a closed foreign write set the own writes travel on the policy,
+    # as lowering's do, so lowering reuses this scan's binding core for the
+    # same source and selection.
+    policy = python_namespace_binding_policy(
         PythonBindingPolicy(
             class_preparation=PythonClassPreparation.MOLT_NATIVE,
             molt_runtime_linked=True,
@@ -160,6 +165,14 @@ def _source_binding_policy(
             activation_argument_values=activation_argument_values,
         ),
         namespace_premise,
+    )
+    if policy.foreign_namespace_writes is None:
+        return policy
+    return replace(
+        policy,
+        own_namespace_writes=admitted_own_namespace_writes(
+            admission, target_python=target_python.feature_version
+        ),
     )
 
 
@@ -183,6 +196,7 @@ def source_body_argument_classes(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             module_name=module_name,
@@ -202,6 +216,42 @@ def source_body_argument_classes(
 
 
 @dataclass(frozen=True, slots=True)
+class ResidentPremiseRead:
+    premise: PythonNamespacePremise
+    foreign_slots: frozenset[str]
+    read_opaque: bool
+
+    def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
+        previous = self.premise
+        if previous == premise:
+            return True
+        if (
+            premise is None
+            or premise.foreign_writes is None
+            or previous.foreign_writes is None
+        ):
+            return False
+        if (
+            self.read_opaque
+            and previous.opaque_activation_sources != premise.opaque_activation_sources
+        ):
+            return False
+        # All other policy fields remain exact, including the source universe,
+        # canonical imports, member masks and the rebinding/reflection policy.
+        if previous != replace(
+            premise,
+            foreign_writes=previous.foreign_writes,
+            opaque_activation_sources=previous.opaque_activation_sources,
+        ):
+            return False
+        return self.foreign_slots.isdisjoint(
+            frozenset(previous.foreign_writes).symmetric_difference(
+                premise.foreign_writes
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ScanPremiseReads:
     """Every premise answer one source scan consumed (HF-938 M1, HF-926 cutoff).
 
@@ -217,9 +267,13 @@ class ScanPremiseReads:
     bindings: tuple[PythonBindingPremiseRead, ...]
     export_answers: frozenset[bool]
 
+    resident: tuple[ResidentPremiseRead, ...] = ()
+
     def holds_under(self, premise: PythonNamespacePremise | None) -> bool:
         """Whether a scan view answers every recorded question the same way."""
         if (premise is not None) != self.premise_given:
+            return False
+        if any(not read.holds_under(premise) for read in self.resident):
             return False
         if any(_all_export_answer(premise) != answer for answer in self.export_answers):
             return False
@@ -239,6 +293,7 @@ def _all_export_answer(premise: PythonNamespacePremise | None) -> bool:
 @dataclass(slots=True)
 class _ScanPremiseLog:
     export_answers: set[bool] = field(default_factory=set)
+    resident: set[ResidentPremiseRead] = field(default_factory=set)
 
 
 # The export answers of the scan running in this context, if its consumer
@@ -248,10 +303,18 @@ _SCAN_PREMISE_LOG: contextvars.ContextVar[_ScanPremiseLog | None] = (
 )
 
 
+def record_resident_scan_premise(read: ResidentPremiseRead) -> None:
+    """Record the source-bound dependency proof from a completed Rust solve."""
+    log = _SCAN_PREMISE_LOG.get()
+    if log is not None:
+        log.resident.add(read)
+
+
 def replay_scan_premise_reads(reads: ScanPremiseReads) -> None:
     """Attribute a served scan's answers to the recording scan, if any."""
     log = _SCAN_PREMISE_LOG.get()
     if log is not None:
+        log.resident.update(reads.resident)
         log.export_answers.update(reads.export_answers)
         replay_binding_premise_reads(reads.bindings)
 
@@ -272,6 +335,7 @@ def collect_scan_premise_reads(
                 premise is not None,
                 tuple(dict.fromkeys(bindings)),
                 frozenset(log.export_answers),
+                tuple(log.resident),
             )
     finally:
         _SCAN_PREMISE_LOG.reset(token)
@@ -502,6 +566,7 @@ def _collect_static_source_execution_requests(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             module_name=module_name,
@@ -749,6 +814,7 @@ def _static_scan_nodes(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             namespace_premise=namespace_premise,
@@ -897,6 +963,7 @@ def _collect_imports(
             source_digest=admission.digest,
             ast_digest_admission=admission,
             policy=_source_binding_policy(
+                admission=admission,
                 target_sys_platform=target_sys_platform,
                 target_python=target_python,
                 module_name=module_name,
@@ -2756,11 +2823,10 @@ def _collect_imports_for_graph(
     runtime_import_protocol: list[bool] = []
     namespace_summaries = None
     if isinstance(tree, ast.Module):
-        raw_namespace = python_namespace_summary(
-            tree,
-            package=python_package_name(module_name or "", is_package=is_package),
+        raw_namespace = admitted_namespace_summary(
+            ast_digest_admission,
             target_python=target_python.feature_version,
-            ast_digest_admission=ast_digest_admission,
+            package=python_package_name(module_name or "", is_package=is_package),
         )
         if source_owner is None:
             namespace_summaries = [raw_namespace]
@@ -2886,6 +2952,7 @@ def _compute_static_module_all_exports(
         source_digest=admission.digest,
         ast_digest_admission=admission,
         policy=_source_binding_policy(
+            admission=admission,
             target_sys_platform=target_sys_platform,
             target_python=target_python,
             namespace_premise=namespace_premise,

@@ -1,6 +1,7 @@
 //! A call returns a physical word before its exception observer can transfer
 //! control. Only uses dominated by the observer's continuation see success.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::cell::OnceCell;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -128,7 +129,7 @@ impl CheckedResults {
                         && is_compiled_invocation(op)
                     {
                         pending_call = op.has_valid_shape().then_some((word, check));
-                        if func.has_exception_handling && !op.has_nothrow_proof() {
+                        if func.has_exception_handling && !op.has_proof(ProofKind::Nothrow) {
                             unproven.insert(word);
                         }
                     } else if !preserves_invocation_observation(op) {

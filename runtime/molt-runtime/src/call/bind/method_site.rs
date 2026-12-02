@@ -13,10 +13,11 @@ use crate::builtins::attr::AttributeLookupMode;
 use molt_codegen_abi::method_site::{
     METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
     METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
-    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_MAX_DEFAULTS,
-    METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
-    METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET,
-    METHOD_SITE_VERSION_OFFSET, method_site_header_shape,
+    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_OFFSET,
+    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
+    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET,
+    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET, MethodSiteLookup, SpecialMethod,
+    method_site_header_shape,
 };
 use std::sync::Mutex;
 
@@ -109,6 +110,14 @@ impl Record {
             }
             self.set(METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
             previous
+        }
+    }
+
+    /// The lookup the site performs, fixed when the program was built.
+    unsafe fn lookup(self) -> MethodSiteLookup {
+        unsafe {
+            MethodSiteLookup::from_word(self.word(METHOD_SITE_LOOKUP_OFFSET))
+                .expect("a site record names its lookup")
         }
     }
 
@@ -282,6 +291,8 @@ unsafe fn select(
             // Shadow lookup can run Python code that refills the record:
             // the load keeps the function it selected, as CPython's does.
             inc_ref_bits(py, func_bits);
+            // A special site's record holds no dictionary offset: an
+            // instance attribute never intercepts a special method.
             if record.word(METHOD_SITE_DICT_OFFSET) != METHOD_SITE_NO_DICT {
                 match crate::builtins::attr::object_instance_attribute(
                     py, recv_ptr, class_ptr, name_bits,
@@ -310,7 +321,8 @@ unsafe fn select(
         let Some(info) = resolved else {
             return Ok(Selection::Generic);
         };
-        if info.can_shadow() {
+        let special = matches!(record.lookup(), MethodSiteLookup::Special(_));
+        if !special && info.can_shadow() {
             let class_ptr = obj_from_bits(info.class_bits)
                 .as_ptr()
                 .expect("a resolved class is an object");
@@ -328,7 +340,7 @@ unsafe fn select(
                 }
             }
         }
-        fill(py, record, recv_ptr, &info, type_version);
+        fill(py, record, recv_ptr, &info, type_version, special);
         Ok(Selection::Function(info.func_bits))
     }
 }
@@ -343,9 +355,10 @@ unsafe fn fill(
     recv_ptr: *mut u8,
     info: &crate::builtins::attr::MethodIcResolution,
     type_version: u64,
+    special: bool,
 ) {
     unsafe {
-        if info.field_shadow
+        if (info.field_shadow && !special)
             || !runtime_fills_records(py)
             || !inline_cache::type_resolution_epoch_is_stable(type_version)
             || object_class_bits(recv_ptr) != info.class_bits
@@ -362,7 +375,7 @@ unsafe fn fill(
         if header.aux_kind != molt_codegen_abi::HEADER_AUX_KIND_CLASS_INLINE {
             return;
         }
-        let dict_offset = if info.allows_dict {
+        let dict_offset = if info.allows_dict && !special {
             let slot = crate::object::instance_dict_bits_ptr(recv_ptr);
             if slot.is_null() {
                 return;
@@ -433,6 +446,9 @@ unsafe fn load_named(
                 Err(()) => return LoadedMethod::failed(),
             }
         }
+        if let MethodSiteLookup::Special(method) = record.lookup() {
+            return special_load(py, recv_bits, method);
+        }
         // A data descriptor, a custom attribute hook, an instance attribute or
         // a receiver without a class shape. The record address doubles as the
         // site's id for the field tier of the generic lookup.
@@ -455,6 +471,28 @@ unsafe fn load_named(
             },
             Err(()) => LoadedMethod::failed(),
         }
+    }
+}
+
+/// CPython's `LOAD_SPECIAL` past the site's plain-function selection: the
+/// type-only lookup binds whatever the type holds (a descriptor's result),
+/// and a missing method raises the `with` statement's protocol error.
+///
+/// # Safety
+/// The GIL is held; `recv_bits` is live.
+unsafe fn special_load(py: &PyToken<'_>, recv_bits: u64, method: SpecialMethod) -> LoadedMethod {
+    let name = match method {
+        SpecialMethod::Enter => crate::NameId::DunderEnter,
+        SpecialMethod::Exit => crate::NameId::DunderExit,
+    };
+    match unsafe { crate::builtins::attr::lookup_special_method(py, recv_bits, name) }.into_result()
+    {
+        Ok(Some(callable)) => LoadedMethod::attribute(callable),
+        Ok(None) => {
+            crate::builtins::context::raise_missing_context_method(py, recv_bits, method);
+            LoadedMethod::failed()
+        }
+        Err(()) => LoadedMethod::failed(),
     }
 }
 
@@ -549,7 +587,11 @@ impl TestSite {
     pub(super) fn new(name: &[u8]) -> Self {
         let size = molt_codegen_abi::method_site::method_site_record_size(name.len());
         let mut image = vec![0u8; size];
-        molt_codegen_abi::method_site::write_method_site_record_image(name, &mut image);
+        molt_codegen_abi::method_site::write_method_site_record_image(
+            name,
+            molt_codegen_abi::method_site::MethodSiteLookup::Ordinary,
+            &mut image,
+        );
         let words = image
             .as_chunks::<8>()
             .0

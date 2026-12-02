@@ -12317,8 +12317,8 @@ def test_build_early_cutoff_owns_producers_and_fixture_consumers(changed):
         "tests/cli/test_cli_import_collection.py::test_source_hash_cache_rehashes_suspicious_or_changed_metadata",
         "tests/cli/test_cli_import_collection.py::test_new_source_hash_namespace_starts_cold",
     )
-    assert gate.toolchains == ("python",)
-    assert gate.cargo_target_access is CargoTargetAccess.NONE
+    assert gate.toolchains == ("python", "cargo", "rustc")
+    assert gate.cargo_target_access is CargoTargetAccess.SHARED
 
 
 @pytest.mark.parametrize("extra", [None, "none", "isolated", "shared", "unknown"])

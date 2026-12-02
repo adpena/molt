@@ -9,7 +9,7 @@ when its premise has converged.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 import ast
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -26,9 +26,11 @@ from molt.compiler_analysis.python_binding_flow import (
     PythonBindingFlowPolicy,
     python_canonical_member_writes,
 )
-from molt.compiler_analysis.python_identity_catalog_generated import PythonMember
-from molt.compiler_analysis.python_import_redirects import (
+from molt.compiler_analysis.python_identity_catalog_generated import (
     IMPORT_SPEC_ATTRIBUTES,
+    PythonMember,
+)
+from molt.compiler_analysis.python_import_redirects import (
     NO_IMPORT_REDIRECTS,
     UNKNOWN_IMPORT_REDIRECTS,
     ImportRedirectIndex,
@@ -365,7 +367,7 @@ class PythonGraphNamespaceWrites:
     frame_locals_writer: str | None = None
     # Named attribute stores on a local proven to hold a function or class
     # object (``local_definition_store`` rows): module writes only while a
-    # frame-locals writer could rebind that local (``_module_member_stores``).
+    # frame-locals writer could rebind that local (``_escape_writes``).
     local_definition_stores: Mapping[str, str] = field(default_factory=dict)
 
     def premise(
@@ -377,6 +379,9 @@ class PythonGraphNamespaceWrites:
         opaque_activation_sources: tuple[PythonSourceKey, ...] | None = None,
         native_code: bool = False,
     ) -> PythonNamespacePremise:
+        frame_locals_writer = _frame_locals_writer(
+            self.frame_locals_writer, native_code
+        )
         return _namespace_premise(
             self.by_source.get(source, frozenset()),
             self.any_module,
@@ -390,18 +395,16 @@ class PythonGraphNamespaceWrites:
             self.reflected is None or source in self.reflected,
             self.code_rebinding or native_code,
             _escape_writes(
-                source,
-                self.escaped,
-                _module_member_stores(
-                    self.member_stores,
-                    self.local_definition_stores,
-                    _frame_locals_writer(self.frame_locals_writer, native_code),
-                ),
-            ),
+                self.member_stores,
+                self.local_definition_stores,
+                frame_locals_writer is not None,
+            )
+            if self.escaped is None or source in self.escaped
+            else _NO_ESCAPE_WRITES,
             _instance_class_writer(
                 self.member_stores, self.computed_member_writes, native_code
             ),
-            _frame_locals_writer(self.frame_locals_writer, native_code),
+            frame_locals_writer,
             _cell_writer(
                 self.member_stores,
                 self.computed_member_writes,
@@ -475,27 +478,26 @@ def _earlier_sites(
     }
 
 
-def _module_member_stores(
-    stores: Mapping[str, str],
-    local_definitions: Mapping[str, str],
-    frame_locals_writer: str | None,
-) -> Mapping[str, str]:
-    """The named stores that may write an escaped module's namespace.
+@dataclass(frozen=True, slots=True)
+class _EscapeWrites:
+    rows: tuple[tuple[str, str], ...]
+    names: frozenset[str]
 
-    A store on a local that holds only function or class objects writes no
-    module unless a frame-locals writer can rebind that local to one (HF-926).
-    """
-    if frame_locals_writer is None or not local_definitions:
-        return stores
-    return {**local_definitions, **stores}
+
+_NO_ESCAPE_WRITES = _EscapeWrites((), frozenset())
 
 
 def _escape_writes(
-    source: Path, escaped: Collection[Path] | None, stores: Mapping[str, str]
-) -> tuple[tuple[str, str], ...]:
-    if escaped is not None and source not in escaped:
-        return ()
-    return tuple(sorted(stores.items()))
+    stores: Mapping[str, str],
+    local_definitions: Mapping[str, str],
+    frame_locals_can_rebind: bool,
+) -> _EscapeWrites:
+    """Project stores to escaped modules, including locals a frame writer can rebind."""
+    if frame_locals_can_rebind and local_definitions:
+        stores = {**local_definitions, **stores}
+    if not stores:
+        return _NO_ESCAPE_WRITES
+    return _EscapeWrites(tuple(sorted(stores.items())), frozenset(stores))
 
 
 NO_GRAPH_NAMESPACE_WRITES = PythonGraphNamespaceWrites(
@@ -526,7 +528,7 @@ def _namespace_premise(
     opaque_activation_sources: tuple[PythonSourceKey, ...] | None,
     reflected: bool = False,
     code_rebinding: bool = False,
-    escape_writes: tuple[tuple[str, str], ...] = (),
+    escape_writes: _EscapeWrites = _NO_ESCAPE_WRITES,
     instance_class_writer: str | None = None,
     frame_locals_writer: str | None = None,
     cell_writer: str | None = None,
@@ -535,16 +537,14 @@ def _namespace_premise(
     return PythonNamespacePremise(
         None
         if named is None or any_module is None
-        else tuple(
-            sorted(children | named | any_module | {name for name, _ in escape_writes})
-        ),
+        else tuple(sorted(children | named | any_module | escape_writes.names)),
         members,
         entry_members,
         noncanonical_imports,
         opaque_activation_sources,
         reflected,
         code_rebinding,
-        escape_writes,
+        escape_writes.rows,
         instance_class_writer,
         frame_locals_writer,
         cell_writer=cell_writer,
@@ -631,6 +631,7 @@ class PythonGraphNamespaceIndex:
         self.frame_locals_writer: str | None = None
         self.escaped: set[Path] | None = set()
         self._import_redirects = ImportRedirectIndex()
+        self._escape_projections: dict[bool, _EscapeWrites] = {}
 
     @property
     def import_redirects(self) -> ImportRedirects:
@@ -650,6 +651,10 @@ class PythonGraphNamespaceIndex:
             self.local_definition_stores, batch.local_definition_stores
         )
         self.local_definition_stores.update(new_local_stores)
+        if new_stores:
+            self._escape_projections.clear()
+        elif new_local_stores:
+            self._escape_projections.pop(True, None)
         new_computed = _earlier_sites(
             self.computed_member_writes, batch.computed_member_writes
         )
@@ -737,6 +742,21 @@ class PythonGraphNamespaceIndex:
                     changed.add(source)
         return None if global_change else frozenset(changed)
 
+    def _escape_projection(
+        self, source: Path, frame_locals_can_rebind: bool
+    ) -> _EscapeWrites:
+        if self.escaped is not None and source not in self.escaped:
+            return _NO_ESCAPE_WRITES
+        projection = self._escape_projections.get(frame_locals_can_rebind)
+        if projection is None:
+            projection = _escape_writes(
+                self.member_stores,
+                self.local_definition_stores,
+                frame_locals_can_rebind,
+            )
+            self._escape_projections[frame_locals_can_rebind] = projection
+        return projection
+
     def premise(
         self,
         source: Path,
@@ -746,6 +766,9 @@ class PythonGraphNamespaceIndex:
         opaque_activation_sources: tuple[PythonSourceKey, ...] | None = None,
         native_code: bool = False,
     ) -> PythonNamespacePremise:
+        frame_locals_writer = _frame_locals_writer(
+            self.frame_locals_writer, native_code
+        )
         return _namespace_premise(
             self.by_source.get(source, frozenset()),
             self.any_module,
@@ -758,19 +781,11 @@ class PythonGraphNamespaceIndex:
             opaque_activation_sources,
             self.reflected is None or source in self.reflected,
             self.code_rebinding or native_code,
-            _escape_writes(
-                source,
-                self.escaped,
-                _module_member_stores(
-                    self.member_stores,
-                    self.local_definition_stores,
-                    _frame_locals_writer(self.frame_locals_writer, native_code),
-                ),
-            ),
+            self._escape_projection(source, frame_locals_writer is not None),
             _instance_class_writer(
                 self.member_stores, self.computed_member_writes, native_code
             ),
-            _frame_locals_writer(self.frame_locals_writer, native_code),
+            frame_locals_writer,
             _cell_writer(
                 self.member_stores,
                 self.computed_member_writes,

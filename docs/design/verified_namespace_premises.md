@@ -123,17 +123,21 @@ receiver behavior.
 
 ## Design
 
-1. **One summary authority.** `compiler_analysis/python_namespace_writes.py` collects candidate sites
-   in one AST traversal and adds lexical lookup projection only for sources with star imports.
-   It summarizes the own names its deferred code rebinds
+1. **One summary authority.** The Rust compiler process computes the raw summary
+   (`runtime/molt-discovery/src/namespace_summary.rs`, HF-938 Q1): one traversal of the canonical
+   tree collects candidate sites and adds lexical lookup projection only for sources with star
+   imports. It summarizes the own names its deferred code rebinds
    (`None` on dynamic own reflection) and its named writes to other modules' namespaces, as
    `(receiver spelling, name, construct, line, execution owner, source site)`.
    It is conservative by spelling; definition/source identities remain typed.
-   The existing read-only AST admission owns these syntax facts by target language
-   version and relative-import package. Binding-core policies, graph premises,
-   activated bodies and arguments do not change syntax. Graph and binding queries
-   therefore share that source generation's summaries; intrinsic classification
-   consumes the full scan's summary directly. Unadmitted mutable trees recompute.
+   The summary arrives with the source's syntax facts (`molt.cli.syntax_facts`), one record per
+   target minor, text, relative-import package and native support selection.
+   `compiler_analysis/python_namespace_writes.py` keeps the domain types, their persisted codec
+   and the binding-dependent refinement. Binding-core policies, graph premises, activated bodies
+   and arguments do not change syntax. A scan seeds its AST admission with the record, so graph
+   and binding queries share that source generation's summary; intrinsic classification
+   consumes the full scan's summary directly. Frontend lowering receives the own names on the
+   source catalog (`PythonOwnNamespaceWrites`).
 
    Unresolved module escapes through positional call operands retain the source call and
    operand position. Graph refinement drops the row only when every use of the value,
@@ -185,6 +189,37 @@ receiver behavior.
    travel with the foreign writes, so only activated owners count; the graph aggregates them into
    `PythonNamespacePremise.namespace_reflected` and writes no member through them. A module that is
    reflected, or reaches its own mapping, keeps its dictionary namespace.
+   An `importlib.import_module(...)` result is a module receiver like a `sys.modules` entry: a
+   positional literal names it, any other name (keyword, starred, relative) reaches any module.
+   **Dormant reflection (HF-900, 2026-12-01).** A reflection row joins only when its owner
+   activates, and an escaped module value activates every definition in it. On the SQLGlot
+   pipeline (181 modules) every module was reflected through one chain: `typing_extensions`
+   cached `Match`/`Pattern` with `globals()[name] = value`, so its written names were unknown,
+   every global read there escaped the whole module, and that escape activated the computed
+   `sys.modules[...].__dict__` reads in `get_annotations` and `evaluate_forward_ref`, which no
+   code called. Dropping only those two rows took the graph from 181 to 0 reflected modules, and
+   so did respelling the cache with `global` declarations; neither is landed, because the
+   respelling changes what a `str` subclass key observes (a raising `__hash__` no longer raises).
+   A guard such as `name in ("A", "B")` or `name == "A"` does not bound a computed key: a `str`
+   subclass whose `__eq__` answers true passes it, and `typing_extensions.__getattr__` then
+   stores `getattr(re, key)` under that key (`Liar("compile")` writes the global `compile`). Only
+   an exact `str` drawn from the literals bounds it (`type(key) is str` with the membership, or a
+   loop over a literal tuple); the CPython 3.12.16 Lib census (686 non-test files) has no such
+   guarded store: `globals()[<computed>] = ...` occurs in `importlib/abc.py` and `ast.py` (both
+   PEP 562 caches keyed by a parameter) and `hashlib.py` (a module-scope loop the summary already
+   names), and `globals().update(...)` in 7 files. The general cut is in the transfer, not the
+   summary: an own store with an unknown key rebinds some global to its stored value, so a later
+   global read joins the static binding with the stored values' candidates instead of escaping
+   the whole module (`closed_world/transfer/expressions.rs`, the `fact.invalidated` arm of
+   `Node::Name`).
+   **Open gap: escaped module dictionaries.** A `module_escape` row feeds escape writers only. A
+   static-cell module whose value escapes can still have its mapping read through any receiver
+   (`def f(m): return m.__dict__[k]`, then `f(mod)`), and the read misses the cells. Joining
+   escapes with every non-module `__dict__` read would reflect every module on real programs
+   (SQLGlot escapes a computed module, so its escaped set is every module). The precise cut asks
+   the closed-world transfer whether a `__dict__` receiver may hold a module value.
+   The settled import-graph record names the Rust syntax-facts producer beside the Python
+   frontend, because its premises come from that producer's summaries.
    A function's `__builtins__` can expose the canonical builtins mapping, including through
    generated initializer metadata. Mapping uses publish a separate write effect when a key
    may change. A named local write carries its key, and an opaque consumer carries an unknown
@@ -1314,7 +1349,9 @@ CPython 3.12.16 as oracle and denominator.
 ## Tests
 
 - `tests/test_python_namespace_writes.py`: every recognized construct, reads that are not writes, and
-  object writes that are not namespace writes.
+  object writes that are not namespace writes, driven through the Rust producer.
+- `runtime/molt-discovery/src/namespace_summary_vectors.rs`: the Rust summary against summaries
+  recorded from the deleted Python producer.
 - `tests/test_python_binding_flow.py`: facts survive calls, imports and loops under a premise; an own
   `global` writer, own reflection, a foreign name and graph-written members each keep the conservative
   answer; the member mapping shares the direct-store authority.

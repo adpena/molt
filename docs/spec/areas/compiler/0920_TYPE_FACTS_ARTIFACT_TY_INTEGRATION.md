@@ -63,6 +63,8 @@ A deterministic artifact emitted by `molt check`:
 
 ### Consumption Rules
 - `molt build --type-facts <path>` loads TFA facts for specialization.
+- New exports use the compiler's qualified module names. A package initializer's facts belong to the package. Each module records the SHA-256 of the source bytes used to extract its annotations. The compiler compares this digest with its admitted source before using the facts. An edited source requires a new export. Earlier v1 files without the optional digest retain their explicit-input behavior.
+- Function lookups use the Python qualified name. An inner function has its own key even when it shares a name with a module-level function. Positional-only and keyword-only parameters follow the same annotation rules as positional-or-keyword parameters.
 - `--type-hints=check` consumes `guarded` or `trusted` facts with runtime guards.
 - `--type-hints=trust` consumes only `trusted` facts (no guards).
 - Without an explicit artifact, source annotations are lowered in their lexical
@@ -96,7 +98,10 @@ The checker is Molt's installed dependency, executed by the same interpreter in
 isolated mode. Neither compilation nor `molt check` runs `uv` to resolve, install,
 or synchronize the user's project. Explicit validation reads the target project's
 configuration and dependencies. A failed non-strict check reports diagnostics and
-exports guarded annotations; strict failure never publishes trusted facts.
+exports guarded annotations. Strict validation gives ty every source selected for
+export in one request, including explicitly selected files covered by project
+exclusions. A diagnostic or a change in a selected file’s digest across validation
+preserves the previous artifact.
 
 Literal assignments are not annotations. The artifact exporter does not infer a
 scope-wide type from an assignment, including assignments in conditional branches
@@ -109,3 +114,5 @@ to the compiler's shared analysis, independent of whether validation succeeds.
 - IDE replacement
 
 The TFA exists purely to unlock performance safely.
+
+A parameter annotation describes its entry value. A compiled closure prepends a hidden object word before the Python parameters. At function entry, Python binds starred positional arguments to a tuple and starred keyword arguments to a dict. Their annotations describe the supplied elements and remain visible through Python reflection. A subsequent assignment to a parameter binds a new value. Machine representations require exact provenance and any necessary range proof.

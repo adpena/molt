@@ -34,6 +34,7 @@
 //! get the rewrite; the SimpleIR projection rebuilds structured loops from
 //! one exit test and cannot express the boundary block.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::{AnalysisManager, LoopForest, LoopForestResult};
@@ -178,7 +179,7 @@ impl Context {
     /// The late lowering stage proved this value fits the inline-int47 window.
     fn inline_proven(&self, func: &TirFunction, value: ValueId) -> bool {
         self.defining_op(func, value).is_some_and(|op| {
-            op.has_inline_int_proof()
+            op.has_proof(ProofKind::InlineInt)
                 || (op.opcode == OpCode::ConstInt
                     && matches!(op.attrs.get("value"),
                         Some(AttrValue::Int(v)) if (INLINE_INT47_LO..=INLINE_INT47_HI).contains(v)))
@@ -462,7 +463,7 @@ fn const_int(func: &mut TirFunction, value: i64) -> (ValueId, TirOp) {
     let result = typed(func, TirType::I64);
     let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
     op.attrs.insert("value".into(), AttrValue::Int(value));
-    op.mark_inline_int_proof();
+    op.mark_proof(ProofKind::InlineInt);
     (result, op)
 }
 
@@ -470,7 +471,7 @@ fn const_int(func: &mut TirFunction, value: i64) -> (ValueId, TirOp) {
 fn less_than(func: &mut TirFunction, lhs: ValueId, rhs: ValueId) -> (ValueId, TirOp) {
     let result = typed(func, TirType::Bool);
     let mut op = TirOp::new(OpCode::Lt, vec![lhs, rhs], vec![result]);
-    op.mark_nothrow_proof();
+    op.mark_proof(ProofKind::Nothrow);
     (result, op)
 }
 
@@ -603,8 +604,8 @@ fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
     let (chunk, chunk_op) = const_int(func, CHUNK);
     let candidate = typed(func, TirType::I64);
     let mut add = TirOp::new(OpCode::Add, vec![plan.induction, chunk], vec![candidate]);
-    add.mark_inline_int_proof();
-    add.mark_nothrow_proof();
+    add.mark_proof(ProofKind::InlineInt);
+    add.mark_proof(ProofKind::Nothrow);
     let (short, short_test) = less_than(func, candidate, plan.bound);
     insert_block(
         func,

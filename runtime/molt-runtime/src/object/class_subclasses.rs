@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::gc::RegistryAddressHash;
 use crate::{TYPE_ID_TUPLE, obj_from_bits, object_type_id};
+use molt_obj_model::address_hash::RegistryAddressHash;
 
 /// Heap base class address -> the addresses of its direct subclasses. Keys are
 /// allocator-chosen addresses, so the GC registry's unkeyed address hash fits.

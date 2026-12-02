@@ -1,3 +1,4 @@
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::repr::Repr;
@@ -56,9 +57,9 @@ fn value_type_by_id_for(facts: &ScalarFacts<'_>) -> HashMap<ValueId, TirType> {
 /// lane/grid indices, structurally in `[0, 2^20)`), preserving GPU kernel
 /// codegen.
 ///
-/// When no value-range is supplied (`vr` = `None`) — a pre-TIR / unanalysed
-/// path — NO integer value is raised: every int floors to `MaybeBigInt` (conservative,
-/// boxed, BigInt-correct; never a miscompile, at worst a perf bail).
+/// Without value-range analysis, integers stay boxed. An unknown integer
+/// has the BigInt-safe `MaybeBigInt` carrier. A producer can still prove
+/// that its boxed word never owns a heap object.
 ///
 /// `tir_func` is the post-pipeline TIR the backend is lowering, and `vr` (when
 /// present) MUST have been computed on that same `tir_func` so its `ValueId`s
@@ -170,16 +171,24 @@ fn repr_by_value_with_types(
             repr_by_value.insert(arg.id, representation(arg.id, Some(&arg.ty)));
         }
         for op in &block.ops {
+            // Both namespace bases produce a boxed inline address word. The
+            // runtime uses from_int for GlobalSlotBase, and StaticCellBase
+            // emits the same tag directly. The word never owns a heap value.
+            let boxed_address =
+                matches!(op.opcode, OpCode::GlobalSlotBase | OpCode::StaticCellBase)
+                    && op.has_valid_shape();
             for &result in &op.results {
-                repr_by_value.insert(
-                    result,
-                    representation(result, tir_func.value_types.get(&result)),
-                );
+                let carrier = if boxed_address {
+                    Repr::BoxedImmortal
+                } else {
+                    representation(result, tir_func.value_types.get(&result))
+                };
+                repr_by_value.insert(result, carrier);
             }
         }
     }
-    // No value-range supplied → the conservative floor stands. Every int is
-    // `MaybeBigInt` (boxed, BigInt-safe); no raw-i64 carrier is minted.
+    // Without value ranges, integers keep their conservative boxed carrier
+    // unless their producer already proves an immediate boxed word.
     let Some(vr) = vr else {
         floor_module_chunk_carriers(tir_func, &mut repr_by_value);
         propagate_boxed_immortal_carriers(tir_func, &mut repr_by_value);
@@ -815,6 +824,7 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
         | OpCode::Free
         | OpCode::LoadAttr
         | OpCode::LoadMethod
+        | OpCode::LoadSpecialMethod
         | OpCode::LoadSuperMethod
         | OpCode::StoreAttr
         | OpCode::DelAttr
@@ -976,7 +986,7 @@ fn raw_i64_full_deopt_values_for_with_types(
             // Checked integer loop versioning proved the exact result in
             // i64: the machine op computes it, and it boxes through the
             // full-range path.
-            if op.has_i64_exact_proof() {
+            if op.has_proof(ProofKind::I64Exact) {
                 seed.extend(op.results.iter().copied().filter(|&result| {
                     is_raw_i64_semantic_candidate(value_types, result)
                         && !inline_safe_values.contains(&result)
@@ -1156,7 +1166,7 @@ fn raw_i64_safe_value_seed(
             // The late lowering stage proved these results before it split
             // blocks. A fresh range analysis cannot see the loop through the
             // split, and a value's range does not change when its block does.
-            if op.has_inline_int_proof() {
+            if op.has_proof(ProofKind::InlineInt) {
                 seed.extend(
                     op.results
                         .iter()

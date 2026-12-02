@@ -324,10 +324,6 @@ UNKNOWN_IMPORT_REDIRECTS = ImportRedirects(
     escaped=None,
     import_hook_writers=(ImportWriter("<no closed graph>", "an unverified program"),),
 )
-# The module attributes the protocol reads when ``import M`` finds M done:
-# ``__spec__`` (and its ``_initializing``), the module's class (which owns
-# attribute lookup) and ``__path__`` (``_handle_fromlist``).
-IMPORT_SPEC_ATTRIBUTES = frozenset({"__spec__", "__class__", "__path__"})
 # A native extension module's C code can write the module dictionary
 # (``PyImport_GetModuleDict``) and swallow any import failure (B2c).
 NATIVE_EXTENSION_WRITER = ImportWriter(

@@ -7,7 +7,8 @@ fn stopped_pool_publication_notifies_the_actual_execution_word() {
     crate::with_gil_entry_nopanic!(py, {
         let runtime = crate::runtime_state(py);
         schedule_stopped_pool(&runtime.concurrent, i64::MAX);
-        let word = unsafe { &*runtime.pending_work.word_ptr() };
+        let word =
+            unsafe { &*crate::state::thread_state::current_word(&runtime.pending_work).word_ptr() };
         assert_ne!(
             word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement as u32,
             0
@@ -43,7 +44,8 @@ fn stopped_poll_retry_republishes_the_word_after_nested_service_clears_it() {
             .pending_work
             .serviced(PendingWorkKind::PoolRetirement, || false);
         drop(poll);
-        let word = unsafe { &*runtime.pending_work.word_ptr() };
+        let word =
+            unsafe { &*crate::state::thread_state::current_word(&runtime.pending_work).word_ptr() };
         assert_ne!(
             word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement as u32,
             0

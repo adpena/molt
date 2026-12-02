@@ -15,7 +15,13 @@ import os
 from pathlib import Path
 
 from molt.dx import artifact_root, storage_path
-from tools.molt_dev_storage import inventory, migrate, provision_hot_state, trim
+from tools.molt_dev_storage import (
+    inventory,
+    migrate,
+    provision_hot_state,
+    rebind_hot_state,
+    trim,
+)
 
 
 def trim_compile_cache(
@@ -43,6 +49,13 @@ def cmd_storage(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     if args.storage_command == "inventory":
         result = inventory(repo, os.environ)
+    elif args.storage_command == "rebind":
+        result = rebind_hot_state(
+            artifact_root(repo, os.environ),
+            args.home.resolve(),
+            reserve_bytes=int(args.reserve_gb * 1024**3),
+            apply=args.apply,
+        )
     elif args.storage_command == "trim":
         result = provision_hot_state(artifact_root(repo, os.environ), apply=args.apply)
         result += trim_compile_cache(repo, os.environ, apply=args.apply)
@@ -91,3 +104,19 @@ def add_arguments(subparsers: argparse._SubParsersAction) -> None:
                 "--dry-run", action="store_true", help="read-only plan (default)"
             )
         command.set_defaults(func=cmd_storage)
+    rebind = commands.add_parser(
+        "rebind",
+        help="bind hot state to a dedicated build volume (dry run by default)",
+    )
+    rebind.add_argument("--repo", default=".")
+    rebind.add_argument("--home", type=Path, required=True)
+    rebind.add_argument(
+        "--reserve-gb",
+        type=float,
+        required=True,
+        help="free space the build volume keeps, in GiB",
+    )
+    rebind_modes = rebind.add_mutually_exclusive_group()
+    rebind_modes.add_argument("--apply", action="store_true")
+    rebind_modes.add_argument("--dry-run", action="store_true")
+    rebind.set_defaults(func=cmd_storage)

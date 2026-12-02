@@ -22,7 +22,7 @@ from molt.frontend._mixin_base import GeneratorMixinBase
 
 
 _SERIALIZE_OBJECT_ATTR_OP_KINDS_1: frozenset[FrontendOpKind] = frozenset(
-    {"LOAD_METHOD", "LOAD_SUPER_METHOD"}
+    {"LOAD_METHOD", "LOAD_SPECIAL_METHOD", "LOAD_SUPER_METHOD"}
 )
 
 
@@ -255,6 +255,8 @@ class SerializationObjectAttrOpsMixin(GeneratorMixinBase):
                 "kind": (
                     "load_method"
                     if op.kind == FrontendKinds.LOAD_METHOD
+                    else "load_special_method"
+                    if op.kind == FrontendKinds.LOAD_SPECIAL_METHOD
                     else "load_super_method"
                 ),
                 "args": [operand.name for operand in operands],

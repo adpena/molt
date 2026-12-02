@@ -13,6 +13,7 @@
 //
 // Usage:
 //   quint run  formal/quint/molt_cache_coherence.qnt --invariant=Inv --max-steps=15
+//   quint test formal/quint/molt_cache_coherence.qnt
 //   quint verify formal/quint/molt_cache_coherence.qnt --invariant=Inv
 
 module molt_cache_coherence {
@@ -33,13 +34,17 @@ module molt_cache_coherence {
 
   type BuildRequest = {
     mod: ModuleId,
-    builder: int           // builder id (for concurrent builds)
+    builder: int,          // one in-flight request per builder
+    sourceVersion: Version,
+    depHashes: ModuleId -> Hash
   }
+
+  type BuildProducer = CacheHit | Worker(int)
 
   type BuildResult = {
     mod: ModuleId,
     artifact: Hash,
-    fromCache: bool
+    producer: BuildProducer
   }
 
   // Runtime inline cache entry — models the 16-slot attr name cache and
@@ -111,14 +116,14 @@ module molt_cache_coherence {
   // and the current artifact hashes of dependencies.
   pure def currentInputHash(m: ModuleId, srcVersions: int -> Version,
                             artifactHashes: int -> Hash): Hash = {
-    val depH = Modules.mapBy(d => artifactHashes.get(d))
+    val depH = deps(m).mapBy(d => artifactHashes.get(d))
     contentHash(m, srcVersions.get(m), depH)
   }
 
   // Compute the artifact that a fresh build would produce.
   pure def freshArtifact(m: ModuleId, srcVersions: int -> Version,
                          artifactHashes: int -> Hash): Hash = {
-    val depH = Modules.mapBy(d => artifactHashes.get(d))
+    val depH = deps(m).mapBy(d => artifactHashes.get(d))
     compileArtifact(m, srcVersions.get(m), depH)
   }
 
@@ -130,7 +135,7 @@ module molt_cache_coherence {
   var artifactHashes: int -> Hash          // latest built artifact hash per module (-1 = not built)
   var built: Set[ModuleId]                 // modules that have been built in this generation
   var pendingBuilds: Set[BuildRequest]     // in-flight concurrent build requests
-  var buildResults: Set[BuildResult]       // completed build results
+  var buildResults: Set[BuildResult]        // distinct publications by producer
   var generation: int                      // monotonic generation counter for source changes
 
   // Runtime inline caches (model-checked for coherence under invalidation).
@@ -145,7 +150,7 @@ module molt_cache_coherence {
     srcVersions' = Modules.mapBy(m => 0),
     cache' = Modules.mapBy(m => {
       mod: m, inputHash: -1, artifact: -1,
-      depHashes: Modules.mapBy(d => -1),
+      depHashes: deps(m).mapBy(d => -1),
     }),
     artifactHashes' = Modules.mapBy(m => -1),
     built' = Set(),
@@ -177,7 +182,7 @@ module molt_cache_coherence {
         artifactHashes' = artifactHashes.set(m, entry.artifact),
         built' = built.union(Set(m)),
         buildResults' = buildResults.union(Set({
-          mod: m, artifact: entry.artifact, fromCache: true,
+          mod: m, artifact: entry.artifact, producer: CacheHit,
         })),
         // unchanged
         srcVersions' = srcVersions,
@@ -190,133 +195,93 @@ module molt_cache_coherence {
     }
   }
 
-  // cacheMiss: Cache miss — module must be compiled fresh.
-  // The result is stored in both the cache and the artifact map.
-  action cacheMiss = {
-    nondet m = Modules.exclude(built).oneOf()
+  // Capture the inputs before compilation. An already built module may be
+  // rebuilt from scratch, and distinct builders may capture the same inputs.
+  action startBuild(m: ModuleId, builder: int): bool = all {
+    m.in(Modules),
+    builder.in(Builders),
+    pendingBuilds.forall(req => req.builder != builder),
+    deps(m).subseteq(built),
+    pendingBuilds' = pendingBuilds.union(Set({
+      mod: m,
+      builder: builder,
+      sourceVersion: srcVersions.get(m),
+      depHashes: deps(m).mapBy(d => artifactHashes.get(d)),
+    })),
+    srcVersions' = srcVersions,
+    cache' = cache,
+    artifactHashes' = artifactHashes,
+    built' = built,
+    buildResults' = buildResults,
+    generation' = generation,
+    attrCacheSize' = attrCacheSize,
+    constInternSize' = constInternSize,
+  }
+
+  // A completion retires the builder's request even if an edit made its
+  // result stale. Only current inputs may update the cache and artifact map.
+  action finishBuild(builder: int): bool = {
+    nondet req = pendingBuilds.filter(r => r.builder == builder).oneOf()
+    val m = req.mod
+    val current = req.sourceVersion == srcVersions.get(m)
+      and deps(m).subseteq(built)
+      and deps(m).forall(d => req.depHashes.get(d) == artifactHashes.get(d))
     all {
-      // Dependencies must be built first.
-      deps(m).forall(d => d.in(built)),
-      // Cache entry does not match (miss or empty).
-      val curHash = currentInputHash(m, srcVersions, artifactHashes)
-      val entry = cache.get(m)
-      all {
-        entry.inputHash != curHash,
-        // Fresh compilation.
-        val art = freshArtifact(m, srcVersions, artifactHashes)
-        val depH = Modules.mapBy(d => artifactHashes.get(d))
-        val newEntry: CacheEntry = {
-          mod: m, inputHash: curHash, artifact: art, depHashes: depH,
+      pendingBuilds' = pendingBuilds.exclude(Set(req)),
+      srcVersions' = srcVersions,
+      generation' = generation,
+      attrCacheSize' = attrCacheSize,
+      constInternSize' = constInternSize,
+      if (current) {
+        val art = compileArtifact(m, req.sourceVersion, req.depHashes)
+        val entry: CacheEntry = {
+          mod: m,
+          inputHash: contentHash(m, req.sourceVersion, req.depHashes),
+          artifact: art,
+          depHashes: req.depHashes,
         }
         all {
-          cache' = cache.set(m, newEntry),
+          cache' = cache.set(m, entry),
           artifactHashes' = artifactHashes.set(m, art),
           built' = built.union(Set(m)),
           buildResults' = buildResults.union(Set({
-            mod: m, artifact: art, fromCache: false,
+            mod: m, artifact: art, producer: Worker(req.builder),
           })),
-          // unchanged
-          srcVersions' = srcVersions,
-          pendingBuilds' = pendingBuilds,
-          generation' = generation,
-          attrCacheSize' = attrCacheSize,
-          constInternSize' = constInternSize,
         }
-      }
+      } else all {
+        cache' = cache,
+        artifactHashes' = artifactHashes,
+        built' = built,
+        buildResults' = buildResults,
+      },
     }
   }
 
   // invalidate: A source file changes, bumping its version.
   // All downstream modules become un-built (need rebuild).
   // Models the file-watcher or explicit `--force` rebuild trigger.
-  action invalidate = {
-    nondet m = Modules.oneOf()
+  action invalidate(m: ModuleId): bool = all {
+    m.in(Modules),
+    srcVersions.get(m) < MAX_VERSIONS - 1,
+    val newVer = srcVersions.get(m) + 1
+    // Invalidate m and all transitive dependents.
+    val affected = Modules.filter(x => x == m or m.in(transitiveDeps(x)))
     all {
-      srcVersions.get(m) < MAX_VERSIONS - 1,
-      val newVer = srcVersions.get(m) + 1
-      // Invalidate m and all transitive dependents.
-      val affected = Modules.filter(x => x == m or m.in(transitiveDeps(x)))
-      all {
-        srcVersions' = srcVersions.set(m, newVer),
-        // Remove affected modules from built set (they need rebuild).
-        built' = built.exclude(affected),
-        // Reset artifact hashes for affected modules.
-        artifactHashes' = affected.fold(artifactHashes, (ah, x) =>
-          ah.set(x, -1)
-        ),
-        generation' = generation + 1,
-        // Invalidation flushes runtime inline caches (type layout may change).
-        attrCacheSize' = 0,
-        constInternSize' = 0,
-        // unchanged
-        cache' = cache,
-        pendingBuilds' = pendingBuilds,
-        buildResults' = buildResults,
-      }
-    }
-  }
-
-  // concurrentBuild: Two builders race to build the same module.
-  // Both compute the same content-addressed result (determinism guarantee).
-  // The cache write is idempotent because same input hash = same artifact.
-  action concurrentBuild = {
-    nondet m = Modules.exclude(built).oneOf()
-    nondet b1 = Builders.oneOf()
-    nondet b2 = Builders.exclude(Set(b1)).oneOf()
-    all {
-      // Dependencies must be built.
-      deps(m).forall(d => d.in(built)),
-      // Both builders compute the same artifact (determinism).
-      val art = freshArtifact(m, srcVersions, artifactHashes)
-      val curHash = currentInputHash(m, srcVersions, artifactHashes)
-      val depH = Modules.mapBy(d => artifactHashes.get(d))
-      val newEntry: CacheEntry = {
-        mod: m, inputHash: curHash, artifact: art, depHashes: depH,
-      }
-      all {
-        // Both builders write to cache — idempotent because content-addressed.
-        cache' = cache.set(m, newEntry),
-        artifactHashes' = artifactHashes.set(m, art),
-        built' = built.union(Set(m)),
-        buildResults' = buildResults.union(Set(
-          { mod: m, artifact: art, fromCache: false },
-        )),
-        // unchanged
-        srcVersions' = srcVersions,
-        pendingBuilds' = pendingBuilds,
-        generation' = generation,
-        attrCacheSize' = attrCacheSize,
-        constInternSize' = constInternSize,
-      }
-    }
-  }
-
-  // rebuild: Force a full rebuild of a module (ignore cache).
-  // Used by `--force` flag. Result must match what cache would produce.
-  action rebuild = {
-    nondet m = built.oneOf()
-    all {
-      deps(m).forall(d => d.in(built)),
-      val art = freshArtifact(m, srcVersions, artifactHashes)
-      val curHash = currentInputHash(m, srcVersions, artifactHashes)
-      val depH = Modules.mapBy(d => artifactHashes.get(d))
-      val newEntry: CacheEntry = {
-        mod: m, inputHash: curHash, artifact: art, depHashes: depH,
-      }
-      all {
-        cache' = cache.set(m, newEntry),
-        artifactHashes' = artifactHashes.set(m, art),
-        buildResults' = buildResults.union(Set({
-          mod: m, artifact: art, fromCache: false,
-        })),
-        // unchanged
-        srcVersions' = srcVersions,
-        built' = built,
-        pendingBuilds' = pendingBuilds,
-        generation' = generation,
-        attrCacheSize' = attrCacheSize,
-        constInternSize' = constInternSize,
-      }
+      srcVersions' = srcVersions.set(m, newVer),
+      // Remove affected modules from built set (they need rebuild).
+      built' = built.exclude(affected),
+      // Reset artifact hashes for affected modules.
+      artifactHashes' = affected.fold(artifactHashes, (ah, x) =>
+        ah.set(x, -1)
+      ),
+      generation' = generation + 1,
+      // Invalidation flushes runtime inline caches (type layout may change).
+      attrCacheSize' = 0,
+      constInternSize' = 0,
+      // unchanged
+      cache' = cache,
+      pendingBuilds' = pendingBuilds,
+      buildResults' = buildResults,
     }
   }
 
@@ -334,10 +299,19 @@ module molt_cache_coherence {
 
   action step = any {
     cacheHit,
-    cacheMiss,
-    invalidate,
-    concurrentBuild,
-    rebuild,
+    {
+      nondet m = Modules.oneOf()
+      nondet builder = Builders.oneOf()
+      startBuild(m, builder)
+    },
+    {
+      nondet builder = pendingBuilds.map(req => req.builder).oneOf()
+      finishBuild(builder)
+    },
+    {
+      nondet m = Modules.oneOf()
+      invalidate(m)
+    },
     stutter,
   }
 
@@ -441,4 +415,54 @@ module molt_cache_coherence {
     incrementalEqualsFullRebuild,
     inlineCacheBounds,
   }
+
+  // Two builders complete in reverse order across a source edit.
+  run lateCompletionTest =
+    init
+      .then(startBuild(0, 0))
+      .then(invalidate(0))
+      .then(startBuild(0, 1))
+      .then(finishBuild(1))
+      .expect(Inv and built == Set(0) and pendingBuilds.size() == 1)
+      .then(finishBuild(0))
+      .expect(Inv and built == Set(0) and pendingBuilds == Set()
+        and buildResults.size() == 1
+        and cache.get(0).artifact == compileArtifact(0, 1, Map()))
+
+  // An unchanged source with a rebuilt dependency still needs a new request.
+  run changedDependencyCompletionTest =
+    init
+      .then(startBuild(0, 0)).then(finishBuild(0))
+      .then(startBuild(1, 0))
+      .then(invalidate(0))
+      .then(startBuild(0, 1)).then(finishBuild(1))
+      .then(startBuild(1, 1)).then(finishBuild(1))
+      .expect(Inv and built == Set(0, 1) and pendingBuilds.size() == 1)
+      .then(finishBuild(0))
+      .expect(Inv and built == Set(0, 1) and pendingBuilds == Set()
+        and buildResults.size() == 3)
+
+  // An edit to sibling module 2 leaves module 1 and its dependency 0 current.
+  run unrelatedEditTest =
+    init
+      .then(startBuild(0, 0)).then(finishBuild(0))
+      .then(startBuild(1, 0))
+      .then(invalidate(2))
+      .then(finishBuild(0))
+      .expect(Inv and built == Set(0, 1) and pendingBuilds == Set()
+        and buildResults.size() == 2)
+
+  // Both writers publish, with the second write preserving the same result.
+  run concurrentWritersTest =
+    init
+      .then(startBuild(0, 0))
+      .then(startBuild(0, 1))
+      .expect(pendingBuilds.size() == 2)
+      .then(finishBuild(1))
+      .expect(Inv and built == Set(0) and pendingBuilds.size() == 1
+        and buildResults.size() == 1)
+      .then(finishBuild(0))
+      .expect(Inv and built == Set(0) and pendingBuilds == Set()
+        and buildResults.map(result => result.producer) == Set(Worker(0), Worker(1))
+        and buildResults.map(result => result.artifact) == Set(artifactHashes.get(0)))
 }

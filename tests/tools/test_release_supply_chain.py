@@ -833,7 +833,7 @@ def test_release_and_deployment_python_tools_are_exact_hash_locked() -> None:
     }
     expected_names = {
         "build": {"setuptools", "setuptools-rust", "wheel"},
-        "release": {"auditwheel", "build", "delocate", "setuptools", "wheel"},
+        "release": {"auditwheel", "delocate", "setuptools", "wheel"},
         "deployment": {"modal"},
     }
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
@@ -2467,7 +2467,9 @@ def test_release_topology_has_one_atomic_promotion_and_separate_deployments() ->
     assert release.count("release_authority promote-release") == 1
     assert "gh api --method PATCH" not in release
     assert "environment: release-production" in release
-    assert "python -m build --wheel --no-isolation" in release
+    assert "python -m build" not in release
+    assert release.count("uv build --offline --wheel --no-build-isolation") == 2
+    assert release.count('--python "$UV_PROJECT_ENVIRONMENT/bin/python"') == 2
     assert "release_authority verify-wheel" in release
     assert "verify_consumer" in release
     attestation_action = "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"

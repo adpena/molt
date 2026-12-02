@@ -1,4 +1,5 @@
 use crate::deterministic_hash::HashMap;
+use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::ir::OpIR;
 
@@ -227,7 +228,7 @@ impl<'a> SsaContext<'a> {
         }
         if op.stable_instance_class {
             attrs.insert(
-                crate::class_identity::STABLE_INSTANCE_CLASS_ATTR.into(),
+                ProofKind::StableInstanceClass.attr().into(),
                 AttrValue::Bool(true),
             );
         }
@@ -285,6 +286,12 @@ impl<'a> SsaContext<'a> {
         }
         if op.frame_slot_release == Some(true) {
             attrs.insert("frame_slot_release".into(), AttrValue::Bool(true));
+        }
+        if op.cold().lazy_handler_level == Some(true) {
+            attrs.insert(
+                crate::ir_schema::LAZY_HANDLER_LEVEL_ATTR.into(),
+                AttrValue::Bool(true),
+            );
         }
         if let Some(ref out) = op.out {
             attrs.insert("_simple_out".into(), AttrValue::Str(out.clone()));

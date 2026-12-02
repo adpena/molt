@@ -118,6 +118,11 @@ pub(crate) struct ExecutionTls {
     /// no automatic destructor; the GIL authority consumes every acquisition.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) native_gil: crate::concurrency::gil::GilMutexCustody,
+    /// This thread's state in the runtime whose serial is
+    /// `thread_state_serial`, borrowed from that runtime's registry
+    /// (`state::thread_state`), or null.
+    pub(crate) thread_state: Cell<*const crate::state::thread_state::ThreadState>,
+    pub(crate) thread_state_serial: Cell<u64>,
 }
 
 /// A stack coordinate held in the fixed-width codegen record. Runtime stack
@@ -297,6 +302,8 @@ thread_local! {
             missing_slot: Cell::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             native_gil: crate::concurrency::gil::GilMutexCustody::new(),
+            thread_state: Cell::new(std::ptr::null()),
+            thread_state_serial: Cell::new(0),
             attached_context: molt_codegen_abi::AttachedExecutionContextStorage::new(),
             cext_execution_depth: AdmissionInput::new(0),
             compiled_depth: Cell::new(0),
@@ -350,7 +357,6 @@ pub extern "C" fn molt_attached_context() -> u64 {
 
 thread_local! {
     pub(crate) static PARSE_ARENA: std::mem::ManuallyDrop<RefCell<TempArena>> = std::mem::ManuallyDrop::new(RefCell::new(TempArena::new(8 * 1024)));
-    pub(crate) static CONTEXT_STACK: std::mem::ManuallyDrop<RefCell<Vec<u64>>> = const { std::mem::ManuallyDrop::new(RefCell::new(Vec::new())) };
     pub(crate) static REPR_STACK: std::mem::ManuallyDrop<RefCell<Vec<PtrSlot>>> = const { std::mem::ManuallyDrop::new(RefCell::new(Vec::new())) };
     pub(crate) static REPR_SET: std::mem::ManuallyDrop<RefCell<HashSet<PtrSlot>>> = std::mem::ManuallyDrop::new(RefCell::new(HashSet::new()));
     pub(crate) static REPR_DEPTH: Cell<usize> = const { Cell::new(0) };

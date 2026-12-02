@@ -28,6 +28,38 @@ impl DaemonRequest {
                         .map_err(|err| format!("request.syntax_facts: {err}"))?,
                 ),
             },
+            program_revision: obj
+                .get("program_revision")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.program_revision: {err}"))
+                })
+                .transpose()?,
+            link_prepare: obj
+                .get("link_prepare")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.link_prepare: {err}"))
+                })
+                .transpose()?,
+            link_release: obj
+                .get("link_release")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.link_release: {err}"))
+                })
+                .transpose()?,
+            owner_scans: obj
+                .get("owner_scans")
+                .filter(|v| !v.is_null())
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|err| format!("request.owner_scans: {err}"))
+                })
+                .transpose()?,
             environment,
         })
     }

@@ -2082,46 +2082,6 @@ fn lower_preserved_gen_send_calls_runtime() {
 }
 
 #[test]
-fn lower_preserved_context_exit_calls_runtime() {
-    let ctx = Context::create();
-    let mut backend = make_backend(&ctx);
-    backend
-        .runtime_callable_symbols
-        .insert(RuntimeFn::ContextExit);
-    let mut func = TirFunction::new(
-        "context_exit_preserved".into(),
-        vec![],
-        TirType::DynBox,
-        molt_ir::FunctionReturnAbi::Value,
-    );
-    let ctx_bits = func.fresh_value();
-    let exc_bits = func.fresh_value();
-    let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry
-        .ops
-        .extend([const_none_def(ctx_bits), const_none_def(exc_bits)]);
-    entry.ops.push(TirOp {
-        origin: Some(OpKind::ContextExit),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![ctx_bits, exc_bits],
-        results: vec![result],
-        attrs: { AttrDict::default() },
-        source_span: None,
-    });
-    entry.terminator = Terminator::Return {
-        values: vec![result],
-    };
-
-    let llvm_fn = lower_tir_to_llvm(&func, &backend);
-    let ir = llvm_fn.print_to_string().to_string();
-    assert!(ir.contains_execution("molt_context_exit"), "{ir}");
-}
-
-#[test]
 fn shared_boxed_text_calls_use_owned_abi_and_exact_arity() {
     for (kind, arity) in [
         (OpKind::StringFind, 2),

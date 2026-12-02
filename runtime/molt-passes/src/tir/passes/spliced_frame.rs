@@ -25,6 +25,7 @@
 //!   typed facts have since proved callback-free, so a proven hot path pays
 //!   nothing.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -86,7 +87,7 @@ fn runtime_call(
     op.runtime = Some(runtime);
     // The call never raises: it keeps the selected exception and abandons
     // its own failures. It is no exception event of its own.
-    op.mark_nothrow_proof();
+    op.mark_proof(ProofKind::Nothrow);
     op.attrs.insert(
         "exception_source".into(),
         AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind as i64),

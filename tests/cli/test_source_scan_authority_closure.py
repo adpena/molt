@@ -19,6 +19,8 @@ from tests.process_guard_common import run_guarded_test_process
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.cli import module_graph as graphs
 from molt.cli import module_graph_cache as graph_cache
 from molt.cli import module_graph_discovery as discovery
@@ -39,8 +41,8 @@ from molt.compiler_analysis.python_imports import (
     _ImportScanRequests,
     _ImportDiscoveryProjection,
 )
-from molt.compiler_analysis.python_namespace_writes import python_namespace_summary
 from molt.compiler_analysis.python_source_keys import python_node_source_key
+from tests.namespace_summary_test_support import rust_namespace_summary
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (
     PythonIdentity,
@@ -51,6 +53,7 @@ from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION as PYTHON,
 )
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 
 # Synthetic fingerprints and cache-hit oracles need exclusive test cache state.
@@ -399,7 +402,7 @@ def test_persisted_import_scan_roundtrip_preserves_dynamic_discovery_fact(
         (),
         ("pkg.child",),
         True,
-        namespace_summary=python_namespace_summary(ast.parse(source.read_bytes())),
+        namespace_summary=rust_namespace_summary(source.read_text(encoding="utf-8")),
     )
 
     graph_cache._write_persisted_import_scan(
@@ -456,10 +459,17 @@ def test_builtin_namespace_import_requires_execution(
 def test_runtime_protocol_bit_tracks_activation_and_inventory() -> None:
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse("def invoke():\n    return __import__('leaf')\n")
+    tree_source = "def invoke():\n    return __import__('leaf')\n"
+    tree = ast.parse(tree_source)
     for mode in ("module_init", "full"):
         assert not _source_import_scan._collect_imports_for_graph(
-            tree, "entry", import_scan_mode=mode, target_python=PYTHON
+            tree,
+            "entry",
+            import_scan_mode=mode,
+            target_python=PYTHON,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="entry", target_python=PYTHON
+            ),
         ).uses_runtime_import_protocol
     assert _source_import_scan._collect_imports_for_graph(
         tree,
@@ -467,12 +477,30 @@ def test_runtime_protocol_bit_tracks_activation_and_inventory() -> None:
         source_owner=python_node_source_key(tree.body[0]),
         import_scan_mode="module_init",
         target_python=PYTHON,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="entry", target_python=PYTHON
+        ),
     ).uses_runtime_import_protocol
     assert _source_import_scan._collect_imports_for_graph(
-        tree, "entry", purpose=SourceImportPurpose.INVENTORY, target_python=PYTHON
+        tree,
+        "entry",
+        purpose=SourceImportPurpose.INVENTORY,
+        target_python=PYTHON,
+        ast_digest_admission=seeded_admission(
+            tree_source, tree, module_name="entry", target_python=PYTHON
+        ),
     ).uses_runtime_import_protocol
+    parsed_admission = seeded_admission(
+        "import leaf\n",
+        ast.parse("import leaf\n"),
+        module_name="entry",
+        target_python=PYTHON,
+    )
     assert not _source_import_scan._collect_imports_for_graph(
-        ast.parse("import leaf\n"), "entry", target_python=PYTHON
+        parsed_admission.tree,
+        "entry",
+        target_python=PYTHON,
+        ast_digest_admission=parsed_admission,
     ).uses_runtime_import_protocol
 
 
@@ -1538,7 +1566,8 @@ def test_complete_scan_collector_forwards_and_keys_target_python(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = _source(tmp_path / "entry.py", "pass\n")
-    tree = ast.parse("pass\n")
+    tree_source = "pass\n"
+    tree = ast.parse(tree_source)
     cache = _ModuleResolutionCache()
     calls = []
 
@@ -1578,6 +1607,9 @@ def test_complete_scan_collector_forwards_and_keys_target_python(
             collector=collector,
             module_name="entry",
             target_python=target,
+            ast_digest_admission=seeded_admission(
+                tree_source, tree, module_name="entry", target_python=target
+            ),
         ).imports == (target.tag,)
     assert calls == ["py312", "py313"]
 
@@ -2348,6 +2380,53 @@ def test_graph_initializer_premise_separates_inventory_from_executed_writers(
     assert "selected_leaf" in result.graph
 
 
+_NAMED_LAZY_CACHE = "    global Lazy\n    Lazy = 1\n    return Lazy\n"
+_COMPUTED_LAZY_CACHE = "    globals()[name] = 1\n    return 1\n"
+
+
+@pytest.mark.parametrize(
+    ("cache", "use", "reflected"),
+    [
+        # A PEP 562 cache that names its global leaves the reflecting helper
+        # dormant: no code runs it, so no namespace mapping is reached.
+        (_NAMED_LAZY_CACHE, "lazy.helper()", False),
+        # A computed own-namespace key leaves the module's written names
+        # unknown: any global read may return any module-owned callable, so
+        # the module escapes and the helper's reflection joins (HF-900).
+        (_COMPUTED_LAZY_CACHE, "lazy.helper()", True),
+        # A call reaches a computed ``sys.modules`` entry's mapping.
+        (_NAMED_LAZY_CACHE, "lazy.reflect(lazy.Owner)", True),
+    ],
+)
+def test_namespace_reflection_joins_only_with_an_activated_reader(
+    tmp_path: Path, cache: str, use: str, reflected: bool
+) -> None:
+    _source(
+        tmp_path / "lazy.py",
+        "import sys\n"
+        "class Owner:\n    pass\n"
+        "def helper():\n    return Owner\n"
+        "def reflect(owner):\n    return sys.modules[owner.__module__].__dict__\n"
+        "def __getattr__(name):\n"
+        "    if name != 'Lazy':\n        raise AttributeError(name)\n" + cache,
+    )
+    entry = _source(tmp_path / "entry.py", f"import lazy\n{use}\n")
+    stdlib = tmp_path / "stdlib"
+    stdlib.mkdir()
+    result = discovery._discover_module_graph_from_paths(
+        (entry,), [tmp_path], [tmp_path], stdlib, None, set(), full_scan_roots=False
+    )
+    premises = {
+        module: source.namespace_premise
+        for module, source in result.scan_authority.by_module.items()
+    }
+    assert {"entry", "lazy"} <= premises.keys()
+    assert all(premise is not None for premise in premises.values())
+    assert {
+        module: premise.namespace_reflected for module, premise in premises.items()
+    } == dict.fromkeys(premises, reflected)
+
+
 def test_cached_module_spec_truth_keeps_import_callback_effects(tmp_path: Path) -> None:
     _source(tmp_path / "provider.py", "marker = 1\n")
     entry_source = (
@@ -2611,17 +2690,15 @@ def test_synthetic_intrinsic_from_has_no_foreign_source_body_or_import_request()
         tree,
         module_name="entry",
         namespace_premise=PythonNamespacePremise((), 0, 0, ()),
+        ast_digest_admission=seeded_admission(source, tree, module_name="entry"),
     )
     imports = list(projection.imports)
     assert not projection.source_bindings
     assert not any(name.startswith("pkg._intrinsics") for name in imports)
     assert imports == []
     assert projection.uses_runtime_import_protocol
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
 
-    index = analyze_python_source_bindings(source)
+    index = analyze_source_bindings(source)
     from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 
     # Canonical callables carry local value provenance, even though synthetic
@@ -2631,8 +2708,15 @@ def test_synthetic_intrinsic_from_has_no_foreign_source_body_or_import_request()
     assert {callables[origin] for origin in origins} == {
         int(PythonIdentity.INTRINSICS_REQUIRE)
     }
+    parsed_admission = seeded_admission(
+        "import pkg._intrinsics\n",
+        ast.parse("import pkg._intrinsics\n"),
+        module_name="entry",
+    )
     ordinary = _source_import_scan._collect_imports_for_graph(
-        ast.parse("import pkg._intrinsics\n"), module_name="entry"
+        parsed_admission.tree,
+        module_name="entry",
+        ast_digest_admission=parsed_admission,
     ).imports
     assert "pkg._intrinsics" in ordinary
 
@@ -2815,7 +2899,6 @@ def test_class_mutation_activation_follows_foreign_source_and_formal_receiver(
 ):
     from molt.compiler_analysis.python_imports import _ImportScanRequests
     from molt.compiler_analysis.python_source_demands import PythonSourceDemands
-    from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
 
     provider = "class C:\n    def __init__(self): self.value = 'old'\n"
     helper = (
@@ -2849,10 +2932,8 @@ def test_class_mutation_activation_follows_foreign_source_and_formal_receiver(
     )
     changed = "__init__" in action or action.startswith(("install(", "set_install("))
     assert observed.stdout.strip() == ("new" if changed else "old")
-    trees = {
-        name: ast.parse(path.read_text(encoding="utf-8"))
-        for name, path in paths.items()
-    }
+    texts = {name: path.read_text(encoding="utf-8") for name, path in paths.items()}
+    trees = {name: ast.parse(text) for name, text in texts.items()}
     bodies = []
     engine = PythonSourceDemands(
         require_runtime_import_protocol=lambda module: None,
@@ -2871,7 +2952,9 @@ def test_class_mutation_activation_follows_foreign_source_and_formal_receiver(
             namespace_premise=PythonNamespacePremise(
                 (), 0, 0, (), engine.opaque_activation_sources(module)
             ),
-            ast_digest_admission=_PythonAstDigestAdmission.for_tree(tree),
+            ast_digest_admission=seeded_admission(
+                texts[module], tree, module_name=module
+            ),
         )
         engine.accept(
             module, _ImportScanRequests((), ())._replace(**projection._asdict())

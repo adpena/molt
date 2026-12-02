@@ -26,6 +26,12 @@ from molt.cli import factgraph as _factgraph
 from molt.cli.build_request import FactGraphRequest
 from molt.cli import frontend_pipeline as _frontend_pipeline
 from molt.cli import runtime_features as _runtime_features
+from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
+from molt.cli.backend_cache import _stdlib_modules
+from molt.cli.function_references import FunctionReferenceIndex
+from molt.cli.link_preparation import prepare_backend_link
+from molt.cli.required_features import required_link_features as project_link_features
+from molt.cli.syntax_facts import SyntaxFactsError
 from molt.cli.backend_execution import _write_backend_ir_lease
 from molt.cli.backend_ir_transport import BackendIrLease, BackendIrProgram
 from molt.cli.command_runtime import _run_subprocess_captured_to_tempfiles
@@ -103,6 +109,7 @@ def _run_backend_pipeline(
     bolt_requested: bool = False,
     bolt_training_cmd: str | None = None,
     fact_graph_request: FactGraphRequest | None = None,
+    link_scope: contextlib.ExitStack | None = None,
 ) -> int:
 
     def return_after_build_diagnostics(result: int) -> int:
@@ -165,6 +172,65 @@ def _run_backend_pipeline(
     # The one addressed form of this IR every backend transport writes (HF-516).
     program = BackendIrProgram(ir, function_digests)
     required_link_features = prepared_backend_ir.required_link_features
+    reference_index = prepared_backend_ir.reference_index
+    stdlib_body_digests = None
+    held_program = None
+    if prepared_backend_ir.link_policy_deferred:
+        table = prepared_frontend_pipeline_bundle.syntax_facts
+        assert table is not None and link_scope is not None
+        metadata = prepared_frontend_run_ticket.frontend_layer_execution_context.module_graph_metadata
+        try:
+            contract = resolve_backend_artifact_contract(
+                target=target,
+                emit_mode=output_layout.emit_mode,
+            )
+            projection = prepare_backend_link(
+                link_scope,
+                project_root=prepared_build_roots.project_root,
+                program=program,
+                ir=ir,
+                table=table,
+                target_triple=contract.target_triple,
+                entry_module=resolved_build_entry.entry_module,
+                stdlib_modules=_stdlib_modules(metadata),
+                cache=cache,
+            )
+        except (OSError, ValueError, SyntaxFactsError) as exc:
+            return return_after_build_diagnostics(
+                _fail(
+                    f"Backend link preparation failed: {exc}",
+                    json_output,
+                    command="build",
+                )
+            )
+        if projection is None:
+            reference_index = FunctionReferenceIndex.from_ir(ir)
+            registry = prepared_backend_ir.module_registry
+            reached = reference_index.closure(
+                extra_roots=registry.init_symbols() if registry is not None else ()
+            ).runtime_symbols
+            call_issue = reference_index.compiled_call_closure_issue()
+        else:
+            reached = projection.runtime_symbols
+            call_issue = projection.compiled_call_issue
+            held_program = projection.held
+            final_digests = program.digests
+            stdlib_body_digests = tuple(
+                final_digests[index] for index in projection.stdlib_body_positions
+            )
+            prepared_frontend_run_ticket.frontend_parallel_details[
+                "backend_link_projection"
+            ] = "held" if held_program is not None else "memo"
+        feature_issue = _backend_ir._reachability_feature_refusal(
+            reached,
+            stdlib_profile=stdlib_profile,
+            facts_target=output_layout.facts_target,
+        )
+        if (issue := feature_issue or call_issue) is not None:
+            return return_after_build_diagnostics(
+                _fail(issue, json_output, command="build")
+            )
+        required_link_features = project_link_features(reached)
     app_export_contract_path: Path | None = None
     if prepared_backend_ir.module_registry is not None and artifacts_root is not None:
         # Diagnostics projection of the per-build ModuleRegistry (import
@@ -312,7 +378,8 @@ def _run_backend_pipeline(
                 cache=cache,
                 ir=ir,
                 function_digests=function_digests,
-                reference_index=prepared_backend_ir.reference_index,
+                reference_index=reference_index,
+                stdlib_body_digests=stdlib_body_digests,
                 entry_module=resolved_build_entry.entry_module,
                 module_graph_metadata=prepared_frontend_run_ticket.frontend_layer_execution_context.module_graph_metadata,
                 target_python=prepared_build_config.target_python,
@@ -334,6 +401,10 @@ def _run_backend_pipeline(
         if prepared_backend_setup_error is not None:
             return return_after_build_diagnostics(prepared_backend_setup_error)
         assert prepared_backend_setup is not None
+        if held_program is not None:
+            # Cache setup is the final Python reader of the finalized bodies.
+            # The held receiver already owns their complete admitted document.
+            program.release_serialized_bodies()
         backend_runtime_context_start = time.perf_counter()
         prepared_backend_runtime_context, prepared_backend_runtime_error = (
             _backend_compile._prepare_backend_runtime_context(
@@ -428,6 +499,7 @@ def _run_backend_pipeline(
                     artifacts_root=artifacts_root,
                     program=program,
                     _ensure_backend_ir_lease=_ensure_backend_ir_lease,
+                    held_program=held_program,
                     backend_daemon_cached=prepared_build_preamble.backend_daemon_cached,
                     backend_daemon_cache_tier=prepared_build_preamble.backend_daemon_cache_tier,
                     backend_daemon_health=prepared_build_preamble.backend_daemon_health,

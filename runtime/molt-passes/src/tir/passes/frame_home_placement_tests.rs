@@ -1,5 +1,6 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
+use crate::tir::op_kinds_generated::ProofKind;
 
 const HANDLER_LABEL: i64 = 9;
 
@@ -506,7 +507,10 @@ fn a_home_store_is_nothrow() {
     place(&mut func);
     let entry = &func.blocks[&BlockId(0)];
     let first = entry.ops.iter().find(|op| is_home_store(op)).unwrap();
-    assert!(!first.has_nothrow_proof(), "no proof: the kind says it");
+    assert!(
+        !first.has_proof(ProofKind::Nothrow),
+        "no proof: the kind says it"
+    );
     let mut effects_types = HashMap::default();
     effects_types.insert(ValueId(0), TirType::DynBox);
     assert!(super::super::effects::op_effects_with_types(first, &effects_types).nothrow);
@@ -694,7 +698,7 @@ fn strip_mined_loop(for_style: bool) -> TirFunction {
             if for_style {
                 vec![store(i, Some(view), 0), const_int(1, one), {
                     let mut add = op(OpCode::Add, vec![view, one], vec![sum]);
-                    add.mark_inline_int_proof();
+                    add.mark_proof(ProofKind::InlineInt);
                     add
                 }]
             } else {
@@ -702,7 +706,7 @@ fn strip_mined_loop(for_style: bool) -> TirFunction {
                     const_int(1, one),
                     {
                         let mut add = op(OpCode::Add, vec![i, one], vec![sum]);
-                        add.mark_inline_int_proof();
+                        add.mark_proof(ProofKind::InlineInt);
                         add
                     },
                     store(sum, Some(view), 0),
@@ -816,7 +820,8 @@ fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
         ],
         ValueId(5),
     );
-    let bindings = HomeBindings::analyze(&func).expect("the solve settles");
+    let bindings =
+        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
     let homes =
         |block: u32, index: usize| bindings.before(BlockId(block), index).map(<[_]>::to_vec);
     use HomeBinding::{Bound, Unbound};
@@ -833,6 +838,257 @@ fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
     assert_eq!(homes(4, 0), Some(vec![Bound(ValueId(2)), Unbound]));
 }
 
+/// Two versions of one loop (as `checked_int_loops` makes them) leave
+/// through one exit block. `i`'s home is rebound in each body, so the exit's
+/// edges hold it in two values, `%10` from the first header and `%20` from
+/// the second, and no parameter of the exit passes it. The binding query
+/// names the exit's phi ([`HomeBinding::Joined`]) and each edge's value; a
+/// reference held the same way never joins.
+fn versioned_loops(second_body_value: TirOp, second_type: TirType) -> TirFunction {
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![TirType::DynBox],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    func.execution_context = ExecutionContextPolicy::Local;
+    func.next_value = 100;
+    func.next_block = 10;
+    for (value, ty) in [
+        (ValueId(1), TirType::I64),
+        (ValueId(3), TirType::Bool),
+        (ValueId(10), TirType::I64),
+        (ValueId(11), TirType::Bool),
+        (ValueId(14), TirType::Bool),
+        (ValueId(21), TirType::Bool),
+        (ValueId(24), TirType::Bool),
+        (ValueId(12), TirType::I64),
+        (ValueId(13), TirType::I64),
+        (ValueId(20), second_type.clone()),
+        (ValueId(23), second_type.clone()),
+    ] {
+        func.value_types.insert(value, ty);
+    }
+    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    entry.ops = vec![
+        copy(OpKind::TraceEnterSlot, vec![], vec![]),
+        check(),
+        const_int(0, ValueId(1)),
+        const_int(1, ValueId(12)),
+        store(ValueId(1), None, 0),
+        const_bool(true, ValueId(3)),
+    ];
+    entry.terminator = Terminator::CondBranch {
+        cond: ValueId(3),
+        then_block: BlockId(1),
+        then_args: vec![ValueId(1)],
+        else_block: BlockId(5),
+        else_args: vec![ValueId(1)],
+    };
+    let header = |id: u32, param: ValueId, test: ValueId, body: u32| {
+        block(
+            id,
+            vec![(param, TirType::I64)],
+            vec![const_bool(true, test)],
+            Terminator::CondBranch {
+                cond: test,
+                then_block: BlockId(body),
+                then_args: vec![],
+                else_block: BlockId(7),
+                else_args: vec![],
+            },
+        )
+    };
+    func.blocks
+        .insert(BlockId(1), header(1, ValueId(10), ValueId(11), 2));
+    func.blocks.insert(
+        BlockId(2),
+        block(
+            2,
+            vec![],
+            vec![
+                op(
+                    OpCode::CheckedAdd,
+                    vec![ValueId(10), ValueId(12)],
+                    vec![ValueId(13), ValueId(14)],
+                ),
+                store(ValueId(13), None, 0),
+            ],
+            Terminator::Branch {
+                target: BlockId(1),
+                args: vec![ValueId(13)],
+            },
+        ),
+    );
+    let mut second = block(
+        5,
+        vec![],
+        vec![const_bool(true, ValueId(21))],
+        Terminator::Unreachable,
+    );
+    second.args = vec![crate::tir::values::TirValue {
+        id: ValueId(20),
+        ty: second_type,
+    }];
+    second.terminator = Terminator::CondBranch {
+        cond: ValueId(21),
+        then_block: BlockId(6),
+        then_args: vec![],
+        else_block: BlockId(7),
+        else_args: vec![],
+    };
+    func.blocks.insert(BlockId(5), second);
+    func.blocks.insert(
+        BlockId(6),
+        block(
+            6,
+            vec![],
+            vec![second_body_value, store(ValueId(23), None, 0)],
+            Terminator::Branch {
+                target: BlockId(5),
+                args: vec![ValueId(23)],
+            },
+        ),
+    );
+    func.blocks.insert(BlockId(7), exit_block(7));
+    func.blocks.insert(BlockId(9), exit_block(9));
+    func.label_id_map.insert(9, HANDLER_LABEL);
+    func
+}
+
+#[test]
+fn a_versioned_loop_exit_joins_the_two_values_of_its_counter() {
+    let func = versioned_loops(
+        op(
+            OpCode::CheckedAdd,
+            vec![ValueId(20), ValueId(12)],
+            vec![ValueId(23), ValueId(24)],
+        ),
+        TirType::I64,
+    );
+    let bindings =
+        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+    assert_eq!(
+        bindings.before(BlockId(7), 0).map(<[_]>::to_vec),
+        Some(vec![HomeBinding::Joined(BlockId(7))])
+    );
+    let mut edges = bindings
+        .joins
+        .get(&(BlockId(7), 0))
+        .expect("the exit joins home 0")
+        .edges
+        .clone();
+    edges.sort_by_key(|edge| edge.pred);
+    assert_eq!(
+        edges,
+        vec![
+            JoinEdge {
+                pred: BlockId(1),
+                index: 1,
+                binding: HomeBinding::Bound(ValueId(10)),
+            },
+            JoinEdge {
+                pred: BlockId(5),
+                index: 1,
+                binding: HomeBinding::Bound(ValueId(20)),
+            },
+        ]
+    );
+    // Placement keeps the word unknown there: it writes no joined binding.
+    let mut placed = func.clone();
+    place(&mut placed);
+    assert!(
+        placed.blocks[&BlockId(7)].args.is_empty(),
+        "placement adds no parameter for a join"
+    );
+}
+
+#[test]
+fn a_reference_held_in_two_values_never_joins() {
+    let func = versioned_loops(call(ValueId(23)), TirType::DynBox);
+    let bindings =
+        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+    assert_eq!(
+        bindings.before(BlockId(7), 0).map(<[_]>::to_vec),
+        Some(vec![HomeBinding::Unknown])
+    );
+    assert!(!bindings.joins.contains_key(&(BlockId(7), 0)));
+}
+
+/// The third path joins two incoming integer values, then meets a separately
+/// stored word at the next block. The latter phi needs one scalar type on
+/// every path, even when its predecessor already holds a phi.
+#[test]
+fn nested_frame_home_joins_require_one_scalar_type_on_every_edge() {
+    for (last_type, last_value, should_join) in [
+        (TirType::Bool, const_bool(true, ValueId(42)), false),
+        (TirType::I64, const_int(42, ValueId(42)), true),
+    ] {
+        let mut func = TirFunction::new(
+            "nested".into(),
+            vec![TirType::Bool],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        func.execution_context = ExecutionContextPolicy::Local;
+        func.next_value = 50;
+        func.next_block = 10;
+        let branch = |target| Terminator::Branch {
+            target: BlockId(target),
+            args: vec![],
+        };
+        let choose = |a, b| Terminator::CondBranch {
+            cond: ValueId(0),
+            then_block: BlockId(a),
+            then_args: vec![],
+            else_block: BlockId(b),
+            else_args: vec![],
+        };
+        let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+        entry.ops.push(copy(OpKind::TraceEnterSlot, vec![], vec![]));
+        entry.terminator = choose(1, 4);
+        func.blocks
+            .insert(BlockId(1), block(1, vec![], vec![], choose(2, 3)));
+        for (id, value) in [(2, ValueId(40)), (3, ValueId(41))] {
+            func.value_types.insert(value, TirType::I64);
+            func.blocks.insert(
+                BlockId(id),
+                block(
+                    id,
+                    vec![],
+                    vec![const_int(i64::from(id), value), store(value, None, 0)],
+                    branch(5),
+                ),
+            );
+        }
+        func.value_types.insert(ValueId(42), last_type);
+        func.blocks.insert(
+            BlockId(4),
+            block(
+                4,
+                vec![],
+                vec![last_value, store(ValueId(42), None, 0)],
+                branch(6),
+            ),
+        );
+        func.blocks
+            .insert(BlockId(5), block(5, vec![], vec![], branch(6)));
+        func.blocks.insert(BlockId(6), exit_block(6));
+        let bindings =
+            HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+        assert_eq!(
+            bindings.before(BlockId(5), 0),
+            Some([HomeBinding::Joined(BlockId(5))].as_slice())
+        );
+        let expected = if should_join {
+            HomeBinding::Joined(BlockId(6))
+        } else {
+            HomeBinding::Unknown
+        };
+        assert_eq!(bindings.before(BlockId(6), 0), Some([expected].as_slice()));
+    }
+}
+
 /// A planned allocation of a quiet class (design 79, fact 1).
 fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
@@ -841,7 +1097,7 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
         "class_definition".into(),
         AttrValue::Str("class:m:Point".into()),
     );
-    op.mark_release_unobservable();
+    op.mark_proof(ProofKind::ReleaseUnobservable);
     op
 }
 
@@ -920,7 +1176,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
     let mut allocation = quiet_allocation(ValueId(5), object);
     allocation
         .attrs
-        .remove(crate::tir::ops::RELEASE_UNOBSERVABLE_ATTR);
+        .remove(ProofKind::ReleaseUnobservable.attr());
     let mut func = loop_function(
         ValueId(1),
         vec![allocation, check(), store(object, None, 1), poll()],

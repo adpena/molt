@@ -323,7 +323,7 @@ uv run --no-project python tools/venv_exec.py python -B tools/perf_scoreboard.py
 ```
 
 The `--sample-hot-only` path (#76) is documented in full under
-[Warm-hot cycle attribution](#warm-hot-cycle-attribution---sample-hot-only-76-the-warm-prerequisite).
+[Warm-hot cycle attribution](#warm-hot-cycle-attribution---sample-hot-only--76-the-warm-prerequisite).
 `--inner-repeat N` sets the in-process repeat factor (default 40 — a multi-second
 process for the curated benchmarks within a sane RSS budget); raise it if the tool
 REFUSES with launch-still-dominates; lower it when repeated live state or

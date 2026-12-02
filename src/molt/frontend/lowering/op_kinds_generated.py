@@ -164,8 +164,6 @@ FrontendOpKind = Literal[
     'CONST_NOT_IMPLEMENTED',
     'CONST_STR',
     'CONTAINS',
-    'CONTEXT_ENTER',
-    'CONTEXT_EXIT',
     'COPY_VAR',
     'DEC_REF',
     'DELATTR',
@@ -368,6 +366,7 @@ FrontendOpKind = Literal[
     'LOAD_CLOSURE',
     'LOAD_CONST',
     'LOAD_METHOD',
+    'LOAD_SPECIAL_METHOD',
     'LOAD_SUPER_METHOD',
     'LOAD_VAR',
     'LOOP_BREAK',
@@ -698,8 +697,6 @@ WireOpKind = Literal[
     'const_not_implemented',
     'const_str',
     'contains',
-    'context_enter',
-    'context_exit',
     'copy',
     'copy_var',
     'dec_ref',
@@ -892,6 +889,7 @@ WireOpKind = Literal[
     'load_attr',
     'load_const',
     'load_method',
+    'load_special_method',
     'load_super_method',
     'load_var',
     'loop_break',
@@ -1207,8 +1205,6 @@ class FrontendKinds:
     CONST_NOT_IMPLEMENTED: Final = 'CONST_NOT_IMPLEMENTED'
     CONST_STR: Final = 'CONST_STR'
     CONTAINS: Final = 'CONTAINS'
-    CONTEXT_ENTER: Final = 'CONTEXT_ENTER'
-    CONTEXT_EXIT: Final = 'CONTEXT_EXIT'
     COPY_VAR: Final = 'COPY_VAR'
     DEC_REF: Final = 'DEC_REF'
     DELATTR: Final = 'DELATTR'
@@ -1411,6 +1407,7 @@ class FrontendKinds:
     LOAD_CLOSURE: Final = 'LOAD_CLOSURE'
     LOAD_CONST: Final = 'LOAD_CONST'
     LOAD_METHOD: Final = 'LOAD_METHOD'
+    LOAD_SPECIAL_METHOD: Final = 'LOAD_SPECIAL_METHOD'
     LOAD_SUPER_METHOD: Final = 'LOAD_SUPER_METHOD'
     LOAD_VAR: Final = 'LOAD_VAR'
     LOOP_BREAK: Final = 'LOOP_BREAK'
@@ -1741,8 +1738,6 @@ class WireKinds:
     CONST_NOT_IMPLEMENTED: Final = 'const_not_implemented'
     CONST_STR: Final = 'const_str'
     CONTAINS: Final = 'contains'
-    CONTEXT_ENTER: Final = 'context_enter'
-    CONTEXT_EXIT: Final = 'context_exit'
     COPY: Final = 'copy'
     COPY_VAR: Final = 'copy_var'
     DEC_REF: Final = 'dec_ref'
@@ -1935,6 +1930,7 @@ class WireKinds:
     LOAD_ATTR: Final = 'load_attr'
     LOAD_CONST: Final = 'load_const'
     LOAD_METHOD: Final = 'load_method'
+    LOAD_SPECIAL_METHOD: Final = 'load_special_method'
     LOAD_SUPER_METHOD: Final = 'load_super_method'
     LOAD_VAR: Final = 'load_var'
     LOOP_BREAK: Final = 'loop_break'
@@ -2251,8 +2247,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'CONST_NOT_IMPLEMENTED': 'const_not_implemented',
     'CONST_STR': 'const_str',
     'CONTAINS': 'contains',
-    'CONTEXT_ENTER': 'context_enter',
-    'CONTEXT_EXIT': 'context_exit',
     'COPY_VAR': 'copy_var',
     'DEC_REF': 'dec_ref',
     'DELATTR_GENERIC_OBJ': 'del_attr_generic_obj',
@@ -2444,6 +2438,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'LOAD_CLOSURE': 'closure_load',
     'LOAD_CONST': 'load_const',
     'LOAD_METHOD': 'load_method',
+    'LOAD_SPECIAL_METHOD': 'load_special_method',
     'LOAD_SUPER_METHOD': 'load_super_method',
     'LOAD_VAR': 'load_var',
     'LOOP_BREAK': 'loop_break',
@@ -2778,8 +2773,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "const_not_implemented",
         "const_str",
         "contains",
-        "context_enter",
-        "context_exit",
         "copy",
         "copy_var",
         "dec_ref",
@@ -2971,6 +2964,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "load_attr",
         "load_const",
         "load_method",
+        "load_special_method",
         "load_super_method",
         "load_var",
         "loop_break",
@@ -3288,8 +3282,6 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CONST_NOT_IMPLEMENTED",
         "CONST_STR",
         "CONTAINS",
-        "CONTEXT_ENTER",
-        "CONTEXT_EXIT",
         "COPY_VAR",
         "DEC_REF",
         "DELATTR",
@@ -3492,6 +3484,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "LOAD_CLOSURE",
         "LOAD_CONST",
         "LOAD_METHOD",
+        "LOAD_SPECIAL_METHOD",
         "LOAD_SUPER_METHOD",
         "LOAD_VAR",
         "LOOP_BREAK",
@@ -3826,6 +3819,7 @@ CANONICAL_KIND: dict[str, str] = {
     "gpu_barrier": "gpu_thread_id",
     "call_method": "call_method",
     "load_method": "load_method",
+    "load_special_method": "load_special_method",
     "load_super_method": "load_super_method",
     "call_loaded_method": "call_loaded_method",
     "callargs_push_method_receiver": "callargs_push_method_receiver",
@@ -3964,6 +3958,7 @@ MAPPER_CANONICAL_KINDS: frozenset[str] = frozenset(
         "gpu_thread_id",
         "call_method",
         "load_method",
+        "load_special_method",
         "load_super_method",
         "call_loaded_method",
         "callargs_push_method_receiver",
@@ -4043,6 +4038,7 @@ SIMPLEIR_VAR_RESULT_KINDS: frozenset[WireOpKind] = frozenset(
         "checked_mul",
         "iter_next_unboxed",
         "load_method",
+        "load_special_method",
         "load_super_method",
     }
 )
@@ -4163,7 +4159,6 @@ CHECK_EXCEPTION_SKIP_KINDS: frozenset[FrontendOpKind] = frozenset(
         "EXCEPTION_SET_LAST",
         "EXCEPTION_CONTEXT_SET",
         "EXCEPTION_MATCH_BUILTIN",
-        "CONTEXT_EXIT",
         "LINE",
         "TRACE_ENTER_SLOT",
         "TRACE_EXIT",
@@ -4381,6 +4376,7 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "LOAD_CLOSURE": True,
     "LOAD_CONST": False,
     "LOAD_METHOD": True,
+    "LOAD_SPECIAL_METHOD": True,
     "LOAD_SUPER_METHOD": True,
     "LOAD_VAR": False,
     "LOOP_BREAK": False,
@@ -4859,6 +4855,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "load_attr": 64,
     "load_const": 0,
     "load_method": 64,
+    "load_special_method": 64,
     "load_super_method": 64,
     "load_var": 0,
     "loop_break": 0,
@@ -5344,8 +5341,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "code_slots_init",
         "complex_from_obj",
         "contains",
-        "context_enter",
-        "context_exit",
         "dict_clear",
         "dict_copy",
         "dict_from_obj",

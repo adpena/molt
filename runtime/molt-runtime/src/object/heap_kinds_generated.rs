@@ -16,7 +16,6 @@ pub(crate) const TYPE_ID_RANGE: u32 = 212;
 pub(crate) const TYPE_ID_SLICE: u32 = 213;
 pub(crate) const TYPE_ID_EXCEPTION: u32 = 214;
 pub(crate) const TYPE_ID_BUFFER2D: u32 = 216;
-pub(crate) const TYPE_ID_CONTEXT_MANAGER: u32 = 217;
 pub(crate) const TYPE_ID_FILE_HANDLE: u32 = 218;
 pub(crate) const TYPE_ID_MEMORYVIEW: u32 = 219;
 pub(crate) const TYPE_ID_FUNCTION: u32 = 221;
@@ -62,7 +61,7 @@ pub(crate) const TYPE_ID_CONTEXT_COLLISION_NODE: u32 = 261;
 
 pub(crate) const MIN_HEAP_TYPE_ID: u32 = TYPE_ID_STRING;
 pub(crate) const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_CONTEXT_COLLISION_NODE;
-pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 59] = [
+pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 58] = [
     TYPE_ID_OBJECT,
     TYPE_ID_STRING,
     TYPE_ID_LIST,
@@ -79,7 +78,6 @@ pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 59] = [
     TYPE_ID_SLICE,
     TYPE_ID_EXCEPTION,
     TYPE_ID_BUFFER2D,
-    TYPE_ID_CONTEXT_MANAGER,
     TYPE_ID_FILE_HANDLE,
     TYPE_ID_MEMORYVIEW,
     TYPE_ID_FUNCTION,
@@ -189,7 +187,6 @@ pub(crate) enum HeapDropPolicy {
     Cell,
     Classmethod,
     Code,
-    ContextManager,
     Dict,
     DictView,
     Enumerate,
@@ -305,7 +302,6 @@ pub(crate) enum HeapLifecycleHandler {
     Slice,
     Exception,
     Buffer2d,
-    ContextManager,
     FileHandle,
     Memoryview,
     Function,
@@ -627,22 +623,7 @@ pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 63] = [
         external_gc: HeapExternalGcPolicy::None,
         acyclic: HeapAcyclicCapability::IntCells,
     }),
-    Some(HeapKindDescriptor {
-        type_id: TYPE_ID_CONTEXT_MANAGER,
-        name: "CONTEXT_MANAGER",
-        layout: HeapLayoutPolicy::FixedBits,
-        edges: HeapEdgePolicy::Fixed,
-        cycle: HeapCyclePolicy::Always,
-        weakref: HeapWeakrefPolicy::Deny,
-        shape: HeapShapePolicy::Fixed,
-        drop: HeapDropPolicy::ContextManager,
-        metrics: HeapMetricsPolicy::None,
-        track: HeapTrackProjection::Always,
-        handler: HeapLifecycleHandler::ContextManager,
-        publication: HeapPublicationPolicy::Python,
-        external_gc: HeapExternalGcPolicy::None,
-        acyclic: HeapAcyclicCapability::None,
-    }),
+    None, // Retired ABI slot; never a heap kind.
     Some(HeapKindDescriptor {
         type_id: TYPE_ID_FILE_HANDLE,
         name: "FILE_HANDLE",
@@ -1354,7 +1335,6 @@ pub(crate) const fn heap_track_projection(type_id: u32) -> Option<HeapTrackProje
         TYPE_ID_SLICE => Some(HeapTrackProjection::Always),
         TYPE_ID_EXCEPTION => Some(HeapTrackProjection::Always),
         TYPE_ID_BUFFER2D => Some(HeapTrackProjection::Never),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapTrackProjection::Always),
         TYPE_ID_FILE_HANDLE => Some(HeapTrackProjection::Always),
         TYPE_ID_MEMORYVIEW => Some(HeapTrackProjection::Always),
         TYPE_ID_FUNCTION => Some(HeapTrackProjection::Always),
@@ -1420,7 +1400,6 @@ pub(crate) const fn heap_drop_policy(type_id: u32) -> Option<HeapDropPolicy> {
         TYPE_ID_SLICE => Some(HeapDropPolicy::Slice),
         TYPE_ID_EXCEPTION => Some(HeapDropPolicy::Exception),
         TYPE_ID_BUFFER2D => Some(HeapDropPolicy::Buffer2d),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapDropPolicy::ContextManager),
         TYPE_ID_FILE_HANDLE => Some(HeapDropPolicy::FileHandle),
         TYPE_ID_MEMORYVIEW => Some(HeapDropPolicy::Memoryview),
         TYPE_ID_FUNCTION => Some(HeapDropPolicy::Function),
@@ -1486,7 +1465,6 @@ pub(crate) const fn heap_metrics_policy(type_id: u32) -> Option<HeapMetricsPolic
         TYPE_ID_SLICE => Some(HeapMetricsPolicy::None),
         TYPE_ID_EXCEPTION => Some(HeapMetricsPolicy::Exception),
         TYPE_ID_BUFFER2D => Some(HeapMetricsPolicy::None),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapMetricsPolicy::None),
         TYPE_ID_FILE_HANDLE => Some(HeapMetricsPolicy::None),
         TYPE_ID_MEMORYVIEW => Some(HeapMetricsPolicy::None),
         TYPE_ID_FUNCTION => Some(HeapMetricsPolicy::None),
@@ -1552,7 +1530,6 @@ pub(crate) const fn heap_weakref_policy(type_id: u32) -> Option<HeapWeakrefPolic
         TYPE_ID_SLICE => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_EXCEPTION => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_BUFFER2D => Some(HeapWeakrefPolicy::Deny),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_FILE_HANDLE => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_MEMORYVIEW => Some(HeapWeakrefPolicy::Allow),
         TYPE_ID_FUNCTION => Some(HeapWeakrefPolicy::Allow),
@@ -1618,7 +1595,6 @@ pub(crate) const fn heap_cycle_policy(type_id: u32) -> Option<HeapCyclePolicy> {
         TYPE_ID_SLICE => Some(HeapCyclePolicy::Always),
         TYPE_ID_EXCEPTION => Some(HeapCyclePolicy::Always),
         TYPE_ID_BUFFER2D => Some(HeapCyclePolicy::Never),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapCyclePolicy::Always),
         TYPE_ID_FILE_HANDLE => Some(HeapCyclePolicy::Always),
         TYPE_ID_MEMORYVIEW => Some(HeapCyclePolicy::Always),
         TYPE_ID_FUNCTION => Some(HeapCyclePolicy::Always),
@@ -1684,7 +1660,6 @@ pub(crate) const fn heap_layout_policy(type_id: u32) -> Option<HeapLayoutPolicy>
         TYPE_ID_SLICE => Some(HeapLayoutPolicy::FixedBits),
         TYPE_ID_EXCEPTION => Some(HeapLayoutPolicy::Exception),
         TYPE_ID_BUFFER2D => Some(HeapLayoutPolicy::InlineRust),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapLayoutPolicy::FixedBits),
         TYPE_ID_FILE_HANDLE => Some(HeapLayoutPolicy::Boxed),
         TYPE_ID_MEMORYVIEW => Some(HeapLayoutPolicy::Memoryview),
         TYPE_ID_FUNCTION => Some(HeapLayoutPolicy::Function),
@@ -1750,7 +1725,6 @@ pub(crate) const fn heap_shape_policy(type_id: u32) -> Option<HeapShapePolicy> {
         TYPE_ID_SLICE => Some(HeapShapePolicy::Fixed),
         TYPE_ID_EXCEPTION => Some(HeapShapePolicy::Fixed),
         TYPE_ID_BUFFER2D => Some(HeapShapePolicy::Fixed),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapShapePolicy::Fixed),
         TYPE_ID_FILE_HANDLE => Some(HeapShapePolicy::Fixed),
         TYPE_ID_MEMORYVIEW => Some(HeapShapePolicy::Fixed),
         TYPE_ID_FUNCTION => Some(HeapShapePolicy::Fixed),
@@ -1816,7 +1790,6 @@ pub(crate) const fn heap_publication_policy(type_id: u32) -> Option<HeapPublicat
         TYPE_ID_SLICE => Some(HeapPublicationPolicy::Python),
         TYPE_ID_EXCEPTION => Some(HeapPublicationPolicy::Python),
         TYPE_ID_BUFFER2D => Some(HeapPublicationPolicy::Python),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapPublicationPolicy::Python),
         TYPE_ID_FILE_HANDLE => Some(HeapPublicationPolicy::Python),
         TYPE_ID_MEMORYVIEW => Some(HeapPublicationPolicy::Python),
         TYPE_ID_FUNCTION => Some(HeapPublicationPolicy::Python),
@@ -1882,7 +1855,6 @@ pub(crate) const fn heap_external_gc_policy(type_id: u32) -> Option<HeapExternal
         TYPE_ID_SLICE => Some(HeapExternalGcPolicy::None),
         TYPE_ID_EXCEPTION => Some(HeapExternalGcPolicy::None),
         TYPE_ID_BUFFER2D => Some(HeapExternalGcPolicy::None),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapExternalGcPolicy::None),
         TYPE_ID_FILE_HANDLE => Some(HeapExternalGcPolicy::None),
         TYPE_ID_MEMORYVIEW => Some(HeapExternalGcPolicy::None),
         TYPE_ID_FUNCTION => Some(HeapExternalGcPolicy::None),
@@ -1948,7 +1920,6 @@ pub(crate) const fn heap_acyclic_capability_policy(type_id: u32) -> Option<HeapA
         TYPE_ID_SLICE => Some(HeapAcyclicCapability::None),
         TYPE_ID_EXCEPTION => Some(HeapAcyclicCapability::None),
         TYPE_ID_BUFFER2D => Some(HeapAcyclicCapability::IntCells),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapAcyclicCapability::None),
         TYPE_ID_FILE_HANDLE => Some(HeapAcyclicCapability::None),
         TYPE_ID_MEMORYVIEW => Some(HeapAcyclicCapability::None),
         TYPE_ID_FUNCTION => Some(HeapAcyclicCapability::None),
@@ -2024,7 +1995,6 @@ pub(crate) const fn heap_lifecycle_handler(type_id: u32) -> Option<HeapLifecycle
         TYPE_ID_SLICE => Some(HeapLifecycleHandler::Slice),
         TYPE_ID_EXCEPTION => Some(HeapLifecycleHandler::Exception),
         TYPE_ID_BUFFER2D => Some(HeapLifecycleHandler::Buffer2d),
-        TYPE_ID_CONTEXT_MANAGER => Some(HeapLifecycleHandler::ContextManager),
         TYPE_ID_FILE_HANDLE => Some(HeapLifecycleHandler::FileHandle),
         TYPE_ID_MEMORYVIEW => Some(HeapLifecycleHandler::Memoryview),
         TYPE_ID_FUNCTION => Some(HeapLifecycleHandler::Function),
@@ -2103,7 +2073,6 @@ pub(crate) fn heap_kind_id_by_name(name: &str) -> Option<u32> {
         "SLICE" => Some(TYPE_ID_SLICE),
         "EXCEPTION" => Some(TYPE_ID_EXCEPTION),
         "BUFFER2D" => Some(TYPE_ID_BUFFER2D),
-        "CONTEXT_MANAGER" => Some(TYPE_ID_CONTEXT_MANAGER),
         "FILE_HANDLE" => Some(TYPE_ID_FILE_HANDLE),
         "MEMORYVIEW" => Some(TYPE_ID_MEMORYVIEW),
         "FUNCTION" => Some(TYPE_ID_FUNCTION),

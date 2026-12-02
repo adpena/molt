@@ -263,6 +263,7 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
                     module_is_package=self.module_is_package,
                     module_execution_kind=self.module_execution_kind,
                     declaration_only=self.module_body_selection.declaration_only,
+                    own_namespace_writes=self.namespace_own_writes,
                 ),
                 self.binding_namespace_view or self.namespace_premise,
             ),
@@ -381,7 +382,10 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
                 self.current_ops = wrapper_ops
                 self.function_exception_label = wrapper_exception_label
                 self.module_obj = wrapper_module_obj
-                self.emit(op)
+                # The chunk already recorded the exception in this module's
+                # Python frame. Its caller only propagates that same error.
+                with self._suppress_check_exception():
+                    self.emit(op)
                 self.current_ops = prev_ops
                 self.function_exception_label = prev_label
                 self.module_obj = prev_module_obj

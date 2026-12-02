@@ -47,8 +47,18 @@ from itertools import pairwise
 from threading import Lock
 from typing import Any, NamedTuple, cast, get_args
 
-from molt.cli.frontend_record_files import FrontendRecord, frontend_record_files
+from molt.cli.frontend_record_files import (
+    FrontendRecord,
+    frontend_record_files,
+    record_digest,
+)
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
+from molt.cli.owner_scans import (
+    ResidentTransfer,
+    encode_owner_record,
+    is_owner_record,
+    read_owner_record,
+)
 from molt.cli.source_record_store import SourceRecord, shared_source_records
 from molt.cli.json_cache import SOURCE_ANALYSIS_CACHE_MAX_BYTES
 from molt.cli.cache_fingerprints import (
@@ -60,12 +70,14 @@ from molt.cli.cache_fingerprints import (
 )
 from molt.cli import module_source as _module_source
 from molt.compiler_analysis.python_source_keys import (
-    PythonElementProtocol,
     PythonSourceProjection,
     PythonSourceKey,
     PythonSourceLocations,
     decode_python_source_key,
     python_source_contains,
+)
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    PythonElementProtocol,
 )
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (
@@ -73,10 +85,9 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
     INTRINSIC_NONE_WITHOUT_FEATURE,
     IMPORT_CALLABLES,
     PythonImportBehavior,
-    OTHER_IDENTITY,
 )
 from molt.compiler_analysis.python_value_identity import (
-    SOURCE_CALLABLE_IDENTITIES,
+    source_callable_mask,
     possible_runtime_import_call_identities,
 )
 from molt.compiler_analysis.python_namespace_writes import (
@@ -84,8 +95,6 @@ from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     decode_python_namespace_write,
     python_namespace_write_payload,
-    python_namespace_summary,
-    python_package_name,
 )
 from molt.compiler_analysis.python_imports import (
     _ImportScanRequests,
@@ -98,7 +107,6 @@ from molt.compiler_analysis.python_imports import (
 from molt.target_python import (
     TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
-    _parse_source_for_target,
 )
 from molt import stdlib_intrinsic_policy as _intrinsic_policy
 from molt.compiler_analysis.python_imports import (
@@ -111,13 +119,6 @@ from molt.compiler_analysis.python_imports import (
     StaticImportRequest,
     UnresolvedStaticImportError,
 )
-
-
-def _source_callable_mask(value: Any, *, allow_other: bool = False) -> int:
-    allowed = SOURCE_CALLABLE_IDENTITIES | (OTHER_IDENTITY if allow_other else 0)
-    if type(value) is not int or value < 0 or value & ~allowed:
-        raise ValueError("invalid canonical source callable identities")
-    return value
 
 
 def _source_argument_name(value: Any) -> int | str | None:
@@ -441,7 +442,6 @@ def _encode_intrinsic_source_facts(
 
     return {
         "status": facts.status,
-        "namespace_summary": _encode_namespace_summary(facts.namespace_summary),
         "private_imports": [list(item) for item in sorted(evidence.private_imports)],
         "used": sorted(use.used),
         "unread": [
@@ -466,15 +466,20 @@ def _encode_intrinsic_source_facts(
 
 
 def _decode_intrinsic_source_facts(
-    payload: Any, path: Path, source_scan: _ImportScanRequests
+    payload: object,
+    path: Path,
+    source_scan: _ImportScanRequests,
+    namespace_summary: PythonNamespaceSummary,
 ) -> _intrinsic_policy.StdlibModuleIntrinsicFacts:
-    """Admit only source facts; graph-resolved facade children are never stored."""
+    """Admit only source facts; graph-resolved facade children are never stored.
+
+    The raw namespace summary is the Rust producer's record, never persisted
+    here a second time."""
 
     value = _source_cache_record(
         payload,
         {
             "status",
-            "namespace_summary",
             "private_imports",
             "used",
             "unread",
@@ -545,7 +550,7 @@ def _decode_intrinsic_source_facts(
             path, source_scan, facade, private_imports
         ),
         use,
-        _decode_namespace_summary(value["namespace_summary"]),
+        namespace_summary,
     )
 
 
@@ -742,7 +747,7 @@ def _intrinsic_source_identity(
     namespace_premise: PythonNamespacePremise | None,
 ) -> dict[str, Any]:
     return {
-        "schema": "molt.stdlib-intrinsic-source.v10",
+        "schema": "molt.stdlib-intrinsic-source.v11",
         "source_sha256": snapshot.sha256,
         "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
         "module_name": module_name,
@@ -754,8 +759,8 @@ def _intrinsic_source_identity(
 
 
 def _intrinsic_facts_record_key(identity: Mapping[str, object]) -> str:
-    # The syntax-only projection may read the latest facts for this source
-    # regardless of the premise used to prove its intrinsic custody.
+    # One record per source: the latest premise's facts replace the previous
+    # ones, and a read admits them only under its own premise.
     inputs = {
         key: value for key, value in identity.items() if key != "namespace_premise"
     }
@@ -763,7 +768,6 @@ def _intrinsic_facts_record_key(identity: Mapping[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()[:24]
 
 
-@_source_tree_fingerprint_transaction()
 def _stdlib_intrinsic_namespace_summary(
     module_name: str,
     path: Path,
@@ -771,53 +775,8 @@ def _stdlib_intrinsic_namespace_summary(
     target_python: TargetPythonVersion,
 ) -> PythonNamespaceSummary:
     """Read syntax-only facts without requiring or inventing a graph premise."""
-    try:
-        snapshot = _module_source.PythonSourceSnapshot.capture(path)
-    except OSError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}, "
-            f"Python {target_python.short}) cannot read source: {exc}"
-        ) from exc
-    expected = _intrinsic_source_identity(snapshot, module_name, target_python, None)
-    record_key = _intrinsic_facts_record_key(expected)
-    record = _read_intrinsic_facts_record(record_key)
-    payload = _decode_source_record_json(None if record is None else record.payload)
-    if payload is not None:
-        identity = payload.get("identity")
-        if (
-            isinstance(identity, dict)
-            and identity.keys() == expected.keys()
-            and all(
-                identity[key] == value
-                for key, value in expected.items()
-                if key != "namespace_premise"
-            )
-        ):
-            try:
-                facts = payload.get("facts")
-                if not isinstance(facts, dict):
-                    raise ValueError("invalid intrinsic source facts")
-                summary = _decode_namespace_summary(facts.get("namespace_summary"))
-            except ValueError:
-                # Malformed syntax facts are a miss, never an empty summary.
-                pass
-            else:
-                assert record is not None
-                record.refresh()
-                return summary
-    try:
-        tree = _parse_source_for_target(
-            snapshot.content, filename=str(path), target_python=target_python
-        )
-    except SyntaxError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}:{exc.lineno}, "
-            f"Python {target_python.short}) cannot parse source: {exc.msg}"
-        ) from exc
-    return python_namespace_summary(
-        tree,
-        package=python_package_name(module_name, is_package=path.name == "__init__.py"),
-        target_python=target_python.feature_version,
+    return _intrinsic_policy.stdlib_module_namespace_summary(
+        module_name, path, target_python=target_python
     )
 
 
@@ -872,7 +831,17 @@ def _stdlib_intrinsic_source_facts(
             )
             if scan is None:
                 raise ValueError("intrinsic metadata lacks current source requests")
-            facts = _decode_intrinsic_source_facts(payload.get("facts"), path, scan)
+            facts = _decode_intrinsic_source_facts(
+                payload.get("facts"),
+                path,
+                scan,
+                _intrinsic_policy.stdlib_module_namespace_summary(
+                    module_name,
+                    path,
+                    target_python=target_python,
+                    source=snapshot.content,
+                ),
+            )
         except ValueError:
             # A malformed cache is a miss. Source analysis errors still escape.
             count("rejected")
@@ -1252,6 +1221,32 @@ class _ImportScanAdmission(NamedTuple):
     purpose: SourceImportPurpose
 
 
+def _owner_record_identity(admission: _ImportScanAdmission) -> bytes:
+    """Bind compact owner data to every input the full record validates."""
+    return hashlib.sha256(
+        encode_frontend_payload(
+            (
+                _IMPORT_SCAN_CACHE_SCHEMA_VERSION,
+                sys.implementation.name,
+                sys.version,
+                admission.source_sha256,
+                admission.source_size,
+                admission.compiler_fingerprint,
+                admission.module_name,
+                admission.is_package,
+                admission.import_scan_mode,
+                admission.source_owner,
+                admission.source_arguments,
+                admission.body_selection.payload(),
+                admission.target_sys_platform,
+                admission.target_python.tag,
+                admission.runtime_catalog_owner,
+                admission.purpose.value,
+            )
+        )
+    ).digest()
+
+
 _ImportScanDecoder = Callable[[bytes, _ImportScanAdmission], _ImportScanRequests | None]
 
 
@@ -1315,6 +1310,7 @@ def _read_persisted_import_scan_record(
     runtime_catalog_owner: bool = False,
     purpose: SourceImportPurpose = SourceImportPurpose.EXECUTION,
     installed_initializer: Callable[[str], bytes | None] | None = None,
+    admitted_record: Callable[[str], None] | None = None,
 ) -> _ImportScanRequests | None:
     if snapshot is None:
         try:
@@ -1360,14 +1356,190 @@ def _read_persisted_import_scan_record(
         purpose,
     )
     scan = _operation_import_scan_decoder()(raw, admission)
-    if scan is not None and record is not None:
-        record.refresh()
+    if scan is not None:
+        if record is not None:
+            record.refresh()
+        if admitted_record is not None:
+            admitted_record(record.digest if record is not None else record_digest(raw))
     return scan
+
+
+def _valid_source_demands(demands: tuple[_SourceValueDemand, ...]) -> bool:
+    return not any(
+        item.phase not in get_args(SourceDemandPhase)
+        or item.argument_call is not None
+        and (item.phase != "opaque_argument" or item.argument_call[-1] != "Call")
+        or item.argument_count is not None
+        and (
+            type(item.argument_count) is not int
+            or item.argument_count < 0
+            or item.phase != "call"
+        )
+        for item in demands
+    )
+
+
+def _valid_source_values(
+    values: _SourceValueSummary,
+    source_owner: PythonSourceKey | None,
+    source_arguments: SourceStringArguments,
+) -> bool:
+    if any(
+        item.site[-1] not in {"Call", "Attribute"}
+        or not item.receivers
+        or item.names == ()
+        or source_owner is not None
+        and item.owner != source_owner
+        for item in values.attribute_writes
+    ) or len(set(values.attribute_writes)) != len(values.attribute_writes):
+        return False
+    if any(
+        not origins
+        for owner, names, _ in values.namespaces
+        if owner[-1] == "Module"
+        for _, origins in names
+    ):
+        return False
+    if any(
+        len(call.argument_strings) not in {0, len(call.arguments)}
+        or any(
+            name is not None and not isinstance(name, str)
+            for name in call.argument_strings
+        )
+        for call in values.calls
+    ):
+        return False
+    if any(
+        item.owner[-1] != PythonSourceProjection.CALL_NATIVE_INITIALIZER.value
+        or any(not isinstance(name, str) for name, _ in item.attributes)
+        for item in values.native_initializers
+    ) or len({item.owner for item in values.native_initializers}) != len(
+        values.native_initializers
+    ):
+        return False
+    if any(owner[-1] != "ClassDef" for owner, _ in values.bases) or len(
+        {owner for owner, _ in values.bases}
+    ) != len(values.bases):
+        return False
+    if len({item.owner for item in values.elements}) != len(values.elements):
+        return False
+    declarations = {item.owner: item for item in values.declarations}
+    if len(declarations) != len(values.declarations) or any(
+        owner[-1] not in {"FunctionDef", "AsyncFunctionDef", "Lambda", "GeneratorExp"}
+        or owner[-1] == "GeneratorExp"
+        and (positional or vararg is not None or keywords or kwarg is not None)
+        or any(arg[-1] != "arg" for arg in positional)
+        or vararg is not None
+        and vararg[-1] != "arg"
+        or len(set((*positional, *((vararg,) if vararg is not None else ()))))
+        != len(positional) + (vararg is not None)
+        or any(arg[-1] != "arg" for _, arg in keywords)
+        or kwarg is not None
+        and kwarg[-1] != "arg"
+        or len({name for name, _ in keywords}) != len(keywords)
+        or not required <= set(positional) | {arg for _, arg in keywords}
+        for owner, _, positional, vararg, keywords, kwarg, required in values.declarations
+    ):
+        return False
+    if len({item.owner for item in values.functions}) != len(values.functions) or any(
+        item.owner not in declarations
+        or item.returns_calls_only
+        and (not item.returned or any(key[-1] != "Call" for key in item.returned))
+        for item in values.functions
+    ):
+        return False
+    if source_owner is not None and (
+        any(
+            item.owner != source_owner or source_arguments
+            for item in values.activation_partitions
+        )
+        or any(item.owner != source_owner for item in values.functions)
+        or any(
+            not python_source_contains(source_owner, item.owner)
+            for item in values.declarations
+        )
+    ):
+        return False
+    if len({item.owner for item in values.activation_partitions}) != len(
+        values.activation_partitions
+    ) or any(
+        item.owner not in declarations
+        or len(item.classes) != len(declarations[item.owner].positional)
+        for item in values.activation_partitions
+    ):
+        return False
+    if (
+        any(not item.has_valid_source_form() for item in values.calls)
+        or len({item.owner for item in values.calls}) != len(values.calls)
+        or len({owner for owner, _ in values.callables}) != len(values.callables)
+        or any(not identities for _, identities in values.callables)
+        or any(
+            transfer.site.source[-1] != "Call"
+            or not transfer.identities
+            or possible_runtime_import_call_identities(transfer.identities, None)
+            != transfer.identities
+            or not transfer.returned_sources <= transfer.returned_exposed
+            or any(
+                (
+                    callable.behavior is PythonImportBehavior.FINDER
+                    and transfer.returned_modules
+                )
+                or (
+                    callable.behavior is not PythonImportBehavior.FALLBACK
+                    and transfer.returned_exposed
+                )
+                for identity, callable in IMPORT_CALLABLES.items()
+                if identity & transfer.identities
+            )
+            for transfer in values.call_imports
+        )
+        or any(
+            source[-1] not in {"Await", "YieldFrom"} for source, _ in values.completions
+        )
+        or any(
+            item.owner[-1]
+            not in {"FunctionDef", "AsyncFunctionDef", "Lambda", "GeneratorExp"}
+            for item in values.functions
+        )
+        or len({item.owner for item in values.functions}) != len(values.functions)
+        or len({owner for owner, _ in values.completions}) != len(values.completions)
+    ):
+        return False
+    if any(
+        not isinstance(name, str)
+        for _, names, _ in values.namespaces
+        for name, _ in names
+    ) or any(not isinstance(name, str) for _, name, _ in values.attributes):
+        return False
+    if len({(site, name) for site, name, _ in values.attributes}) != len(
+        values.attributes
+    ):
+        return False
+    return True
 
 
 def _decode_import_scan_payload(
     raw: bytes, admission: _ImportScanAdmission
 ) -> _ImportScanRequests | None:
+    if is_owner_record(raw):
+        if (
+            admission.source_owner is None
+            or admission.runtime_catalog_owner
+            or admission.import_scan_mode != "module_init"
+            or admission.body_selection.roots
+            or admission.purpose is not SourceImportPurpose.EXECUTION
+        ):
+            return None
+        result = read_owner_record(raw, _owner_record_identity(admission))
+        if (
+            result is None
+            or not _valid_source_demands(result.source_demands)
+            or not _valid_source_values(
+                result.source_values, admission.source_owner, admission.source_arguments
+            )
+        ):
+            return None
+        return result
     payload = _decode_source_record_json(raw)
     if payload is None:
         return None
@@ -1495,18 +1667,7 @@ def _decode_import_scan_payload(
                 "source_demands", 5
             )
         )
-        if any(
-            item.phase not in get_args(SourceDemandPhase)
-            or item.argument_call is not None
-            and (item.phase != "opaque_argument" or item.argument_call[-1] != "Call")
-            or item.argument_count is not None
-            and (
-                type(item.argument_count) is not int
-                or item.argument_count < 0
-                or item.phase != "call"
-            )
-            for item in demands
-        ):
+        if not _valid_source_demands(demands):
             return None
         sites = tuple(
             _decode_source_site(item)
@@ -1592,7 +1753,7 @@ def _decode_import_scan_payload(
                 PythonSourceCall(
                     decode_python_source_key(source),
                     _source_cache_origins(origins),
-                    _source_callable_mask(intrinsic_result, allow_other=True),
+                    source_callable_mask(intrinsic_result, allow_other=True),
                     tuple(
                         (
                             _source_argument_name(name),
@@ -1670,12 +1831,12 @@ def _decode_import_scan_payload(
                 for owner, origins in _source_cache_rows(raw_values["completions"], 2)
             ),
             tuple(
-                (decode_python_source_key(owner), _source_callable_mask(identities))
+                (decode_python_source_key(owner), source_callable_mask(identities))
                 for owner, identities in _source_cache_rows(raw_values["callables"], 2)
             ),
             tuple(
                 SourceImportCall(
-                    _source_callable_mask(identities),
+                    source_callable_mask(identities),
                     _decode_source_site(site),
                     _source_cache_strings(modules),
                     _source_cache_origins(origins),
@@ -1786,140 +1947,8 @@ def _decode_import_scan_payload(
                 )
             ),
         )
-        if any(
-            item.site[-1] not in {"Call", "Attribute"}
-            or not item.receivers
-            or item.names == ()
-            or admission.source_owner is not None
-            and item.owner != admission.source_owner
-            for item in values.attribute_writes
-        ) or len(set(values.attribute_writes)) != len(values.attribute_writes):
-            return None
-        if any(
-            not origins
-            for owner, names, _ in values.namespaces
-            if owner[-1] == "Module"
-            for _, origins in names
-        ):
-            return None
-        if any(
-            len(call.argument_strings) not in {0, len(call.arguments)}
-            or any(
-                name is not None and not isinstance(name, str)
-                for name in call.argument_strings
-            )
-            for call in values.calls
-        ):
-            return None
-        if any(
-            item.owner[-1] != PythonSourceProjection.CALL_NATIVE_INITIALIZER.value
-            or any(not isinstance(name, str) for name, _ in item.attributes)
-            for item in values.native_initializers
-        ) or len({item.owner for item in values.native_initializers}) != len(
-            values.native_initializers
-        ):
-            return None
-        if any(owner[-1] != "ClassDef" for owner, _ in values.bases) or len(
-            {owner for owner, _ in values.bases}
-        ) != len(values.bases):
-            return None
-        if len({item.owner for item in values.elements}) != len(values.elements):
-            return None
-        declarations = {item.owner: item for item in values.declarations}
-        if len(declarations) != len(values.declarations) or any(
-            owner[-1]
-            not in {"FunctionDef", "AsyncFunctionDef", "Lambda", "GeneratorExp"}
-            or owner[-1] == "GeneratorExp"
-            and (positional or vararg is not None or keywords or kwarg is not None)
-            or any(arg[-1] != "arg" for arg in positional)
-            or vararg is not None
-            and vararg[-1] != "arg"
-            or len(set((*positional, *((vararg,) if vararg is not None else ()))))
-            != len(positional) + (vararg is not None)
-            or any(arg[-1] != "arg" for _, arg in keywords)
-            or kwarg is not None
-            and kwarg[-1] != "arg"
-            or len({name for name, _ in keywords}) != len(keywords)
-            or not required <= set(positional) | {arg for _, arg in keywords}
-            for owner, _, positional, vararg, keywords, kwarg, required in values.declarations
-        ):
-            return None
-        if len({item.owner for item in values.functions}) != len(
-            values.functions
-        ) or any(
-            item.owner not in declarations
-            or item.returns_calls_only
-            and (not item.returned or any(key[-1] != "Call" for key in item.returned))
-            for item in values.functions
-        ):
-            return None
-        if admission.source_owner is not None and (
-            any(
-                item.owner != admission.source_owner or admission.source_arguments
-                for item in values.activation_partitions
-            )
-            or any(item.owner != admission.source_owner for item in values.functions)
-            or any(
-                not python_source_contains(admission.source_owner, item.owner)
-                for item in values.declarations
-            )
-        ):
-            return None
-        if len({item.owner for item in values.activation_partitions}) != len(
-            values.activation_partitions
-        ) or any(
-            item.owner not in declarations
-            or len(item.classes) != len(declarations[item.owner].positional)
-            for item in values.activation_partitions
-        ):
-            return None
-        if (
-            any(not item.has_valid_source_form() for item in values.calls)
-            or len({item.owner for item in values.calls}) != len(values.calls)
-            or len({owner for owner, _ in values.callables}) != len(values.callables)
-            or any(not identities for _, identities in values.callables)
-            or any(
-                transfer.site.source[-1] != "Call"
-                or not transfer.identities
-                or possible_runtime_import_call_identities(transfer.identities, None)
-                != transfer.identities
-                or not transfer.returned_sources <= transfer.returned_exposed
-                or any(
-                    (
-                        callable.behavior is PythonImportBehavior.FINDER
-                        and transfer.returned_modules
-                    )
-                    or (
-                        callable.behavior is not PythonImportBehavior.FALLBACK
-                        and transfer.returned_exposed
-                    )
-                    for identity, callable in IMPORT_CALLABLES.items()
-                    if identity & transfer.identities
-                )
-                for transfer in values.call_imports
-            )
-            or any(
-                source[-1] not in {"Await", "YieldFrom"}
-                for source, _ in values.completions
-            )
-            or any(
-                item.owner[-1]
-                not in {"FunctionDef", "AsyncFunctionDef", "Lambda", "GeneratorExp"}
-                for item in values.functions
-            )
-            or len({item.owner for item in values.functions}) != len(values.functions)
-            or len({owner for owner, _ in values.completions})
-            != len(values.completions)
-        ):
-            return None
-        if any(
-            not isinstance(name, str)
-            for _, names, _ in values.namespaces
-            for name, _ in names
-        ) or any(not isinstance(name, str) for _, name, _ in values.attributes):
-            return None
-        if len({(site, name) for site, name, _ in values.attributes}) != len(
-            values.attributes
+        if not _valid_source_values(
+            values, admission.source_owner, admission.source_arguments
         ):
             return None
     except (KeyError, TypeError, ValueError, IndexError):
@@ -2220,34 +2249,55 @@ def _write_persisted_import_scan(
     namespace_premise: PythonNamespacePremise | None = None,
     native_support_function_roots: tuple[str, ...] = (),
     scan: _ImportScanRequests,
+    resident: ResidentTransfer | None = None,
     snapshot: _module_source.PythonSourceSnapshot,
     target_sys_platform: str | None = None,
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
     runtime_catalog_owner: bool = False,
     purpose: SourceImportPurpose = SourceImportPurpose.EXECUTION,
-) -> None:
+) -> str | None:
     if snapshot.path != path:
         raise ValueError("source scan snapshot path mismatch")
     identity = {"size": len(snapshot.content), "source_sha256": snapshot.sha256}
     # A publication is for the captured generation, never a later pathname hash.
     if not _module_source._payload_source_matches(identity, path, path.stat()):
         return
-    payload_value = _import_scan_payload(
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode=import_scan_mode,
-        source_owner=source_owner,
-        source_arguments=source_arguments,
-        native_support_function_roots=native_support_function_roots,
-        scan=scan,
-        source_sha256=snapshot.sha256,
-        source_size=len(snapshot.content),
-        target_sys_platform=target_sys_platform,
-        target_python=target_python,
-        runtime_catalog_owner=runtime_catalog_owner,
-        purpose=purpose,
-    )
-    payload = encode_frontend_payload(payload_value)
+    if resident is not None:
+        admission = _ImportScanAdmission(
+            snapshot.sha256,
+            len(snapshot.content),
+            _import_scan_tooling_fingerprint(),
+            module_name,
+            is_package,
+            import_scan_mode,
+            source_owner,
+            source_arguments,
+            ModuleBodySelection.from_requested_roots(native_support_function_roots),
+            target_sys_platform,
+            target_python,
+            runtime_catalog_owner,
+            purpose,
+        )
+        payload = encode_owner_record(
+            _owner_record_identity(admission), resident.answer
+        )
+    else:
+        payload_value = _import_scan_payload(
+            module_name=module_name,
+            is_package=is_package,
+            import_scan_mode=import_scan_mode,
+            source_owner=source_owner,
+            source_arguments=source_arguments,
+            native_support_function_roots=native_support_function_roots,
+            scan=scan,
+            source_sha256=snapshot.sha256,
+            source_size=len(snapshot.content),
+            target_sys_platform=target_sys_platform,
+            target_python=target_python,
+            runtime_catalog_owner=runtime_catalog_owner,
+            purpose=purpose,
+        )
+        payload = encode_frontend_payload(payload_value)
     record_key = _import_scan_cache_key(
         path,
         module_name=module_name,
@@ -2263,4 +2313,4 @@ def _write_persisted_import_scan(
         runtime_catalog_owner=runtime_catalog_owner,
         purpose=purpose,
     )
-    frontend_record_files().put("import-scan", record_key, payload)
+    return frontend_record_files().put_with_digest("import-scan", record_key, payload)

@@ -22,6 +22,7 @@ pub(crate) struct DaemonJobRequest {
 pub(crate) enum DaemonIrSource {
     Probe(Vec<molt_ir::addressed_program::FunctionDigest>),
     Lease(String),
+    Prepared(u64),
 }
 
 /// The artifact a daemon job builds. The daemon serves native and WASM jobs
@@ -42,6 +43,10 @@ pub(crate) struct DaemonRequest {
     pub(crate) config_digest: Option<String>,
     pub(crate) jobs: Option<Vec<DaemonJobRequest>>,
     /// One discovery wave's module-local syntax facts (HF-938).
+    pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionRequest>,
+    pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansRequest>,
+    pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareRequest>,
+    pub(crate) link_release: Option<super::super::schema_generated::LinkReleaseRequest>,
     pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsRequest>,
     /// The request's backend settings, installed per compiling thread.
     pub(crate) environment: std::sync::Arc<molt_backend::backend_environment::BackendEnvironment>,

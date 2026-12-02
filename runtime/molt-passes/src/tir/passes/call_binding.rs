@@ -1,4 +1,4 @@
-//! Compile-time argument binding of keyword calls (HF-670).
+//! Compile-time argument binding of keyword calls and captured function objects (HF-670).
 //!
 //! A source call with named keywords crosses the wire as one `call_keywords`:
 //! its callee, its positional values, its keyword values (all evaluated in
@@ -25,6 +25,12 @@
 //! which binds as CPython does and raises CPython's `TypeError` where CPython
 //! does. Each such refusal is a build diagnostic (`MOLT_INLINE_STATS=1`, the
 //! module phase's report, and `tir/call_binding.txt`), never an error.
+//! Captured positional calls use the same signature and parameter layout,
+//! with live default probes and the original call on unresolved paths.
+
+mod captured;
+mod expand;
+pub use captured::bind_captured_calls;
 
 use molt_ir::FunctionId;
 use molt_ir::OpKind;
@@ -129,6 +135,15 @@ fn binding(
     let positional = supplied - names.len();
     let sources =
         bind_static_call(&signature, positional, &names).map_err(|refusal| refusal.describe())?;
+    if let Some(index) = sources.iter().find_map(|source| match source {
+        ParameterSource::KeywordOnlyDefault(index) => Some(*index),
+        _ => None,
+    }) {
+        return Err(format!(
+            "keyword-only parameter `{}` is left to its default",
+            signature.keyword_only[index]
+        ));
+    }
     if sources
         .iter()
         .any(|source| matches!(source, ParameterSource::PositionalDefault(_)))
@@ -225,8 +240,8 @@ fn rewrite_positional(
                 built.push(build);
                 (dict, adopted)
             }
-            ParameterSource::PositionalDefault(_) => {
-                unreachable!("binding refuses a positional default")
+            ParameterSource::PositionalDefault(_) | ParameterSource::KeywordOnlyDefault(_) => {
+                unreachable!("keyword binding above refused any omitted default")
             }
         };
         operands.push(operand);
@@ -269,7 +284,22 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
     for (index, function) in module.functions.iter_mut().enumerate() {
         let mut changed = false;
         let mut keyword_builders: HashSet<ValueId> = HashSet::default();
-        let block_ids: Vec<_> = function.blocks.keys().copied().collect();
+        let block_ids: Vec<_> = function
+            .blocks
+            .iter()
+            .filter_map(|(&id, block)| {
+                block
+                    .ops
+                    .iter()
+                    .any(|op| {
+                        matches!(
+                            op.origin,
+                            Some(OpKind::CallKeywords | OpKind::CallargsPushKw)
+                        )
+                    })
+                    .then_some(id)
+            })
+            .collect();
         for block_id in block_ids {
             let mut ops = std::mem::take(&mut function.blocks.get_mut(&block_id).unwrap().ops);
             let mut spliced = Vec::with_capacity(ops.len());

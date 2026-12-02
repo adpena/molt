@@ -152,6 +152,13 @@ an untyped argument) or cold. A bracket that stays on a hot operation costs one 
 one bind per binding and one unlink, still far less than the heap task it replaces. The
 operation's own Origin check follows the unlink and takes 4.2.
 
+When a hot observer bracket survives, restore the caller and inlining statistics before
+trying a reduced set of call sites. A retry must remove at least one admitted site and
+leave at least one site to try. With a fixed observable-site mask this permits at most one
+reduced attempt. Check the observer again on that attempt. A surviving bracket restores
+the original caller, even when it came from a remaining packed wrapper or exceptional
+continuation.
+
 ### 4.5 Frame-state bindings
 
 - **Fusion.** The slot plan (`generator_fusion/slots.rs`) gives every user frame slot its
@@ -174,10 +181,16 @@ operation's own Origin check follows the unlink and takes 4.2.
 - **Inliner.** A home store (`frame_home_store`, `value` = code slot) is the binding's
   definition. The one binding query (`frame_home_placement::HomeBindings`, placement's own
   forward analysis run with no store deleted) gives each observer point, per home, the SSA value
-  that holds its binding (a store's operand, or the block parameter every edge passes it in), an
-  empty home (entry before the first store, or `del`), or an unknown binding; key = code slot
-  (`KeySpace::CodeSlot`). An observer point with an unknown binding refuses as `UnknownBinding`;
-  a home stored more than once is described wherever one value holds it. A callee with cell homes
+  that holds its binding (a store's operand, or the block parameter every edge passes it in), a
+  join (`HomeBinding::Joined`), an empty home (entry before the first store, or `del`), or an
+  unknown binding; key = code slot (`KeySpace::CodeSlot`). A join is a block whose edges are all
+  normal edges each holding the binding in a raw scalar of one type that owns no reference, with
+  no parameter passing it: two versions of one loop (`checked_int_loops`) leave through one exit
+  holding the counter in two values. Each join carries a witness of its scalar type. A later
+  join checks that type against every incoming value, including earlier joins. The splice adds
+  the typed parameter to the cloned block and passes each predecessor’s value. An observer point with an unknown binding
+  refuses as `UnknownBinding`; a home stored more than once is described wherever one value or
+  one join holds it. A callee with cell homes
   (`frame_home_cell`, `frame_home_private_cell`), `frame_home_take`, `frame_home_clear` or
   `frame_locals_set` is refused until those transitions have a frame-state form.
 - **Location.** The callee's reaching publication at the point
@@ -231,8 +244,8 @@ operands exact ints), a handler that sets `frame.f_locals["limit"] = 0` stops th
 release, as it does on CPython 3.15.2. A fused body must do the same.
 
 The writer is a use that may write, not a read (2026-11-18). The scanner classifies each
-`f_locals` use as it classifies a namespace mapping's (`_item_write`, `_MappingFlow` in
-`python_namespace_writes.py`): an item store or delete, a writing method, a return, a store or a
+`f_locals` use as it classifies a namespace mapping's (`item_write`, `MappingFlow` in
+`runtime/molt-discovery/src/namespace_summary.rs`): an item store or delete, a writing method, a return, a store or a
 call argument a callee may write through records a writer; an item read, a read method,
 membership, iteration, a whole-read builtin or a local alias only read does not. Measured on
 LLVM release at the 3.15 target, the generator idiom in a program whose only `f_locals` use is

@@ -17,7 +17,9 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use crate::builtins::numbers::index_i64_with_overflow;
+use crate::builtins::numbers::optional_index_ssize_from_obj;
+use crate::object::ops_compare::{CompareBoolOutcome, CompareOp, rich_compare_op_bool};
+use crate::object::sequence_index::SequenceIndexReader;
 use crate::{
     FunctionCallAbi, PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_CODE, TYPE_ID_FUNCTION, TYPE_ID_MODULE,
     TYPE_ID_STRING, TYPE_ID_TUPLE, alloc_bound_method_obj, alloc_code_obj, alloc_dict_with_pairs,
@@ -25,8 +27,8 @@ use crate::{
     bound_method_func_bits, builtin_classes, call_callable1, call_callable2, dec_ref_bits,
     dict_get_in_place, dynamic_attr_name_bits, ensure_function_code_bits, exception_pending,
     function_globals_bits, function_set_closure_bits, function_set_globals_bits,
-    function_set_trampoline_ptr, inc_ref_bits, is_truthy, missing_bits, module_dict_bits,
-    molt_getattr_builtin_attached_body, molt_getitem_method_attached_body, molt_iter_attached_body,
+    function_set_trampoline_ptr, inc_ref_bits, index_ssize_from_obj, int_bits_from_i64, is_truthy,
+    missing_bits, module_dict_bits, molt_getattr_builtin_attached_body, molt_iter_attached_body,
     obj_from_bits, object_class_bits, object_type_id, raise_exception, string_obj_to_owned, to_i64,
     type_name,
 };
@@ -676,150 +678,140 @@ pub(crate) fn molt_this_payload_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     })
 }
 
-fn bisect_normalize_bounds(
-    _py: &crate::PyToken<'_>,
-    seq_bits: u64,
-    lo_bits: u64,
-    hi_bits: u64,
-) -> Result<(i64, i64), u64> {
-    let lo_err = format!(
-        "'{}' object cannot be interpreted as an integer",
-        type_name(_py, obj_from_bits(lo_bits))
-    );
-    let Some(lo) = index_i64_with_overflow(_py, lo_bits, lo_err.as_str(), None) else {
-        return Err(MoltObject::none().bits());
-    };
-    if lo < 0 {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "lo must be non-negative",
-        ));
+fn bisect_parse_bounds(py: &crate::PyToken<'_>, lo_bits: u64, hi_bits: u64) -> Option<(i64, i64)> {
+    let lo = index_ssize_from_obj(py, lo_bits);
+    if exception_pending(py) {
+        return None;
     }
-
-    let seq_len_bits = crate::molt_len_attached_body(_py, seq_bits);
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
+    // 3.15 validates lo in its converter, before converting hi or calling key.
+    if lo < 0 && crate::object::ops_sys::runtime_target_minor(py) >= 15 {
+        return raise_exception(py, BuiltinExc::ValueError, "lo cannot be negative");
     }
-    let Some(seq_len) = to_i64(obj_from_bits(seq_len_bits)) else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "object has no usable length for bisect",
-        ));
-    };
-    if !obj_from_bits(seq_len_bits).is_none() {
-        dec_ref_bits(_py, seq_len_bits);
-    }
-
-    let hi = if obj_from_bits(hi_bits).is_none() {
-        seq_len
-    } else {
-        let hi_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(hi_bits))
-        );
-        let Some(value) = index_i64_with_overflow(_py, hi_bits, hi_err.as_str(), None) else {
-            return Err(MoltObject::none().bits());
-        };
-        value
-    };
-    Ok((lo, hi))
+    Some((lo, optional_index_ssize_from_obj(py, hi_bits, -1)?))
 }
 
 fn bisect_find_index(
-    _py: &crate::PyToken<'_>,
+    py: &crate::PyToken<'_>,
     seq_bits: u64,
     x_bits: u64,
-    mut lo: i64,
-    mut hi: i64,
+    (mut lo, mut hi): (i64, i64),
     key_bits: u64,
     left: bool,
-) -> Result<i64, u64> {
+) -> Option<i64> {
+    if lo < 0 {
+        return raise_exception(py, BuiltinExc::ValueError, "lo must be non-negative");
+    }
+    let (reader, length) = SequenceIndexReader::prepare(py, seq_bits, hi == -1)?;
+    if let Some(length) = length {
+        hi = length;
+    }
+    let has_key = !obj_from_bits(key_bits).is_none();
     while lo < hi {
-        let mid = (lo + hi) / 2;
-        let mid_bits = MoltObject::from_int(mid).bits();
-        let item_bits = molt_getitem_method_attached_body(_py, seq_bits, mid_bits);
-        if exception_pending(_py) {
-            return Err(MoltObject::none().bits());
+        let mid = lo + (hi - lo) / 2;
+        let item_bits = reader.read(py, mid as isize);
+        if exception_pending(py) {
+            return None;
         }
 
-        let mut key_result_bits = item_bits;
-        let mut release_key = false;
-        if !obj_from_bits(key_bits).is_none() {
-            key_result_bits = unsafe { call_callable1(_py, key_bits, item_bits) };
-            if exception_pending(_py) {
-                if !obj_from_bits(item_bits).is_none() {
-                    dec_ref_bits(_py, item_bits);
-                }
-                return Err(MoltObject::none().bits());
+        let value_bits = if has_key {
+            let value = unsafe { call_callable1(py, key_bits, item_bits) };
+            dec_ref_bits(py, item_bits);
+            if exception_pending(py) {
+                return None;
             }
-            release_key = true;
-        }
-
-        let lt_bits = if left {
-            crate::molt_lt_attached_body(_py, key_result_bits, x_bits)
+            value
         } else {
-            crate::molt_lt_attached_body(_py, x_bits, key_result_bits)
+            item_bits
         };
-        if exception_pending(_py) {
-            if release_key && !obj_from_bits(key_result_bits).is_none() {
-                dec_ref_bits(_py, key_result_bits);
-            }
-            if !obj_from_bits(item_bits).is_none() {
-                dec_ref_bits(_py, item_bits);
-            }
-            return Err(MoltObject::none().bits());
-        }
 
-        if left {
-            if is_truthy(_py, obj_from_bits(lt_bits)) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        } else if is_truthy(_py, obj_from_bits(lt_bits)) {
-            hi = mid;
+        let (lhs, rhs) = if left {
+            (value_bits, x_bits)
         } else {
+            (x_bits, value_bits)
+        };
+        let outcome =
+            rich_compare_op_bool(py, obj_from_bits(lhs), obj_from_bits(rhs), CompareOp::Lt);
+        dec_ref_bits(py, value_bits);
+        let less = match outcome {
+            CompareBoolOutcome::True => true,
+            CompareBoolOutcome::False => false,
+            CompareBoolOutcome::Error | CompareBoolOutcome::NotComparable => return None,
+        };
+        if less == left {
             lo = mid + 1;
-        }
-
-        if release_key && !obj_from_bits(key_result_bits).is_none() {
-            dec_ref_bits(_py, key_result_bits);
-        }
-        if !obj_from_bits(item_bits).is_none() {
-            dec_ref_bits(_py, item_bits);
+        } else {
+            hi = mid;
         }
     }
-    Ok(lo)
+    Some(lo)
 }
 
-fn bisect_insert_at(
-    _py: &crate::PyToken<'_>,
-    seq_bits: u64,
-    pos: i64,
-    x_bits: u64,
-) -> Result<(), u64> {
-    let missing = missing_bits(_py);
-    let Some(insert_name_bits) = crate::NameId::Insert.owned_bits(_py) else {
-        return Err(MoltObject::none().bits());
+fn bisect_insert_at(py: &crate::PyToken<'_>, seq_bits: u64, pos: i64, x_bits: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    let Some(insert_name_bits) = crate::NameId::Insert.owned_bits(py) else {
+        return none;
     };
-    let insert_bits = molt_getattr_builtin_attached_body(_py, seq_bits, insert_name_bits, missing);
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
+    let insert_bits =
+        molt_getattr_builtin_attached_body(py, seq_bits, insert_name_bits, missing_bits(py));
+    dec_ref_bits(py, insert_name_bits);
+    if exception_pending(py) {
+        return none;
     }
-    let pos_bits = MoltObject::from_int(pos).bits();
-    let out_bits = unsafe { call_callable2(_py, insert_bits, pos_bits, x_bits) };
-    if !obj_from_bits(insert_bits).is_none() {
-        dec_ref_bits(_py, insert_bits);
+    let pos_bits = int_bits_from_i64(py, pos);
+    if !exception_pending(py) {
+        let out_bits = unsafe { call_callable2(py, insert_bits, pos_bits, x_bits) };
+        dec_ref_bits(py, out_bits);
     }
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
+    dec_ref_bits(py, pos_bits);
+    dec_ref_bits(py, insert_bits);
+    none
+}
+
+fn bisect_search(
+    py: &crate::PyToken<'_>,
+    seq_bits: u64,
+    x_bits: u64,
+    lo_bits: u64,
+    hi_bits: u64,
+    key_bits: u64,
+    left: bool,
+) -> u64 {
+    bisect_parse_bounds(py, lo_bits, hi_bits)
+        .and_then(|bounds| bisect_find_index(py, seq_bits, x_bits, bounds, key_bits, left))
+        .map_or_else(
+            || MoltObject::none().bits(),
+            |pos| int_bits_from_i64(py, pos),
+        )
+}
+
+fn bisect_insort(
+    py: &crate::PyToken<'_>,
+    seq_bits: u64,
+    x_bits: u64,
+    lo_bits: u64,
+    hi_bits: u64,
+    key_bits: u64,
+    left: bool,
+) -> u64 {
+    let none = MoltObject::none().bits();
+    let Some(bounds) = bisect_parse_bounds(py, lo_bits, hi_bits) else {
+        return none;
+    };
+    let has_key = !obj_from_bits(key_bits).is_none();
+    let search_x_bits = if has_key {
+        let bits = unsafe { call_callable1(py, key_bits, x_bits) };
+        if exception_pending(py) {
+            return none;
+        }
+        bits
+    } else {
+        x_bits
+    };
+    let pos = bisect_find_index(py, seq_bits, search_x_bits, bounds, key_bits, left);
+    if has_key {
+        dec_ref_bits(py, search_x_bits);
     }
-    if !obj_from_bits(out_bits).is_none() {
-        dec_ref_bits(_py, out_bits);
-    }
-    Ok(())
+    pos.map_or(none, |pos| bisect_insert_at(py, seq_bits, pos, x_bits))
 }
 
 pub(crate) fn molt_bisect_left_attached_body(
@@ -831,15 +823,7 @@ pub(crate) fn molt_bisect_left_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (lo, hi) = match bisect_normalize_bounds(_py, seq_bits, lo_bits, hi_bits) {
-            Ok(bounds) => bounds,
-            Err(bits) => return bits,
-        };
-        let pos = match bisect_find_index(_py, seq_bits, x_bits, lo, hi, key_bits, true) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        MoltObject::from_int(pos).bits()
+        bisect_search(_py, seq_bits, x_bits, lo_bits, hi_bits, key_bits, true)
     })
 }
 
@@ -852,15 +836,7 @@ pub(crate) fn molt_bisect_right_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (lo, hi) = match bisect_normalize_bounds(_py, seq_bits, lo_bits, hi_bits) {
-            Ok(bounds) => bounds,
-            Err(bits) => return bits,
-        };
-        let pos = match bisect_find_index(_py, seq_bits, x_bits, lo, hi, key_bits, false) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        MoltObject::from_int(pos).bits()
+        bisect_search(_py, seq_bits, x_bits, lo_bits, hi_bits, key_bits, false)
     })
 }
 
@@ -873,35 +849,7 @@ pub(crate) fn molt_bisect_insort_left_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (lo, hi) = match bisect_normalize_bounds(_py, seq_bits, lo_bits, hi_bits) {
-            Ok(bounds) => bounds,
-            Err(bits) => return bits,
-        };
-        let search_x_bits = if obj_from_bits(key_bits).is_none() {
-            x_bits
-        } else {
-            let bits = unsafe { call_callable1(_py, key_bits, x_bits) };
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
-            }
-            bits
-        };
-        let pos = match bisect_find_index(_py, seq_bits, search_x_bits, lo, hi, key_bits, true) {
-            Ok(value) => value,
-            Err(bits) => {
-                if !obj_from_bits(key_bits).is_none() && !obj_from_bits(search_x_bits).is_none() {
-                    dec_ref_bits(_py, search_x_bits);
-                }
-                return bits;
-            }
-        };
-        if !obj_from_bits(key_bits).is_none() && !obj_from_bits(search_x_bits).is_none() {
-            dec_ref_bits(_py, search_x_bits);
-        }
-        if let Err(bits) = bisect_insert_at(_py, seq_bits, pos, x_bits) {
-            return bits;
-        }
-        MoltObject::none().bits()
+        bisect_insort(_py, seq_bits, x_bits, lo_bits, hi_bits, key_bits, true)
     })
 }
 
@@ -914,35 +862,7 @@ pub(crate) fn molt_bisect_insort_right_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (lo, hi) = match bisect_normalize_bounds(_py, seq_bits, lo_bits, hi_bits) {
-            Ok(bounds) => bounds,
-            Err(bits) => return bits,
-        };
-        let search_x_bits = if obj_from_bits(key_bits).is_none() {
-            x_bits
-        } else {
-            let bits = unsafe { call_callable1(_py, key_bits, x_bits) };
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
-            }
-            bits
-        };
-        let pos = match bisect_find_index(_py, seq_bits, search_x_bits, lo, hi, key_bits, false) {
-            Ok(value) => value,
-            Err(bits) => {
-                if !obj_from_bits(key_bits).is_none() && !obj_from_bits(search_x_bits).is_none() {
-                    dec_ref_bits(_py, search_x_bits);
-                }
-                return bits;
-            }
-        };
-        if !obj_from_bits(key_bits).is_none() && !obj_from_bits(search_x_bits).is_none() {
-            dec_ref_bits(_py, search_x_bits);
-        }
-        if let Err(bits) = bisect_insert_at(_py, seq_bits, pos, x_bits) {
-            return bits;
-        }
-        MoltObject::none().bits()
+        bisect_insort(_py, seq_bits, x_bits, lo_bits, hi_bits, key_bits, false)
     })
 }
 

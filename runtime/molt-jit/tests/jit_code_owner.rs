@@ -200,6 +200,7 @@ fn program() -> SimpleIR {
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
         }],
         profile: None,
     }

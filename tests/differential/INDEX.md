@@ -1,6 +1,6 @@
 # Differential Test Index
 
-Last updated: 2026-03-19
+Last updated: 2026-12-02
 
 This directory is the canonical home for Molt differential tests.
 
@@ -37,6 +37,13 @@ UV_NO_SYNC=1 uv run python3 -u tests/molt_diff.py \
 
 ## Fresh Evidence
 
+- 2026-12-02 HF-682 V4d, macOS arm64, CPython 3.15.2. The dev candidate passed all seven
+  files and 20 backend comparisons on Cranelift, LLVM and Wasm. `literal_cells_threads.py`
+  selected Cranelift and LLVM because Wasm has no threads. The other cases were
+  `literal_cells.py`, `memory_error_sized.py`, `release_through_field_finalizer.py`,
+  `virtual_container_frame_observers.py`, `virtual_object_escapes.py` and
+  `gc_collection_at_poll.py`. The memory guard closed with no test failures and
+  a 3.94 GB peak process-tree RSS.
 - 2026-03-19 targeted recovery:
   - serializer blocker fixed for persisted module-analysis caches with `bytes` defaults;
   - targeted builtins-symbol differential cases now pass:

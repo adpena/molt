@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 8
+version = 11
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -26,6 +26,40 @@ variants = [
   "parse_refused",
   # The parser admits it, but its symbol table raises a compile-time `SyntaxError`.
   "symtable_refused",
+]
+
+[[enum]]
+name = "NamespaceWriteConstruct"
+doc = "How one row reaches a module namespace (`PythonNamespaceWriteConstruct`)."
+variants = [
+  # `module.name = value`, `del module.name`, `module.name += value`.
+  "attribute",
+  # `setattr`/`delattr` or `__setattr__`/`__delattr__` on a module.
+  "setattr",
+  # An item write on `module.__dict__`, `vars(module)` or a `sys.modules`-reached namespace.
+  "namespace",
+  # A mutation of `sys.modules`, `sys.meta_path`, `sys.path_hooks` or `sys.path_importer_cache`.
+  "import_hooks",
+  # A write or delete of one `sys.modules` entry.
+  "import_binding",
+  # An import under a handler that can swallow its failure.
+  "guarded_import",
+  # A read of a namespace mapping by identity, not a write.
+  "reflection",
+  # A read of a code object used other than for `co_*` metadata.
+  "code",
+  # A named attribute store on a receiver that is not syntactically a module.
+  "member_store",
+  # The same on a receiver proven to hold a function or class object.
+  "local_definition_store",
+  # The same with a computed name.
+  "computed_member_store",
+  # A use of a frame's `f_locals` that may write through it.
+  "frame_locals",
+  # A module value that escapes.
+  "module_escape",
+  # This module's own value escapes (`sys.modules[__name__]`).
+  "own_module_escape",
 ]
 
 [[enum]]
@@ -49,12 +83,15 @@ fields = [
   { name = "key", type = "str", doc = "The SHA-256 of the source text as UTF-8 (`\\n` line ends, no BOM): the store key." },
   { name = "path", type = "str?", doc = "A UTF-8 file whose decoded text has this key; read only when no record is stored." },
   { name = "text", type = "str?", doc = "The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file)." },
+  { name = "package", type = "str?", doc = "The module's `__package__`: the namespace summary resolves relative imports against it; null for none." },
+  { name = "support_roots", type = "[str]", doc = "A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice." },
 ]
 
 [[struct]]
 name = "SyntaxFactsRequest"
 doc = "One discovery wave: every newly admitted source, described for one target minor."
 fields = [
+  { name = "operation", type = "u64?", doc = "Resident source operation, or null for a stateless query." },
   { name = "target_minor", type = "u8", doc = "The CPython 3.x minor whose grammar and symbol table apply (12-15)." },
   { name = "store", type = "str?", doc = "The content-addressed table store root, or null for none." },
   { name = "sources", type = "[SyntaxFactsSource]" },
@@ -87,15 +124,62 @@ fields = [
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
   { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
+  { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },
+]
+
+[[struct]]
+name = "StringBound"
+doc = "A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`)."
+fields = [
+  { name = "prefix", type = "str" },
+  { name = "suffix", type = "str" },
+  { name = "minimum", type = "u64" },
+]
+
+[[struct]]
+name = "BorrowRequirement"
+doc = "A call that must borrow its positional argument for a module value to stay local (`ModuleBorrowRequirement`)."
+fields = [
+  { name = "call", type = "SourceKey" },
+  { name = "position", type = "u32" },
+]
+
+[[struct]]
+name = "NamespaceWriteRow"
+doc = "One write to a module namespace (`PythonNamespaceWrite`)."
+fields = [
+  { name = "module", type = "str?", doc = "The receiver's absolute dotted spelling; null for a namespace a computed `sys.modules` key reaches." },
+  { name = "name", type = "str?", doc = "The written name; null when it is computed." },
+  { name = "construct", type = "NamespaceWriteConstruct" },
+  { name = "line", type = "u32" },
+  { name = "source_owner", type = "SourceKey?", doc = "The deferred body that runs the write; null at module or class execution." },
+  { name = "source_site", type = "SourceKey?", doc = "An `import_binding` row's cache operation." },
+  { name = "key_bound", type = "StringBound?", doc = "The spelling bound of a computed import key or member name." },
+  { name = "initialized", type = "[str]", doc = "A `guarded_import` row's modules whose bodies have completed whenever it runs, sorted." },
+  { name = "key_source", type = "SourceKey?", doc = "The expression supplying a computed cache key or member name." },
+  { name = "borrowed_if", type = "[BorrowRequirement]", doc = "Every use that must borrow for the module value to stay local, sorted." },
+]
+
+[[struct]]
+name = "NamespaceSummaryFacts"
+doc = "The raw namespace-write summary of one source (`PythonNamespaceSummary`, HF-226)."
+fields = [
+  { name = "own_names", type = "[str]?", doc = "Sorted globals the module's deferred code may rebind; null when it reflects its own namespace." },
+  { name = "foreign_writes", type = "[NamespaceWriteRow]", doc = "Rows in source order (`_source_order`)." },
+  { name = "own_reflection_line", type = "u32", doc = "The first line that reflects the module's own namespace dynamically; 0 for none." },
+  { name = "own_namespace_line", type = "u32", doc = "The first line whose code reaches the module's own mapping; 0 for none." },
 ]
 
 [[struct]]
 name = "ModuleSyntaxFacts"
-doc = "One source's module-local syntax facts for one target minor: the stored table record."
+doc = "One source's module-local syntax facts for one target minor, package and selection: the stored table record."
 fields = [
   { name = "key", type = "str" },
+  { name = "package", type = "str?" },
+  { name = "support_roots", type = "[str]" },
   { name = "outcome", type = "SyntaxFactsOutcome" },
   { name = "names", type = "ModuleNamesFacts?", doc = "Present exactly when the outcome is `facts`." },
+  { name = "namespace", type = "NamespaceSummaryFacts?", doc = "Present unless the outcome is `parse_refused` or a support root names no top-level binding." },
   { name = "refusal", type = "str?", doc = "The parser or symbol-table message of a refused source." },
 ]
 
@@ -114,4 +198,410 @@ fields = [
   { name = "producer", type = "str", doc = "The producer fingerprint: the digest of the molt-discovery sources that computed the facts." },
   { name = "results", type = "[SyntaxFactsResult]" },
   { name = "elapsed_us", type = "u64", doc = "Producer wall time for the wave, in microseconds." },
+]
+
+[[struct]]
+name = "OwnerScanArgument"
+doc = "A finite string supplied to a declaration parameter."
+fields = [
+  { name = "slot", type = "u32" },
+  { name = "value", type = "str" },
+]
+
+[[struct]]
+name = "DeferredOwnerQuery"
+doc = "A source key and proved argument values for one executable body."
+fields = [
+  { name = "owner", type = "SourceKey" },
+  { name = "arguments", type = "[OwnerScanArgument]" },
+]
+
+[[struct]]
+name = "OwnerScanPremise"
+doc = "The local binding inputs shared by a batch from one admitted source."
+fields = [
+  { name = "foreign_writes", type = "[str]?" },
+  { name = "foreign_universe", type = "[str]?" },
+  { name = "noncanonical_imports", type = "[str]" },
+  { name = "member_writes", type = "[u64]" },
+  { name = "entry_member_writes", type = "[u64]" },
+  { name = "code_rebinding", type = "bool" },
+  { name = "opaque_activation_sources", type = "[SourceKey]?" },
+]
+
+[[struct]]
+name = "OwnerScansRequest"
+doc = "A batch from one source revision. The source descriptor identifies its normalized UTF-8 text."
+fields = [
+  { name = "operation", type = "u64", doc = "The producer client operation that owns this source revision." },
+  { name = "target_minor", type = "u8" },
+  { name = "target_sys_platform", type = "str?" },
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "module_name", type = "str?" },
+  { name = "is_package", type = "bool" },
+  { name = "source_execution_names", type = "[str]", doc = "Reference spellings used by the source execution resolver." },
+  { name = "premise", type = "OwnerScanPremise" },
+  { name = "queries", type = "[DeferredOwnerQuery]" },
+]
+
+[[struct]]
+name = "OwnerKeyword"
+doc = "A formal parameter accepting a keyword."
+fields = [
+  { name = "name", type = "str" },
+  { name = "key", type = "u32" },
+]
+
+[[struct]]
+name = "OwnerDeclaration"
+doc = "One declared callable. Integers select keys in the response dictionary."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "kind", type = "str" },
+  { name = "positional", type = "[u32]" },
+  { name = "vararg", type = "u32?" },
+  { name = "keywords", type = "[OwnerKeyword]" },
+  { name = "kwarg", type = "u32?" },
+  { name = "required", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerResult"
+doc = "Source origins returned or yielded by a callable."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "returned", type = "[u32]" },
+  { name = "returned_exposed", type = "[u32]" },
+  { name = "yielded", type = "[u32]" },
+  { name = "yielded_exposed", type = "[u32]" },
+  { name = "returns_calls_only", type = "bool" },
+]
+
+[[struct]]
+name = "OwnerAttribute"
+doc = "A source member selection."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "name", type = "str" },
+  { name = "receivers", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerElement"
+doc = "The value selected by one Python element protocol."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "protocol", type = "str" },
+  { name = "origins", type = "[u32]" },
+  { name = "key", type = "str?" },
+]
+
+[[struct]]
+name = "OwnerCallable"
+doc = "A read of a value that may be callable. The identity mask is little-word-first."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "identity_words", type = "[u64]" },
+]
+
+[[struct]]
+name = "OwnerCompletion"
+doc = "A source await or yield-from."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "origins", type = "[u32]" },
+]
+
+[[struct]]
+name = "OwnerWrite"
+doc = "An attribute write on a source receiver."
+fields = [
+  { name = "source", type = "u32" },
+  { name = "owner", type = "u32?" },
+  { name = "receivers", type = "[u32]" },
+  { name = "names", type = "[str]?" },
+]
+
+[[struct]]
+name = "OwnerLiteralClass"
+doc = "Known strings of an activation partition, or null for arbitrary strings."
+fields = [
+  { name = "strings", type = "[str]?" },
+]
+
+[[struct]]
+name = "OwnerPartition"
+doc = "The literal classes of a declaration’s positional arguments."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "classes", type = "[OwnerLiteralClass]" },
+]
+
+[[struct]]
+name = "OwnerDemand"
+doc = "An observed use of a source value."
+fields = [
+  { name = "source", type = "u32" },
+  { name = "phase", type = "str" },
+  { name = "argument_count", type = "u32?" },
+  { name = "owner", type = "u32?" },
+  { name = "argument_call", type = "u32?" },
+]
+
+[[struct]]
+name = "OwnerExport"
+doc = "The source initializer’s export outcome."
+fields = [
+  { name = "status", type = "str" },
+  { name = "names", type = "[str]" },
+  { name = "reason", type = "str?" },
+]
+
+[[struct]]
+name = "OwnerCallOperand"
+doc = "A positional, keyword or unpacked operand and its source values."
+fields = [
+  { name = "position", type = "u32?" },
+  { name = "keyword", type = "str?" },
+  { name = "direct", type = "[u32]" },
+  { name = "exposed", type = "[u32]" },
+ ]
+
+[[struct]]
+name = "OwnerCall"
+doc = "A reached call with its argument and result provenance."
+fields = [
+  { name = "owner", type = "u32" },
+  { name = "callees", type = "[u32]" },
+  { name = "intrinsic_result", type = "[u64]" },
+  { name = "arguments", type = "[OwnerCallOperand]" },
+  { name = "argument_strings", type = "[str?]" },
+  { name = "bound_update_keys", type = "[str]?" },
+  { name = "unbound_update_keys", type = "[str]?" },
+  { name = "dispatch", type = "str" },
+  { name = "frame", type = "u32?" },
+ ]
+
+[[struct]]
+name = "OwnerRuntimeCall"
+doc = "A conditional call whose complete import request must be resolved at runtime."
+fields = [
+  { name = "identities", type = "[u64]" },
+  { name = "site", type = "u32" },
+  { name = "returned_modules", type = "[str]" },
+  { name = "returned_sources", type = "[u32]" },
+  { name = "returned_exposed", type = "[u32]" },
+ ]
+
+[[struct]]
+name = "OwnerTransfer"
+doc = "Complete facts of an admitted deferred body, indexed in its source-key dictionary."
+fields = [
+  { name = "declarations", type = "[OwnerDeclaration]" },
+  { name = "result", type = "OwnerResult?" },
+  { name = "attributes", type = "[OwnerAttribute]" },
+  { name = "elements", type = "[OwnerElement]" },
+  { name = "callables", type = "[OwnerCallable]" },
+  { name = "calls", type = "[OwnerCall]" },
+  { name = "runtime_calls", type = "[OwnerRuntimeCall]" },
+  { name = "completions", type = "[OwnerCompletion]" },
+  { name = "attribute_writes", type = "[OwnerWrite]" },
+  { name = "partitions", type = "[OwnerPartition]" },
+  { name = "demands", type = "[OwnerDemand]" },
+  { name = "exports", type = "OwnerExport" },
+]
+
+[[struct]]
+name = "OwnerScanAnswer"
+doc = "A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record."
+fields = [
+  { name = "keys", type = "[SourceKey]" },
+  { name = "read_opaque", type = "bool" },
+  { name = "transfer", type = "OwnerTransfer?" },
+]
+
+[[struct]]
+name = "OwnerScansResponse"
+doc = "One source’s ordered answers. A changed path requests a fresh source snapshot."
+fields = [
+  { name = "producer", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "source_missing", type = "bool" },
+  { name = "source_parsed", type = "bool" },
+  { name = "initializer_solves", type = "u64" },
+  { name = "foreign_slots", type = "[str]" },
+  { name = "answers", type = "[OwnerScanAnswer]" },
+]
+
+[[struct]]
+name = "ProgramSourceInput"
+doc = "One source and binding policy admitted by the current resolver."
+fields = [
+  { name = "name", type = "str" },
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "context_name", type = "str?" },
+  { name = "is_package", type = "bool" },
+  { name = "canonical_imports", type = "bool" },
+  { name = "namespace_reflected", type = "bool" },
+  { name = "native_class_preparation", type = "bool" },
+  { name = "premise", type = "OwnerScanPremise" },
+]
+
+[[struct]]
+name = "ProgramEntryRequest"
+doc = "The caller's last installed result for this entry, or null for a complete answer."
+fields = [
+  { name = "name", type = "str" },
+  { name = "since", type = "u64?" },
+]
+
+[[struct]]
+name = "ProgramSourceLayout"
+doc = "The parser's source identity and compressed line/column slots for one immutable source and target."
+fields = [
+  { name = "digest", type = "str" },
+  { name = "shape", type = "str" },
+  { name = "packed", type = "str" },
+]
+
+[[struct]]
+name = "ProgramLayoutHit"
+doc = "A retained parser layout for the corresponding admitted source."
+fields = [
+  { name = "group", type = "u32" },
+  { name = "locations", type = "ProgramSourceLayout" },
+]
+
+[[struct]]
+name = "ProgramProjectionGroup"
+doc = "Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."
+fields = [
+  { name = "source", type = "str" },
+  { name = "layout", type = "str?" },
+  { name = "locations", type = "ProgramSourceLayout?" },
+  { name = "records", type = "[str]" },
+  { name = "digests", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramProjections"
+doc = "One publication's exact source record generations, qualified by the source encoder."
+fields = [
+  { name = "producer", type = "str" },
+  { name = "store", type = "str?" },
+  { name = "groups", type = "[ProgramProjectionGroup]" },
+]
+
+[[struct]]
+name = "ProgramProjectionHit"
+doc = "A retained canonical source projection for the corresponding group and row of this request."
+fields = [
+  { name = "group", type = "u32" },
+  { name = "row", type = "u32" },
+  { name = "digest", type = "str" },
+]
+
+[[struct]]
+name = "ProgramSpliceInput"
+doc = "A live path and the immutable source generations on either side of a possible source-line insertion."
+fields = [
+  { name = "path", type = "str" },
+  { name = "source", type = "str" },
+  { name = "prior", type = "str" },
+  { name = "prior_size", type = "u64" },
+]
+
+[[struct]]
+name = "ProgramSpliceInputs"
+doc = "All changed source generations considered by this replay operation."
+fields = [{ name = "files", type = "[ProgramSpliceInput]" }]
+
+[[struct]]
+name = "ProgramSplice"
+doc = "The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."
+fields = [
+  { name = "source", type = "str" },
+  { name = "prior", type = "str" },
+  { name = "prior_suffix", type = "u32" },
+  { name = "current_suffix", type = "u32" },
+  { name = "release_sites", type = "[SourceKey]" },
+]
+
+[[struct]]
+name = "ProgramRevisionRequest"
+doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
+fields = [
+  { name = "operation", type = "u64" },
+  { name = "revision", type = "u64" },
+  { name = "previous", type = "u64?" },
+  { name = "target_minor", type = "u8" },
+  { name = "target_sys_platform", type = "str?" },
+  { name = "changed", type = "[ProgramSourceInput]" },
+  { name = "withdrawn", type = "[str]" },
+  { name = "entries", type = "[ProgramEntryRequest]" },
+  { name = "projections", type = "ProgramProjections?" },
+  { name = "splices", type = "ProgramSpliceInputs?" },
+]
+
+[[struct]]
+name = "ProgramModuleResult"
+doc = "The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."
+fields = [
+  { name = "name", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "bodies", type = "[DeferredOwnerQuery]" },
+  { name = "reads", type = "[SourceKey]" },
+  { name = "requires_resolver", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramEntryResult"
+doc = "Changed source results and removed modules for one entry relative to its prior result on this connection."
+fields = [
+  { name = "entry", type = "str" },
+  { name = "reset", type = "bool" },
+  { name = "changed", type = "[ProgramModuleResult]" },
+  { name = "withdrawn", type = "[str]" },
+  { name = "open_demands", type = "u64" },
+]
+
+[[struct]]
+name = "ProgramRevisionResponse"
+doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
+fields = [
+  { name = "revision", type = "u64" },
+  { name = "entries", type = "[ProgramEntryResult]" },
+  { name = "projection_hits", type = "[ProgramProjectionHit]" },
+  { name = "layout_hits", type = "[ProgramLayoutHit]" },
+  { name = "splices", type = "[ProgramSplice]" },
+]
+
+[[struct]]
+name = "LinkPrepareRequest"
+doc = "Admit the finalized program for pre-link policy and hold it for compilation."
+fields = [
+  { name = "ir_path", type = "str" },
+  { name = "target_triple", type = "str?" },
+  { name = "compiled_symbol_prefixes", type = "[str]" },
+  { name = "entry_module", type = "str" },
+  { name = "stdlib_modules", type = "[str]" },
+  { name = "stdlib_roots", type = "[str]" },
+]
+
+[[struct]]
+name = "LinkPrepareResponse"
+doc = "A connection-owned program generation or the missing positions it needs."
+fields = [
+  { name = "generation", type = "u64?" },
+  { name = "missing_functions", type = "[u32]" },
+  { name = "runtime_symbols", type = "[str]" },
+  { name = "compiled_call_issue", type = "str?" },
+  { name = "stdlib_body_positions", type = "[u32]" },
+]
+
+[[struct]]
+name = "LinkReleaseRequest"
+doc = "Discard a held program after a failed or already satisfied build."
+fields = [
+  { name = "generation", type = "u64" },
 ]

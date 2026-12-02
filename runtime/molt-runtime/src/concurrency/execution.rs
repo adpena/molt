@@ -1343,6 +1343,17 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// The word compiled code on this thread polls in `state`: this thread's
+    /// own thread state's word (HF-1034).
+    fn thread_poll_word(state: &crate::state::runtime_state::RuntimeState) -> u64 {
+        state
+            .thread_states
+            .find(crate::concurrency::current_thread_id())
+            .expect("a bound thread has a thread state")
+            .word()
+            .word_ptr() as u64
+    }
+
     fn compiled_poll_word(py: &crate::PyToken<'_>) -> u64 {
         let address =
             py.attached_context() + molt_codegen_abi::ATTACHED_CONTEXT_THREAD_RECORD_OFFSET as u64;
@@ -1368,7 +1379,7 @@ mod tests {
                 assert!(std::ptr::eq(crate::runtime_state(guard.token()), resolved));
                 assert_eq!(
                     compiled_poll_word(guard.token()),
-                    resolved.pending_work.word_ptr() as u64,
+                    thread_poll_word(resolved),
                     "a fresh callback must publish the real runtime eval breaker before any host entry"
                 );
             }
@@ -1390,17 +1401,14 @@ mod tests {
             let tls = crate::state::execution_tls();
             let guard = RuntimeExecutionGuard::enter_with_worker_cleanup();
             let shared = crate::runtime_state(guard.token());
-            assert_eq!(
-                compiled_poll_word(guard.token()),
-                shared.pending_work.word_ptr() as u64
-            );
+            assert_eq!(compiled_poll_word(guard.token()), thread_poll_word(shared));
             let mut isolate = Box::new(crate::state::runtime_state::RuntimeState::new());
             crate::state::runtime_state::set_thread_runtime_state(&mut *isolate);
             assert!(std::ptr::eq(tls.bound_state.get(), &*isolate));
             assert!(std::ptr::eq(crate::runtime_state(guard.token()), &*isolate));
             assert_eq!(
                 compiled_poll_word(guard.token()),
-                isolate.pending_work.word_ptr() as u64
+                thread_poll_word(&isolate)
             );
             crate::state::runtime_state::clear_thread_runtime_state();
             assert!(tls.bound_state.get().is_null());
@@ -1412,10 +1420,7 @@ mod tests {
                 crate::state::tls::molt_attached_context(),
                 guard.token().attached_context()
             );
-            assert_eq!(
-                compiled_poll_word(guard.token()),
-                shared.pending_work.word_ptr() as u64
-            );
+            assert_eq!(compiled_poll_word(guard.token()), thread_poll_word(shared));
             drop(guard);
             drop(isolate);
         })
@@ -1434,10 +1439,7 @@ mod tests {
             let resolved = crate::state::runtime_state::runtime_state_for_gil_in(tls)
                 .expect("drain custody resolves the ready runtime");
             assert!(std::ptr::eq(tls.bound_state.get(), resolved));
-            assert_eq!(
-                compiled_poll_word(gil.token()),
-                resolved.pending_work.word_ptr() as u64
-            );
+            assert_eq!(compiled_poll_word(gil.token()), thread_poll_word(resolved));
             {
                 let nested = RuntimeExecutionGuard::enter();
                 assert!(nested.owned.is_none(), "a callback borrows drain custody");
@@ -1466,7 +1468,7 @@ mod tests {
             let attached = molt_cpython_abi::api::object::runtime_execution_thread_is_attached();
             let runtime = crate::runtime_state(gil.token());
             let word = compiled_poll_word(gil.token());
-            assert_eq!(word, runtime.pending_work.word_ptr() as u64);
+            assert_eq!(word, thread_poll_word(runtime));
             {
                 let _release = crate::GilReleaseGuard::suspend();
                 assert!(!crate::gil_held());

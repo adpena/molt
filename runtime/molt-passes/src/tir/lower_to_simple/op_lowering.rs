@@ -1,5 +1,8 @@
 use crate::ir::OpIR;
 use crate::tir::op_kinds_generated::{
+    MethodLookupRule, ProofKind, opcode_method_lookup_rule_table,
+};
+use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
@@ -223,21 +226,19 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 ..OpIR::new(kind)
             })
         }
-        OpCode::LoadMethod | OpCode::LoadSuperMethod => {
+        OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod => {
             // `var` carries the callable and `out` the self-or-null word.
+            let kind = match opcode_method_lookup_rule_table(op.opcode) {
+                MethodLookupRule::Own => molt_ir::OpKind::LoadMethod,
+                MethodLookupRule::Special => molt_ir::OpKind::LoadSpecialMethod,
+                MethodLookupRule::ZeroArgumentSuper => molt_ir::OpKind::LoadSuperMethod,
+                MethodLookupRule::None => unreachable!("method load requires a lookup rule"),
+            };
             let mut simple = OpIR {
-                kind: if op.opcode == OpCode::LoadMethod {
-                    molt_ir::OpKind::LoadMethod
-                } else {
-                    molt_ir::OpKind::LoadSuperMethod
-                },
+                kind,
                 args: Some(operand_args(op)),
                 s_value: attr_str(&op.attrs, "name"),
-                ..OpIR::new(if op.opcode == OpCode::LoadMethod {
-                    molt_ir::OpKind::LoadMethod
-                } else {
-                    molt_ir::OpKind::LoadSuperMethod
-                })
+                ..OpIR::new(kind)
             };
             assign_multi_result_transport(&mut simple, op);
             Some(simple)
@@ -261,7 +262,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             // backend dispatch can use typed container facts.
             opir.set_cold(|cold| cold.container_type = attr_str(&op.attrs, "container_type"));
             // Propagate BCE proof so codegen can skip bounds checks.
-            opir.bce_safe = attr_bool(&op.attrs, "bce_safe");
+            opir.bce_safe = attr_bool(&op.attrs, ProofKind::BoundsChecked.attr());
             Some(opir)
         }
         OpCode::StoreIndex => {
@@ -272,7 +273,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     kind,
                     args: Some(operand_args(op)),
                     out, // Propagate BCE proof so codegen can skip bounds checks.
-                    bce_safe: attr_bool(&op.attrs, "bce_safe"),
+                    bce_safe: attr_bool(&op.attrs, ProofKind::BoundsChecked.attr()),
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {
@@ -699,11 +700,17 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::FunctionDefaultsVersion)
         }),
-        OpCode::TryStart => Some(OpIR {
-            kind: molt_ir::OpKind::TryStart,
-            value: attr_int(&op.attrs, "value"),
-            ..OpIR::new(molt_ir::OpKind::TryStart)
-        }),
+        OpCode::TryStart => {
+            let mut start = OpIR {
+                kind: molt_ir::OpKind::TryStart,
+                value: attr_int(&op.attrs, "value"),
+                ..OpIR::new(molt_ir::OpKind::TryStart)
+            };
+            if let Some(lazy) = attr_bool(&op.attrs, molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR) {
+                start.cold_mut().lazy_handler_level = Some(lazy);
+            }
+            Some(start)
+        }
         OpCode::TryEnd => Some(OpIR {
             kind: molt_ir::OpKind::TryEnd,
             value: attr_int(&op.attrs, "value"),

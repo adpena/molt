@@ -4,6 +4,7 @@
 //! exact-`ConstVal` call folding, while escape analysis requires an explicit
 //! non-capture fact before weakening an opaque call boundary.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -35,7 +36,7 @@ pub(crate) fn op_effects_with_types(
             // once on the op by the pass that holds the facts; every consumer
             // reads it here instead of re-deriving it (HF-866).
             effects.nothrow = !crate::tir::op_kinds_generated::copy_kind_raises_table(kind)
-                || op.has_nothrow_proof();
+                || op.has_proof(ProofKind::Nothrow);
             // Callback capability is independent from ownership and marker
             // categories. Trace lifecycle returns no owner while acquiring
             // namespaces and releasing frame-held references.

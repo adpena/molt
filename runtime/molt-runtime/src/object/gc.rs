@@ -68,6 +68,7 @@
 //! tuples are dynamically projected with CPython-compatible timing.
 
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_obj_model::address_hash::{RegistryAddressHash, address_word_hash};
 #[cfg(any(target_arch = "wasm32", not(feature = "free-threaded")))]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -698,8 +699,11 @@ impl GcRuntimeState {
         let count0 = self.counts[0].load(AtomicOrdering::Relaxed) as i64;
         if threshold0 != 0 && count0 > threshold0 {
             self.pending.store(1, AtomicOrdering::Release);
-            self.pending_work
-                .request(crate::state::pending_work::PendingWorkKind::GarbageCollection);
+            // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
+            crate::state::thread_state::request_on_current(
+                crate::state::pending_work::PendingWorkKind::GarbageCollection,
+                &self.pending_work,
+            );
         }
     }
 
@@ -912,46 +916,6 @@ pub(crate) fn gc_clear_api_roots(py: &PyToken<'_>) -> bool {
 // Native CPython GC nodes live in ABI-owned memory with no GC head, so they
 // keep one process-wide table keyed by address ([`NativeNodes`]). The C-API
 // tracking path is the only user of that table.
-
-/// Native-node keys are heap addresses that the allocator, not the program,
-/// chooses, so the table needs no keyed (HashDoS-resistant) hash. SwissTable
-/// takes its bucket from the low hash bits and its control tag from the top
-/// seven, and a heap address has zero low bits. The folded 64x64->128-bit
-/// multiply (the foldhash and aHash mixing step) spreads every address bit
-/// into both ends in one `mul`/`umulh` pair.
-#[derive(Default)]
-pub(crate) struct RegistryAddressHasher(u64);
-
-pub(crate) type RegistryAddressHash = std::hash::BuildHasherDefault<RegistryAddressHasher>;
-
-impl std::hash::Hasher for RegistryAddressHasher {
-    #[inline(always)]
-    fn write_usize(&mut self, address: usize) {
-        self.0 = registry_address_hash(address);
-    }
-
-    fn write(&mut self, _bytes: &[u8]) {
-        // Native addresses hash as one `write_usize`.
-        unreachable!("native-node keys hash as one address word");
-    }
-
-    #[inline(always)]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-#[inline(always)]
-fn registry_address_hash(address: usize) -> u64 {
-    address_word_hash(address as u64)
-}
-
-#[inline(always)]
-fn address_word_hash(word: u64) -> u64 {
-    const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
-    let product = u128::from(word) * u128::from(MULTIPLIER);
-    (product as u64) ^ ((product >> 64) as u64)
-}
 
 /// Runtime-owned lifecycle metadata for a native CPython GC node.
 ///
@@ -5025,7 +4989,7 @@ mod tests {
             let mut buckets = [0usize; 64];
             let mut tags = [0usize; 128];
             for index in 0..4096usize {
-                let hash = registry_address_hash(0x1_0000 + index * stride);
+                let hash = address_word_hash((0x1_0000 + index * stride) as u64);
                 buckets[(hash & 63) as usize] += 1;
                 tags[(hash >> 57) as usize] += 1;
             }
@@ -5048,7 +5012,7 @@ mod tests {
         let build = RegistryAddressHash::default();
         assert_eq!(
             build.hash_one(0x7f00_1230usize),
-            registry_address_hash(0x7f00_1230)
+            address_word_hash(0x7f00_1230)
         );
     }
 

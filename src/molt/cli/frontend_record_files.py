@@ -71,6 +71,7 @@ class FrontendRecord:
     payload: bytes
     path: Path | None
     mtime_ns: int
+    digest: str
     offset: int = 0
 
     def refresh(self) -> None:
@@ -352,7 +353,7 @@ class FrontendRecordFiles:
                 and (payload := self._payloads.get(location.digest)) is not None
             ):
                 return (
-                    FrontendRecord(payload, None, 0)
+                    FrontendRecord(payload, None, 0, location.digest)
                     if len(payload) <= max_bytes
                     else None
                 )
@@ -532,36 +533,42 @@ class FrontendRecordFiles:
         data = b"".join(chunks)
         if record_digest(data) != location.digest:
             return None
-        return FrontendRecord(data, path, info.st_mtime_ns, offset)
+        return FrontendRecord(data, path, info.st_mtime_ns, location.digest, offset)
 
     # Publication.
 
     def put(self, kind: FrontendRecordKind, key: str, payload: bytes) -> bool:
         """Publish ``payload`` as the record for ``key``; False when unwritable."""
+        return self.put_with_digest(kind, key, payload) is not None
+
+    def put_with_digest(
+        self, kind: FrontendRecordKind, key: str, payload: bytes
+    ) -> str | None:
+        """Return the admitted content identity for a published record."""
         if not isinstance(payload, bytes):
             raise TypeError("frontend record payload must be bytes")
         if self._pid != os.getpid():
-            return False
+            return None
         digest = record_digest(payload)
         location = _RecordLocation(digest)
         if len(payload) <= _PACK_BYTES and self._pinned_by_operation():
             with self._lock:
                 packed = self._packed.get(digest)
                 if packed is not None:
-                    return self._record(kind, key, packed)
+                    return digest if self._record(kind, key, packed) else None
                 if digest not in self._payloads:
                     if (
                         self._payload_bytes + len(payload) > _PACK_BYTES
                         and not self._seal_pack()
                     ):
-                        return False
+                        return None
                     self._payloads[digest] = payload
                     self._payload_bytes += len(payload)
-                return self._record(kind, key, location)
+                return digest if self._record(kind, key, location) else None
         path = self.blob_path(digest)
         if not os.path.exists(path) and not self._publish(path, payload):
-            return False
-        return self._record(kind, key, location)
+            return None
+        return digest if self._record(kind, key, location) else None
 
     def put_blob(self, payload: bytes) -> str | None:
         """Publish immutable bytes without inventing a second address index."""

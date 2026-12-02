@@ -399,8 +399,7 @@ fn daemon_cache_can_share_bytes_across_keys() {
         .module;
     let module_key = module_key.unwrap();
     let function_key = function_key.unwrap();
-    cache.insert(Arc::clone(&module_key), Arc::clone(&shared));
-    cache.insert(Arc::clone(&function_key), shared);
+    cache.insert_artifact(Some(&module_key), Some(&function_key), shared);
 
     let module = cache.get_entry(&module_key).expect("module entry");
     let function = cache.get_entry(&function_key).expect("function entry");
@@ -1163,8 +1162,29 @@ fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
         "reused bytes keep their original partial lease and emitter"
     );
     assert_eq!(
-        std::fs::read(hit_output).unwrap(),
+        std::fs::read(&hit_output).unwrap(),
         std::fs::read(&output).unwrap()
+    );
+
+    // A partial request can publish its shipped body while another position is
+    // missing. A subsequent lease supplies just that position and compiles.
+    let rebuilding = DaemonCache::new(None);
+    let output = root.join("recovered.a");
+    let partial = run_content_addressed(
+        &rebuilding,
+        content_addressed_request(&edited, &output, "recover", Some(&|position| position == 1)),
+    );
+    assert_eq!(missing(&partial), Some(vec![0]));
+    assert!(!output.exists() && partial.origin.is_none());
+    let recovered = run_content_addressed(
+        &rebuilding,
+        content_addressed_request(&edited, &output, "recover", Some(&|position| position == 0)),
+    );
+    assert_eq!(missing(&recovered), None);
+    assert!(recovered.output_written);
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&hit_output).unwrap()
     );
 
     // A store too small for any body keeps none: a partial lease names exactly

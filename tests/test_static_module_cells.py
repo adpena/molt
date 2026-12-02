@@ -27,7 +27,7 @@ from molt.cli.static_module_cells import (
     StaticCellPlan,
     apply_function_cells,
     plan_module_cells,
-    prove_init_once_calls,
+    prove_resolved_calls,
 )
 from molt.compiler_analysis.python_import_redirects import (
     NO_IMPORT_REDIRECTS,
@@ -557,7 +557,7 @@ def test_read_proves_a_conditional_store_under_the_same_boolean(case: str) -> No
         plan.modules,
         init_dominated=plan.init_dominated,
     )
-    prove_init_once_calls(functions, module_functions, plan)
+    prove_resolved_calls(functions, module_functions, plan)
     ops = functions[1]["ops"]
     result = next(op for op in ops if op.get("out") == "result")
     if case == "bound":
@@ -803,7 +803,7 @@ def _call_program(
 
 
 def _prove(funcs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    from molt.cli.static_module_cells import prove_init_once_calls
+    from molt.cli.static_module_cells import prove_resolved_calls
 
     from molt.cli.frontend_integration import stamp_global_slots
 
@@ -822,7 +822,7 @@ def _prove(funcs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]
         plan.guard_masks,
         plan.init_dominated,
     )
-    diagnostics = prove_init_once_calls(functions, module_functions, plan)
+    diagnostics = prove_resolved_calls(functions, module_functions, plan)
     assert functions == module_functions["mod"], "both views see the rewrite"
     return functions, diagnostics
 
@@ -850,6 +850,10 @@ def test_a_call_of_a_proven_init_once_function_is_marked_proven() -> None:
         ({"supplied": 2, "arity": 1}, "passes 2 of 1 parameters"),
         ({"kind": "func_new_closure"}, "not a func_new without a closure"),
         ({"entry_custody": ()}, "entry custody differs"),
+        (
+            {"arity": 2, "supplied": 2, "entry_custody": ("borrowed", "transferred")},
+            "entry custody differs",
+        ),
         ({"call_custody": False}, "entry custody differs"),
         ({"supplied": 0, "arity": 0}, "entry custody differs"),
     ],
@@ -1162,7 +1166,7 @@ def _prove_foreign(
         stamp_foreign_globals,
         stamp_global_slots,
     )
-    from molt.cli.static_module_cells import prove_init_once_calls
+    from molt.cli.static_module_cells import prove_resolved_calls
 
     funcs, _call = _call_program()
     plan = _dominance_plan(funcs, funcs)
@@ -1188,7 +1192,7 @@ def _prove_foreign(
         module_functions=module_functions,
         dep_closures=dep_closures or {},
     )
-    diagnostics += prove_init_once_calls(functions, module_functions, plan)
+    diagnostics += prove_resolved_calls(functions, module_functions, plan)
     return functions[-1], diagnostics
 
 
@@ -1493,7 +1497,7 @@ def test_cell_capture_requires_the_executed_intrinsic_declaration(
 def test_reexported_intrinsic_calls_follow_the_actual_initialized_cells(
     refusal: str | None,
 ) -> None:
-    from molt.cli.static_module_cells import prove_init_once_calls
+    from molt.cli.static_module_cells import prove_resolved_calls
 
     provider = _function(
         "pyinit.source",
@@ -1565,7 +1569,7 @@ def test_reexported_intrinsic_calls_follow_the_actual_initialized_cells(
         plan.guard_masks,
         plan.init_dominated,
     )
-    prove_init_once_calls(
+    prove_resolved_calls(
         functions,
         modules,
         plan,
@@ -1813,20 +1817,32 @@ def test_late_method_eligibility_annotates_only_the_one_run_once_maker(
 
 
 @pytest.mark.parametrize("refusal", [None, "provider write", "cycle"])
+@pytest.mark.parametrize("reexport", [False, True])
 def test_a_from_imported_function_call_is_proven_against_its_source_cell(
     refusal: str | None,
+    reexport: bool,
 ) -> None:
     """``from source import helper as h`` copies source's InitOnce(function)
     cell once, after source's body ran: the reader's cell holds that one
     function object, so a call of it is a proven call of ``source__helper``
     (HF-670, HF-845)."""
-    from molt.cli.static_module_cells import prove_init_once_calls
+    from molt.cli.static_module_cells import prove_resolved_calls
 
+    signature = {
+        "positional": ["value"],
+        "positional_only": 0,
+        "keyword_only": [],
+        "positional_defaults": 0,
+        "keyword_only_defaults": [],
+        "var_positional": False,
+        "var_keyword": False,
+    }
     helper_new = {
         "kind": "func_new",
         "s_value": "source__helper",
         "value": 1,
         "direct_shape": True,
+        "python_signature": signature,
         "out": "f_helper",
         "source_line": 3,
     }
@@ -1846,7 +1862,7 @@ def test_a_from_imported_function_call_is_proven_against_its_source_cell(
             "import_form": "dunder",
             "value": 0,
             "fromlist": ["helper"],
-            "s_value": "source",
+            "s_value": "relay" if reexport else "source",
             "out": "provider",
         },
         _const("key", "helper"),
@@ -1881,13 +1897,42 @@ def test_a_from_imported_function_call_is_proven_against_its_source_cell(
             else frozenset(),
         ),
     }
+    dependencies = {"mod": {"mod", "source"}, "source": {"source"}}
+    if reexport:
+        relay = _function(
+            "pyinit.relay",
+            _const("nm", "relay"),
+            {"kind": "module_new", "args": ["nm"], "out": "m"},
+            {
+                "kind": "import_name",
+                "import_form": "dunder",
+                "value": 0,
+                "fromlist": ["helper"],
+                "s_value": "source",
+                "out": "provider",
+            },
+            _const("key", "helper"),
+            {
+                "kind": "module_import_from",
+                "args": ["provider", "key"],
+                "out": "f_helper",
+            },
+            *_store("helper", "f_helper", 5),
+        )
+        modules["relay"] = [relay]
+        functions.insert(2, relay)
+        namespaces["relay"] = _facts(initializer_bindings=frozenset({"helper"}))
+        dependencies["relay"] = {"relay", "source"}
+        dependencies["mod"].add("relay")
+    if refusal == "cycle":
+        dependencies["source"].add("mod")
+        if reexport:
+            dependencies["source"].add("relay")
+            dependencies["relay"].add("mod")
     layouts = {
         m: module_global_layout(f.initializer_bindings) for m, f in namespaces.items()
     }
     initializers = {m: summarize_module_initializer(m, fs) for m, fs in modules.items()}
-    dependencies = {"mod": {"mod", "source"}, "source": {"source"}}
-    if refusal == "cycle":
-        dependencies["source"].add("mod")
     plan, _ = plan_module_cells(
         modules,
         namespaces,
@@ -1907,7 +1952,7 @@ def test_a_from_imported_function_call_is_proven_against_its_source_cell(
         plan.guard_masks,
         plan.init_dominated,
     )
-    prove_init_once_calls(
+    prove_resolved_calls(
         functions,
         modules,
         plan,
@@ -1917,3 +1962,63 @@ def test_a_from_imported_function_call_is_proven_against_its_source_cell(
     )
     (call,) = [op for op in functions[-1]["ops"] if op.get("out") == "r"]
     assert call.get("proven_target", False) is (refusal is None), call
+    (read,) = [op for op in functions[-1]["ops"] if op.get("out") == "callee"]
+    assert read.get("s_value") == ("source__helper" if refusal is None else None)
+    assert read.get("python_signature") == (signature if refusal is None else None)
+
+
+@pytest.mark.parametrize("refusal", [None, "overwrite", "catch", "code", "custody"])
+def test_local_keyword_call_uses_the_captured_factory(refusal: str | None) -> None:
+    signature = {
+        "positional": ["a", "b"],
+        "positional_only": 0,
+        "keyword_only": [],
+        "positional_defaults": 0,
+        "keyword_only_defaults": [],
+        "var_positional": False,
+        "var_keyword": False,
+    }
+    capture = {
+        **_func_new("mod__f", "f", 1),
+        "python_signature": signature,
+    }
+    call = {
+        "kind": "call_keywords",
+        "args": ["f", "effect_b", "effect_a"],
+        "keyword_names": ["b", "a"],
+        "argument_custody": ["transferred"] * 3,
+        "out": "result",
+    }
+    body = [
+        capture,
+        {"kind": "check_exception", "value": 1},
+        *([_const("f", "replacement")] if refusal == "overwrite" else []),
+        _const("effect_b", "b"),
+        _const("effect_a", "a"),
+        {"kind": "label", "value": 1} if refusal == "catch" else call,
+        call if refusal == "catch" else {"kind": "label", "value": 1},
+        {"kind": "ret_void"},
+    ]
+    init = _function("pyinit.mod", *body)
+    callee = _function("mod__f", {"kind": "ret_void"})
+    callee["params"] = ["a", "b"]
+    callee["parameter_custody"] = [
+        "borrowed" if refusal == "custody" else "transferred"
+    ] * 2
+    functions = [init, callee]
+    prove_resolved_calls(
+        functions,
+        {"mod": [init, callee]},
+        StaticCellPlan(),
+        namespaces={"mod": _facts(premise=_premise(code_rebinding=refusal == "code"))},
+    )
+    (result,) = [op for op in functions[0]["ops"] if op.get("out") == "result"]
+    if refusal is None:
+        assert result == {
+            **call,
+            "s_value": "mod__f",
+            "proven_target": True,
+            "python_signature": signature,
+        }
+    else:
+        assert result == call

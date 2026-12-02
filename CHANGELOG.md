@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased] - 2026-04-22
+The [v0.1 release claim](docs/spec/PUBLIC_CLAIM_V0_1.md) lists the planned preview witnesses. The current release workflow generates a `RELEASE_NOTES.md` asset from the tagged revision. The [v0.0.001 archives](https://github.com/adpena/molt/releases/tag/v0.0.001) were published in January 2026. The entries below record historical development and deployment observations.
+
+## Development snapshot — 2026-04-22
 
 ### Added
 - **WebGPU Conv2d kernel** (`webgpu-engine.js`): Direct convolution compute shader (`molt_conv2d`) with 16x16 workgroup, fma()-optimized inner loop, zero-padding support. Conv2d is 60% of PaddleOCR compute -- now GPU-accelerated via `conv2d()` and `conv2dGPU()` methods.
@@ -16,7 +18,7 @@
 - Falcon-OCR Worker redeployed (version ee5fadc6) -- all endpoints verified (/test, /test/paddle, /dashboard, /health)
 - freeinvoicemaker.app verified live (HTTP 200)
 
-## [Unreleased] - 2026-04-14
+## Development snapshot — 2026-04-14
 
 ### Added
 - **GPU inference proxy** (`gpu-proxy.js`): External GPU service forwarding for bfloat16-quality Falcon-OCR inference. Supports HuggingFace Inference Endpoints, Replicate, RunPod, Modal, and Fly.io. Wired into Worker as `X-Use-Backend: gpu` route.

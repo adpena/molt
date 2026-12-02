@@ -47,6 +47,7 @@ fn native_backend_module_context_preserves_cross_batch_function_metadata() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -66,6 +67,7 @@ fn native_backend_module_context_preserves_cross_batch_function_metadata() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -104,6 +106,7 @@ fn native_backend_module_context_preserves_cross_batch_void_return_metadata() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -122,6 +125,7 @@ fn native_backend_module_context_preserves_cross_batch_void_return_metadata() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         },
@@ -818,7 +822,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
     let non_inlinable = molt_ir::deterministic_hash::HashSet::default();
     for mode in [
         TirOwnedModulePipelineMode::ModulePhase,
-        TirOwnedModulePipelineMode::TerminalDropsOnly,
+        TirOwnedModulePipelineMode::ObjectConstituent,
     ] {
         let mut reference = None;
         for warm in [false, true] {

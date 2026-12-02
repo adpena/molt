@@ -58,6 +58,7 @@
 //! 5. Contents: after an escape, a callee may change the object, so a field
 //!    access after a possible materialization refuses the candidate.
 
+use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_ir::OpKind;
@@ -279,7 +280,7 @@ fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
                 .iter()
                 .enumerate()
                 .filter(|(_, op)| {
-                    op.release_is_unobservable()
+                    op.has_proof(ProofKind::ReleaseUnobservable)
                         && (super::typed_slot_access::boxed_allocation_layout(op).is_some()
                             || op.fresh_container().is_some())
                 })
@@ -445,7 +446,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                     continue;
                 }
                 if !in_web(op.operands[1])
-                    && op.has_nothrow_proof()
+                    && op.has_proof(ProofKind::Nothrow)
                     && layout.is_some_and(|layout| layout.admits_field_offset(offset))
                 {
                     offsets.insert(offset);
@@ -1184,6 +1185,9 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             edge += 1;
         });
     }
+    // Edges name the original web parameters after the block arguments
+    // have expanded into separate field values.
+    let mut web_parameters: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
     for (&bid, indices) in &plan.params {
         let block = func.blocks.get_mut(&bid).expect("web parameter block");
         let removed: Vec<ValueId> = indices.iter().map(|&index| block.args[index].id).collect();
@@ -1193,7 +1197,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             index += 1;
             keep
         });
-        for param in removed {
+        for &param in &removed {
             for &offset in &plan.param_fields[&param] {
                 let value = replacement[&param][&offset];
                 let ty = func.value_types[&value].clone();
@@ -1206,6 +1210,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                 });
             }
         }
+        web_parameters.insert(bid, removed);
     }
 
     // 2. Each merge that carries a materialization gets a parameter. A web
@@ -1270,15 +1275,14 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         let mut current: States = match (handler_entry.remove(&bid), single_pred.get(&bid)) {
             (Some(state), _) => state,
             (None, Some(Some((pred, edge)))) => {
-                let mut state = exits.get(pred).cloned().unwrap_or_default();
+                let source = exits.get(pred);
+                let mut state = source.cloned().unwrap_or_default();
                 // A web parameter's object arrives under its new name.
-                for arg in &func.blocks[&bid].args {
-                    if let Some(input) = plan.edge_roots.get(&(*pred, *edge, arg.id)) {
-                        let held = input
-                            .and_then(|input| state.get(&input).copied())
-                            .unwrap_or(Held::Virtual);
-                        state.insert(arg.id, held);
-                    }
+                for &param in web_parameters.get(&bid).into_iter().flatten() {
+                    let held = plan.edge_roots[&(*pred, *edge, param)]
+                        .and_then(|input| source?.get(&input).copied())
+                        .unwrap_or(Held::Virtual);
+                    state.insert(param, held);
                 }
                 state
             }
@@ -1844,8 +1848,8 @@ fn materialize(
                 store.origin = Some(OpKind::Store);
                 store.attrs.insert("value".into(), AttrValue::Int(offset));
                 // A fresh instance's in-order first store over the missing word.
-                store.mark_nothrow_proof();
-                store.mark_callback_free_proof();
+                store.mark_proof(ProofKind::Nothrow);
+                store.mark_proof(ProofKind::CallbackFree);
                 store.source_span = plan.span;
                 ops.push(store);
             }

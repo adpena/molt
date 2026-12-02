@@ -20,6 +20,12 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::OpCode;
 use crate::tir::values::ValueId;
 
+/// The loads a method site serves: ordinary lookup, and the type-only
+/// lookup of a special method (the site's record carries which).
+fn is_site_load(opcode: OpCode) -> bool {
+    matches!(opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+}
+
 /// Number `func`'s method sites. Requires: the module phase is done and
 /// drops are not inserted. Idempotent: an already numbered function keeps
 /// its numbers.
@@ -36,7 +42,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         .blocks
         .values()
         .flat_map(|block| &block.ops)
-        .any(|op| op.opcode == OpCode::LoadMethod && op.method_site().is_some());
+        .any(|op| is_site_load(op.opcode) && op.method_site().is_some());
     if numbered {
         return stats;
     }
@@ -44,7 +50,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let mut next = 0u32;
     for &block in &block_ids {
         for op in &mut func.blocks.get_mut(&block).unwrap().ops {
-            if op.opcode == OpCode::LoadMethod && op.results.len() == 2 {
+            if is_site_load(op.opcode) && op.results.len() == 2 {
                 op.set_method_site(Some(next));
                 pairs.insert((op.results[0], op.results[1]), next);
                 next += 1;

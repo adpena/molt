@@ -7,7 +7,7 @@ from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 
 import ast
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence, Set as AbstractSet
+from collections.abc import Callable, Generator, Mapping, Sequence, Set as AbstractSet
 from contextlib import contextmanager
 import functools
 import hashlib
@@ -61,6 +61,11 @@ from molt.target_python import (
     _DEFAULT_TARGET_PYTHON_VERSION,
     _parse_source_for_target,
 )
+from molt.cli.env_paths import (
+    _molt_venv_site_packages,
+    _vendor_roots,
+    _venv_site_packages,
+)
 from molt.cli.project_roots import _is_path_within
 from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
 from molt.logical_source_paths import ToolchainPackageRoot
@@ -79,9 +84,133 @@ _ImportScanCacheKey = tuple[
     str,
     # A runtime-import owner's scan: it defers to the catalog, any generation.
     bool,
-    PythonNamespacePremise | None,
     SourceImportPurpose,
 ]
+_ImportScanCacheEntry = tuple[_ImportDiscoveryProjection, ScanPremiseReads]
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleRootResolution:
+    roots: tuple[Path, ...]
+    external_roots: tuple[Path, ...]
+    # Project, cwd, src and vendor roots: the program's own source.
+    program_roots: tuple[Path, ...]
+    # MOLT_MODULE_ROOTS entries whose paths do not exist. Explicit env roots
+    # are operator intent; dropping one silently turns a one-line config error
+    # into an unattributable downstream custody failure, so callers fail
+    # closed on any missing entry.
+    missing_env_roots: tuple[str, ...] = ()
+    module_root_aliases: tuple[tuple[str, Path], ...] = ()
+
+
+def resolve_module_roots(
+    project_root: Path,
+    cwd_root: Path,
+    *,
+    entry_search_root: Path | None,
+    respect_pythonpath: bool,
+    lib_paths: list[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    source_cwd: Path | None = None,
+    import_topology: PythonImportTopology | None = None,
+) -> ModuleRootResolution:
+    topology = import_topology or PythonImportTopology()
+    request_env = os.environ if env is None else env
+    request_cwd = Path.cwd() if source_cwd is None else source_cwd
+    module_roots: list[Path] = []
+    external_roots: list[Path] = []
+    internal_roots: set[Path] = set()
+
+    def add_root(path: Path, *, external: bool) -> None:
+        selected = topology.probe(path)
+        resolved = selected.path if selected is not None else path.resolve()
+        module_roots.append(resolved)
+        if external and resolved not in internal_roots:
+            external_roots.append(resolved)
+        if not external:
+            internal_roots.add(resolved)
+
+    # Search order starts with the entry's sys.path[0], independently of
+    # program ownership. Project/cwd roots still own program sources below,
+    # but must not make an enclosing package importable from a script.
+    if entry_search_root is not None:
+        # The entry authority already chose physical POSIX or lexical Windows
+        # semantics. Observe custody without canonicalizing that choice again.
+        topology.probe(entry_search_root)
+        module_roots.append(entry_search_root)
+        internal_roots.add(entry_search_root)
+    hermetic_module_roots = request_env.get(
+        "MOLT_HERMETIC_MODULE_ROOTS", ""
+    ).lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    missing_env_roots: list[str] = []
+    module_root_aliases: list[tuple[str, Path]] = []
+    extra_roots = request_env.get("MOLT_MODULE_ROOTS", "")
+    if extra_roots:
+        for entry in extra_roots.split(os.pathsep):
+            if not entry:
+                continue
+            alias_entry = _parse_module_root_alias_entry(
+                entry, import_topology=topology, source_cwd=request_cwd
+            )
+            if alias_entry is not None:
+                module_root_aliases.append(alias_entry)
+            entry_path = (
+                alias_entry[1] if alias_entry is not None else Path(entry).expanduser()
+            )
+            entry_path = request_cwd / entry_path
+            if topology.probe(entry_path) is not None:
+                add_root(entry_path, external=True)
+            else:
+                missing_env_roots.append(entry)
+    for root in (project_root, cwd_root):
+        selected = topology.probe(root)
+        if selected is not None:
+            internal_roots.add(selected.path)
+        src_root = root / "src"
+        if topology.probe(src_root) is not None:
+            add_root(src_root, external=False)
+        for vendor_root in _vendor_roots(root, import_topology=topology):
+            add_root(vendor_root, external=False)
+    if respect_pythonpath:
+        pythonpath = request_env.get("PYTHONPATH", "")
+        if pythonpath:
+            for entry in pythonpath.split(os.pathsep):
+                if not entry:
+                    continue
+                entry_path = request_cwd / Path(entry).expanduser()
+                if topology.probe(entry_path) is not None:
+                    add_root(entry_path, external=True)
+    # --lib-path / [tool.molt] lib-paths: explicit third-party package roots
+    for lp in lib_paths or []:
+        lp_path = request_cwd / Path(lp).expanduser()
+        if topology.probe(lp_path) is not None:
+            add_root(lp_path, external=True)
+    # Auto-detect active venv site-packages when no explicit lib paths given
+    if not lib_paths and not hermetic_module_roots:
+        for sp in _venv_site_packages(project_root / ".venv", import_topology=topology):
+            add_root(sp, external=True)
+    # Auto-detect .molt-venv site-packages (UV-managed venv)
+    if not hermetic_module_roots:
+        for sp in _molt_venv_site_packages(project_root, import_topology=topology):
+            add_root(sp, external=True)
+    roots = tuple(dict.fromkeys(module_roots))
+    external = tuple(
+        root
+        for root in dict.fromkeys(external_roots)
+        if root in roots and root not in internal_roots
+    )
+    return ModuleRootResolution(
+        roots=roots,
+        external_roots=external,
+        program_roots=tuple(sorted(internal_roots)),
+        missing_env_roots=tuple(missing_env_roots),
+        module_root_aliases=tuple(dict.fromkeys(module_root_aliases)),
+    )
 
 
 def _is_ascii_identifier_part(part: str) -> bool:
@@ -576,6 +705,7 @@ class _ModuleResolutionCache:
         query: ImportScanQuery,
         result: _CompleteImportScan,
         admission: ImportScanAdmission,
+        source_record_digest: str | None = None,
     ) -> None:
         previous = self.import_scan_queries.get(query)
         admissions = frozenset((admission,))
@@ -588,7 +718,7 @@ class _ModuleResolutionCache:
                 )
             admissions |= previous.admissions
         self.import_scan_queries[query] = ImportScanObservation(
-            query, result, admissions
+            query, result, admissions, source_record_digest
         )
 
     @staticmethod
@@ -731,9 +861,10 @@ class _ModuleResolutionCache:
     ) = None
     module_name_context_cache: dict[Path, str] = field(default_factory=dict)
     stdlib_path_cache: dict[tuple[Path, Path], bool] = field(default_factory=dict)
-    # Each projection keeps the premise answers its scan read (HF-938 M1).
+    # Exact premises serve their projection directly. A revised premise may
+    # reuse it when the scan's reads still hold (HF-938 M1).
     graph_import_scan_cache: dict[
-        _ImportScanCacheKey, tuple[_ImportDiscoveryProjection, ScanPremiseReads]
+        _ImportScanCacheKey, dict[PythonNamespacePremise | None, _ImportScanCacheEntry]
     ] = field(default_factory=dict)
     path_stat_cache: dict[Path, os.stat_result] = field(default_factory=dict)
     path_stat_error_cache: dict[Path, OSError] = field(default_factory=dict)
@@ -1167,30 +1298,42 @@ class _ModuleResolutionCache:
             self.target_sys_platform,
             ast_digest_admission.digest,
             runtime_catalog_owner,
-            namespace_premise,
             purpose,
         )
-        cached = self.graph_import_scan_cache.get(cache_key)
+        entries = self.graph_import_scan_cache.setdefault(cache_key, {})
+        cached = entries.get(namespace_premise)
         if cached is None:
-            owner_kwargs = (
-                {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
+            # The discovery cutoff may have kept a scan under a refined
+            # premise. Use its read-set authority before re-running it here.
+            cached = next(
+                (
+                    entry
+                    for entry in entries.values()
+                    if entry[1].holds_under(namespace_premise)
+                ),
+                None,
             )
-            with collect_scan_premise_reads(namespace_premise) as freeze:
-                result = collector(
-                    tree,
-                    module_name,
-                    is_package,
-                    import_scan_mode=import_scan_mode,
-                    source_owner=source_owner,
-                    source_arguments=source_arguments,
-                    target_python=target_python,
-                    target_sys_platform=self.target_sys_platform,
-                    ast_digest_admission=ast_digest_admission,
-                    namespace_premise=namespace_premise,
-                    purpose=purpose,
-                    **owner_kwargs,
+            if cached is None:
+                owner_kwargs = (
+                    {"runtime_catalog_owner": True} if runtime_catalog_owner else {}
                 )
-            cached = self.graph_import_scan_cache[cache_key] = (result, freeze())
+                with collect_scan_premise_reads(namespace_premise) as freeze:
+                    result = collector(
+                        tree,
+                        module_name,
+                        is_package,
+                        import_scan_mode=import_scan_mode,
+                        source_owner=source_owner,
+                        source_arguments=source_arguments,
+                        target_python=target_python,
+                        target_sys_platform=self.target_sys_platform,
+                        ast_digest_admission=ast_digest_admission,
+                        namespace_premise=namespace_premise,
+                        purpose=purpose,
+                        **owner_kwargs,
+                    )
+                cached = (result, freeze())
+            entries[namespace_premise] = cached
         # A served result still read these premise answers.
         replay_scan_premise_reads(cached[1])
         return cached[0]

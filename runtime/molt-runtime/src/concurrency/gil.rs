@@ -249,7 +249,7 @@ fn take_gil(tls: &ExecutionTls) -> MutexGuard<'static, ()> {
         if let Some(guard) = gil.try_lock_for(interval) {
             return guard;
         }
-        crate::builtins::signal_ext::notify_gil_drop_request();
+        crate::state::thread_state::request_gil_drop();
     }
 }
 
@@ -391,6 +391,7 @@ impl GilGuard {
         let guard = take_gil(tls);
         tls.native_gil.install(guard);
         tls.set_gil_depth(1);
+        crate::state::thread_state::acquire_gil_holder(tls);
         Self {
             lane: GilGuardLane::Main,
             tls,
@@ -461,6 +462,7 @@ impl GilGuard {
                 assert!(current > 0, "live GIL guard lost its custody depth");
                 self.tls.set_gil_depth(current - 1);
                 if current == 1 {
+                    crate::state::thread_state::withdraw_gil_holder(self.tls);
                     let guard = self.tls.native_gil.take();
                     MutexGuard::unlock_fair(guard);
                 }
@@ -495,6 +497,7 @@ impl GilReleaseGuard {
         });
         drop(saved);
         tls.set_gil_depth(0);
+        crate::state::thread_state::withdraw_gil_holder(tls);
         let released = tls.native_gil.take();
         MutexGuard::unlock_fair(released);
         Self {
@@ -566,6 +569,7 @@ impl Drop for GilReleaseGuard {
         let guard = take_gil(tls);
         tls.native_gil.install(guard);
         tls.set_gil_depth(saved.depth);
+        crate::state::thread_state::acquire_gil_holder(tls);
         tls.native_gil.persistent.set(saved.persistent);
         let retired_storage = {
             let mut stack = tls.native_gil.saved.borrow_mut();

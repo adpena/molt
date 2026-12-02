@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::passes::frame_home_placement::{self, Bindings};
 use molt_ir::ExecutionContextPolicy;
 
@@ -45,8 +46,8 @@ fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
     let mut op = op(OpCode::StoreAttr, vec![object, value], vec![]);
     op.origin = Some(OpKind::Store);
     op.attrs.insert("value".into(), AttrValue::Int(offset));
-    op.mark_nothrow_proof();
-    op.mark_callback_free_proof();
+    op.mark_proof(ProofKind::Nothrow);
+    op.mark_proof(ProofKind::CallbackFree);
     op
 }
 
@@ -57,7 +58,7 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
         "class_definition".into(),
         AttrValue::Str("class:m:Point".into()),
     );
-    op.mark_release_unobservable();
+    op.mark_proof(ProofKind::ReleaseUnobservable);
     op
 }
 
@@ -199,7 +200,9 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
             let object = op.results[0];
             let store = &block.ops[index + 1];
             assert_eq!(store.plain_typed_slot_store(), Some((object, 0)));
-            assert!(store.has_nothrow_proof() && store.has_callback_free_proof());
+            assert!(
+                store.has_proof(ProofKind::Nothrow) && store.has_proof(ProofKind::CallbackFree)
+            );
             let write = &block.ops[index + 2];
             assert!(frame_home_placement::is_home_store(write));
             assert_eq!(write.operands, vec![object]);
@@ -262,7 +265,7 @@ fn an_unquiet_class_stays_on_the_heap() {
     let mut func = point_loop(vec![]);
     func.blocks.get_mut(&BlockId(2)).unwrap().ops[0]
         .attrs
-        .remove(crate::tir::ops::RELEASE_UNOBSERVABLE_ATTR);
+        .remove(ProofKind::ReleaseUnobservable.attr());
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(allocations(&func, BlockId(2)), 1);
@@ -619,7 +622,7 @@ fn tuple_loop_then(exit: Vec<TirOp>) -> TirFunction {
         vec![ValueId(11), ValueId(5)],
         vec![ValueId(10)],
     );
-    tuple.mark_release_unobservable();
+    tuple.mark_proof(ProofKind::ReleaseUnobservable);
     func.blocks.insert(
         BlockId(2),
         block(
@@ -736,7 +739,7 @@ fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
         vec![ValueId(11), ValueId(5)],
         vec![ValueId(10)],
     );
-    tuple.mark_release_unobservable();
+    tuple.mark_proof(ProofKind::ReleaseUnobservable);
     func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
         const_int(7, ValueId(11)),
         tuple,
@@ -779,7 +782,7 @@ fn a_tuple_passed_to_a_call_is_built_for_the_call() {
         vec![ValueId(11), ValueId(5)],
         vec![ValueId(10)],
     );
-    tuple.mark_release_unobservable();
+    tuple.mark_proof(ProofKind::ReleaseUnobservable);
     let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     call.attrs
         .insert("s_value".into(), AttrValue::Str("work".into()));
@@ -797,6 +800,81 @@ fn a_tuple_passed_to_a_call_is_built_for_the_call() {
     let call = body.iter().find(|op| op.opcode == OpCode::Call).unwrap();
     let built = body.iter().find(|op| is_tuple(op)).unwrap();
     assert_eq!(call.operands, built.results);
+}
+
+#[test]
+fn a_single_predecessor_alias_reuses_the_materialized_object() {
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let item = func.fresh_value();
+    let tuple = func.fresh_value();
+    let call_result = func.fresh_value();
+    let forwarded = func.fresh_value();
+    let entry = func.entry_block;
+    let exit = func.fresh_block();
+    func.value_types.insert(item, TirType::I64);
+    for value in [tuple, call_result, forwarded] {
+        func.value_types.insert(value, TirType::DynBox);
+    }
+
+    let mut build = op(OpCode::BuildTuple, vec![item], vec![tuple]);
+    build.mark_proof(ProofKind::ReleaseUnobservable);
+    let mut call = op(OpCode::Call, vec![tuple], vec![call_result]);
+    call.attrs
+        .insert("s_value".into(), AttrValue::Str("keep".into()));
+    func.blocks.insert(
+        entry,
+        block(
+            entry.0,
+            vec![],
+            vec![const_int(7, item), build, call],
+            Terminator::Branch {
+                target: exit,
+                args: vec![tuple],
+            },
+        ),
+    );
+    func.blocks.insert(
+        exit,
+        block(
+            exit.0,
+            vec![TirValue {
+                id: forwarded,
+                ty: TirType::DynBox,
+            }],
+            vec![],
+            Terminator::Return {
+                values: vec![forwarded],
+            },
+        ),
+    );
+    crate::tir::verify::verify_function(&func).unwrap();
+
+    let stats = run(&mut func);
+    assert!(stats.ops_removed > 0, "{stats:?}");
+    crate::tir::verify::verify_function(&func).unwrap();
+    let [built]: [_; 1] = func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.opcode == OpCode::BuildTuple)
+        .map(|op| op.results[0])
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one allocation for both escapes");
+    let call = func.blocks[&entry]
+        .ops
+        .iter()
+        .find(|op| op.opcode == OpCode::Call)
+        .unwrap();
+    assert_eq!(call.operands, [built]);
+    assert!(
+        matches!(&func.blocks[&exit].terminator, Terminator::Return { values } if *values == [built])
+    );
 }
 
 /// A guarded escape need not be its block's last use: `keep(d); return d`
@@ -859,7 +937,7 @@ fn a_lifetime_boundary_is_no_escape() {
         vec![ValueId(11), ValueId(5)],
         vec![ValueId(10)],
     );
-    tuple.mark_release_unobservable();
+    tuple.mark_proof(ProofKind::ReleaseUnobservable);
     let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
     entry.ops = vec![
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),

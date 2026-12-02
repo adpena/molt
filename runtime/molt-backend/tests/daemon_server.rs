@@ -362,3 +362,120 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         }
     }
 }
+
+#[test]
+fn held_link_generation_compiles_without_reopening_program_lease() {
+    let daemon = Daemon::start("prepare");
+    let mut client = daemon.connect();
+    let output = daemon.dir.join("prepared.a");
+    let mut job_request = native_compile_request(&output, "prepared", serde_json::json!({}));
+    let lease = job_request["jobs"][0]["ir_path"]
+        .as_str()
+        .expect("IR lease in request")
+        .to_owned();
+    let prepared = client.request(serde_json::json!({
+        "version": PROTOCOL_VERSION,
+        "link_prepare": {
+            "ir_path": lease,
+            "compiled_symbol_prefixes": ["py.", "pyinit.", "pywrap."],
+            "entry_module": "main",
+            "stdlib_modules": [],
+            "stdlib_roots": [],
+        },
+    }));
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    let report = &prepared["link_prepare"];
+    let generation = report["generation"]
+        .as_u64()
+        .expect("complete prepared generation");
+    assert_eq!(report["missing_functions"], serde_json::json!([]));
+    assert_eq!(report["runtime_symbols"], serde_json::json!([]));
+    assert_eq!(report["compiled_call_issue"], serde_json::Value::Null);
+
+    let job = job_request["jobs"][0].as_object_mut().unwrap();
+    job.remove("ir_path")
+        .expect("discard path from commit request");
+    job.insert("prepared_generation".into(), generation.into());
+    std::fs::remove_file(&lease).expect("commit cannot reopen the lease");
+
+    let foreign = daemon.connect().request(job_request.clone());
+    assert_eq!(
+        foreign["jobs"][0]["message"], "unknown prepared link generation",
+        "{foreign}"
+    );
+    let mut other_target = job_request.clone();
+    other_target["jobs"][0]["target_triple"] = "x86_64-unknown-linux-gnu".into();
+    let changed = client.request(other_target);
+    assert_eq!(
+        changed["jobs"][0]["message"], "target changed after link preparation",
+        "{changed}"
+    );
+
+    let submitted = client.request(job_request.clone());
+    assert_eq!(submitted["jobs"][0]["ok"], true, "{submitted}");
+    assert!(output.is_file(), "held program was not compiled");
+    let repeated = client.request(job_request);
+    assert_eq!(
+        repeated["jobs"][0]["message"], "unknown prepared link generation",
+        "{repeated}"
+    );
+}
+
+#[test]
+fn stdio_held_link_generation_compiles_without_reopening_program_lease() {
+    let dir = std::env::temp_dir().join(format!("molt-held-stdio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create hosted test directory");
+    let output = dir.join("stdio.a");
+    let mut job_request = native_compile_request(&output, "stdio", serde_json::json!({}));
+    let lease = job_request["jobs"][0]["ir_path"]
+        .as_str()
+        .expect("IR lease in request")
+        .to_owned();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start existing stdio receiver");
+    let mut input = child.stdin.take().expect("stdin pipe");
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout pipe"));
+    let mut request = |payload: serde_json::Value| -> serde_json::Value {
+        serde_json::to_writer(&mut input, &payload).expect("write request");
+        input.write_all(b"\n").expect("close request frame");
+        input.flush().expect("flush request");
+        let mut response = String::new();
+        reader.read_line(&mut response).expect("read response");
+        serde_json::from_str(&response).expect("decode response")
+    };
+    let prepared = request(serde_json::json!({
+        "version": PROTOCOL_VERSION,
+        "link_prepare": {
+            "ir_path": lease,
+            "compiled_symbol_prefixes": ["py.", "pyinit.", "pywrap."],
+            "entry_module": "main",
+            "stdlib_modules": [],
+            "stdlib_roots": [],
+        },
+    }));
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    let generation = prepared["link_prepare"]["generation"]
+        .as_u64()
+        .expect("complete prepared generation");
+    let job = job_request["jobs"][0].as_object_mut().unwrap();
+    job.remove("ir_path")
+        .expect("discard path from commit request");
+    job.insert("prepared_generation".into(), generation.into());
+    std::fs::remove_file(&lease).expect("commit cannot reopen the lease");
+
+    let submitted = request(job_request.clone());
+    assert_eq!(submitted["jobs"][0]["ok"], true, "{submitted}");
+    assert!(output.is_file(), "held program was not compiled");
+    let repeated = request(job_request);
+    assert_eq!(
+        repeated["jobs"][0]["message"], "unknown prepared link generation",
+        "{repeated}"
+    );
+    drop(input);
+    assert!(child.wait().expect("reap compiler").success());
+    std::fs::remove_dir_all(dir).expect("clean hosted test directory");
+}

@@ -8,6 +8,7 @@ layout, namespace, and dataclass construction authority.
 
 from __future__ import annotations
 
+from molt.compiler_analysis.python_signature import physical_parameter_nodes
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 
 
@@ -336,14 +337,9 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(item.args)
+        arg_nodes = physical_parameter_nodes(item.args)
+        params = [arg.arg for arg in arg_nodes]
         default_specs = self._default_specs_from_args(item.args)
-        arg_nodes: list[ast.arg] = posonly + pos_or_kw
-        if item.args.vararg is not None:
-            arg_nodes.append(item.args.vararg)
-        arg_nodes.extend(kwonly)
-        if item.args.kwarg is not None:
-            arg_nodes.append(item.args.kwarg)
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(item))
         )
@@ -436,11 +432,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                     self._class_id_for_definition(class_node), descriptor, i
                 )
                 if self._hints_enabled():
-                    explicit = self.explicit_type_hints.get(arg.arg)
-                    if explicit is None:
-                        explicit = self._annotation_to_hint(arg.annotation)
-                        if explicit is not None:
-                            self.explicit_type_hints[arg.arg] = explicit
+                    explicit = self._bind_parameter_hint(arg, item.args)
                     if explicit is not None:
                         hint = explicit
                 if hint is not None:
@@ -505,17 +497,15 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         method_symbol = self._function_symbol(f"{class_node.name}_{method_name}")
         defining_class = self._class_id_for_definition(class_node)
         self.method_classes[method_symbol] = defining_class
-        if any(
-            isinstance(node, ast.Nonlocal) and "__class__" in node.names
-            for node in ast.walk(class_node)
-        ):
+        if self._lexical_dependencies().summary(class_node).contains_nonlocal_class:
             self.class_cell_rebound.add(defining_class)
         self._record_func_default_specs(method_symbol, item.args)
         posonly, pos_or_kw, kwonly, vararg, varkw = self._split_function_args(item.args)
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(item.args)
+        arg_nodes = physical_parameter_nodes(item.args)
+        params = [arg.arg for arg in arg_nodes]
         default_specs = self._default_specs_from_args(item.args)
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(item))
@@ -598,12 +588,6 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                 self.compiler_bindings[_MOLT_CLOSURE_PARAM] = MoltValue(
                     _MOLT_CLOSURE_PARAM, type_hint="tuple"
                 )
-            arg_nodes: list[ast.arg] = posonly + pos_or_kw
-            if item.args.vararg is not None:
-                arg_nodes.append(item.args.vararg)
-            arg_nodes.extend(kwonly)
-            if item.args.kwarg is not None:
-                arg_nodes.append(item.args.kwarg)
             self.global_decls = self._collect_global_decls(item.body)
             self.nonlocal_decls = self._collect_nonlocal_decls(item.body)
             assigned = self._collect_assigned_names(item.body)
@@ -619,11 +603,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                     else None
                 )
                 if self._hints_enabled():
-                    explicit = self.explicit_type_hints.get(arg.arg)
-                    if explicit is None:
-                        explicit = self._annotation_to_hint(arg.annotation)
-                        if explicit is not None:
-                            self.explicit_type_hints[arg.arg] = explicit
+                    explicit = self._bind_parameter_hint(arg, item.args)
                     if explicit is not None:
                         hint = explicit
                     elif hint is None:
@@ -650,7 +630,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             )
             # A method's locals live in its frame home, as a function's do;
             # only captured locals have cells (boxed just above).
-            self._emit_frame_home_prologue([arg.arg for arg in arg_nodes])
+            self._emit_frame_home_prologue(params)
             self._publish_python_frame_context()
             self._push_qualname(
                 python_definition_name(item), True, qualname=method_qualname
@@ -745,13 +725,8 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             posonly_names = [arg.arg for arg in posonly]
             pos_or_kw_names = [arg.arg for arg in pos_or_kw]
             kwonly_names = [arg.arg for arg in kwonly]
-            params = self._function_param_names(item.args)
-            arg_nodes: list[ast.arg] = posonly + pos_or_kw
-            if item.args.vararg is not None:
-                arg_nodes.append(item.args.vararg)
-            arg_nodes.extend(kwonly)
-            if item.args.kwarg is not None:
-                arg_nodes.append(item.args.kwarg)
+            arg_nodes = physical_parameter_nodes(item.args)
+            params = [arg.arg for arg in arg_nodes]
             default_specs = self._default_specs_from_args(item.args)
             free_vars, free_var_hints, closure_val, has_closure = (
                 self._capture_lexical_closure(self._cached_free_vars_raw(item))
@@ -794,11 +769,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                         self._class_id_for_definition(class_node), descriptor, i
                     )
                     if self._hints_enabled():
-                        explicit = self.explicit_type_hints.get(arg.arg)
-                        if explicit is None:
-                            explicit = self._annotation_to_hint(arg.annotation)
-                            if explicit is not None:
-                                self.explicit_type_hints[arg.arg] = explicit
+                        explicit = self._bind_parameter_hint(arg, item.args)
                         if explicit is not None:
                             hint = explicit
                     if hint is not None:
@@ -902,13 +873,8 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         posonly_names = [arg.arg for arg in posonly]
         pos_or_kw_names = [arg.arg for arg in pos_or_kw]
         kwonly_names = [arg.arg for arg in kwonly]
-        params = self._function_param_names(item.args)
-        arg_nodes: list[ast.arg] = posonly + pos_or_kw
-        if item.args.vararg is not None:
-            arg_nodes.append(item.args.vararg)
-        arg_nodes.extend(kwonly)
-        if item.args.kwarg is not None:
-            arg_nodes.append(item.args.kwarg)
+        arg_nodes = physical_parameter_nodes(item.args)
+        params = [arg.arg for arg in arg_nodes]
         default_specs = self._default_specs_from_args(item.args)
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(item))
@@ -950,11 +916,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                     self._class_id_for_definition(class_node), descriptor, i
                 )
                 if self._hints_enabled():
-                    explicit = self.explicit_type_hints.get(arg.arg)
-                    if explicit is None:
-                        explicit = self._annotation_to_hint(arg.annotation)
-                        if explicit is not None:
-                            self.explicit_type_hints[arg.arg] = explicit
+                    explicit = self._bind_parameter_hint(arg, item.args)
                     if explicit is not None:
                         hint = explicit
                 if hint is not None:

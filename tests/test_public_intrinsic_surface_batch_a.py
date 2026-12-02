@@ -18,20 +18,6 @@ from tests.stdlib_intrinsic_registry import (
 )
 
 
-class _Closing:
-    def __init__(self, thing):
-        self._thing = thing
-
-    def __enter__(self):
-        return self._thing
-
-    def __exit__(self, exc_type, exc, tb):
-        close = getattr(self._thing, "close", None)
-        if close is not None:
-            close()
-        return False
-
-
 class _RandomState:
     next_handle = 0
     values = {{}}
@@ -209,8 +195,6 @@ install_registry({{
     "molt_time_sleep": lambda delay: _TIME_SLEEPS.append(float(delay)),
     "molt_async_sleep": lambda delay, result=None: ("sleep", float(delay), result),
     "molt_block_on": lambda fut: _ASYNC_SLEEPS.append(fut),
-    "molt_context_null": lambda value=None: value,
-    "molt_contextlib_closing": lambda thing: _Closing(thing),
     "molt_contextlib_aclosing_enter": lambda thing: thing,
     "molt_contextlib_aclosing_exit": lambda thing: None,
     "molt_contextlib_abstract_enter": lambda self: self,
@@ -349,8 +333,6 @@ checks = {{
         contextlib_mod.nullcontext("x").__enter__() == "x"
         and entered is True
         and closer.closed is True
-        and "molt_context_null" not in contextlib_mod.__dict__
-        and "molt_contextlib_closing" not in contextlib_mod.__dict__
     ),
     "random": (
         rng.getrandbits(3) == 0

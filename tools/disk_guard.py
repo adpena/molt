@@ -2657,14 +2657,14 @@ def collect(
     compile-cache entries counted). Over budget, the pressure pass frees the
     excess on the hot volume by the same eligibility and age order.
     """
-    from molt.default_paths import HOT_STATE_MIN_FREE_BYTES, hot_state
+    from molt.default_paths import hot_state
     from molt.disk_capacity import below_free_space_floor
 
     resolved_root = resolve_root(root, env=env)
     results = []
     artifact_min_gb = None
     if (hot := hot_state(resolved_root)) is not None:
-        hot_min_gb = HOT_STATE_MIN_FREE_BYTES / _GB
+        hot_min_gb = hot.reserve_bytes / _GB
         if (hot_device := _device_of(hot.root)) is not None:
             if hot_device == _device_of(resolved_root):
                 artifact_min_gb = hot_min_gb
@@ -2762,14 +2762,14 @@ def collect_due(
         if not admitted:
             return []
         if pressure_only:
-            from molt.default_paths import HOT_STATE_MIN_FREE_BYTES, hot_state
+            from molt.default_paths import hot_state
 
             hot = hot_state(resolved_root)
             if hot is None or not hot.root.is_dir():
                 return []
             return [
                 ensure_free(
-                    HOT_STATE_MIN_FREE_BYTES / _GB,
+                    hot.reserve_bytes / _GB,
                     root=resolved_root,
                     volume_root=hot.root,
                     env=environment,

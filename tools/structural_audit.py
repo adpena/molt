@@ -2269,6 +2269,12 @@ _SCRATCH_AUTHORITY_ROOTS = ("src", "tools", "tests", "bench", "drivers", "deploy
 # Molt tooling.
 _SCRATCH_AUTHORITY_SKIP_PREFIXES = ("src/molt/stdlib/", "tests/differential/")
 _SCRATCH_AUTHORITY_OWNER = "src/molt/dx.py"
+# The CLI launcher consumes DX's generated selector before Python starts. Only
+# this declaration projects the authority; reads or joins beside it still fail.
+_NATIVE_ARTIFACT_SELECTOR = "runtime/molt-launcher/src/selection_generated.rs"
+_NATIVE_ARTIFACT_DECLARATION = (
+    'pub(crate) const ARTIFACT_ROOT_ENV: &str = "MOLT_EXT_ROOT";'
+)
 _ARTIFACT_ROOT_ENV = "MOLT_EXT_ROOT"
 _ARTIFACT_ROOT_CONSTANT = "ARTIFACT_ROOT_ENV"
 _TMP_SEGMENT_RE = re.compile(r"tmp(?:[/\\\\]|$)")
@@ -2571,6 +2577,12 @@ def probe_scratch_authority_bypasses(root: Path) -> list[Finding]:
         )
         sites = []
         for line, kind, base in found:
+            if (
+                rel == _NATIVE_ARTIFACT_SELECTOR
+                and kind == "artifact-root-read"
+                and text.splitlines()[line - 1].strip() == _NATIVE_ARTIFACT_DECLARATION
+            ):
+                continue
             key = (rel, base)
             if kind == "tmp-join" and key in _SCRATCH_AUTHORITY_EXCEPTIONS:
                 matched.add(key)

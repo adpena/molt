@@ -1438,9 +1438,6 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return try_format_special_method(_py, ptr, crate::NameId::DunderRepr)
                     .unwrap_or_else(|| format_default_object_repr(_py, ptr));
             }
-            if type_id == TYPE_ID_CONTEXT_MANAGER {
-                return "<context_manager>".into();
-            }
             if type_id == TYPE_ID_FILE_HANDLE {
                 return "<file_handle>".into();
             }

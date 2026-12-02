@@ -271,6 +271,7 @@ def user_state_location(
             "MOLT_CACHE",
             "MOLT_HOME",
             "MOLT_EXT_ROOT",
+            "MOLT_EXTERNAL_MIN_FREE_GB",
             "XDG_CACHE_HOME",
             "LOCALAPPDATA",
             "HOME",
@@ -457,8 +458,9 @@ def backend_cache_publication_lock_name(artifact: Path) -> str:
 
 
 HOT_STATE_RECORD = "hot-state.v1.json"
-# The home volume keeps at least this much free whatever the hot root holds
-# (HF-942: the internal SSD was 93-96% full while it served builds).
+# A shared home volume keeps at least this much free whatever the hot root
+# holds (HF-942: the internal SSD was 93-96% full while it served builds). A
+# record on a dedicated, quota-bounded build volume states its own reserve.
 HOT_STATE_MIN_FREE_BYTES = 50 * 1024**3
 HOT_STATE_SCHEMA = "molt.hot-state.v1"
 
@@ -469,6 +471,9 @@ class HotState:
 
     root: Path
     budget_bytes: int
+    # The free space the hot root's volume keeps: the record's
+    # ``reserve_bytes``, else the shared-home floor.
+    reserve_bytes: int = HOT_STATE_MIN_FREE_BYTES
 
 
 _HOT_STATES: dict[Path, HotState | None] = {}
@@ -508,15 +513,22 @@ def hot_state(artifact_root: Path) -> HotState | None:
     data = json.loads(text)
     root = Path(data["root"]) if isinstance(data, dict) and "root" in data else None
     budget = data.get("budget_bytes") if isinstance(data, dict) else None
+    reserve = (
+        data.get("reserve_bytes", HOT_STATE_MIN_FREE_BYTES)
+        if isinstance(data, dict)
+        else None
+    )
     if (
         data.get("schema") != HOT_STATE_SCHEMA
         or root is None
         or not root.is_absolute()
         or type(budget) is not int
         or budget <= 0
+        or type(reserve) is not int
+        or reserve < 0
     ):
         raise ValueError(f"malformed hot-state record: {record}")
-    state = _HOT_STATES[key] = HotState(root, budget)
+    state = _HOT_STATES[key] = HotState(root, budget, reserve)
     return state
 
 

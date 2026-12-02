@@ -12,6 +12,8 @@ from textwrap import indent
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from tests.process_guard_common import run_guarded_test_process
 
 from molt.builtin_callables import BUILTIN_FUNC_SPECS
@@ -21,7 +23,6 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError
-from molt.compiler_analysis.python_binding_flow import analyze_python_source_bindings
 from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend.class_model import (
@@ -44,6 +45,7 @@ from molt.frontend._types import (
     _builtin_func_abi_arity,
 )
 from tests.class_model_support import class_model, plain_method
+from tests.namespace_summary_test_support import analyze_source_bindings
 
 # The module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
@@ -637,7 +639,7 @@ def test_invalidated_lexical_binding_preserves_storage_owner(
         and node.id == "captured"
     ]
     target_read = max(reads, key=lambda n: (n.lineno, n.col_offset))
-    fact = analyze_python_source_bindings(source).expression_fact(target_read)
+    fact = analyze_source_bindings(source).expression_fact(target_read)
     assert fact is not None and fact.binding_invalidated
     assert fact.name_lookup == ("class_lexical" if scope == "class" else "lexical")
     observed_loads = []
@@ -1348,8 +1350,6 @@ def test_sync_try_except_uses_split_label_valued_handler_entry() -> None:
         for op in func_ops
     )
     assert not any(op.get("kind") == "exception_match_builtin" for op in func_ops)
-    assert not any(op.get("kind") == "context_depth" for op in func_ops)
-    assert not any(op.get("kind") == "context_unwind_to" for op in func_ops)
 
 
 def test_async_with_serializes_metadata_region_as_label_valued_handler_entry() -> None:
@@ -1558,6 +1558,20 @@ def test_print_value_uses_shared_builtin_call_authority(expression: str) -> None
     assert any(op.kind == "LIST_NEW" and calls[0].result in op.args for op in ops)
 
 
+def _context_exit_calls(func_ops: list[dict]) -> list[int]:
+    """Positions of the calls of a `with` statement's loaded `__exit__` pair."""
+    exits = {
+        op["var"]
+        for op in func_ops
+        if op.get("kind") == "load_special_method" and op.get("s_value") == "__exit__"
+    }
+    return [
+        index
+        for index, op in enumerate(func_ops)
+        if op.get("kind") == "call_loaded_method" and op["args"][0] in exits
+    ]
+
+
 def test_sync_try_except_uses_explicit_exit_when_body_enters_with() -> None:
     source = (
         "def f(p):\n"
@@ -1572,10 +1586,14 @@ def test_sync_try_except_uses_explicit_exit_when_body_enters_with() -> None:
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
 
-    assert any(op.get("kind") == "context_exit" for op in func_ops)
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
+    # Each exit calls the `__exit__` loaded at entry. A dynamic call adopts
+    # every operand (molt-ir validate_argument_custody), the exception triple
+    # of the exceptional exit included.
+    exits = _context_exit_calls(func_ops)
+    assert exits
+    for index in exits:
+        call = func_ops[index]
+        assert call["argument_custody"] == ["transferred"] * len(call["args"])
 
 
 def test_break_inside_try_except_keeps_enclosing_with_until_loop_end() -> None:
@@ -1601,13 +1619,8 @@ def test_break_inside_try_except_keeps_enclosing_with_until_loop_end() -> None:
     )
 
     loop_end = next(i for i, op in enumerate(func_ops) if op.get("kind") == "loop_end")
-    first_exit = next(
-        i for i, op in enumerate(func_ops) if op.get("kind") == "context_exit"
-    )
+    first_exit = _context_exit_calls(func_ops)[0]
     assert loop_end < first_exit
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
 
 
 def test_return_inside_try_nested_in_with_uses_explicit_scope_exit() -> None:
@@ -1632,10 +1645,8 @@ def test_return_inside_try_nested_in_with_uses_explicit_scope_exit() -> None:
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
 
-    assert any(op.get("kind") == "context_exit" for op in func_ops)
-    assert not {"context_depth", "context_unwind", "context_unwind_to"}.intersection(
-        op.get("kind") for op in func_ops
-    )
+    # Each exit calls the `__exit__` loaded at entry.
+    assert _context_exit_calls(func_ops)
 
 
 def test_sync_try_except_splits_clean_and_pending_cleanup_lanes() -> None:
@@ -1663,16 +1674,14 @@ def test_sync_try_except_splits_clean_and_pending_cleanup_lanes() -> None:
     first_try = kinds.index("try_start")
     assert "exception_push" not in kinds[:first_try]
     # The handler opens the level on entry: after it closes the try's region
-    # and before it reads the pending exception. Every other push opens a
-    # guarded clause body's region.
+    # and before it reads the pending exception. No push opens a region: a
+    # guarded clause body's failure continuation also opens its level only
+    # after its own region end.
     assert any(
         kinds[idx - 1] == "try_end" and kinds[idx + 1] == "exception_last_pending"
         for idx in push_indices
     )
-    assert all(
-        kinds[idx + 1] in ("exception_last_pending", "try_start")
-        for idx in push_indices
-    )
+    assert all(kinds[idx - 1] == "try_end" for idx in push_indices)
     # The pending cleanup lane pops the handler's level, then re-checks.
     assert any(kinds[idx + 1] == "check_exception" for idx in pop_indices)
 
@@ -1802,8 +1811,10 @@ def test_local_inner_import_intrinsic_wrapper_lowers_known_intrinsic(
     # A function's wrapper local survives callbacks on 3.13+ only while no
     # frame-locals writer exists (HF-901).
     gen = SimpleTIRGenerator(
-        target_python=target, namespace_premise=WHOLE_PROGRAM if local else None
+        target_python=target,
+        namespace_premise=WHOLE_PROGRAM if local else None,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ir = gen.to_json()
     ops = next(
@@ -1855,7 +1866,10 @@ def test_exact_linked_runtime_probe_is_folded_into_initialization() -> None:
         "else:\n"
         "    result = 'host fallback'\n"
     )
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ops = next(
         fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == "molt_main"
@@ -1872,7 +1886,18 @@ def test_exact_linked_runtime_probe_is_folded_into_initialization() -> None:
 
 
 def test_known_call_condition_keeps_an_argument_store() -> None:
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "if bool(observed := True):\n"
+            "    result = 'live arm'\n"
+            "else:\n"
+            "    result = 'dead arm'\n"
+            "print(observed)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "if bool(observed := True):\n"
@@ -1907,7 +1932,10 @@ def test_known_call_condition_keeps_an_argument_store() -> None:
 )
 def test_runtime_probe_keeps_unproved_calls(setup: str, call: str) -> None:
     source = f"{setup}\nresult = {call}\n"
-    gen = SimpleTIRGenerator(namespace_premise=WHOLE_PROGRAM)
+    gen = SimpleTIRGenerator(
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ops = next(
         fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == "molt_main"
@@ -2516,7 +2544,7 @@ def test_stateful_scope_and_alias_hints_use_frame_plan_not_symbol_spelling() -> 
             for node in ast.walk(tree)
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
         )
-        gen.python_binding_index = analyze_python_source_bindings(source)
+        gen.python_binding_index = analyze_source_bindings(source)
         assert gen._expression_has_invalidated_binding(read) is False
         gen._propagate_func_type_hint(alias, read)
         assert alias.type_hint == hint
@@ -3079,6 +3107,7 @@ def test_imported_class_ctor_avoids_cross_module_name_collision(local: bool) -> 
     source = "from pathlib import Path\nPath('x')\n"
     if local:
         source = "def probe():\n" + indent(source, "    ")
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     ir = gen.to_json()
     main_ops = next(
@@ -3407,6 +3436,12 @@ def test_local_counter_constructor_and_index_use_live_python_protocol(
         "from collections import Counter" if from_import else "import collections"
     )
     target = "Counter" if from_import else "collections.Counter"
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            f"def probe():\n    {import_stmt}\n"
+            f"    c = {target}(['a', 'b', 'a'])\n    return c['a']\n"
+        )
+    )
     gen.visit(
         ast.parse(
             f"def probe():\n    {import_stmt}\n"
@@ -3443,6 +3478,9 @@ def test_imported_callable_requires_source_definition_for_code_symbol(
         if from_import
         else f"import {module} as published\nreturn published.{member}(0)\n"
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        "def probe():\n" + indent(source, "    ")
+    )
     gen.visit(ast.parse("def probe():\n" + indent(source, "    ")))
     ops = gen.funcs_map["py.__main__.probe"]["ops"]
     # A module being compiled says nothing about how this attribute was
@@ -3472,6 +3510,14 @@ def test_imported_callable_hint_respects_link_partition(
                 ast.parse(f"def {member}(value):\n    return value\n")
             )
         },
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def probe():\n"
+            f"    from asyncio import {member} as published\n"
+            "    alias = published\n"
+            "    return alias(0)\n"
+        )
     )
     gen.visit(
         ast.parse(
@@ -3578,6 +3624,13 @@ def test_stdlib_direct_call_requires_lowered_target_module() -> None:
             }
         },
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def userdict_copy(self):\n"
+            "    import copy as _copy\n"
+            "    return _copy.copy(self)\n"
+        )
+    )
     gen.visit(
         ast.parse(
             "def userdict_copy(self):\n"
@@ -3618,6 +3671,13 @@ def test_stdlib_lowered_target_guards_the_actual_imported_callable() -> None:
                 }
             }
         },
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(
+        (
+            "def userdict_copy(self):\n"
+            "    import copy as _copy\n"
+            "    return _copy.copy(self)\n"
+        )
     )
     gen.visit(
         ast.parse(
@@ -5357,9 +5417,6 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
 def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
     name: str, binding: str
 ) -> None:
-    from molt.compiler_analysis.python_binding_flow import (
-        analyze_python_source_bindings,
-    )
 
     parameters = f"data, {name}" if binding == "parameter" else "data"
     source = f"def f({parameters}):\n    return {name}(v for v in data)\n"
@@ -5368,7 +5425,7 @@ def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
     node = next(
         node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
     )
-    fact = analyze_python_source_bindings(source).call_fact(node)
+    fact = analyze_source_bindings(source).call_fact(node)
     assert fact is not None
     assert fact.exact_builtin_name() is None
     assert not fact.callee_elision_safe
@@ -5940,7 +5997,11 @@ def test_async_for_termination_matches_canonical_exception_class() -> None:
         if op["kind"] == "label" and op["value"] == handler
     )
     assert ops[landing + 1]["kind"] == "try_end"
-    assert ops[landing + 2]["kind"] == "exception_last_pending"
+    # Zero-cost: termination opens the level acquisition never paid for,
+    # before it reads the pending exception.
+    assert ops[landing + 2]["kind"] == "exception_push"
+    assert ops[landing + 3]["kind"] == "exception_last_pending"
+    assert not any(op["kind"] == "exception_push" for op in ops[:landing])
     transition = next(i for i, op in enumerate(ops) if op["kind"] == "state_transition")
     resumed_check = next(
         op for op in ops[transition + 1 :] if op["kind"] == "check_exception"
@@ -6290,7 +6351,12 @@ def test_async_iteration_inside_handler_keeps_only_lexical_stack_owners(
         for index, op in enumerate(ops):
             if op["kind"] == "exception_push":
                 pushes += 1
-                assert ops[index + 1]["kind"] == "try_start", function["name"]
+                # A level opens a lexical region or, zero-cost, a handler or
+                # failure continuation right after its region end.
+                assert (
+                    ops[index + 1]["kind"] == "try_start"
+                    or ops[index - 1]["kind"] == "try_end"
+                ), function["name"]
     assert pushes > 0
 
 

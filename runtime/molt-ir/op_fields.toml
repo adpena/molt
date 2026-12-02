@@ -151,6 +151,17 @@ value dies: it releases the value's slot, as CPython drops a frame
 value at its last use. No reload reads what it stores."""
 
 [[field]]
+name = "lazy_handler_level"
+type = "Option<bool>"
+place = "cold"
+transport = "skip_none"
+doc = """
+A `try_start` whose handler opens the region's handler level on entry
+(zero-cost try, HF-561): the protected body pays no level. The frontend
+declares it; the exception-region model reads the declaration, never the
+handler's shape, which later lowering may prefix."""
+
+[[field]]
 name = "await_slot"
 type = "Option<u32>"
 place = "cold"

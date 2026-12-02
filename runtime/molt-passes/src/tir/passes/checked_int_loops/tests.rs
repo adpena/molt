@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::LoopRole;
+use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrDict, AttrValue, Dialect};
 use crate::tir::values::TirValue;
 use crate::tir::verify::verify_function;
@@ -832,7 +833,7 @@ fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
         .blocks
         .values()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.has_i64_exact_proof())
+        .filter(|op| op.has_proof(ProofKind::I64Exact))
         .collect();
     assert_eq!(proven.len(), 1);
     assert_eq!(proven[0].opcode, OpCode::InplaceAdd);
@@ -930,7 +931,7 @@ fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
         .blocks
         .values()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.has_i64_exact_proof())
+        .filter(|op| op.has_proof(ProofKind::I64Exact))
         .count();
     assert_eq!(proven, 2);
 }
@@ -1071,7 +1072,7 @@ fn a_bounded_subtraction_takes_the_exact_form() {
         .blocks
         .values()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.has_i64_exact_proof())
+        .filter(|op| op.has_proof(ProofKind::I64Exact))
         .map(|op| op.opcode)
         .collect();
     assert!(proven.contains(&OpCode::Mul), "{proven:?}");
@@ -1176,7 +1177,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
         .flat_map(|block| block.ops.iter().map(move |op| (block.id, op)))
         .find(|(_, op)| op.opcode == OpCode::Shr && op.results.as_slice() == [shifted_byte])
         .expect("the bounded variable shift survives final lowering");
-    assert!(shift.has_nothrow_proof());
+    assert!(shift.has_proof(ProofKind::Nothrow));
 
     let mut analyses = AnalysisManager::new();
     let forest = analyses.get::<crate::tir::analysis::LoopForest>(&func);

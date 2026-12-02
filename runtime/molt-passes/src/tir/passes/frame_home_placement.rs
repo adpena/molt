@@ -37,7 +37,12 @@
 //!   passes the definition of the value it writes, so the value dominates it.
 //!   Run with no store deleted, the same analysis is the one binding query
 //!   ([`HomeBindings`]): what each home holds before each operation, which the
-//!   observable splice's frame states read.
+//!   observable splice's frame states read. The query also names a join of
+//!   per-edge values no parameter passes, when every edge into the block is
+//!   a normal edge holding a raw scalar that owns no reference
+//!   ([`HomeBinding::Joined`]): two versions of one loop leaving through one
+//!   exit hold the counter in two values. The splice adds that phi to its
+//!   copy of the block; placement keeps such a word unknown.
 //! * At an innermost loop's header, edges from outside may arrive with the
 //!   home current and no SSA value for its binding (`for i in range(n)`: `i`
 //!   has none before the loop), while the latch arrives with it stale. The
@@ -213,8 +218,23 @@ pub(crate) enum HomeBinding {
     /// The home is empty: the activation's entry before the slot's first
     /// store, or a `del`.
     Unbound,
+    /// The block's normal edges each hold the binding in a value of their
+    /// own and no parameter of the block passes it: the binding is the phi
+    /// a consumer may add to the block ([`HomeBindings::joins`]). No
+    /// exception edge or entry reaches the block, so every arrival names one.
+    Joined(BlockId),
     /// Paths disagree, or no value of this body holds the binding.
     Unknown,
+}
+
+/// One normal edge into a block where a home's binding joins: the
+/// predecessor, the edge's index in its terminator (`for_each_edge` order)
+/// and the binding the edge carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JoinEdge {
+    pub(crate) pred: BlockId,
+    pub(crate) index: usize,
+    pub(crate) binding: HomeBinding,
 }
 
 /// The binding of each home of a synchronous body before each operation, as
@@ -223,6 +243,23 @@ pub(crate) struct HomeBindings {
     /// Block -> per op (and one more before the terminator), the binding of
     /// each home slot.
     before: HashMap<BlockId, Vec<Box<[HomeBinding]>>>,
+    /// (block, slot) -> each edge into a block where the slot's binding
+    /// joins ([`HomeBinding::Joined`]), in structural edge order.
+    pub(crate) joins: std::collections::BTreeMap<(BlockId, usize), HomeJoin>,
+}
+
+/// The type proved on every incoming edge and the values that implement it.
+pub(crate) struct HomeJoin {
+    pub(crate) ty: TirType,
+    pub(crate) edges: Vec<JoinEdge>,
+}
+
+/// A frame consumer may only observe existing SSA values, or it can add
+/// block parameters to its own copy of the CFG.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinPolicy {
+    ExistingValues,
+    Materialize,
 }
 
 impl HomeBindings {
@@ -232,7 +269,7 @@ impl HomeBindings {
     /// Requires: `func` links its own record (`ExecutionContextPolicy::Local`,
     /// no state machine). Ensures: a reachable block has an entry per op and
     /// one for its terminator; `Bound` names a value that dominates its point.
-    pub(crate) fn analyze(func: &TirFunction) -> Option<Self> {
+    pub(crate) fn analyze(func: &TirFunction, policy: JoinPolicy) -> Option<Self> {
         let mut am = AnalysisManager::new();
         am.get::<LoopForest>(func);
         am.get::<ImmediateDoms>(func);
@@ -241,34 +278,77 @@ impl HomeBindings {
             .cached::<ImmediateDoms>()
             .expect("prepared dominator tree");
         let repr = representation(func);
-        let planner = Planner::new(func, forest, doms, &repr, false, Bindings::Unowned);
+        let mut planner = Planner::new(func, forest, doms, &repr, false, Bindings::Unowned);
+        if policy == JoinPolicy::Materialize {
+            let mut structural: HashMap<BlockId, usize> = HashMap::default();
+            for block in func.blocks.values() {
+                block
+                    .terminator
+                    .for_each_edge(|target, _| *structural.entry(target).or_default() += 1);
+            }
+            planner.structural = Some(structural);
+        }
         let none = BTreeSet::new();
         let entry = planner.solve(&none)?;
         let homes = planner.slots;
+        let binding = |known: Known| match known {
+            Known::Value(Bound::Value(value)) => HomeBinding::Bound(value),
+            Known::Value(Bound::Joined { block, .. }) => HomeBinding::Joined(block),
+            Known::Unbound => HomeBinding::Unbound,
+            Known::Top | Known::Unknown | Known::Value(Bound::Location(_) | Bound::Carried(_)) => {
+                HomeBinding::Unknown
+            }
+        };
+        let mut joins = std::collections::BTreeMap::new();
+        if policy == JoinPolicy::Materialize {
+            for (&bid, state) in &entry {
+                for (slot, known) in state.known[..homes].iter().enumerate() {
+                    if let Known::Value(Bound::Joined { block, witness }) = *known
+                        && block == bid
+                    {
+                        joins.insert(
+                            (bid, slot),
+                            HomeJoin {
+                                ty: func.value_types.get(&witness)?.clone(),
+                                edges: Vec::new(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
         let mut before = HashMap::default();
-        for (&bid, state) in &entry {
+        for &bid in &planner.order {
+            let Some(state) = entry.get(&bid) else {
+                continue;
+            };
             let mut points = Vec::new();
-            planner.transfer(bid, state.clone(), &none, None, Some(&mut points));
+            for (index, target, edge) in
+                planner.transfer(bid, state.clone(), &none, None, Some(&mut points))
+            {
+                // Retain only words used by an actual join. Drop the edge's
+                // full outgoing frame before advancing to another block.
+                for (&(_, slot), join) in joins.range_mut((target, 0)..=(target, usize::MAX)) {
+                    let value = binding(edge.known[slot]);
+                    match value {
+                        HomeBinding::Bound(_) | HomeBinding::Joined(_) => {
+                            join.edges.push(JoinEdge {
+                                pred: bid,
+                                index,
+                                binding: value,
+                            });
+                        }
+                        HomeBinding::Unbound | HomeBinding::Unknown => return None,
+                    }
+                }
+            }
             let points = points
                 .into_iter()
-                .map(|known| {
-                    known[..homes]
-                        .iter()
-                        .map(|known| match *known {
-                            Known::Value(Bound::Value(value)) => HomeBinding::Bound(value),
-                            Known::Unbound => HomeBinding::Unbound,
-                            Known::Top
-                            | Known::Unknown
-                            | Known::Value(Bound::Location(_) | Bound::Carried(_)) => {
-                                HomeBinding::Unknown
-                            }
-                        })
-                        .collect()
-                })
+                .map(|known| known[..homes].iter().map(|&known| binding(known)).collect())
                 .collect();
             before.insert(bid, points);
         }
-        Some(Self { before })
+        Some(Self { before, joins })
     }
 
     /// The binding of each home slot before op `index` of `block` (`index ==
@@ -344,6 +424,13 @@ enum Bound {
     /// the loop body ran: `for i in range(n)` binds `i` in no block the exit
     /// edge leaves from, and an empty range leaves `i` unbound.
     Carried(BlockId),
+    /// The binding a block's normal edges each hold in a value of their own:
+    /// a phi of the block. Only the binding query reports it
+    /// ([`HomeBinding::Joined`]); placement writes no such binding.
+    Joined {
+        block: BlockId,
+        witness: ValueId,
+    },
 }
 
 /// The binding a word holds on every path.
@@ -427,7 +514,7 @@ impl Plan {
             .flatten()
             .filter_map(|&(_, bound)| match bound {
                 Bound::Value(value) => Some(value),
-                Bound::Location(_) | Bound::Carried(_) => None,
+                Bound::Location(_) | Bound::Carried(_) | Bound::Joined { .. } => None,
             })
     }
 }
@@ -518,6 +605,9 @@ struct Planner<'a> {
     order: Vec<BlockId>,
     loop_boundaries: HashSet<BlockId>,
     incoming: HashMap<BlockId, Vec<Incoming>>,
+    /// Block -> how many terminator edges of any block, reachable or not,
+    /// enter it: a parameter a consumer adds needs an argument on each.
+    structural: Option<HashMap<BlockId, usize>>,
 }
 
 impl<'a> Planner<'a> {
@@ -699,6 +789,7 @@ impl<'a> Planner<'a> {
                 .copied()
                 .collect(),
             incoming,
+            structural: None,
         }
     }
 
@@ -1161,11 +1252,55 @@ impl<'a> Planner<'a> {
                     Known::Value(Bound::Value(params[param].id))
                 })
             };
+            if merged.known[slot] == Known::Unknown
+                && let Some(witness) = self.join_witness(bid, slot, &states)
+            {
+                merged.known[slot] = Known::Value(Bound::Joined {
+                    block: bid,
+                    witness,
+                });
+            }
             if merged.known[slot] == Known::Unknown && self.carries_slot(bid, slot, &states, own) {
                 merged.known[slot] = Known::Value(Bound::Carried(bid));
             }
         }
         Some(merged)
+    }
+
+    /// A representative typed value for the new phi. A predecessor phi carries
+    /// its own witness, so agreement includes every transitive incoming edge.
+    /// Pick the smallest ID to keep the proof independent of visitation order.
+    fn join_witness(&self, bid: BlockId, slot: usize, states: &[Arrival<'_>]) -> Option<ValueId> {
+        let structural = self.structural.as_ref()?;
+        if slot >= self.slots {
+            return None;
+        }
+        let incoming = self.incoming.get(&bid).map_or(&[][..], Vec::as_slice);
+        if incoming.len() != structural.get(&bid).copied().unwrap_or(0)
+            || !incoming
+                .iter()
+                .all(|edge| matches!(edge, Incoming::Edge { .. }))
+        {
+            return None;
+        }
+        let mut witness: Option<ValueId> = None;
+        for arrival in states {
+            let value = match arrival.state.known[slot] {
+                Known::Top => continue,
+                Known::Value(Bound::Value(value) | Bound::Joined { witness: value, .. }) => value,
+                _ => return None,
+            };
+            let ty = self.carried_type(value)?;
+            if let Some(previous) = witness {
+                if self.func.value_types.get(&previous) != Some(&ty) {
+                    return None;
+                }
+                witness = Some(previous.min(value));
+            } else {
+                witness = Some(value);
+            }
+        }
+        witness
     }
 
     /// Run block `bid` from `state`; return its normal edges' states and, with
@@ -1438,6 +1573,7 @@ fn home_writes(
         match bound {
             Bound::Value(value) => plain.push(home_write(slot, value)),
             Bound::Location(id) => plain.push(location_write(id)),
+            Bound::Joined { .. } => unreachable!("placement writes no joined binding"),
             Bound::Carried(header) => {
                 let header = &params[&header];
                 let (flag, ops) = carried.get_or_insert_with(|| (header.flag, Vec::new()));

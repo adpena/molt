@@ -1,4 +1,5 @@
 #include <Python.h>
+#include <stdio.h>
 
 #if !defined(__wasi__)
 #if defined(_WIN32)
@@ -71,6 +72,76 @@ static PyObject *thread_callback_count(PyObject *self, PyObject *args) {
     (void)args;
     return PyLong_FromLong(thread_callback_hits);
 }
+
+static PyObject *retained;
+
+static PyObject *retain_and_call(PyObject *self, PyObject *value) {
+    (void)self;
+    PyObject *borrowed_callback = PyList_GetItem(value, 0);
+    if (borrowed_callback == NULL) {
+        return NULL;
+    }
+    PyObject *callback = Py_NewRef(borrowed_callback);
+    PyObject *previous = retained;
+    retained = Py_NewRef(value);
+    Py_XDECREF(previous);
+
+    PyObject *marker = PyLong_FromLong(17);
+    if (marker == NULL) {
+        Py_DECREF(callback);
+        return NULL;
+    }
+    int appended = PyList_Append(value, marker);
+    Py_DECREF(marker);
+    if (appended < 0) {
+        Py_DECREF(callback);
+        return NULL;
+    }
+    PyObject *result = PyObject_CallOneArg(callback, value);
+    Py_DECREF(callback);
+    return result;
+}
+
+static PyObject *saved(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    if (retained == NULL) {
+        Py_RETURN_NONE;
+    }
+    return Py_NewRef(retained);
+}
+
+static PyObject *clear_saved(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    Py_CLEAR(retained);
+    Py_RETURN_NONE;
+}
+
+static PyObject *balanced_thread_custody(PyObject *self, PyObject *value) {
+    (void)self;
+    PyThreadState *state = PyEval_SaveThread();
+    PyEval_RestoreThread(state);
+    return Py_NewRef(value);
+}
+
+static PyObject *missing_thread_restore(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    (void)PyEval_SaveThread();
+    fputs("fixed native call returned without restore\n", stderr);
+    fflush(stderr);
+    return NULL;
+}
+
+static PyObject *error_with_result(PyObject *self, PyObject *value) {
+    (void)self;
+    if (PyList_Append(value, Py_None) < 0) {
+        return NULL;
+    }
+    PyErr_SetString(PyExc_ValueError, "native returned a value with an error");
+    return Py_NewRef(value);
+}
 #endif
 
 static int pending_runtime_error(void *unused) {
@@ -98,6 +169,12 @@ static PyMethodDef pending_call_probe_methods[] = {
 #if !defined(__wasi__)
     {"arm_thread_callback", arm_thread_callback, METH_NOARGS, NULL},
     {"thread_callback_count", thread_callback_count, METH_NOARGS, NULL},
+    {"retain_and_call", retain_and_call, METH_O, "Retain, mutate and reenter."},
+    {"saved", saved, METH_NOARGS, "Read the retained operand."},
+    {"clear_saved", clear_saved, METH_NOARGS, "Release the retained operand."},
+    {"balanced_thread_custody", balanced_thread_custody, METH_O, "Restore execution before return."},
+    {"missing_thread_restore", missing_thread_restore, METH_NOARGS, "Leave execution suspended."},
+    {"error_with_result", error_with_result, METH_O, "Return a result with a pending exception."},
 #endif
     {NULL, NULL, 0, NULL},
 };

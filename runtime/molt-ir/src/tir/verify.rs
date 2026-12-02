@@ -5,6 +5,7 @@
 //! means the function is valid.
 
 use crate::deterministic_hash::{HashMap, HashSet};
+use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::native_callable_abi::{NATIVE_CALLABLE_ABI_CHOICES, parse_native_callable_abi};
 
@@ -12,9 +13,10 @@ use super::blocks::{BlockId, Terminator};
 use super::dominators::{self, ProgramPointDominance};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
-    TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
+    MethodLookupRule, TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
     opcode_canonical_kind_table, opcode_fixed_result_count_table,
-    opcode_is_late_compiled_function_reference_table, opcode_tir_verify_attr_rule_table,
+    opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
+    opcode_tir_verify_attr_rule_table,
 };
 use super::ops::{AttrValue, OpCode, TirOp};
 use super::types::TirType;
@@ -265,9 +267,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 Some(_) => Some(""),
                 None => None,
             };
-            if let Some(flag) = op
-                .attrs
-                .get(crate::class_identity::STABLE_INSTANCE_CLASS_ATTR)
+            if let Some(flag) = op.attrs.get(ProofKind::StableInstanceClass.attr())
                 && (!matches!(
                     op.opcode,
                     OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
@@ -414,11 +414,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 // A typed callee belongs only to a generated function reference,
                 // and replaces its spelling (HF-847 slice 1, I2).
                 // Late TIR operations can name a compiled function directly.
-                let kind = op.origin.or_else(|| opcode_canonical_kind_table(op.opcode));
                 if !opcode_is_late_compiled_function_reference_table(op.opcode)
-                    && kind.is_none_or(|kind| {
-                        kind.function_reference_role() == crate::FunctionReferenceRole::None
-                    })
+                    && op.function_reference_role() == crate::FunctionReferenceRole::None
                 {
                     errors.push(VerifyError::op(
                         *bid,
@@ -442,12 +439,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     op_idx,
                     "StringLiteralCellReady requires a typed function provider",
                 ));
-            } else if op
-                .origin
-                .or_else(|| opcode_canonical_kind_table(op.opcode))
-                .is_some_and(|kind| {
-                    kind.function_reference_role() == crate::FunctionReferenceRole::Required
-                })
+            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required
                 && !matches!(op.attrs.get("s_value"), Some(AttrValue::Str(symbol)) if !symbol.is_empty())
             {
                 // A required reference names its function (HF-874): a
@@ -864,7 +856,7 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
     let mut origins: [HashMap<ValueId, PairOrigin>; 2] = [HashMap::default(), HashMap::default()];
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSuperMethod)
+            if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
                 && let [callable, self_or_null] = op.results[..]
             {
                 origins[0].insert(callable, PairOrigin::Load(*bid, op_idx));
@@ -946,7 +938,8 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
             && !matches!(origins[1].get(value),
             Some(PairOrigin::Load(block, i)) if {
                 let load = &func.blocks[block].ops[*i];
-                load.opcode == OpCode::LoadMethod && load.proven_target()
+                matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+                    && load.proven_target()
             })
     };
     for (bid, block) in &func.blocks {

@@ -138,6 +138,7 @@ fn proven_field_accesses_admit_the_receiver_before_its_words() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         };
@@ -199,6 +200,7 @@ fn native_field_reads_keep_runtime_missing_and_owner_resolution() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         };
@@ -303,6 +305,7 @@ fn native_guarded_object_helpers_receive_the_tagged_receiver() {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         };

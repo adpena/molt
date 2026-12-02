@@ -331,6 +331,39 @@ unsafe fn sequence_length(o: *mut PyObject, receiver: &SequenceReceiver) -> Opti
     Some(unsafe { length(o) })
 }
 
+unsafe fn require_item_slot(o: *mut PyObject, receiver: &SequenceReceiver) -> Option<SsizeArgFunc> {
+    unsafe {
+        if let Some(methods) = receiver.sequence_methods()
+            && !(*methods).sq_item.is_null()
+        {
+            return Some(std::mem::transmute::<*mut c_void, SsizeArgFunc>(
+                (*methods).sq_item,
+            ));
+        }
+        let name = type_name(o);
+        if receiver
+            .mapping_methods()
+            .is_some_and(|methods| !(*methods).mp_subscript.is_null())
+        {
+            set_type_error(format!("{name} is not a sequence"));
+        } else {
+            set_type_error(format!("'{name}' object does not support indexing"));
+        }
+        None
+    }
+}
+
+/// Resolve the sequence item slot once for an operation that supplies
+/// nonnegative indices, including an operation that may read no items.
+///
+/// # Safety
+/// `o` must be a live, owned Python object. The returned function is for
+/// that receiver and its original slot. It must return an owned result.
+pub unsafe fn sequence_item_slot(o: *mut PyObject) -> Option<SsizeArgFunc> {
+    let receiver = unsafe { SequenceReceiver::observe(o) }?;
+    unsafe { require_item_slot(o, &receiver) }
+}
+
 /// UTF-8 bytes of a native str handle (pointer valid until the next GC cycle).
 unsafe fn str_slice(bits: u64) -> Option<&'static [u8]> {
     let h = hooks_or_stubs();
@@ -728,37 +761,19 @@ pub unsafe extern "C" fn PySequence_GetItem(o: *mut PyObject, i: Py_ssize_t) -> 
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj((h.sequence_item)(bits, i)) };
     }
     // Foreign tier: sq_item with CPython's negative-index adjustment.
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_item = unsafe { (*m).sq_item };
-        if !sq_item.is_null() {
-            let mut idx = i;
-            if idx < 0
-                && let Some(l) = unsafe { sequence_length(o, &receiver) }
-            {
-                if l < 0 {
-                    return ptr::null_mut();
-                }
-                idx += l;
-            }
-            let f: SsizeArgFunc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeArgFunc>(sq_item) };
-            return unsafe { f(o, idx) };
+    let Some(item) = (unsafe { require_item_slot(o, &receiver) }) else {
+        return ptr::null_mut();
+    };
+    let mut index = i;
+    if index < 0
+        && let Some(length) = unsafe { sequence_length(o, &receiver) }
+    {
+        if length < 0 {
+            return ptr::null_mut();
         }
+        index += length;
     }
-    unsafe {
-        if receiver
-            .mapping_methods()
-            .is_some_and(|methods| !(*methods).mp_subscript.is_null())
-        {
-            set_type_error(format!("{} is not a sequence", type_name(o)));
-        } else {
-            set_type_error(format!(
-                "'{}' object does not support indexing",
-                type_name(o)
-            ));
-        }
-    }
-    ptr::null_mut()
+    unsafe { item(o, index) }
 }
 
 #[unsafe(no_mangle)]

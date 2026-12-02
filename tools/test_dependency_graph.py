@@ -103,10 +103,10 @@ def observation_context(tree: RepositoryTree, commands: Iterable[Mapping]) -> st
 
     Guest sources remain inputs of individual tests. Any host-code change
     invalidates this refinement, including helpers, fixtures and this recorder.
-    The existing request-key authority owns environment and interpreter identity.
+    The test-environment authority owns environment and interpreter identity.
     The controller passes this key through pytest's guard re-exec and xdist.
     """
-    from molt.build_record import request_key
+    from tools.test_environment_identity import environment_identity
 
     sources = {
         path: oid
@@ -118,16 +118,19 @@ def observation_context(tree: RepositoryTree, commands: Iterable[Mapping]) -> st
             or path == ".python-version"
         )
     }
-    key = request_key(
-        {"schema": OBSERVED_SCHEMA, "sources": sources, "commands": list(commands)},
-        environment=os.environ,
-        cwd=str(tree.root),
-        interpreter=sys.executable,
-        interpreter_version=sys.version,
-        host={"platform": sys.platform},
-    )
-    assert key is not None
-    return key
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "schema": OBSERVED_SCHEMA,
+                "sources": sources,
+                "commands": list(commands),
+                "environment": environment_identity(cwd=str(tree.root)),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("ascii")
+    ).hexdigest()
 
 
 def observation_directory(context: str) -> Path:

@@ -1115,6 +1115,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         "CallBuiltin": "name",
         "CallMethod": "method",
         "LoadMethod": "name",
+        "LoadSpecialMethod": "name",
         "LoadSuperMethod": "name",
     }
     assert {
@@ -1182,6 +1183,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         "call",
         "call_builtin",
         "load_method",
+        "load_special_method",
         "load_super_method",
         "call_loaded_method",
     ):
@@ -1467,6 +1469,7 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
             "IsPending": ["bool"],
             # CPython's method-load pair: the callable and self-or-null.
             "LoadMethod": ["dynbox", "dynbox"],
+            "LoadSpecialMethod": ["dynbox", "dynbox"],
             "LoadSuperMethod": ["dynbox", "dynbox"],
         }
     )
@@ -3493,6 +3496,7 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "CallBuiltin", "rule": "call_callee"},
         {"opcode": "CallMethod", "rule": "call_method"},
         {"opcode": "LoadMethod", "rule": "method_load"},
+        {"opcode": "LoadSpecialMethod", "rule": "method_load"},
         {"opcode": "LoadSuperMethod", "rule": "method_load"},
         {"opcode": "UnpackSequence", "rule": "unpack_sequence_shape"},
     ]
@@ -3523,6 +3527,7 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
     ]
     assert data["method_lookup_rules"] == [
         {"opcode": "LoadMethod", "rule": "own"},
+        {"opcode": "LoadSpecialMethod", "rule": "special"},
         {"opcode": "LoadSuperMethod", "rule": "zero_argument_super"},
     ]
     assert "overflow_peel_body_pure_opcodes" not in data
@@ -3538,6 +3543,7 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
 
     rendered_expectations = {
         "OpCode::Call => TirVerifyAttrRule::CallCallee": rendered,
+        "OpCode::LoadSpecialMethod => MethodLookupRule::Special": rendered,
         "OpCode::UnpackSequence => TirVerifyAttrRule::UnpackSequenceShape": rendered,
         "OpCode::FloorDiv => StrengthReductionRule::PowerTwoFloorDiv": rendered,
         "OpCode::Mod => StrengthReductionRule::PowerTwoMod": rendered,
@@ -3970,6 +3976,7 @@ def test_alias_slot_observation_delegates_to_generated_table() -> None:
         "Index",
         "LoadAttr",
         "LoadMethod",
+        "LoadSpecialMethod",
         "LoadSuperMethod",
         "Raise",
         "StoreIndex",
@@ -5444,6 +5451,7 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
         "checked_mul",
         "iter_next_unboxed",
         "load_method",
+        "load_special_method",
         "load_super_method",
     ]
     assert data["simpleir_trailing_arg_result"] == [
@@ -5692,6 +5700,8 @@ def test_defined_function_reference_authority_is_distinct_and_generated() -> Non
         "alloc_task": "Optional",
         "call_async": "Optional",
         "stateful_locals_register": "Optional",
+        "module_get_global": "Published",
+        "static_cell_load": "Published",
         # A planned construction names its proven initializer (design 79).
         "object_new_bound": "Optional",
     }
@@ -5706,7 +5716,9 @@ def test_defined_function_reference_authority_is_distinct_and_generated() -> Non
     ]
     projected: dict[str, object] = {}
     exec(gen.render_py(data), projected)
-    assert projected["SIMPLEIR_FUNCTION_REFERENCE_KINDS"] == expected
+    assert projected["SIMPLEIR_FUNCTION_REFERENCE_KINDS"] == {
+        kind for kind in expected if roles[kind] != "Published"
+    }
     assert projected["SIMPLEIR_FUNCTION_REFERENCE_S_VALUE_KINDS"] == {
         "func_new",
         "func_new_closure",

@@ -51,12 +51,18 @@ pub struct ModuleNames {
     pub isolate_spawn_line: Option<u32>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
+    /// Deferred bodies whose spelling may admit a complete binding transfer.
+    pub transfer_owners: Vec<SourceKey>,
 }
 
 /// Compute a module's declarations, or `None` when its symbol table refuses
 /// it (CPython raises `SyntaxError` from `symtable.symtable`).
 pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
     let table = symtable::build(tree, target).ok()?;
+    Some(from_symbols(tree, &table))
+}
+
+pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut universe: BTreeSet<Box<str>> = BTreeSet::new();
     universe.extend(table.entry(SymbolTable::TOP).names().map(Box::from));
     let mut pending: Vec<usize> = table.children(SymbolTable::TOP).to_vec();
@@ -77,7 +83,15 @@ pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
     }
     universe.extend(IMPLICIT_MODULE_NAMES.iter().map(|name| Box::from(*name)));
     let mut isolate_spawn_line: Option<u32> = None;
+    let mut transfer_owners = Vec::new();
     for node in tree.walk(Tree::ROOT) {
+        if matches!(
+            tree.node(node),
+            Node::FunctionDef { .. } | Node::Lambda { .. } | Node::GeneratorExp { .. }
+        ) && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
+        {
+            transfer_owners.push(tree.source_key(node));
+        }
         match tree.node(node) {
             Node::Constant {
                 value: Constant::Str(text),
@@ -114,12 +128,13 @@ pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
         })
         .map(Box::from)
         .collect();
-    Some(ModuleNames {
+    ModuleNames {
+        transfer_owners,
         universe,
         initializer_bindings,
         isolate_spawn_line,
         callable_candidates: flat_callable_declarations(tree),
-    })
+    }
 }
 
 /// `re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)`.

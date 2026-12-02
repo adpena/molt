@@ -208,7 +208,13 @@ def _render_py_frontend_effect_sets(data: dict) -> str:
     out.append(
         _render_py_frozenset(
             "SIMPLEIR_FUNCTION_REFERENCE_KINDS",
-            [row["kind"] for row in data["simpleir_function_reference_roles"]],
+            # A published cell gains its target only when Rust connects the
+            # initializer to this exact read. Frontend spellings are not targets.
+            [
+                row["kind"]
+                for row in data["simpleir_function_reference_roles"]
+                if row["role"] != "published"
+            ],
         )
     )
     out.append(

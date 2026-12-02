@@ -17,13 +17,12 @@ use crate::{
     HEADER_FLAG_TASK_DONE, HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING,
     HEADER_FLAG_TASK_WAKE_PENDING, MoltHeader, MoltObject, PtrSlot, anext_default_poll_fn_addr,
     async_sleep_poll_fn_addr, asyncgen_poll_fn_addr, class_name_for_error, code_filename_bits,
-    code_name_bits, context_stack_unwind, dec_ref_bits, exception_handler_active,
-    exception_pending, generator_raise_active, header_from_obj_ptr, inc_ref_bits,
-    maybe_ptr_from_bits, molt_exception_last_pending_attached_body, obj_from_bits,
-    object_class_bits, object_type_id, pending_bits_i64, process_poll_fn_addr,
-    promise_poll_fn_addr, ptr_from_bits, raise_exception, record_exception, resolve_task_ptr,
-    runtime_state, set_task_raise_active, task_last_exception_contains_valid, task_raise_active,
-    thread_poll_fn_addr, with_gil,
+    code_name_bits, dec_ref_bits, exception_handler_active, exception_pending,
+    generator_raise_active, header_from_obj_ptr, inc_ref_bits, maybe_ptr_from_bits,
+    molt_exception_last_pending_attached_body, obj_from_bits, object_class_bits, object_type_id,
+    pending_bits_i64, process_poll_fn_addr, promise_poll_fn_addr, ptr_from_bits, raise_exception,
+    record_exception, resolve_task_ptr, runtime_state, set_task_raise_active,
+    task_last_exception_contains_valid, task_raise_active, thread_poll_fn_addr, with_gil,
 };
 
 use super::cancellation::{
@@ -1391,30 +1390,14 @@ pub(crate) unsafe fn molt_block_on_attached_body(_py: &crate::PyToken<'_>, task_
             }
             drop(task_scope);
             trace_step("restore_current_task");
-            let pending_after = exception_pending(_py);
-            let handlers_active = exception_handler_active();
-            let generator_raise = generator_raise_active();
-            let task_raise = task_raise_active();
-            let trace_block_on = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_BLOCK_ON);
-            if prev_task.is_null() && trace_block_on {
+            if prev_task.is_null() && runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_BLOCK_ON) {
                 eprintln!(
                     "molt async trace: block_on_exit pending={} handlers={} gen_raise={} task_raise={}",
-                    pending_after, handlers_active, generator_raise, task_raise
+                    exception_pending(_py),
+                    exception_handler_active(),
+                    generator_raise_active(),
+                    task_raise_active()
                 );
-            }
-            if prev_task.is_null()
-                && pending_after
-                && !handlers_active
-                && !generator_raise
-                && !task_raise
-            {
-                let exc_bits = molt_exception_last_pending_attached_body(_py);
-                if let Some(exc_ptr) = maybe_ptr_from_bits(exc_bits) {
-                    context_stack_unwind(_py, MoltObject::from_ptr(exc_ptr).bits());
-                }
-                if !obj_from_bits(exc_bits).is_none() {
-                    dec_ref_bits(_py, exc_bits);
-                }
             }
         }
         result

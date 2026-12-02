@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import rust_own_namespace_writes
+
 from molt.frontend import ClassId, DeclaredClass, MoltOp, MoltValue, SimpleTIRGenerator
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
@@ -195,14 +197,18 @@ def test_module_chunks_share_the_enclosing_python_execution_frame() -> None:
         assert "trace_enter_slot" not in kinds
         assert "trace_exit" not in kinds
         assert chunk["execution_context"] == "inherited"
+    chunk_names = {chunk["name"] for chunk in chunks}
     chunk_calls = [
-        op
+        (op, func["ops"][index + 1])
         for func in ir["functions"]
-        for op in func["ops"]
-        if op.get("s_value") in {chunk["name"] for chunk in chunks}
+        for index, op in enumerate(func["ops"])
+        if op.get("s_value") in chunk_names
     ]
     assert chunk_calls
-    assert all(op.get("passes_execution_context") is True for op in chunk_calls)
+    for call, transfer in chunk_calls:
+        assert call.get("passes_execution_context") is True
+        assert transfer["kind"] == "check_exception"
+        assert transfer["exception_edge"] == ExceptionEdgeKind.UNWIND
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -867,8 +873,10 @@ def test_runtime_callable_module_alias_provenance_joins_conservatively(
     case: str, source: str, function_suffix: str, expected_symbol: str | None
 ) -> None:
     gen = SimpleTIRGenerator(
-        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+        module_name="__main__",
+        namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     function = next(
         function
@@ -1372,8 +1380,10 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
     scope: str, source: str, function_suffix: str, expected_exact_reads: int
 ) -> None:
     gen = SimpleTIRGenerator(
-        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+        module_name="__main__",
+        namespace_premise=_CLOSED_NO_FRAME_WRITER,
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
     gen.visit(ast.parse(source))
     function = next(
         function
@@ -1975,14 +1985,84 @@ def f(cm):
     ir = gen.to_json()
     ops = next(func["ops"] for func in ir["functions"] if func["name"].endswith("f"))
 
+    # Each exit calls the `__exit__` pair loaded at entry (HF-1025).
+    exit_pairs = {
+        op["var"]
+        for op in ops
+        if op.get("kind") == "load_special_method" and op.get("s_value") == "__exit__"
+    }
     context_exit_indices = [
-        idx for idx, op in enumerate(ops) if op.get("kind") == "context_exit"
+        idx
+        for idx, op in enumerate(ops)
+        if op.get("kind") == "call_loaded_method" and op["args"][0] in exit_pairs
     ]
     assert context_exit_indices
     for idx in context_exit_indices:
         assert ops[idx + 1]["kind"] == "check_exception"
         body_end = max(i for i in range(idx) if ops[i]["kind"] == "try_end")
-        assert any(op["kind"] == "exception_pop" for op in ops[body_end + 1 : idx])
+        between = [op["kind"] for op in ops[body_end + 1 : idx]]
+        pushes = [i for i, kind in enumerate(between) if kind == "exception_push"]
+        pops = [i for i, kind in enumerate(between) if kind == "exception_pop"]
+        if pushes:
+            # The handler opens the body's level and releases it before exit.
+            assert pops and pops[0] > pushes[0]
+        else:
+            # Zero-cost: a clean exit opened no level, so it releases none.
+            assert not pops
+
+
+def test_with_entry_and_body_open_no_handler_level() -> None:
+    source = """
+def f(cm):
+    with cm:
+        x = 1
+    return x
+"""
+    gen = SimpleTIRGenerator(module_name="__main__")
+    gen.visit(ast.parse(source))
+    ir = gen.to_json()
+    kinds = [
+        op.get("kind")
+        for op in next(
+            func["ops"] for func in ir["functions"] if func["name"].endswith("f")
+        )
+    ]
+    pushes = [idx for idx, kind in enumerate(kinds) if kind == "exception_push"]
+    assert pushes
+    # Zero-cost: neither the entry guard nor the body pushes before its
+    # region. A level opens only at a handler's entry (after its try_end) or
+    # for the exit's cleanup guard on the exceptional path (after a pop).
+    assert all(kinds[idx - 1] in ("try_end", "exception_pop") for idx in pushes)
+    first_region = kinds.index("try_start")
+    assert "exception_push" not in kinds[:first_region]
+
+
+@pytest.mark.parametrize("handlers", [False, True])
+def test_try_finally_opens_its_level_only_on_the_exceptional_side(
+    handlers: bool,
+) -> None:
+    clause = "    except ValueError:\n        note()\n" if handlers else ""
+    source = (
+        f"def f():\n    try:\n        work()\n{clause}    finally:\n        done()\n"
+    )
+    gen = SimpleTIRGenerator(module_name="__main__")
+    gen.visit(ast.parse(source))
+    ir = gen.to_json()
+    kinds = [
+        op.get("kind")
+        for op in next(
+            func["ops"] for func in ir["functions"] if func["name"].endswith("f")
+        )
+    ]
+    pushes = [idx for idx, kind in enumerate(kinds) if kind == "exception_push"]
+    assert pushes
+    # Zero-cost: no region opens with a push; every level opens right after
+    # a region end (the handler, or a guarded body's failure continuation).
+    assert all(kinds[idx - 1] == "try_end" for idx in pushes)
+    # The exceptional finally copy publishes the pending exception into the
+    # try's level (and a handler publishes and restores its own); the normal
+    # copy has no level to write, one write fewer than a pushed try.
+    assert kinds.count("exception_context_set") == (3 if handlers else 1)
 
 
 def test_rebound_same_module_class_call_keeps_runtime_lookup() -> None:

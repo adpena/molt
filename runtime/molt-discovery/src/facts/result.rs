@@ -8,6 +8,7 @@
 //! The constructor ([`Results::make`]) applies `__post_init__`'s
 //! normalizations, so every stored result is canonical.
 
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -184,78 +185,8 @@ const EXACT_SCALAR_KINDS: KindSet = KindSet(
         | 1 << Kind::Bytes as u8,
 );
 
-/// `SourceDemandPhase`: why a source value's deferred code may run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum DemandPhase {
-    Read,
-    Call,
-    Factory,
-    Class,
-    Resume,
-    Escape,
-    Expose,
-    OpaqueArgument,
-    Release,
-    ReleaseContents,
-    Protocol,
-    Truth,
-    ClassSubscription,
-    InitSubclass,
-    Descriptor,
-    Mutate,
-    Method,
-    Iterate,
-    AsyncIterate,
-    GetIter,
-    GetAsyncIter,
-    Next,
-    AsyncNext,
-    Await,
-    ContextEnter,
-    ContextExit,
-    ContextUnpack,
-    AsyncContextEnter,
-    AsyncContextExit,
-    AsyncContextUnpack,
-}
-
-impl DemandPhase {
-    /// The Python literal.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Call => "call",
-            Self::Factory => "factory",
-            Self::Class => "class",
-            Self::Resume => "resume",
-            Self::Escape => "escape",
-            Self::Expose => "expose",
-            Self::OpaqueArgument => "opaque_argument",
-            Self::Release => "release",
-            Self::ReleaseContents => "release_contents",
-            Self::Protocol => "protocol",
-            Self::Truth => "truth",
-            Self::ClassSubscription => "class_subscription",
-            Self::InitSubclass => "init_subclass",
-            Self::Descriptor => "descriptor",
-            Self::Mutate => "mutate",
-            Self::Method => "method",
-            Self::Iterate => "iterate",
-            Self::AsyncIterate => "async_iterate",
-            Self::GetIter => "get_iter",
-            Self::GetAsyncIter => "get_async_iter",
-            Self::Next => "next",
-            Self::AsyncNext => "async_next",
-            Self::Await => "await",
-            Self::ContextEnter => "context_enter",
-            Self::ContextExit => "context_exit",
-            Self::ContextUnpack => "context_unpack",
-            Self::AsyncContextEnter => "async_context_enter",
-            Self::AsyncContextExit => "async_context_exit",
-            Self::AsyncContextUnpack => "async_context_unpack",
-        }
-    }
-}
+/// `SourceDemandPhase`, generated from the identity catalog.
+pub use crate::catalog_generated::DemandPhase;
 
 /// `DeferredExecution`: source code a value may run later, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -271,8 +202,17 @@ pub const DEFAULT_INIT_SUBCLASS: u8 = 2;
 
 pub type KeySet = Id<Box<[SourceKey]>>;
 pub type DeferredSet = Id<Box<[Deferred]>>;
-pub type Items = Id<Box<[Item]>>;
+pub type Items = Id<Rc<[Item]>>;
 pub type ResultId = Id<ResultData>;
+
+/// Contextual spellings that may occur. They carry source custody, never
+/// an exact value or authority to remove runtime import binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StringWitnesses {
+    Unobserved,
+    Observed(Id<Box<[Box<str>]>>),
+    Saturated,
+}
 
 /// `ExpressionSequenceItem`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -313,6 +253,7 @@ pub struct ResultData {
     pub truth: Option<bool>,
     /// `value` when `value_known`.
     pub value: Option<LiteralKey>,
+    pub(crate) string_witnesses: StringWitnesses,
     pub kind: Kind,
     pub scalar_kinds: KindSet,
     pub evaluation_required: bool,
@@ -341,6 +282,7 @@ pub struct ResultData {
 pub struct Fields {
     pub truth: Option<bool>,
     pub value: Option<Scalar>,
+    pub(crate) string_witnesses: StringWitnesses,
     pub kind: Kind,
     pub evaluation_required: bool,
     pub items: Option<Items>,
@@ -368,7 +310,9 @@ pub struct Results {
     results: Interner<ResultData>,
     key_sets: Interner<Box<[SourceKey]>>,
     deferred_sets: Interner<Box<[Deferred]>>,
-    items: Interner<Box<[Item]>>,
+    items: Interner<Rc<[Item]>>,
+    string_sets: Interner<Box<[Box<str>]>>,
+    contextual_string_witnesses: bool,
     pub empty_keys: KeySet,
     pub empty_deferred: DeferredSet,
     pub unknown: ResultId,
@@ -391,6 +335,8 @@ impl Results {
             key_sets,
             deferred_sets,
             items: Interner::default(),
+            string_sets: Interner::default(),
+            contextual_string_witnesses: false,
             empty_keys,
             empty_deferred,
             unknown: Id::placeholder(),
@@ -405,6 +351,7 @@ impl Results {
         Fields {
             truth: None,
             value: None,
+            string_witnesses: StringWitnesses::Unobserved,
             kind: Kind::Unknown,
             evaluation_required: true,
             items: None,
@@ -433,6 +380,7 @@ impl Results {
         Fields {
             truth: data.truth,
             value: data.value.as_ref().map(|key| key.0.clone()),
+            string_witnesses: data.string_witnesses,
             kind: data.kind,
             evaluation_required: data.evaluation_required,
             items: data.items,
@@ -459,6 +407,45 @@ impl Results {
         self.results.get(result)
     }
 
+    pub(crate) fn enable_contextual_string_witnesses(&mut self) {
+        self.contextual_string_witnesses = true;
+    }
+
+    pub(crate) fn string_witnesses(&self, result: ResultId) -> &[Box<str>] {
+        let data = self.get(result);
+        if let Some(LiteralKey(Scalar::Str(text))) = &data.value {
+            return std::slice::from_ref(text);
+        }
+        match data.string_witnesses {
+            StringWitnesses::Observed(set) => self.string_sets.get(set),
+            StringWitnesses::Unobserved | StringWitnesses::Saturated => &[],
+        }
+    }
+
+    /// Accumulate bounded possible spellings like `join_python_static_values`
+    /// during contextual activation. Saturation is absorbing across joins.
+    pub(crate) fn join_string_witnesses(&mut self, values: &[ResultId]) -> StringWitnesses {
+        const MAX_WITNESSES: usize = 8;
+        if !self.contextual_string_witnesses {
+            return StringWitnesses::Unobserved;
+        }
+        let mut strings = BTreeSet::new();
+        for &value in values {
+            if self.get(value).string_witnesses == StringWitnesses::Saturated {
+                return StringWitnesses::Saturated;
+            }
+            strings.extend(self.string_witnesses(value).iter().cloned());
+            if strings.len() > MAX_WITNESSES {
+                return StringWitnesses::Saturated;
+            }
+        }
+        if strings.is_empty() {
+            StringWitnesses::Unobserved
+        } else {
+            StringWitnesses::Observed(self.string_sets.intern(strings.into_iter().collect()))
+        }
+    }
+
     pub fn keys(&self, set: KeySet) -> &[SourceKey] {
         self.key_sets.get(set)
     }
@@ -467,8 +454,8 @@ impl Results {
         self.deferred_sets.get(set)
     }
 
-    pub fn item_list(&self, items: Items) -> Rc<Box<[Item]>> {
-        self.items.shared(items)
+    pub fn item_list(&self, items: Items) -> Rc<[Item]> {
+        Rc::clone(self.items.get(items))
     }
 
     pub fn intern_keys(&mut self, mut keys: Vec<SourceKey>) -> KeySet {
@@ -484,7 +471,9 @@ impl Results {
     }
 
     pub fn intern_items(&mut self, items: Vec<Item>) -> Items {
-        self.items.intern(items.into_boxed_slice())
+        self.items
+            .find(items.as_slice())
+            .unwrap_or_else(|| self.items.intern(items.into()))
     }
 
     pub fn union_keys(&mut self, left: KeySet, right: KeySet) -> KeySet {
@@ -598,6 +587,7 @@ impl Results {
         let data = ResultData {
             truth: fields.truth,
             value: fields.value.map(LiteralKey),
+            string_witnesses: fields.string_witnesses,
             kind,
             scalar_kinds,
             evaluation_required: fields.evaluation_required,

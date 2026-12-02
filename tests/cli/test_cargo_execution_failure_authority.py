@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from molt import disk_capacity as DISK_CAPACITY
+from molt.cli.diagnostic_text import cargo_failure_summary
 from molt.cli.models import _RuntimeArtifactState
 from molt.cargo_execution_policy import (
     CARGO_WRAPPER_ENV_NAMES,
@@ -342,7 +343,7 @@ def test_cargo_json_diagnostic_keeps_literal_unicode_line_separators() -> None:
         + "\r\n"
     )
     assert (
-        RUNTIME._native_runtime_first_error(
+        cargo_failure_summary(
             cargo_stdout=stdout,
             cargo_stderr="error: wrong later stderr diagnostic",
             fallback="wrong fallback",
@@ -353,7 +354,7 @@ def test_cargo_json_diagnostic_keeps_literal_unicode_line_separators() -> None:
 
 def test_terminal_cargo_summary_preserves_signal_after_long_command() -> None:
     command = "/usr/bin/kache /usr/bin/rustc " + ("--extern dependency " * 500)
-    summary = RUNTIME._native_runtime_first_error(
+    summary = cargo_failure_summary(
         cargo_stdout="",
         cargo_stderr=(
             "error: could not compile `molt-runtime` (lib)\n"
@@ -365,7 +366,55 @@ def test_terminal_cargo_summary_preserves_signal_after_long_command() -> None:
     assert "could not compile `molt-runtime`" in summary
     assert "signal: 9, SIGKILL" in summary
     assert "Cargo exited with code 101" in summary
-    assert len(summary) <= RUNTIME._NATIVE_RUNTIME_SUMMARY_LIMIT
+    assert len(summary) <= 2_000
+
+
+# The shape of the 2026-11-30 failures (HF-1027): Cargo's progress lines
+# first, the error in the middle, a rustc command line of several thousand
+# characters last.
+_KACHE_FAILURE_STDERR = (
+    "".join(f"   Compiling crate{i} v0.1.0\n" for i in range(400))
+    + "error: daemon compilation did not complete; the compiler will not be run "
+    "again locally: waiting for compiler completion: incomplete compiler "
+    "execution response\n"
+    + "error: could not compile `molt-runtime` (lib)\n\nCaused by:\n"
+    + "  process didn't exit successfully: `/usr/bin/kache /usr/bin/rustc "
+    + "--extern dependency " * 600
+    + "` (exit status: 1)\n"
+)
+
+
+def test_backend_cargo_failure_names_its_error_not_the_command_tail() -> None:
+    from molt.cli.backend_binary import _completed_process_failure_detail
+
+    detail = _completed_process_failure_detail(
+        "backend cargo build",
+        subprocess.CompletedProcess(["cargo"], 101, "", _KACHE_FAILURE_STDERR),
+    )
+    assert detail.startswith("backend cargo build failed (exit 101):")
+    assert "incomplete compiler execution response" in detail
+    assert "exit status: 1" in detail
+    assert "--extern dependency --extern" not in detail
+
+
+def test_runtime_wasm_failure_summary_names_its_error_not_progress(
+    tmp_path: Path,
+) -> None:
+    from molt.cli.runtime_wasm_failure import record_runtime_wasm_failure
+
+    state = _RuntimeArtifactState()
+    record_runtime_wasm_failure(
+        state,
+        project_root=tmp_path,
+        stage="combined-cargo",
+        summary="Runtime wasm combined build failed",
+        stderr=_KACHE_FAILURE_STDERR,
+        returncode=101,
+    )
+    failure = state.runtime_wasm_build_failure
+    assert failure is not None
+    assert "incomplete compiler execution response" in failure.summary
+    assert "Compiling crate0" not in failure.summary
 
 
 def test_native_failure_receipt_carries_attempts_signal_timing_and_rss(

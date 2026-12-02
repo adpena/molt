@@ -4,6 +4,7 @@ from molt.target_python import _parse_target_python_version
 
 import importlib.util
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -401,6 +402,50 @@ def test_shared_sentinel_refreshes_limits_from_active_tree_rss(
     limits = sample_payloads[-1]["limits"]
     assert isinstance(limits, dict)
     assert limits["max_global_rss_gb"] == pytest.approx(85.6704)
+
+
+def test_diff_scheduler_measures_writer_filesystems(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _load_diff_module()
+    build = tmp_path / "build"
+    cache = tmp_path / "cache"
+    build.mkdir()
+    cache.mkdir()
+    layout = module.DiffArtifactLayout(
+        repo_root=tmp_path,
+        artifact_root=tmp_path,
+        diff_root=build / "results",
+        tmp_root=build / "temporary",
+        cargo_target_root=build / "target",
+        cache_root=build / "default-cache",
+    )
+    monkeypatch.setattr(module, "_diff_artifact_layout", lambda: layout)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "unrelated"))
+    monkeypatch.setenv("MOLT_CACHE", str(cache))
+    original_stat = Path.stat
+
+    def writer_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        result = original_stat(path, follow_symlinks=follow_symlinks)
+        if path == cache:
+            fields = list(result)
+            fields[stat.ST_DEV] = result.st_dev + 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", writer_stat)
+    sampled: list[Path] = []
+
+    def latency(directory: str) -> float:
+        sampled.append(Path(directory))
+        return 0.12 if Path(directory) == cache else 0.001
+
+    monkeypatch.setattr(resource_pressure, "disk_latency_s", latency)
+    config = module._diff_memory_guard_config()
+    for _ in range(2):
+        assert module._diff_resource_pressure_plan(config).disk_latency_s == 0.12
+    assert sampled == [build, cache]
+    assert not layout.diff_root.exists()
 
 
 def test_diff_scheduler_uses_memory_scaled_job_budget(

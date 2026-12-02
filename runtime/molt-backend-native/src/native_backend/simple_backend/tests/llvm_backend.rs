@@ -30,6 +30,7 @@ fn llvm_backend_keeps_shared_stdlib_partition_external() {
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
     };
     let provider = FunctionIR {
         module: None,
@@ -48,6 +49,7 @@ fn llvm_backend_keeps_shared_stdlib_partition_external() {
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
     };
     let module_context =
         SimpleBackend::prepare_module_context(&mut vec![caller.clone(), provider.clone()]);

@@ -26,7 +26,7 @@ executable tests and generated evidence win when prose drifts.
 
 ## First Release Milestone
 
-Molt's first public release is v0.1 (owner decision 2026-11-05). The
+v0.1 is the planned preview under the current acceptance contract (owner decision 2026-11-05). The
 [public claim](docs/spec/PUBLIC_CLAIM_V0_1.md) defines the two flagship
 witnesses and links the Tier 1 cells and generated known-issues list.
 

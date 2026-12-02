@@ -101,7 +101,13 @@ from molt.cli.closed_world_bindings import (
     InitChain,
     imported_module_of,
 )
-from molt.cli.chain_control import ChainOp, UNMODELED_CONTROL, module_body_functions
+from molt.cli.chain_control import (
+    ChainOp,
+    UNMODELED_CONTROL,
+    is_module_body_function,
+    module_body_functions,
+)
+from molt.frontend.cfg_analysis import CFGEdgeKind, build_cfg
 
 
 InitOnceKind = Literal["function", "class", "module", "intrinsic", "other"]
@@ -949,11 +955,19 @@ def _proven_call_reason(
         return f"the call passes {supplied} of {producer.get('value')} parameters"
     if callee_entry is None:
         return f"{target} has no function record"
-    entry_adopts = "transferred" in (callee_entry.get("parameter_custody") or ())
-    # The direct call borrows its callable, so only the arguments' custody
-    # meets the entry's: a zero-argument call adopts nothing.
-    call_adopts = "transferred" in (call.get("argument_custody") or ())[1:]
-    if entry_adopts != call_adopts:
+    parameters = callee_entry.get("parameter_custody") or ()
+    arguments = (call.get("argument_custody") or ())[1:]
+    # Source calls transfer every supplied argument, while synthesized calls
+    # borrow them all. Keyword binding may permute arguments or construct
+    # collection parameters, so every bound entry slot must agree.
+    if keyword_call:
+        expected = arguments[0] if arguments else "borrowed"
+        mismatch = any(item != expected for item in (parameters or ("borrowed",)))
+    else:
+        mismatch = tuple(parameters or ("borrowed",) * supplied) != tuple(
+            arguments or ("borrowed",) * supplied
+        )
+    if mismatch:
         return f"{target}'s entry custody differs from the call's"
     return None
 
@@ -1280,7 +1294,67 @@ def _imported_cell(
     return provider, member
 
 
-def prove_init_once_calls(
+def _local_keyword_producers(
+    ops: Sequence[Mapping[str, Any]], parameters: Collection[str]
+) -> dict[int, int]:
+    """Map each admitted module-body keyword call to its FuncNew index.
+
+    The successful continuation of the creation's exception check must
+    dominate the call. A definition's block alone also precedes its failure.
+    """
+    calls = [
+        (index, args[0])
+        for index, op in enumerate(ops)
+        if op.get("kind") == "call_keywords"
+        and not op.get("proven_target")
+        and (args := op.get("args"))
+    ]
+    if not calls:
+        return {}
+    targets = {target for _, target in calls}
+    definitions: dict[str, int] = {}
+    ambiguous = targets.intersection(parameters)
+    for index, op in enumerate(ops):
+        name = op.get("out")
+        if isinstance(name, str) and name in targets:
+            if name in definitions:
+                ambiguous.add(name)
+            definitions[name] = index
+        variable = op.get("var")
+        if variable in targets:
+            ambiguous.add(variable)
+    creations = {
+        index: definition
+        for index, target in calls
+        if target not in ambiguous
+        and (definition := definitions.get(target)) is not None
+        and ops[definition].get("kind") == "func_new"
+    }
+    if not creations or any(op.get("kind") in UNMODELED_CONTROL for op in ops):
+        return {}
+
+    cfg = build_cfg([ChainOp(op) for op in ops])
+    proven: dict[int, int] = {}
+    for index, definition in creations.items():
+        creation = cfg.block_for_op(definition)
+        call = cfg.block_for_op(index)
+        if creation is None or call is None:
+            continue
+        check = creation + 1
+        success = check + 1
+        if (
+            cfg.successors.get(creation) == (check,)
+            and ops[cfg.blocks[check].start].get("kind") == "check_exception"
+            and cfg.predecessors.get(check) == (creation,)
+            and cfg.edge_kinds.get((check, success)) == CFGEdgeKind.NORMAL
+            and cfg.predecessors.get(success) == (check,)
+            and cfg.dominance.dominates(success, call)
+        ):
+            proven[index] = definition
+    return proven
+
+
+def prove_resolved_calls(
     functions: list[dict[str, Any]],
     module_functions: Mapping[str, list[dict[str, Any]]],
     plan: StaticCellPlan,
@@ -1296,8 +1370,13 @@ def prove_init_once_calls(
     ``alloc_task`` (``_task_constructor``), and one whose callee is a read of
     an ``InitOnce(intrinsic)`` cell with a proven call ABI becomes a direct
     intrinsic call. Return a diagnostic for each such call that keeps
-    its guards or stays generic."""
-    if not plan.init_once and not plan.guarded_intrinsics:
+    its guards or stays generic. A canonical from-import read also carries its
+    function publication so TIR can bind live defaults on a captured call.
+
+    A keyword call can also use a local creation as its captured operand.
+    Admit that producer only with the namespace's code-rebinding premise.
+    """
+    if not plan.init_once and not plan.guarded_intrinsics and not namespaces:
         return []
     position, views = _init_once_views(functions, module_functions)
     from molt.cli.frontend_integration import on_demand_initialized_modules
@@ -1343,6 +1422,15 @@ def prove_init_once_calls(
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)
             changed: dict[int, list[dict[str, object]]] = {}
+            namespace = namespaces.get(module) if namespaces is not None else None
+            premise = namespace.premise if namespace is not None else None
+            local = (
+                _local_keyword_producers(ops, func.get("params", ()))
+                if premise is not None
+                and not premise.code_rebinding
+                and is_module_body_function(module, func)
+                else {}
+            )
             names: set[str] | None = None
 
             def temporary(stem: str) -> str:
@@ -1362,11 +1450,53 @@ def prove_init_once_calls(
 
             for index, op in enumerate(ops):
                 kind = op.get("kind")
+                if kind == "module_get_global" and (read := reads.get(op.get("out"))):
+                    fact = origin(read)
+                    stored = plan.init_once.get(read[0], {}).get(read[1])
+                    if (
+                        fact is not None
+                        and fact is not stored
+                        and fact.value_kind == "function"
+                    ):
+                        producer = fact.producer
+                        if (
+                            producer is not None
+                            and producer.get("kind") == "func_new"
+                            and producer.get("task_kind") is None
+                            and isinstance(target := producer.get("s_value"), str)
+                            and target in position
+                            and (signature := producer.get("python_signature"))
+                            is not None
+                            and "s_value" not in op
+                        ):
+                            changed[index] = [
+                                {**op, "s_value": target, "python_signature": signature}
+                            ]
+                    continue
                 if kind not in {"call_guarded", "call_func", "call_keywords"}:
                     continue
                 args = op.get("args") or ()
                 read = reads.get(args[0]) if args else None
                 if read is None:
+                    if (definition := local.get(index)) is not None:
+                        producer = ops[definition]
+                        target = producer.get("s_value")
+                        signature = producer.get("python_signature")
+                        if isinstance(target, str) and signature is not None:
+                            capture = {**op, "s_value": target}
+                            callee = (
+                                functions[position[target]]
+                                if target in position
+                                else None
+                            )
+                            if _proven_call_reason(capture, producer, callee) is None:
+                                changed[index] = [
+                                    {
+                                        **capture,
+                                        "proven_target": True,
+                                        "python_signature": signature,
+                                    }
+                                ]
                     continue
                 cell_module, global_name = read
                 fact = origin(read)
@@ -1533,7 +1663,7 @@ def propagate_init_once_values(
 
 # The loads that hand a proven call its callee's function object: a method
 # load on an exact receiver (5.7) and a static ``super()`` selection (5.10).
-_METHOD_LOADS = frozenset({"load_method", "load_super_method"})
+_METHOD_LOADS = frozenset({"load_method", "load_special_method", "load_super_method"})
 
 
 @dataclass(frozen=True)

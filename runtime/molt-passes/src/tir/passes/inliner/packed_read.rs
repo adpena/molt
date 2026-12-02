@@ -106,7 +106,7 @@ fn snapshot(frame: &SyncFrame, site: Site, sources: &HashMap<ValueId, Source>) -
     let homes = point
         .homes
         .iter()
-        .map(|&(slot, value)| match *sources.get(&value)? {
+        .map(|&(slot, value)| match *sources.get(&value.value()?)? {
             Source::Formal(position) | Source::Converted(position) => Some((slot, position)),
             _ => None,
         })

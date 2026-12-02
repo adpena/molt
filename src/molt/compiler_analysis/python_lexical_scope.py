@@ -1038,6 +1038,9 @@ class PythonDefinitionDependencies:
     class_cell_required: bool = False
     contains_yield: bool = False
     contains_await: bool = False
+    # A declaration anywhere below this definition can invalidate the class
+    # cell used by direct super dispatch, including inside nested definitions.
+    contains_nonlocal_class: bool = False
     # Enclosing bindings this definition's code can delete: a `del` of a
     # `nonlocal` name, here or in a nested scope, that resolves outside it.
     # A call that can run this code may leave the enclosing cell empty.
@@ -1071,6 +1074,7 @@ class _DependencyProjection(PythonLexicalScopeVisitor):
         self.globals: set[str] = set()
         self.deleted: set[str] = set()
         self.nested_deletions: set[str] = set()
+        self.contains_nonlocal_class = False
 
     def visit(self, node: ast.AST) -> None:
         if self.suspension_only:
@@ -1110,6 +1114,9 @@ class _DependencyProjection(PythonLexicalScopeVisitor):
         self.contains_yield = True
         self.generic_visit(node)
 
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self.contains_nonlocal_class |= "__class__" in node.names
+
     def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
         self.contains_yield = True
         self.generic_visit(node)
@@ -1142,6 +1149,7 @@ class _DependencyProjection(PythonLexicalScopeVisitor):
         )
         self.globals.update(summary.body.globals | summary.annotations.globals)
         self.nested_deletions.update(summary.nonlocal_deletions)
+        self.contains_nonlocal_class |= summary.contains_nonlocal_class
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
         self._visit_definition_header(node)
@@ -1391,6 +1399,7 @@ class PythonDependencyAuthority:
             ),
             contains_yield=body.contains_yield,
             contains_await=body.contains_await,
+            contains_nonlocal_class=body.contains_nonlocal_class,
             nonlocal_deletions=frozenset(
                 (body.deleted & declarations.nonlocals)
                 | (body.nested_deletions - declarations.bound - declarations.globals)

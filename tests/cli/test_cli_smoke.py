@@ -747,7 +747,9 @@ def test_cli_rebuild_without_changes_finishes_from_its_record(tmp_path: Path) ->
     # A first build may still rebuild an input such as the backend binary,
     # which refuses its record; the next one records, and the third hits.
     from molt.file_hashing import DIGEST_RACY_WINDOW_NS
+    from tests.build_record_launcher import stage_cli_launcher
 
+    launcher, pythonpath = stage_cli_launcher(tmp_path / "launcher")
     source = tmp_path / "project" / "hello.py"
     out_dir = tmp_path / "out"
     source.parent.mkdir()
@@ -768,7 +770,17 @@ def test_cli_rebuild_without_changes_finishes_from_its_record(tmp_path: Path) ->
         str(output),
         "--verbose",
     ]
-    builds = [_run_cli(command) for _ in range(3)]
+    builds = [
+        run_cli_test_process(
+            [str(launcher), *command],
+            cwd=ROOT,
+            env={**_base_env(), "PYTHONPATH": pythonpath},
+            capture_output=True,
+            text=True,
+            timeout=_cli_timeout(),
+        )
+        for _ in range(3)
+    ]
     for build in builds:
         assert build.returncode == 0, build.stderr
     assert "(inputs unchanged)" in builds[2].stderr, "\n---\n".join(

@@ -13,6 +13,9 @@ wrapper build, which predicts its child's module graph under the child's own
 mapping. Each overlay covers one serial operation and is restored afterwards. It
 is process-global and not safe while another thread builds. Removing it needs
 an explicit environment parameter through every ambient reader of a build.
+The process entrypoint also consumes its private launcher handoff here before
+starting a child. That value is transport, not a resolved CLI parameter; it is
+never restored.
 ``tests/cli/test_cli_environment_custody.py`` keeps every other CLI write out.
 """
 
@@ -36,3 +39,10 @@ def temporary_env_overrides(overrides: Mapping[str, str]) -> Generator[None]:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = old_value
+
+
+def take_launcher_handoff() -> str | None:
+    """Consume process-entry transport before any compiler child can inherit it."""
+    from molt.build_record_handoff import HANDOFF_VARIABLE
+
+    return os.environ.pop(HANDOFF_VARIABLE, None)

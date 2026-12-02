@@ -14,6 +14,7 @@ fn direct_raise_edge_canonicalization_removes_duplicate_handler_edges() {
         frame_locals_exposed: false,
         entries_resolved: false,
         code_temperature: Default::default(),
+        execution_kind: Default::default(),
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
         ops: vec![

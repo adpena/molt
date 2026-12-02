@@ -28,6 +28,11 @@ Rules:
   explicitly in the artifact note rather than implying parity with optimized
   native targets.
 
+The instruction suite compares Molt, CPython and Imre on shared core and stdlib
+workloads. Cells with an equivalent C program also report the native reference. See the [Imre comparison instructions](../tools/PERF_AUTHORITY.md).
+
+Use `tools/perf_scoreboard.py instructions native-abi --help` for source-built C extension, callback, embedding and outbound ctypes benchmarks. The [native boundary fixtures](../bench/native_abi/README.md) describe the calls, reference programs and failure controls.
+
 ## Split Runtime Contract
 
 For `--target wasm --split-runtime`, the packaging contract is:
@@ -322,10 +327,10 @@ molt run --profile dev path/to/kernel_smoke.py
 ```
 
 Current acceptance proof:
-- [tests/test_gpu_kernel_compiled.py](/Users/adpena/Projects/molt/tests/test_gpu_kernel_compiled.py)
+- [tests/test_gpu_kernel_compiled.py](../tests/test_gpu_kernel_compiled.py)
   - compiled native kernel correctness
   - compiled native kernel with explicit Metal backend
-- [tests/test_wasm_split_runtime.py](/Users/adpena/Projects/molt/tests/test_wasm_split_runtime.py)
+- [tests/test_wasm_split_runtime.py](../tests/test_wasm_split_runtime.py)
   - compiled split-runtime wasm kernel correctness
 
 Rule:
@@ -360,7 +365,7 @@ Browser WebGPU rules:
 - `loadMoltWasm({...})` may inject `env` entries into WASI boot, which is the
   canonical way to request `MOLT_GPU_BACKEND=webgpu` on browser-hosted wasm.
 - Deterministic host proof:
-  - [tests/test_wasm_browser_gpu_host.py](/Users/adpena/Projects/molt/tests/test_wasm_browser_gpu_host.py)
+  - [tests/test_wasm_browser_gpu_host.py](../tests/test_wasm_browser_gpu_host.py)
     - compiled browser-host wasm kernel correctness
     - browser-host WebGPU dispatcher usage
 

@@ -83,17 +83,60 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         Some(entry.value)
     }
 
+    /// Release part of a retained value's owned storage without promoting it.
+    pub fn shrink_entry<Q: Hash + Eq + ?Sized>(
+        &mut self,
+        key: &Q,
+        shrink: impl FnOnce(&mut V) -> usize,
+    ) -> Option<()>
+    where
+        K: Borrow<Q>,
+    {
+        let entry = self.entries.get_mut(key)?;
+        let released = shrink(&mut entry.value);
+        entry.bytes = entry
+            .bytes
+            .checked_sub(released)
+            .filter(|bytes| *bytes >= Self::inline_charge())
+            .expect("released bytes belong to the retained allocation");
+        self.bytes -= released;
+        Some(())
+    }
+
+    pub fn can_retain(&self, allocation_bytes: usize) -> bool {
+        self.entry_charge(allocation_bytes).is_some()
+    }
+
+    fn inline_charge() -> usize {
+        std::mem::size_of::<(K, Entry<V>)>() + 4 * std::mem::size_of::<usize>()
+    }
+
+    fn entry_charge(&self, allocation_bytes: usize) -> Option<usize> {
+        allocation_bytes
+            .checked_add(Self::inline_charge())
+            .filter(|bytes| self.max_bytes.is_none_or(|max| *bytes <= max))
+    }
+
     /// Replace and promote, or reject an oversized entry without displacing
     /// unrelated entries. An inadmissible replacement retires its old value.
     pub fn insert(&mut self, key: K, value: V, allocation_bytes: usize) {
+        self.insert_retiring(key, value, allocation_bytes, drop);
+    }
+
+    /// Retire evicted and replaced owners before admitting the new value. A
+    /// caller can unlink secondary lookups while it holds its own lock.
+    pub fn insert_retiring(
+        &mut self,
+        key: K,
+        value: V,
+        allocation_bytes: usize,
+        mut retire: impl FnMut(V),
+    ) {
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.bytes;
+            retire(old.value);
         }
-        let bytes = allocation_bytes
-            .checked_add(std::mem::size_of::<(K, Entry<V>)>())
-            .and_then(|bytes| bytes.checked_add(4 * std::mem::size_of::<usize>()));
-        let Some(bytes) = bytes.filter(|bytes| self.max_bytes.is_none_or(|max| *bytes <= max))
-        else {
+        let Some(bytes) = self.entry_charge(allocation_bytes) else {
             self.reclaim_sparse_storage();
             return;
         };
@@ -102,6 +145,7 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         while self.bytes > max - bytes {
             let (_, oldest) = self.entries.pop_front().expect("charged resident entry");
             self.bytes -= oldest.bytes;
+            retire(oldest.value);
         }
         self.bytes += bytes;
         self.entries.insert(key, Entry { value, bytes });

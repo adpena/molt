@@ -54,7 +54,7 @@ pub(crate) use ascii_bytes::{
     simd_is_all_ascii_text_whitespace, simd_is_all_ascii_whitespace,
 };
 pub(crate) use dict_set_tables::{
-    DICT_STRING_BINDING_LIMIT, DetachedDictReferences, ExactStringLookup,
+    DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, ExactStringLookup,
     checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred, dict_clear_in_place,
     dict_clear_in_place_shutdown, dict_clear_method, dict_clone_into_empty, dict_commit_reset,
     dict_copy_method, dict_del_deferred, dict_del_if_value_deferred, dict_del_in_place,
@@ -66,12 +66,13 @@ pub(crate) use dict_set_tables::{
     dict_literal_capacity, dict_physical_string_row, dict_popitem_method, dict_presize_capacity,
     dict_publish_staged, dict_remove_identity_with_hash_deferred, dict_remove_last,
     dict_replace_row, dict_require_writable, dict_reserve_merge, dict_set_deferred,
-    dict_set_in_place, dict_set_inline_int_in_place, dict_set_with_hash_in_place,
-    dict_setdefault_in_place, dict_setdefault_method, dict_setdefault_with_hash_in_place,
-    dict_update_method, dict_update_set_via_store, dict_usable_capacity, dict_values_method,
-    exact_string_bytes, set_add_in_place, set_add_with_hash_in_place, set_clear_in_place,
-    set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place, set_find_entry,
-    set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned, set_publish_staged,
+    dict_set_in_place, dict_set_in_place_with_allocation, dict_set_inline_int_in_place,
+    dict_set_with_hash_in_place, dict_setdefault_in_place, dict_setdefault_method,
+    dict_setdefault_with_hash_in_place, dict_update_method, dict_update_set_via_store,
+    dict_usable_capacity, dict_values_method, exact_string_bytes, set_add_in_place,
+    set_add_with_hash_in_place, set_clear_in_place, set_copy_into_empty, set_del_in_place,
+    set_del_with_hash_in_place, set_find_entry, set_find_entry_in_place_with_hash, set_pin_next,
+    set_pop_owned, set_publish_staged,
 };
 pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, simd_bytes_eq};
 pub(super) use equality::{
@@ -2044,9 +2045,6 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
             if type_id == TYPE_ID_SLICE {
                 return Ok(true);
             }
-            if type_id == TYPE_ID_CONTEXT_MANAGER {
-                return Ok(true);
-            }
             if type_id == TYPE_ID_FILE_HANDLE {
                 return Ok(true);
             }
@@ -2108,7 +2106,6 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_EXCEPTION => Cow::Borrowed("Exception"),
 
                 TYPE_ID_BUFFER2D => Cow::Borrowed("buffer2d"),
-                TYPE_ID_CONTEXT_MANAGER => Cow::Borrowed("context_manager"),
                 TYPE_ID_FILE_HANDLE => {
                     Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits())))
                 }

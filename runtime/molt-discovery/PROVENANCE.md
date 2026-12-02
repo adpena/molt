@@ -2,7 +2,7 @@
 
 ## Ruff parser crates
 
-- Crates: `ruff_python_parser`, `ruff_python_ast`, `ruff_text_size` (and their
+- Crates: `ruff_python_parser`, `ruff_python_ast`, `ruff_source_file`, `ruff_text_size` (and their
   path dependencies inside the Ruff workspace).
 - Upstream: `https://github.com/astral-sh/ruff`
 - Pin: release `0.17.6`, commit `a7ba68b4919e56b6af949a42b2da38fe4eec67a9`

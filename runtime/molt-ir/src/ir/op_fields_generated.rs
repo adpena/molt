@@ -119,6 +119,11 @@ pub struct OpCold {
     /// None belongs to source IR before the canonical CFG/SSA lift.
     pub state_targets: Option<Vec<(i64, i64)>>,
     pub f_value: Option<f64>,
+    /// A `try_start` whose handler opens the region's handler level on entry
+    /// (zero-cost try, HF-561): the protected body pays no level. The frontend
+    /// declares it; the exception-region model reads the declaration, never the
+    /// handler's shape, which later lowering may prefix.
+    pub lazy_handler_level: Option<bool>,
     /// The private frame offset where a pending await persists its operand.
     pub await_slot: Option<u32>,
     pub task_kind: Option<String>,
@@ -195,6 +200,7 @@ impl OpCold {
         frame_location: None,
         state_targets: None,
         f_value: None,
+        lazy_handler_level: None,
         await_slot: None,
         task_kind: None,
         task_closure_size: None,
@@ -225,6 +231,7 @@ impl OpCold {
             && self.frame_location.is_none()
             && self.state_targets.is_none()
             && self.f_value.is_none()
+            && self.lazy_handler_level.is_none()
             && self.await_slot.is_none()
             && self.task_kind.is_none()
             && self.task_closure_size.is_none()
@@ -411,6 +418,7 @@ impl serde::Serialize for OpIR {
             + 1
             + 1
             + usize::from(!(self.frame_slot_release.is_none()))
+            + usize::from(!(cold.lazy_handler_level.is_none()))
             + usize::from(!(cold.await_slot.is_none()))
             + 1
             + 1
@@ -488,6 +496,11 @@ impl serde::Serialize for OpIR {
             state.skip_field("frame_slot_release")?;
         } else {
             state.serialize_field("frame_slot_release", &self.frame_slot_release)?;
+        }
+        if cold.lazy_handler_level.is_none() {
+            state.skip_field("lazy_handler_level")?;
+        } else {
+            state.serialize_field("lazy_handler_level", &cold.lazy_handler_level)?;
         }
         if cold.await_slot.is_none() {
             state.skip_field("await_slot")?;
@@ -619,6 +632,7 @@ const OP_FIELDS: &[&str] = &[
     "defines_del",
     "bound_local",
     "frame_slot_release",
+    "lazy_handler_level",
     "await_slot",
     "task_kind",
     "task_closure_size",
@@ -676,6 +690,7 @@ enum OpField {
     DefinesDel,
     BoundLocal,
     FrameSlotRelease,
+    LazyHandlerLevel,
     AwaitSlot,
     TaskKind,
     TaskClosureSize,
@@ -741,46 +756,47 @@ impl<'de> Deserialize<'de> for OpField {
                     14 => OpField::DefinesDel,
                     15 => OpField::BoundLocal,
                     16 => OpField::FrameSlotRelease,
-                    17 => OpField::AwaitSlot,
-                    18 => OpField::TaskKind,
-                    19 => OpField::TaskClosureSize,
-                    20 => OpField::TaskVarargSlot,
-                    21 => OpField::ContainerType,
-                    22 => OpField::NativeCallableExport,
-                    23 => OpField::NativeCallableBinding,
-                    24 => OpField::NativeCallableSymbol,
-                    25 => OpField::NativeCallableAbi,
-                    26 => OpField::BuiltinName,
-                    27 => OpField::RuntimeSymbol,
-                    28 => OpField::ClassDefinition,
-                    29 => OpField::StableInstanceClass,
-                    30 => OpField::ExactFieldSlots,
-                    31 => OpField::ExactMethod,
-                    32 => OpField::SuperOwners,
-                    33 => OpField::RuntimeRequirementBits,
-                    34 => OpField::PassesExecutionContext,
-                    35 => OpField::Runtime,
-                    36 => OpField::RuntimeCandidate,
-                    37 => OpField::AsyncWorkPoll,
-                    38 => OpField::ArgumentCustody,
-                    39 => OpField::TypeHint,
-                    40 => OpField::SourceOpIdx,
-                    41 => OpField::ColOffset,
-                    42 => OpField::EndColOffset,
-                    43 => OpField::SourceLine,
-                    44 => OpField::BceSafe,
-                    45 => OpField::GlobalSlot,
-                    46 => OpField::MethodSite,
-                    47 => OpField::ProvenTarget,
-                    48 => OpField::DirectShape,
-                    49 => OpField::PythonSignature,
-                    50 => OpField::KeywordNames,
-                    51 => OpField::ReleasePlan,
-                    52 => OpField::Callee,
+                    17 => OpField::LazyHandlerLevel,
+                    18 => OpField::AwaitSlot,
+                    19 => OpField::TaskKind,
+                    20 => OpField::TaskClosureSize,
+                    21 => OpField::TaskVarargSlot,
+                    22 => OpField::ContainerType,
+                    23 => OpField::NativeCallableExport,
+                    24 => OpField::NativeCallableBinding,
+                    25 => OpField::NativeCallableSymbol,
+                    26 => OpField::NativeCallableAbi,
+                    27 => OpField::BuiltinName,
+                    28 => OpField::RuntimeSymbol,
+                    29 => OpField::ClassDefinition,
+                    30 => OpField::StableInstanceClass,
+                    31 => OpField::ExactFieldSlots,
+                    32 => OpField::ExactMethod,
+                    33 => OpField::SuperOwners,
+                    34 => OpField::RuntimeRequirementBits,
+                    35 => OpField::PassesExecutionContext,
+                    36 => OpField::Runtime,
+                    37 => OpField::RuntimeCandidate,
+                    38 => OpField::AsyncWorkPoll,
+                    39 => OpField::ArgumentCustody,
+                    40 => OpField::TypeHint,
+                    41 => OpField::SourceOpIdx,
+                    42 => OpField::ColOffset,
+                    43 => OpField::EndColOffset,
+                    44 => OpField::SourceLine,
+                    45 => OpField::BceSafe,
+                    46 => OpField::GlobalSlot,
+                    47 => OpField::MethodSite,
+                    48 => OpField::ProvenTarget,
+                    49 => OpField::DirectShape,
+                    50 => OpField::PythonSignature,
+                    51 => OpField::KeywordNames,
+                    52 => OpField::ReleasePlan,
+                    53 => OpField::Callee,
                     _ => {
                         return Err(E::invalid_value(
                             serde::de::Unexpected::Unsigned(index),
-                            &"field index 0 <= i < 53",
+                            &"field index 0 <= i < 54",
                         ));
                     }
                 })
@@ -804,6 +820,7 @@ impl<'de> Deserialize<'de> for OpField {
                     "defines_del" => OpField::DefinesDel,
                     "bound_local" => OpField::BoundLocal,
                     "frame_slot_release" => OpField::FrameSlotRelease,
+                    "lazy_handler_level" => OpField::LazyHandlerLevel,
                     "await_slot" => OpField::AwaitSlot,
                     "task_kind" => OpField::TaskKind,
                     "task_closure_size" => OpField::TaskClosureSize,
@@ -939,17 +956,21 @@ impl<'de> Deserialize<'de> for OpIR {
                     Some(value) => value,
                     None => Default::default(),
                 };
+                let lazy_handler_level: Option<bool> = match seq.next_element::<Option<bool>>()? {
+                    Some(value) => value,
+                    None => Default::default(),
+                };
                 let await_slot: Option<u32> = match seq.next_element::<Option<u32>>()? {
                     Some(value) => value,
                     None => Default::default(),
                 };
                 let task_kind: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(18, &self)),
+                    None => return Err(serde::de::Error::invalid_length(19, &self)),
                 };
                 let task_closure_size: Option<i64> = match seq.next_element::<Option<i64>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(19, &self)),
+                    None => return Err(serde::de::Error::invalid_length(20, &self)),
                 };
                 let task_vararg_slot: Option<u32> = match seq.next_element::<Option<u32>>()? {
                     Some(value) => value,
@@ -957,39 +978,39 @@ impl<'de> Deserialize<'de> for OpIR {
                 };
                 let container_type: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(21, &self)),
+                    None => return Err(serde::de::Error::invalid_length(22, &self)),
                 };
                 let native_callable_export: Option<String> =
                     match seq.next_element::<Option<String>>()? {
                         Some(value) => value,
-                        None => return Err(serde::de::Error::invalid_length(22, &self)),
+                        None => return Err(serde::de::Error::invalid_length(23, &self)),
                     };
                 let native_callable_binding: Option<String> =
                     match seq.next_element::<Option<String>>()? {
                         Some(value) => value,
-                        None => return Err(serde::de::Error::invalid_length(23, &self)),
+                        None => return Err(serde::de::Error::invalid_length(24, &self)),
                     };
                 let native_callable_symbol: Option<String> =
                     match seq.next_element::<Option<String>>()? {
                         Some(value) => value,
-                        None => return Err(serde::de::Error::invalid_length(24, &self)),
+                        None => return Err(serde::de::Error::invalid_length(25, &self)),
                     };
                 let native_callable_abi: Option<String> =
                     match seq.next_element::<Option<String>>()? {
                         Some(value) => value,
-                        None => return Err(serde::de::Error::invalid_length(25, &self)),
+                        None => return Err(serde::de::Error::invalid_length(26, &self)),
                     };
                 let builtin_name: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(26, &self)),
+                    None => return Err(serde::de::Error::invalid_length(27, &self)),
                 };
                 let runtime_symbol: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(27, &self)),
+                    None => return Err(serde::de::Error::invalid_length(28, &self)),
                 };
                 let class_definition: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(28, &self)),
+                    None => return Err(serde::de::Error::invalid_length(29, &self)),
                 };
                 let stable_instance_class: bool = match seq.next_element::<bool>()? {
                     Some(value) => value,
@@ -1040,27 +1061,27 @@ impl<'de> Deserialize<'de> for OpIR {
                     };
                 let type_hint: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(39, &self)),
+                    None => return Err(serde::de::Error::invalid_length(40, &self)),
                 };
                 let source_op_idx: Option<i64> = match seq.next_element::<Option<i64>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(40, &self)),
+                    None => return Err(serde::de::Error::invalid_length(41, &self)),
                 };
                 let col_offset: Option<i64> = match seq.next_element::<Option<i64>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(41, &self)),
+                    None => return Err(serde::de::Error::invalid_length(42, &self)),
                 };
                 let end_col_offset: Option<i64> = match seq.next_element::<Option<i64>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(42, &self)),
+                    None => return Err(serde::de::Error::invalid_length(43, &self)),
                 };
                 let source_line: Option<i64> = match seq.next_element::<Option<i64>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(43, &self)),
+                    None => return Err(serde::de::Error::invalid_length(44, &self)),
                 };
                 let bce_safe: Option<bool> = match seq.next_element::<Option<bool>>()? {
                     Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(44, &self)),
+                    None => return Err(serde::de::Error::invalid_length(45, &self)),
                 };
                 let global_slot: Option<GlobalSlotRef> =
                     match seq.next_element::<Option<GlobalSlotRef>>()? {
@@ -1131,6 +1152,7 @@ impl<'de> Deserialize<'de> for OpIR {
                         frame_location,
                         state_targets,
                         f_value,
+                        lazy_handler_level,
                         await_slot,
                         task_kind,
                         task_closure_size,
@@ -1180,6 +1202,7 @@ impl<'de> Deserialize<'de> for OpIR {
                 let mut defines_del: Option<Option<bool>> = None;
                 let mut bound_local: Option<Option<bool>> = None;
                 let mut frame_slot_release: Option<Option<bool>> = None;
+                let mut lazy_handler_level: Option<Option<bool>> = None;
                 let mut await_slot: Option<Option<u32>> = None;
                 let mut task_kind: Option<Option<String>> = None;
                 let mut task_closure_size: Option<Option<i64>> = None;
@@ -1323,6 +1346,14 @@ impl<'de> Deserialize<'de> for OpIR {
                                 ));
                             }
                             frame_slot_release = Some(map.next_value::<Option<bool>>()?);
+                        }
+                        OpField::LazyHandlerLevel => {
+                            if lazy_handler_level.is_some() {
+                                return Err(serde::de::Error::duplicate_field(
+                                    "lazy_handler_level",
+                                ));
+                            }
+                            lazy_handler_level = Some(map.next_value::<Option<bool>>()?);
                         }
                         OpField::AwaitSlot => {
                             if await_slot.is_some() {
@@ -1588,6 +1619,7 @@ impl<'de> Deserialize<'de> for OpIR {
                 let defines_del = defines_del.unwrap_or_default();
                 let bound_local = bound_local.unwrap_or_default();
                 let frame_slot_release = frame_slot_release.unwrap_or_default();
+                let lazy_handler_level = lazy_handler_level.unwrap_or_default();
                 let await_slot = await_slot.unwrap_or_default();
                 let task_kind = task_kind.unwrap_or_default();
                 let task_closure_size = task_closure_size.unwrap_or_default();
@@ -1657,6 +1689,7 @@ impl<'de> Deserialize<'de> for OpIR {
                         frame_location,
                         state_targets,
                         f_value,
+                        lazy_handler_level,
                         await_slot,
                         task_kind,
                         task_closure_size,

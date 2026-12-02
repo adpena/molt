@@ -968,14 +968,6 @@ macro_rules! attached_symbol {
     ("molt_configparser_write_string") => { "molt_configparser_write_string__molt_context_66fa900595616b00" };
     ("molt_contains") => { "molt_contains__molt_context_66fa900595616b00" };
     ("molt_contains_builtin") => { "molt_contains_builtin__molt_context_66fa900595616b00" };
-    ("molt_context_closing") => { "molt_context_closing__molt_context_66fa900595616b00" };
-    ("molt_context_depth") => { "molt_context_depth__molt_context_66fa900595616b00" };
-    ("molt_context_enter") => { "molt_context_enter__molt_context_66fa900595616b00" };
-    ("molt_context_exit") => { "molt_context_exit__molt_context_66fa900595616b00" };
-    ("molt_context_new") => { "molt_context_new__molt_context_66fa900595616b00" };
-    ("molt_context_null") => { "molt_context_null__molt_context_66fa900595616b00" };
-    ("molt_context_unwind") => { "molt_context_unwind__molt_context_66fa900595616b00" };
-    ("molt_context_unwind_to") => { "molt_context_unwind_to__molt_context_66fa900595616b00" };
     ("molt_contextlib_abstract_aenter") => { "molt_contextlib_abstract_aenter__molt_context_66fa900595616b00" };
     ("molt_contextlib_abstract_async_subclasshook") => { "molt_contextlib_abstract_async_subclasshook__molt_context_66fa900595616b00" };
     ("molt_contextlib_abstract_enter") => { "molt_contextlib_abstract_enter__molt_context_66fa900595616b00" };
@@ -994,7 +986,6 @@ macro_rules! attached_symbol {
     ("molt_contextlib_asyncgen_exit_poll") => { "molt_contextlib_asyncgen_exit_poll__molt_context_66fa900595616b00" };
     ("molt_contextlib_chdir_enter") => { "molt_contextlib_chdir_enter__molt_context_66fa900595616b00" };
     ("molt_contextlib_chdir_exit") => { "molt_contextlib_chdir_exit__molt_context_66fa900595616b00" };
-    ("molt_contextlib_closing") => { "molt_contextlib_closing__molt_context_66fa900595616b00" };
     ("molt_contextlib_contextdecorator_call") => { "molt_contextlib_contextdecorator_call__molt_context_66fa900595616b00" };
     ("molt_contextlib_exitstack_drop") => { "molt_contextlib_exitstack_drop__molt_context_66fa900595616b00" };
     ("molt_contextlib_exitstack_enter_context") => { "molt_contextlib_exitstack_enter_context__molt_context_66fa900595616b00" };
@@ -1593,7 +1584,9 @@ macro_rules! attached_symbol {
     ("molt_function_init_metadata_packed") => { "molt_function_init_metadata_packed__molt_context_66fa900595616b00" };
     ("molt_function_is_coroutine") => { "molt_function_is_coroutine__molt_context_66fa900595616b00" };
     ("molt_function_is_generator") => { "molt_function_is_generator__molt_context_66fa900595616b00" };
+    ("molt_function_keyword_default_or_callable") => { "molt_function_keyword_default_or_callable__molt_context_66fa900595616b00" };
     ("molt_function_new_unreachable") => { "molt_function_new_unreachable__molt_context_66fa900595616b00" };
+    ("molt_function_positional_default_or_callable") => { "molt_function_positional_default_or_callable__molt_context_66fa900595616b00" };
     ("molt_function_set_builtin") => { "molt_function_set_builtin__molt_context_66fa900595616b00" };
     ("molt_function_set_defaults") => { "molt_function_set_defaults__molt_context_66fa900595616b00" };
     ("molt_function_set_fixed_builtin") => { "molt_function_set_fixed_builtin__molt_context_66fa900595616b00" };

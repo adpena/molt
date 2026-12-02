@@ -1,8 +1,9 @@
-use super::super::DaemonJobResponse;
+use super::protocol::DaemonJobResponse;
 
 /// A cache miss, or a lease whose unshipped bodies the store no longer holds:
 /// the caller ships the bodies at `missing_functions` and asks again.
-pub(super) fn daemon_job_needs_functions_response(
+#[cfg(molt_backend_daemon)]
+pub(crate) fn daemon_job_needs_functions_response(
     id: String,
     missing_functions: Vec<usize>,
 ) -> DaemonJobResponse {
@@ -19,7 +20,7 @@ pub(super) fn daemon_job_needs_functions_response(
     }
 }
 
-pub(super) fn daemon_job_success_response(
+pub(crate) fn daemon_job_success_response(
     id: String,
     warnings: Vec<String>,
     origin: crate::backend_process::origin::EmissionOrigin,
@@ -37,7 +38,7 @@ pub(super) fn daemon_job_success_response(
     }
 }
 
-pub(super) fn daemon_job_error_response(
+pub(crate) fn daemon_job_error_response(
     id: String,
     message: impl Into<String>,
 ) -> DaemonJobResponse {

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.namespace_summary_test_support import seeded_admission
+
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
@@ -308,12 +310,15 @@ def test_function_exposure_and_foreign_globals_are_independent() -> None:
         python_node_source_key,
     )
 
-    source = ast.parse(
+    from tests.namespace_summary_test_support import rust_own_namespace_writes
+
+    text = (
         "from _intrinsics import require_intrinsic as require\n"
         "read = require('molt_namespace_entry_get')\n"
         "def reader(owner):\n"
         "    return read(owner, 'member', None)\n"
     )
+    source = ast.parse(text)
     function = source.body[-1]
     assert isinstance(function, ast.FunctionDef)
     returned = function.body[0]
@@ -324,7 +329,8 @@ def test_function_exposure_and_foreign_globals_are_independent() -> None:
             (), 0, 0, (), opaque_activation_sources=exposed, code_rebinding=rebinding
         )
         policy = python_namespace_binding_policy(
-            PythonBindingPolicy(), premise.scan_view()
+            PythonBindingPolicy(own_namespace_writes=rust_own_namespace_writes(text)),
+            premise.scan_view(),
         )
         assert policy.opaque_activation_sources == exposed
         index = analyze_python_bindings(
@@ -407,6 +413,45 @@ def test_escaped_module_values_meet_named_member_stores(tmp_path: Path) -> None:
     assert graph_python_namespace_writes([own], sources.get).escaped is None
 
 
+def test_escape_projection_tracks_writers_and_frame_policy(tmp_path: Path) -> None:
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    writes = replace(
+        NO_GRAPH_NAMESPACE_WRITES,
+        member_stores={"shared": "writer:20"},
+        local_definition_stores={"local": "writer:5", "shared": "writer:10"},
+        escaped=frozenset({first}),
+    )
+    index = PythonGraphNamespaceIndex()
+    index.merge(writes)
+    initial = index.premise(first, frozenset())
+    assert initial == writes.premise(first, frozenset())
+    assert index.premise(second, frozenset()).escape_writes == ()
+    native = index.premise(first, frozenset(), native_code=True)
+    assert native == writes.premise(first, frozenset(), native_code=True)
+    assert native.escape_writes == (("local", "writer:5"), ("shared", "writer:20"))
+
+    assert index.merge(replace(NO_GRAPH_NAMESPACE_WRITES, escaped=None)) is None
+    assert index.premise(second, frozenset()).escape_writes is initial.escape_writes
+    assert (
+        index.merge(replace(NO_GRAPH_NAMESPACE_WRITES, frame_locals_writer="writer:7"))
+        is None
+    )
+    assert index.premise(second, frozenset()).escape_writes is native.escape_writes
+
+    assert (
+        index.merge(
+            replace(NO_GRAPH_NAMESPACE_WRITES, member_stores={"shared": "writer:3"})
+        )
+        is None
+    )
+    revised = index.premise(first, frozenset({"child"}))
+    assert revised.foreign_writes == ("child", "local", "shared")
+    assert revised.escape_writes == (("local", "writer:5"), ("shared", "writer:3"))
+    assert index.premise(second, frozenset()).escape_writes is revised.escape_writes
+    assert native.escape_writer("shared") == "writer:20"
+
+
 def test_instance_class_writers_reach_every_premise(tmp_path: Path) -> None:
     """A constructor's result is exactly its class only while no code in the
     graph can assign `__class__` on an instance: a named store, a computed
@@ -459,21 +504,17 @@ def test_instance_class_writers_reach_every_premise(tmp_path: Path) -> None:
 
 
 def test_computed_spelling_limits_which_identity_facts_are_invalidated() -> None:
-    import ast
-
     from molt.compiler_analysis.python_namespace_writes import (
         decode_python_namespace_write,
-        python_namespace_summary,
         python_namespace_write_payload,
     )
+    from tests.namespace_summary_test_support import rust_namespace_summary
 
     source = Path("writer.py")
     index = PythonGraphNamespaceIndex()
 
     def apply(statement: str) -> frozenset[Path] | None:
-        rows = python_namespace_summary(
-            ast.parse(statement), package=None
-        ).foreign_writes
+        rows = rust_namespace_summary(statement).foreign_writes
         writes = [
             decode_python_namespace_write(python_namespace_write_payload(row))
             for row in rows
@@ -632,13 +673,9 @@ def test_frame_locals_writer_joins_and_binds_the_policy() -> None:
     ],
 )
 def test_frame_locals_writes_are_namespace_rows(source: str, rows: int) -> None:
-    import ast
+    from tests.namespace_summary_test_support import rust_namespace_summary
 
-    from molt.compiler_analysis.python_namespace_writes import (
-        python_namespace_summary,
-    )
-
-    summary = python_namespace_summary(ast.parse(source), target_python=(3, 15))
+    summary = rust_namespace_summary(source, target_python=(3, 15))
     found = [
         write for write in summary.foreign_writes if write.construct == "frame_locals"
     ]
@@ -669,7 +706,6 @@ def test_name_universe_keeps_module_scope_names_only() -> None:
     assert not {"x", "y", "local", "attribute", "path"} & universe
     assert table.universe("def broken(:\n", _DEFAULT_TARGET_PYTHON_VERSION) is None
     assert table.universe(None, _DEFAULT_TARGET_PYTHON_VERSION) is None
-    table.close()
 
 
 def test_scan_view_drops_lowering_facts_and_unnamed_foreign_writes() -> None:
@@ -785,12 +821,17 @@ def test_scan_view_yields_the_same_scan_as_the_whole_premise(
     assert dropped - {f"unrelated_{n}" for n in range(64)}
 
     def scan(selected: PythonNamespacePremise) -> object:
+        tree = ast.parse(text, filename=str(path))
+        is_package = relative.endswith("__init__.py")
         result = _collect_imports_for_graph(
-            ast.parse(text, filename=str(path)),
+            tree,
             module,
-            relative.endswith("__init__.py"),
+            is_package,
             import_scan_mode=mode,
             namespace_premise=selected,
+            ast_digest_admission=seeded_admission(
+                text, tree, module_name=module, is_package=is_package
+            ),
         )
         values = result.source_values
         namespaces = tuple(
@@ -820,19 +861,17 @@ def test_opaque_activation_cutoff_survives_binding_cache_eviction(
         _collect_imports_for_graph,
         collect_scan_premise_reads,
     )
-    from molt.compiler_analysis.python_source_keys import (
-        _PythonAstDigestAdmission,
-        python_node_source_key,
-    )
+    from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse(
+    source = (
         "from builtins import __import__ as load_module\n"
         "__all__ = ('selected',)\n"
         "def selected():\n    return load_module('fixture')\n"
         "def sibling():\n    return None\n"
     )
+    tree = ast.parse(source)
     selected, sibling = map(python_node_source_key, tree.body[-2:])
-    admission = _PythonAstDigestAdmission(tree)
+    admission = seeded_admission(source, tree, module_name="example")
     base = PythonNamespacePremise(
         (),
         NO_INVALID_MEMBERS,
@@ -925,13 +964,18 @@ def test_premise_read_log_cuts_off_only_unchanged_scans(
     )
 
     def scan(premise: PythonNamespacePremise, owner: object) -> object:
+        tree = ast.parse(text, filename=str(path))
+        is_package = relative.endswith("__init__.py")
         return _collect_imports_for_graph(
-            ast.parse(text, filename=str(path)),
+            tree,
             module,
-            relative.endswith("__init__.py"),
+            is_package,
             import_scan_mode="module_init",
             source_owner=owner,
             namespace_premise=premise,
+            ast_digest_admission=seeded_admission(
+                text, tree, module_name=module, is_package=is_package
+            ),
         )
 
     kept = changed = 0
@@ -987,15 +1031,18 @@ def test_unread_slots_keep_scans_with_an_explicit_global_writer() -> None:
             import_scan_mode="module_init",
             source_owner=subject,
             namespace_premise=base,
+            ast_digest_admission=seeded_admission(source, tree, module_name="provider"),
         )
     log = freeze()
+    fresh = ast.parse(source)
     actual = _collect_imports_for_graph(
-        ast.parse(source),
+        fresh,
         "provider",
         False,
         import_scan_mode="module_init",
         source_owner=subject,
         namespace_premise=revised,
+        ast_digest_admission=seeded_admission(source, fresh, module_name="provider"),
     )
     assert {
         demand.source for demand in logged.source_demands if demand.phase == "expose"
@@ -1018,16 +1065,12 @@ _DEFINITION_STORES = (
 def _graph_premise(
     tmp_path: Path, sources: dict[str, str], target: str
 ) -> PythonNamespacePremise:
-    import ast
-
-    from molt.compiler_analysis.python_namespace_writes import (
-        python_namespace_summary,
-    )
+    from tests.namespace_summary_test_support import rust_namespace_summary
 
     paths = {name: tmp_path / f"{name}.py" for name in sources}
     index = PythonGraphNamespaceIndex()
     for name, source in sources.items():
-        writes = python_namespace_summary(ast.parse(source), package=None)
+        writes = rust_namespace_summary(source)
         index.merge(
             graph_python_namespace_writes(
                 writes.foreign_writes, paths.get, writer=(name, paths[name])

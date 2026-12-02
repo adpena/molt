@@ -8,11 +8,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable, Iterable
-from typing import Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
 
 from molt import input_report as _input_report
 from molt.cli.module_source import PythonSourceChangedError
 from molt.file_hashing import DIGEST_RACY_WINDOW_NS, content_change_time_ns
+
+if TYPE_CHECKING:
+    from molt.build_record_schema_generated import ListingEntry
 
 
 class PythonImportTopologyChangedError(PythonSourceChangedError):
@@ -176,6 +179,23 @@ def _names(entries: tuple[os.DirEntry[str], ...], query: _NameQuery) -> frozense
     return frozenset(names)
 
 
+def _build_record_listing(
+    entries: tuple[os.DirEntry[str], ...],
+) -> tuple[ListingEntry, ...]:
+    from molt.build_record_schema_generated import EntryKind, ListingEntry
+
+    rows = []
+    for entry in entries:
+        if entry.is_dir():
+            kind = EntryKind.DIRECTORY
+        elif entry.is_file():
+            kind = EntryKind.FILE
+        else:
+            kind = EntryKind.OTHER
+        rows.append(ListingEntry(name=os.fsencode(entry.name), kind=kind))
+    return tuple(sorted(rows, key=lambda row: row.name))
+
+
 class PythonImportTopology:
     """Retain only queried import facts; changed facts end the operation.
 
@@ -215,24 +235,17 @@ class PythonImportTopology:
             ],
         }
 
-    def lookup_paths(self) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
-        """The lookups and listed directories this topology's facts depend on.
-
-        A build record re-checks each lookup strictly and each listed
-        directory as a whole: equal lookups and listings give equal facts,
-        and an unrelated new entry is a miss. Validates first.
-        """
-        self.validate()
-        return (
-            tuple(sorted({*self._probes, *self._directories})),
-            tuple(
-                sorted(
-                    path
-                    for path, observed in self._directories.items()
-                    if observed.exact_names or observed.name_queries
-                )
-            ),
+    def build_record_facts(self) -> _input_report.ImportTopologyFacts:
+        """Project plain lookup and listing rows from the validation read."""
+        facts = _input_report.ImportTopologyFacts({}, {})
+        self._validate(facts)
+        facts.probes.update(
+            {
+                path: None if value is None else (os.fspath(value.path), value.mode)
+                for path, value in self._probes.items()
+            }
         )
+        return facts
 
     @classmethod
     def from_record(
@@ -472,6 +485,17 @@ class PythonImportTopology:
             self._remember_probe(path, probe, parent)
         return self._probes[path]
 
+    def regular_package_root(self, directory: Path) -> Path | None:
+        """Return the outermost regular package containing this directory."""
+        package_root = None
+        while self.is_file(directory / "__init__.py"):
+            package_root = directory
+            parent = directory.parent
+            if parent == directory:
+                break
+            directory = parent
+        return package_root
+
     def is_dir(self, path: Path) -> bool:
         result = self.probe(path)
         return result is not None and stat.S_ISDIR(result.mode)
@@ -519,6 +543,9 @@ class PythonImportTopology:
         return self._child_names(directory, "directories")
 
     def validate(self) -> None:
+        self._validate(None)
+
+    def _validate(self, build_record: _input_report.ImportTopologyFacts | None) -> None:
         self._check()
         try:
             for path, observation in self._directories.items():
@@ -531,7 +558,8 @@ class PythonImportTopology:
                     ):
                         self._changed(path)
                 if (
-                    os.name != "nt"
+                    build_record is None
+                    and os.name != "nt"
                     and not observation.racy
                     and not observation.has_links
                     and before == observation.state
@@ -572,6 +600,12 @@ class PythonImportTopology:
                 for candidate, value in probes.items():
                     if value != self._probes[candidate]:
                         self._changed(candidate)
+                if build_record is not None:
+                    build_record.probes[path] = (
+                        None if state is None else (os.fspath(state.path), stat.S_IFDIR)
+                    )
+                    if listed:
+                        build_record.listings[path] = _build_record_listing(entries)
         except OSError as exc:
             self._failure = (
                 f"Python import topology is unavailable during operation: {exc}"

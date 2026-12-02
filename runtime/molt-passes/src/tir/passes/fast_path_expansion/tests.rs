@@ -1,4 +1,5 @@
 use super::GuardedTargets;
+use crate::tir::op_kinds_generated::ProofKind;
 
 fn run(func: &mut TirFunction) -> super::PassStats {
     super::run(func, &GuardedTargets::new())
@@ -1141,7 +1142,7 @@ fn expansion_keeps_a_loop_induction_variable_raw() {
     // the variable keeps its raw carrier.
     for block in func.blocks.values_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(crate::tir::ops::INLINE_INT_PROOF_ATTR);
+            op.attrs.remove(ProofKind::InlineInt.attr());
         }
     }
     assert_eq!(plan(&func)[&next_i], Repr::RawI64Safe);
@@ -1155,7 +1156,7 @@ fn a_function_without_eligible_ops_carries_no_proof_marks() {
         func.blocks
             .values()
             .flat_map(|block| &block.ops)
-            .all(|op| !op.has_inline_int_proof())
+            .all(|op| !op.has_proof(ProofKind::InlineInt))
     );
 }
 
@@ -1188,7 +1189,7 @@ fn replacing_an_op_that_cannot_raise_adds_no_exception_source() {
     // The marks are what satisfies the verifier.
     for block in func.blocks.values_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(crate::tir::ops::NOTHROW_PROOF_ATTR);
+            op.attrs.remove(ProofKind::Nothrow.attr());
         }
     }
     assert!(crate::tir::exception_regions::verify_exception_regions(&func).is_err());
@@ -1199,7 +1200,7 @@ fn replacing_an_op_that_may_raise_keeps_its_exception_source() {
     let (mut func, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
     run(&mut func);
     let (_, call) = &ops(&func, OpCode::CallRuntime)[0];
-    assert!(!call.has_nothrow_proof());
+    assert!(!call.has_proof(ProofKind::Nothrow));
     assert!(crate::tir::passes::effects::op_may_throw_with_types(
         call,
         &func.value_types
@@ -1311,7 +1312,7 @@ fn expansion_keeps_the_exact_type_of_the_result_it_joins() {
 
     for block in func.blocks.values_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(crate::tir::ops::EXACT_RESULT_PROOF_ATTR);
+            op.attrs.remove(ProofKind::ExactResult.attr());
         }
     }
     assert_eq!(
@@ -1896,11 +1897,14 @@ fn a_right_shift_guards_its_count_and_shifts_the_inline_payload() {
     let payload = ops(&func, OpCode::UnboxInlineInt)[0].1.results[0];
     let (_, shift) = &ops(&func, OpCode::Shr)[0];
     assert_eq!(shift.operands, [payload, constant]);
-    assert!(shift.has_nothrow_proof());
+    assert!(shift.has_proof(ProofKind::Nothrow));
     assert_eq!(plan(&func)[&shift.results[0]], Repr::RawI64Safe);
     let (_, call) = &ops(&func, OpCode::CallRuntime)[0];
     assert_eq!(call.runtime, Some(RuntimeFn::Rshift));
-    assert!(!call.has_nothrow_proof(), "a negative count raises");
+    assert!(
+        !call.has_proof(ProofKind::Nothrow),
+        "a negative count raises"
+    );
 
     // Two boxed words: both tags are tested, and the count is the payload.
     let (mut func, _) = binary(OpCode::Shr, [TirType::DynBox, TirType::DynBox]);
@@ -1948,7 +1952,7 @@ fn a_left_shift_multiplies_by_an_inline_power_of_two_with_an_overflow_check() {
         assert_eq!(ops(&func, OpCode::IsInlineInt).len(), tests);
         assert_eq!(guards(&func), [(OpCode::Ge, 0), (OpCode::Le, 45)]);
         let (_, power) = &ops(&func, OpCode::Shl)[0];
-        assert!(power.has_nothrow_proof());
+        assert!(power.has_proof(ProofKind::Nothrow));
         let repr = plan(&func);
         assert_eq!(repr[&power.results[0]], Repr::RawI64Safe);
         let (_, product) = &ops(&func, OpCode::CheckedMul)[0];

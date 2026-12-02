@@ -28,7 +28,9 @@ use crate::tir::passes::spliced_frame::{
 use crate::tir::values::ValueId;
 
 use super::clone_body::ClonedCallee;
-use super::sync_frame::{FramePoint, SyncFrame};
+use super::sync_frame::{FramePoint, HomeValue, SyncFrame};
+use crate::tir::passes::frame_home_placement::HomeBinding;
+use crate::tir::values::TirValue;
 
 /// A direct call site whose `Local` callee can stay observable when spliced.
 pub(super) struct ObservableSite {
@@ -124,6 +126,62 @@ impl ObservableSite {
         self.exceptional_exits.contains(&block)
     }
 
+    /// Give each home join a frame state names a parameter of its cloned
+    /// block, and pass on each cloned edge into that block the value the
+    /// edge holds the binding in (a body value, or the parameter of an
+    /// earlier join). Only the copy changes. Each joined binding is a raw
+    /// scalar that owns no reference (`frame_home_placement::HomeBinding::
+    /// Joined`), so the parameter needs no owner on any edge.
+    fn materialize_joins(
+        &self,
+        caller: &mut TirFunction,
+        cloned: &ClonedCallee,
+    ) -> HashMap<(BlockId, i64), ValueId> {
+        let joins = self.frame.joins();
+        let params: HashMap<(BlockId, i64), ValueId> = joins
+            .iter()
+            .map(|&join| (join, caller.fresh_value()))
+            .collect();
+        for &(block, slot) in &joins {
+            let param = params[&(block, slot)];
+            let join = self.frame.join(block, slot);
+            let target = cloned.block_map[&block];
+            caller
+                .blocks
+                .get_mut(&target)
+                .expect("a cloned join block")
+                .args
+                .push(TirValue {
+                    id: param,
+                    ty: join.ty.clone(),
+                });
+            caller.value_types.insert(param, join.ty.clone());
+            for edge in &join.edges {
+                let value = match edge.binding {
+                    HomeBinding::Bound(value) => cloned.value_map[&value],
+                    HomeBinding::Joined(from) => params[&(from, slot)],
+                    HomeBinding::Unbound | HomeBinding::Unknown => {
+                        unreachable!("a join edge carries a value")
+                    }
+                };
+                let pred = cloned.block_map[&edge.pred];
+                let mut index = 0;
+                caller
+                    .blocks
+                    .get_mut(&pred)
+                    .expect("a cloned join predecessor")
+                    .terminator
+                    .for_each_edge_mut(|_, args| {
+                        if index == edge.index {
+                            args.push(value);
+                        }
+                        index += 1;
+                    });
+            }
+        }
+        params
+    }
+
     /// Rewrite the clone of `callee` in `caller` into an observable
     /// activation of `function` (the held function object): its entry
     /// charges the recursion limit, takes its identity word and publishes the
@@ -146,6 +204,7 @@ impl ObservableSite {
         // and the presence value every other block's states read.
         let mut callee_blocks: Vec<BlockId> = callee.blocks.keys().copied().collect();
         callee_blocks.sort_unstable_by_key(|&block| (block != callee.entry_block, block));
+        let joins = self.materialize_joins(caller, cloned);
         let mut activation: Option<(ValueId, ValueId)> = None;
         let mut polls = Vec::new();
         for source in callee_blocks {
@@ -174,7 +233,10 @@ impl ObservableSite {
                         .iter()
                         .map(|&(key, value)| Binding {
                             key,
-                            value: cloned.value_map[&value],
+                            value: match value {
+                                HomeValue::Value(value) => cloned.value_map[&value],
+                                HomeValue::Joined(block) => joins[&(block, key)],
+                            },
                             present,
                         })
                         .collect(),

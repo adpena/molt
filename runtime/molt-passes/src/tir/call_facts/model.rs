@@ -171,6 +171,8 @@ pub enum InlineWhyNot {
     /// The callee enters a frame that this site's splice cannot keep
     /// observable, although its frame state is describable.
     ExecutionContext,
+    /// Splicing would erase a transition between Python and native poll policies.
+    ExecutionKindBoundary,
     /// The callee enters a frame whose state no splice can describe.
     FrameState(FrameStateRefusal),
     CodegenPartition,
@@ -184,10 +186,18 @@ pub enum InlineWhyNot {
 }
 
 impl InlineWhyNot {
+    pub(crate) fn execution_kind_boundary(
+        caller: molt_ir::ir::ExecutionKind,
+        callee: molt_ir::ir::ExecutionKind,
+    ) -> Option<Self> {
+        (caller != callee).then_some(Self::ExecutionKindBoundary)
+    }
+
     /// Stable diagnostic spelling owned by the typed rejection reason.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ExecutionContext => "ExecutionContext",
+            Self::ExecutionKindBoundary => "ExecutionKindBoundary",
             Self::FrameState(refusal) => refusal.as_str(),
             Self::CodegenPartition => "CodegenPartition",
             Self::Recursive => "Recursive",

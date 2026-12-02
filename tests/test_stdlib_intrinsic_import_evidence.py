@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -1016,8 +1017,8 @@ def premise_source_cache(monkeypatch, isolated_molt_cache):
 
 
 def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
-    tmp_path, monkeypatch, premise_source_cache
-):
+    tmp_path: Path, premise_source_cache: ModuleType
+) -> None:
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
     cache = premise_source_cache
@@ -1063,20 +1064,14 @@ def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
         "intrinsic_source_hits": 3,
     }
     assert len(source_records("intrinsic-facts")) == 1
-    # A graph premise changes binding facts, never syntax. The warm syntax
-    # projection therefore requires neither a guessed premise nor a new parse.
-    original_parse = cache._parse_source_for_target
-    monkeypatch.setattr(
-        cache,
-        "_parse_source_for_target",
-        lambda *_args, **_kwargs: pytest.fail("warm namespace summary reparsed source"),
-    )
+    # A graph premise changes binding facts, never syntax: the syntax
+    # projection needs no premise. The summary is the syntax facts producer's
+    # record (its store reuse is tests/cli/test_syntax_facts.py's contract).
     summary = cache._stdlib_intrinsic_namespace_summary(
         "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     assert summary.own_names == frozenset({"value"})
     assert summary == cold.namespace_summary
-    monkeypatch.setattr(cache, "_parse_source_for_target", original_parse)
     path.write_text(
         "def mutate():\n    global newer\n    newer = 2\n", encoding="utf-8"
     )
@@ -1084,63 +1079,6 @@ def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
         "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     assert changed.own_names == frozenset({"newer"})
-
-
-@pytest.mark.parametrize(
-    "field,invalid",
-    [
-        ("schema", True),
-        ("schema", 3),  # Retired summary before private-name normalization.
-        ("own_names", {}),
-        ("own_names", ["duplicate", "duplicate"]),
-        ("own_reflection_line", True),
-        ("own_reflection_line", -1),
-        ("own_reflection_line", 1),
-        ("foreign_writes", [[None, "name", "attribute", 0, None]]),
-        ("foreign_writes", [[True, "name", "attribute", 1, None]]),
-        ("foreign_writes", [[None, 1, "attribute", 1, None]]),
-        ("foreign_writes", [[None, "name", "unknown", 1, None]]),
-        ("foreign_writes", [[None, "name", "attribute", 1]]),
-        ("foreign_writes", [[None, "name", "attribute", 1, None]] * 2),
-        ("foreign_writes", [[None, "name", "attribute", 1, []]]),
-        ("foreign_writes", [[None, "name", "attribute", 1, True]]),
-        ("foreign_writes", [[None, "name", "attribute", 1, {}]]),
-        (
-            "foreign_writes",
-            [[None, "name", "attribute", 1, [True, 0, 1, 1, "FunctionDef"]]],
-        ),
-        ("foreign_writes", [[None, "name", "attribute", 1, [1, 0, 2, 1, "Call"]]]),
-    ],
-)
-def test_malformed_cached_namespace_summary_recomputes_canonical_syntax(
-    tmp_path, monkeypatch, premise_source_cache, field, invalid
-):
-    cache = premise_source_cache
-    path = tmp_path / "entry.py"
-    path.write_text(
-        "def mutate():\n    global retained\n    retained = 1\n", encoding="utf-8"
-    )
-    facts = cache._stdlib_intrinsic_source_facts(
-        "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    [(key, payload)] = source_records("intrinsic-facts").items()
-    parse = cache._parse_source_for_target
-    parses = []
-
-    payload["facts"]["namespace_summary"][field] = invalid
-    replace_source_record("intrinsic-facts", key, payload)
-
-    def counted(*args, **kwargs):
-        parses.append(1)
-        return parse(*args, **kwargs)
-
-    monkeypatch.setattr(cache, "_parse_source_for_target", counted)
-    summary = cache._stdlib_intrinsic_namespace_summary(
-        "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
-    assert summary == facts.namespace_summary
-    assert summary.own_names == frozenset({"retained"})
-    assert parses == [1]
 
 
 def test_intrinsic_warmer_transports_each_modules_namespace_premise(

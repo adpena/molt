@@ -1502,6 +1502,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_BUILD_RECORD_HANDOFF",
+      "output_neutral": false,
+      "owner": "src/molt/build_record_handoff.py",
+      "summary": "The native launcher's build-record handoff after a miss: the hex of a MessagePack Handoff (runtime/build_record_schema.toml) naming the request key, the record path and the miss; runtime/molt-launcher sets it only on the final compiler process, molt.cli.__main__ takes it first, the bundle bootstrap passes it to no other child, and an inherited value never enters the request key; a person never sets it.",
+      "values": []
+    },
+    {
       "audience": "user",
       "default": "0",
       "kind": "bool",
@@ -2230,16 +2240,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-backend-native/src/native_backend/simple_backend/deferred_codegen.rs",
       "summary": "Appends the name of every function the native backend compiles to native/compiled_funcs.txt under the debug artifact root when set to exactly 1; default off.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_DEBUG_CONTEXT_STACK",
-      "output_neutral": false,
-      "owner": "runtime/molt-runtime/src/builtins/context.rs",
-      "summary": "Logs generator context-stack operations to stderr when set to exactly 1; read once per process, default off.",
       "values": []
     },
     {
@@ -3894,7 +3894,7 @@ _REGISTRY_JSON = r"""{
       "kind": "bool",
       "name": "MOLT_HERMETIC_MODULE_ROOTS",
       "output_neutral": false,
-      "owner": "src/molt/cli/build_inputs.py",
+      "owner": "src/molt/cli/module_resolution.py",
       "summary": "Truthy values (1, true, yes, on) stop molt build from auto-adding .venv and .molt-venv site-packages. The entry search root (CPython sys.path[0]), discovered src and vendor roots, MOLT_MODULE_ROOTS, respected PYTHONPATH, and explicit lib paths remain searchable; this value also keys the molt-run wrapper build cache.",
       "values": []
     },
@@ -4455,7 +4455,7 @@ _REGISTRY_JSON = r"""{
       "kind": "path-list",
       "name": "MOLT_MODULE_ROOTS",
       "output_neutral": false,
-      "owner": "src/molt/cli/build_inputs.py",
+      "owner": "src/molt/cli/module_resolution.py",
       "summary": "os.pathsep-separated external module roots for molt build imports, the compiled runtime's sys.path, and Cython package custody; each entry is a plain path or a dotted alias (pkg.name=/path), missing entries are reported, and this value keys the molt-run wrapper build cache. Plain roots follow the entry search root; unset leaves the default entry, src, vendor, and automatic site-package policies in effect.",
       "values": []
     },
@@ -5674,7 +5674,7 @@ _REGISTRY_JSON = r"""{
       "kind": "string",
       "name": "MOLT_STDLIB_CACHE_KEY",
       "output_neutral": false,
-      "owner": "runtime/molt-backend/src/backend_process/daemon/compile/target.rs",
+      "owner": "runtime/molt-backend/src/backend_process/native_job.rs",
       "summary": "Expected cache key of the shared stdlib archive named by MOLT_STDLIB_OBJ; src/molt/cli/backend_compile.py sets it for the backend child, which admits the cached archive only when the sidecar key and MOLT_STDLIB_CACHE_MANIFEST both match; a person never sets it.",
       "values": []
     },
@@ -5684,7 +5684,7 @@ _REGISTRY_JSON = r"""{
       "kind": "string",
       "name": "MOLT_STDLIB_CACHE_MANIFEST",
       "output_neutral": false,
-      "owner": "runtime/molt-backend/src/backend_process/daemon/compile/target.rs",
+      "owner": "runtime/molt-backend/src/backend_process/native_job.rs",
       "summary": "Expected manifest text (cache variant, target triple and compiler fingerprint) of the shared stdlib archive; src/molt/cli/backend_compile.py sets it for the backend child beside MOLT_STDLIB_CACHE_KEY, and a mismatch with the archive sidecar is a cache miss; a person never sets it.",
       "values": []
     },

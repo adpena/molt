@@ -1,0 +1,353 @@
+//! Synchronous, revision-owned deferred source queries on the frontend carrier.
+
+mod program;
+mod transfer;
+
+use std::sync::Arc;
+
+use molt_discovery::closed_world::premise::CallbackWritable;
+use molt_discovery::closed_world::program::{
+    OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
+};
+use molt_discovery::closed_world::scan::ModuleContext;
+use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
+use molt_discovery::mask::Bits;
+use molt_discovery::namespace_summary::{NamespaceSummary, namespace_summary};
+use molt_discovery::{SourceKey, TargetMinor};
+use molt_ir::deterministic_hash::{HashMap, HashSet};
+
+use super::protocol::schema_generated as wire;
+use super::syntax_facts::{is_sha256, source_text, text_key};
+use transfer::SourceKeys;
+
+/// Activations include class and type-alias bodies as well as functions.
+/// An absent coordinate is still a negative premise answer for this source.
+fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
+    let kind = match key.kind.as_str() {
+        "FunctionDef" => "FunctionDef",
+        "AsyncFunctionDef" => "AsyncFunctionDef",
+        "ClassDef" => "ClassDef",
+        "TypeAlias" => "TypeAlias",
+        "Lambda" => "Lambda",
+        "GeneratorExp" => "GeneratorExp",
+        _ => return None,
+    };
+    Some(SourceKey {
+        line: key.line,
+        col: key.col,
+        end_line: key.end_line,
+        end_col: key.end_col,
+        kind,
+    })
+}
+
+struct OwnerNamespace {
+    own_writes: Option<Vec<Box<str>>>,
+    refinements: HashSet<SourceKey>,
+}
+
+impl From<&NamespaceSummary> for OwnerNamespace {
+    fn from(summary: &NamespaceSummary) -> Self {
+        Self {
+            own_writes: summary
+                .own_names
+                .as_ref()
+                .map(|names| names.iter().cloned().collect()),
+            refinements: summary
+                .foreign_writes
+                .iter()
+                .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
+                .filter_map(|row| row.source_owner)
+                .collect(),
+        }
+    }
+}
+
+/// A Q1 computation can hand its exact admitted syntax and namespace inputs
+/// to the same connection without building an SSA until an owner is requested.
+pub(super) struct PreparedSource {
+    program: ProgramSource,
+    namespace: OwnerNamespace,
+}
+
+impl PreparedSource {
+    pub(super) fn new(program: ProgramSource, summary: &NamespaceSummary) -> Self {
+        Self {
+            program,
+            namespace: summary.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+enum SourceSlot {
+    Path(String),
+    Inline(String),
+}
+
+impl SourceSlot {
+    fn from(source: &wire::SyntaxFactsSource) -> Self {
+        match &source.path {
+            Some(path) => Self::Path(path.clone()),
+            None => Self::Inline(source.key.clone()),
+        }
+    }
+}
+
+struct SourceRevision {
+    digest: String,
+    source: Arc<ProgramSource>,
+    namespaces: HashMap<Option<String>, OwnerNamespace>,
+    file_execution: Option<(Vec<String>, bool)>,
+}
+
+/// A stdio connection is request-serial. Each client operation owns exactly
+/// the source generations it uses, and replaces a changed path atomically.
+#[derive(Default)]
+pub(super) struct OwnerSession {
+    operation: Option<u64>,
+    program: program::ProgramState,
+    evaluation: OwnerEvaluationCache,
+    revisions: HashMap<(SourceSlot, TargetMinor), SourceRevision>,
+}
+
+impl OwnerSession {
+    pub(super) fn begin(&mut self, operation: u64) {
+        if self.operation != Some(operation) {
+            self.revisions.clear();
+            self.program = program::ProgramState::default();
+            self.evaluation = OwnerEvaluationCache::default();
+            self.operation = Some(operation);
+        }
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        target: TargetMinor,
+        source: &wire::SyntaxFactsSource,
+        fresh: PreparedSource,
+    ) {
+        let slot = (SourceSlot::from(source), target);
+        if let Some(prior) = self.revisions.get_mut(&slot)
+            && prior.digest == source.key
+        {
+            prior
+                .namespaces
+                .insert(source.package.clone(), fresh.namespace);
+            return;
+        }
+        self.revisions.insert(
+            slot,
+            SourceRevision {
+                digest: source.key.clone(),
+                source: Arc::new(fresh.program),
+                file_execution: None,
+                namespaces: [(source.package.clone(), fresh.namespace)]
+                    .into_iter()
+                    .collect(),
+            },
+        );
+    }
+
+    pub(super) fn answer(
+        &mut self,
+        request: &wire::OwnerScansRequest,
+    ) -> Result<wire::OwnerScansResponse, String> {
+        let target =
+            TargetMinor::from_minor(request.target_minor).ok_or("unsupported owner scan target")?;
+        let input = &request.source;
+        if !is_sha256(&input.key)
+            || (input.path.is_none() && input.text.is_none())
+            || !input.support_roots.is_empty()
+        {
+            return Err(
+                "owner scans require a complete source with a content key and path or text".into(),
+            );
+        }
+        if let Some(text) = &input.text
+            && text_key(text) != input.key
+        {
+            return Err("owner scan source text does not match its content key".into());
+        }
+        self.begin(request.operation);
+        let mut revision_key = (SourceSlot::from(input), target);
+        let inline = (SourceSlot::Inline(input.key.clone()), target);
+        if self
+            .revisions
+            .get(&revision_key)
+            .is_none_or(|row| row.digest != input.key)
+            && self.revisions.contains_key(&inline)
+        {
+            revision_key = inline;
+        }
+        let mut answer = wire::OwnerScansResponse {
+            producer: molt_discovery::PRODUCER.into(),
+            source_key: input.key.clone(),
+            source_missing: false,
+            source_parsed: false,
+            initializer_solves: 0,
+            foreign_slots: Vec::new(),
+            answers: Vec::new(),
+        };
+        if self
+            .revisions
+            .get(&revision_key)
+            .is_none_or(|stored| stored.digest != input.key)
+        {
+            let Some(text) = source_text(input) else {
+                answer.source_missing = true;
+                return Ok(answer);
+            };
+            answer.source_parsed = true;
+            let source = ProgramSource::parse(&text, target)
+                .map_err(|err| format!("owner scan source refused: {err:?}"))?;
+            let summary = namespace_summary(source.tree(), input.package.as_deref(), target);
+            self.admit(target, input, PreparedSource::new(source, &summary));
+        }
+        let revision = self
+            .revisions
+            .get_mut(&revision_key)
+            .expect("the admitted revision");
+        answer
+            .answers
+            .resize_with(request.queries.len(), || wire::OwnerScanAnswer {
+                keys: Vec::new(),
+                read_opaque: false,
+                transfer: None,
+            });
+        let premise = &request.premise;
+        if premise.foreign_writes.is_none() || premise.code_rebinding {
+            return Ok(answer);
+        }
+        let source = &revision.source;
+        let namespace = revision
+            .namespaces
+            .entry(input.package.clone())
+            .or_insert_with(|| {
+                OwnerNamespace::from(&namespace_summary(
+                    source.tree(),
+                    input.package.as_deref(),
+                    target,
+                ))
+            });
+        let owner =
+            |key: &wire::SourceKey| activation_key(key).filter(|key| source.has_owner(*key));
+        let words = |items: &[String]| {
+            items
+                .iter()
+                .map(|s| Box::<str>::from(s.as_str()))
+                .collect::<Vec<_>>()
+        };
+        let callback = CallbackWritable::from_spelled_premise(
+            &source.table().names,
+            premise.foreign_writes.as_deref().map(words).as_deref(),
+            premise.foreign_universe.as_deref().map(words).as_deref(),
+            namespace.own_writes.as_deref(),
+        );
+        let opaque = premise
+            .opaque_activation_sources
+            .as_ref()
+            .map(|rows| {
+                rows.iter()
+                    .map(|key| activation_key(key).ok_or("unknown activation kind"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let members = |words: &[u64]| {
+            words
+                .try_into()
+                .map(Bits::<3>)
+                .map_err(|_| String::from("owner scan needs three member mask words"))
+        };
+        let policy = UnitPolicy {
+            callback: &callback,
+            canonical_imports: true,
+            noncanonical_imports: &premise.noncanonical_imports,
+            callback_member_writes: members(&premise.member_writes)?,
+            entry_invalid_members: members(&premise.entry_member_writes)?,
+            foreign_writes_builtins: premise
+                .foreign_writes
+                .as_deref()
+                .is_some_and(|words| words.iter().any(|word| word == "__builtins__")),
+            target_minor: target.minor(),
+            target_sys_platform: request.target_sys_platform.as_deref(),
+            native_class_preparation: true,
+            activation_arguments: &[],
+            code_rebinding: CodeRebinding::Closed,
+        };
+        let module = ProgramModule {
+            name: request.module_name.as_deref().unwrap_or("__main__"),
+            source,
+            context: ModuleContext {
+                module_name: request.module_name.as_deref(),
+                is_package: request.is_package,
+            },
+            policy: &policy,
+            opaque_activation_sources: opaque.as_deref(),
+        };
+        let mut eligible = Vec::new();
+        for (index, query) in request.queries.iter().enumerate() {
+            let Some(key) = owner(&query.owner).filter(|key| !namespace.refinements.contains(key))
+            else {
+                continue;
+            };
+            let Some(kind) = source.transfer_kind(key) else {
+                continue;
+            };
+            if kind == OwnerTransferKind::StraightLineCalls {
+                let spellings = &request.source_execution_names;
+                if revision
+                    .file_execution
+                    .as_ref()
+                    .is_none_or(|(prior, _)| prior != spellings)
+                {
+                    revision.file_execution =
+                        Some((spellings.clone(), source.references_any(spellings)));
+                }
+                if revision
+                    .file_execution
+                    .as_ref()
+                    .is_some_and(|(_, found)| *found)
+                {
+                    continue;
+                }
+            }
+            let arguments = query
+                .arguments
+                .iter()
+                .map(|arg| (arg.slot as usize, Box::<str>::from(arg.value.as_str())))
+                .collect::<Vec<_>>();
+            eligible.push((index, key, kind, arguments));
+        }
+        let batch = eligible
+            .iter()
+            .map(|(_, key, _, arguments)| OwnerQuery {
+                owner: *key,
+                arguments,
+                opaque_activation_sources: opaque.as_deref(),
+            })
+            .collect::<Vec<_>>();
+        let before = self.evaluation.initializer_solves();
+        for ((index, _, kind, _), scan) in eligible.iter().zip(
+            module
+                .scan_owners_resident(&batch, &mut self.evaluation)
+                .map_err(|err| format!("owner scan refused: {err:?}"))?,
+        ) {
+            let mut keys = SourceKeys::default();
+            let transfer = keys.transfer(&scan, *kind);
+            answer.answers[*index] = wire::OwnerScanAnswer {
+                keys: keys.keys,
+                read_opaque: scan.read_opaque,
+                transfer,
+            };
+        }
+        answer.initializer_solves = self.evaluation.initializer_solves() - before;
+        answer.foreign_slots = self
+            .evaluation
+            .foreign_slots()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        Ok(answer)
+    }
+}

@@ -101,9 +101,23 @@ schema = "molt-perf-methodology-v1"
 # v183: an unchanged build checks a v19 MessagePack record of plain rows
 # (listings instead of import-topology replay; HF-250 S2), so no-change
 # rebuild axes can move. JSON requests are no longer recorded.
+# v184: the native launcher checks the record before Python starts and
+# dx_build_timer runs it as the user's command (HF-250 S3), so no-change
+# rebuild axes move.
 # Earlier records keep their identity.
-version = 184
-content_sha256 = "127014d2b240bda893aded7a46709e1ae44867a95c9055ddfba21d8bbaa14d6e"
+# v185: the Rust namespace-summary producer replaces its Python counterpart
+# (HF-938 Q1), changing the work measured by compile-latency benchmarks.
+# v186: Rust discovery and Python binding flow share generated identity,
+# effect, and demand vocabularies (HF-938 C2). The product binding analysis
+# and the inputs it reads can affect measured build work.
+# v187: Coalesce top-level syntax facts across discovery waves (HF-938).
+# v188: Empty effect-owner lookups skip iterator construction during binding.
+# v189: Deferred source scans can reuse resident Rust binding and compact import records.
+# v190: Replay validated source revisions during discovery.
+# v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
+# v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
+version = 196
+content_sha256 = "b81f29bf397bf8a1d4909fde7be8217c11afbe6744983af29459eb8ac4e647ff"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -434,6 +448,26 @@ path = "src/molt/cli/python_import_resolution.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
 [[methodology]]
+path = "src/molt/cli/project_roots.py"
+role = "selects the project root and its configuration for compiler benchmark builds"
+
+[[mechanics]]
+path = "src/molt/cli/compiler_identity.py"
+reason = "used by project-root command readiness checks; benchmark project selection reads only the root markers and explicit override"
+
+[[mechanics]]
+path = "src/molt/cli/output.py"
+reason = "formats project-root diagnostics after the command decides success or failure"
+
+[[mechanics]]
+path = "src/molt/build_record_schema_generated.py"
+reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
+
+[[methodology]]
+path = "src/molt/cli/owner_scans.py"
+role = "decode the Rust deferred-body transfers used to admit benchmark imports"
+
+[[methodology]]
 path = "src/molt/cli/python_import_topology.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
@@ -500,6 +534,10 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/compiler_analysis/python_string_facts.py"
 role = "proves computed names used by benchmark dependency admission"
+
+[[methodology]]
+path = "src/molt/compiler_analysis/python_import_scan.py"
+role = "select executable imports and source demands in admitted benchmark bodies"
 
 [[methodology]]
 path = "src/molt/compiler_analysis/python_imports.py"
@@ -796,3 +834,95 @@ reason = "non-build CLI guest defaults; benchmark builds bind their oracle minor
 [[mechanics]]
 path = "src/molt/type_facts.py"
 reason = "type-hint vocabulary; effective request intent is selected by the governed public resolver"
+
+[[mechanics]]
+path = "src/molt/backend_protocol.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/backend_protocol_generated.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/backend_compile.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/build_inputs.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/cache_fingerprints.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[mechanics]]
+path = "src/molt/cli/rust_cpu_policy.py"
+reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[methodology]]
+path = "src/molt/cli/syntax_facts.py"
+role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
+
+[[methodology]]
+path = "tools/benchmark_native_abi.py"
+role = "builds native boundary products and defines their controls, timing and qualification verdicts"
+
+[[methodology]]
+path = "bench/native_abi/abi_probe/__init__.py"
+role = "controls package import for the native extension boundary"
+
+[[methodology]]
+path = "bench/native_abi/bench_c_api.py"
+role = "defines the timed Python-to-C extension workload"
+
+[[methodology]]
+path = "bench/native_abi/bench_c_callback.py"
+role = "defines the timed C-to-Python callback workload"
+
+[[methodology]]
+path = "bench/native_abi/bench_ctypes_call.py"
+role = "defines the timed outbound ctypes workload"
+
+[[methodology]]
+path = "bench/native_abi/bootstrap.py"
+role = "defines the entry and observable state for the embedding workload"
+
+[[methodology]]
+path = "bench/native_abi/pyproject.toml"
+role = "defines the extension module and API contracts compiled by the workload"
+
+[[methodology]]
+path = "bench/native_abi/src/callback_kernel.c"
+role = "defines the shared callback loop counted in the workload"
+
+[[methodology]]
+path = "bench/native_abi/src/callback_reference.c"
+role = "defines the native C callback reference"
+
+[[methodology]]
+path = "bench/native_abi/src/embedding.c"
+role = "defines the embedding caller and native C comparison loop"
+
+[[methodology]]
+path = "bench/native_abi/src/embedding_identity.c"
+role = "defines the C embedding reference operation"
+
+[[methodology]]
+path = "bench/native_abi/src/extension.c"
+role = "defines the measured extension and callback entry points"
+
+[[methodology]]
+path = "bench/native_abi/src/kernel.c"
+role = "defines the native kernel shared by extension and ctypes measurements"
+
+[[methodology]]
+path = "bench/native_abi/src/reference.c"
+role = "defines the native C reference for extension and ctypes measurements"
+
+[[mechanics]]
+path = "src/molt/cli/native_link_manifest.py"
+reason = "reads the selected embedding artifact's recorded link dependencies; the ABI runner owns the workload and binds the linked artifact identity"
+
+[[mechanics]]
+path = "src/molt/cli/native_toolchain.py"
+reason = "supplies the host runtime frameworks needed to link the embedding host; the ABI runner owns its compiled workload and verdict"

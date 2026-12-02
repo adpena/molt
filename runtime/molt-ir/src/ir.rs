@@ -549,6 +549,36 @@ pub enum CodeTemperature {
     Cold,
 }
 
+/// How a body executes relative to Python's eval loop (HF-1035).
+///
+/// A body compiled from C-module glue (a Molt stdlib module standing in for a
+/// module CPython implements in C, `molt._python_release_generated
+/// .CPYTHON_C_MODULES`) is C-level code. A CPython C function has no
+/// eval-breaker check inside it: its caller observes pending work after it
+/// returns. So a native body gets no call-return polls; its caller's own
+/// call-return poll observes the work. Loop backedges still poll, so a long
+/// glue loop keeps servicing signals and the GIL hand-over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionKind {
+    /// Python code: CPython checks the eval breaker after calls.
+    #[default]
+    Python,
+    /// C-module glue: no eval-breaker check at its call returns.
+    Native,
+}
+
+impl ExecutionKind {
+    pub const fn is_python(&self) -> bool {
+        matches!(self, Self::Python)
+    }
+
+    /// Whether the body observes pending asynchronous work at call returns.
+    pub const fn polls_call_returns(self) -> bool {
+        matches!(self, Self::Python)
+    }
+}
+
 impl CodeTemperature {
     pub const fn is_hot(&self) -> bool {
         matches!(self, Self::Hot)
@@ -614,6 +644,9 @@ pub struct FunctionIR {
     /// How much machine code the body is worth (cold: runs once).
     #[serde(default, skip_serializing_if = "CodeTemperature::is_hot")]
     pub code_temperature: CodeTemperature,
+    /// Python code or C-module glue (HF-1035).
+    #[serde(default, skip_serializing_if = "ExecutionKind::is_python")]
+    pub execution_kind: ExecutionKind,
     /// Reference custody of each entry parameter, aligned with `params`
     /// (design 20 §1.6). Empty means every parameter is borrowed. Otherwise it
     /// names every parameter and at least one `Transferred`: the activation
@@ -824,6 +857,7 @@ impl FunctionIR {
             frame_locals_exposed: self.frame_locals_exposed,
             entries_resolved: self.entries_resolved,
             code_temperature: self.code_temperature,
+            execution_kind: self.execution_kind,
             parameter_custody: self.parameter_custody.clone(),
         })
     }
@@ -846,11 +880,17 @@ pub fn extern_direct_callee(op: &OpIR) -> Option<crate::FunctionId> {
 }
 
 impl OpIR {
+    pub fn function_reference_role(&self) -> crate::FunctionReferenceRole {
+        self.kind
+            .function_reference_role()
+            .with_python_signature(|| self.cold().python_signature.is_some())
+    }
+
     /// The linker symbol a function reference names (HF-847 slice 1, I7): its
     /// typed callee's row in `table`, else the runtime or external symbol an
     /// optional reference kept at decode (HF-821 B1). None for any other op.
     pub fn reference_symbol<'a>(&'a self, table: &'a crate::FunctionTable) -> Option<&'a str> {
-        if self.kind.function_reference_role() == crate::FunctionReferenceRole::None {
+        if self.function_reference_role() == crate::FunctionReferenceRole::None {
             return None;
         }
         match self.callee {
@@ -1054,19 +1094,21 @@ fn validate_parameter_custody(func: &FunctionIR) -> Result<(), String> {
 /// parameters its declaration transfers. Its operand custody therefore equals
 /// the target's parameter custody position by position; the callee supplies a
 /// leading closure parameter itself. A runtime entry in the boxed runtime ABI
-/// never adopts. A guarded call binds a speculative candidate, so only its own
-/// instruction custody applies, and a target outside this document is checked
-/// where it is declared.
+/// never adopts. A proven guarded call enters the same machine entry with
+/// the captured callable removed. A speculative call binds at runtime.
 fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
     for caller in ir.functions.iter().filter(|function| !function.is_extern) {
         for (op_index, op) in caller.ops.iter().enumerate() {
-            if !matches!(
-                simpleir_call_target_role(op.kind),
-                Some(
-                    SimpleIrCallTargetRole::InternalRequired
-                        | SimpleIrCallTargetRole::ExternalOrRuntime
+            let captured = op.kind == crate::OpKind::CallGuarded && op.proven_target;
+            if !captured
+                && !matches!(
+                    simpleir_call_target_role(op.kind),
+                    Some(
+                        SimpleIrCallTargetRole::InternalRequired
+                            | SimpleIrCallTargetRole::ExternalOrRuntime
+                    )
                 )
-            ) {
+            {
                 continue;
             }
             let arity = op.args.as_ref().map_or(0, Vec::len);
@@ -1092,7 +1134,8 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
                     .first()
                     .is_some_and(|param| param == crate::MOLT_CLOSURE_PARAM_NAME),
             );
-            for position in 0..arity {
+            let first_argument = usize::from(captured);
+            for position in first_argument..arity {
                 let operand = op
                     .cold()
                     .argument_custody
@@ -1102,7 +1145,7 @@ fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
                     .unwrap_or_default();
                 let parameter = target
                     .parameter_custody
-                    .get(position + closure)
+                    .get(position - first_argument + closure)
                     .copied()
                     .unwrap_or_default();
                 if operand != parameter {
@@ -1438,6 +1481,11 @@ impl FunctionIR {
                 None | Some(JsonValue::Null) => CodeTemperature::Hot,
                 Some(value) => CodeTemperature::deserialize(value)
                     .map_err(|error| format!("{ctx}.code_temperature: {error}"))?,
+            },
+            execution_kind: match obj.get("execution_kind") {
+                None | Some(JsonValue::Null) => ExecutionKind::Python,
+                Some(value) => ExecutionKind::deserialize(value)
+                    .map_err(|error| format!("{ctx}.execution_kind: {error}"))?,
             },
             parameter_custody: match obj.get("parameter_custody") {
                 None | Some(JsonValue::Null) => Vec::new(),
@@ -1808,6 +1856,35 @@ mod code_temperature_tests {
             "temperature changes code generation, so it names a different contract"
         );
     }
+
+    /// HF-1035: the wire names C-module glue and omits the Python default, and
+    /// the kind is part of the compile contract (polls differ).
+    #[test]
+    fn the_wire_names_native_glue_and_omits_the_python_default() {
+        let python: super::FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "work", "return_abi": "void", "params": [], "ops": [], "param_types": null
+        }))
+        .unwrap();
+        assert_eq!(python.execution_kind, super::ExecutionKind::Python);
+        assert!(
+            serde_json::to_value(&python)
+                .unwrap()
+                .get("execution_kind")
+                .is_none()
+        );
+        let native: super::FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "work", "return_abi": "void", "params": [], "ops": [], "param_types": null,
+            "execution_kind": "native"
+        }))
+        .unwrap();
+        assert_eq!(native.execution_kind, super::ExecutionKind::Native);
+        assert!(!native.execution_kind.polls_call_returns());
+        let table = crate::FunctionTable::default();
+        assert_ne!(
+            super::FunctionIrContractDigest::of(&python, &table).unwrap(),
+            super::FunctionIrContractDigest::of(&native, &table).unwrap(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1904,6 +1981,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -2556,6 +2634,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2572,6 +2651,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Inherited,
         };
@@ -2608,6 +2688,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::Local,
         };
@@ -2660,6 +2741,7 @@ mod json_parse_tests {
             frame_locals_exposed: false,
             entries_resolved: false,
             code_temperature: Default::default(),
+            execution_kind: Default::default(),
             parameter_custody: Vec::new(),
             execution_context: super::ExecutionContextPolicy::None,
         };
@@ -4075,6 +4157,7 @@ mod json_parse_tests {
                 frame_locals_exposed: exposed,
                 entries_resolved: false,
                 code_temperature: Default::default(),
+                execution_kind: Default::default(),
                 ops: vec![OpIR {
                     kind: crate::OpKind::RetVoid,
                     ..crate::OpIR::new(crate::OpKind::RetVoid)
@@ -4398,6 +4481,28 @@ mod json_parse_tests {
             Some(vec![Transferred, Transferred, Transferred]);
         super::validate_direct_call_custody(&guarded)
             .expect("a guarded call's adoption is its own instruction fact");
+
+        for has_closure in [false, true] {
+            let mut ir = extern_call_contract_ir(crate::OpKind::CallGuarded, has_closure, 3);
+            ir.functions[0].ops[0].proven_target = true;
+            let mut parameters = vec![Borrowed, Transferred, Borrowed];
+            if has_closure {
+                parameters.insert(0, Borrowed);
+            }
+            ir.functions[1].parameter_custody = parameters;
+            ir.functions[0].ops[0].cold_mut().argument_custody =
+                Some(vec![Transferred, Transferred, Borrowed, Borrowed]);
+            let error = super::validate_direct_call_custody(&ir)
+                .expect_err("moving a transfer to a different parameter changes ownership");
+            assert!(
+                error.contains("operand 1 custody Transferred disagrees"),
+                "{error}"
+            );
+            ir.functions[0].ops[0].cold_mut().argument_custody =
+                Some(vec![Transferred, Borrowed, Transferred, Borrowed]);
+            super::validate_direct_call_custody(&ir)
+                .expect("the callable is captured and every Python argument matches");
+        }
 
         let runtime = SimpleIR {
             functions: vec![FunctionIR {

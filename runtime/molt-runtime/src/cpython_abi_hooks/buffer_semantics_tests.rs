@@ -24,28 +24,23 @@ fn memoryview_context_uses_public_hooks_and_releases_once() {
         assert!(!crate::exception_pending(py));
         let entered = OwnedRuntimeValue::from_owned_bits(
             py.core_token(),
-            crate::molt_context_enter_attached_body(py, view.bits()),
+            crate::test_support::with_enter(py, view.bits()),
         );
         assert!(!crate::exception_pending(py));
         assert_eq!(entered.bits(), view.bits());
         drop(entered);
-        // Model nested `with view` entries: the compiler's exit intrinsic
-        // requires a matching active context even though the Python method
-        // itself accepts arbitrary repeated exits.
+        // Nested `with view` entries: each calls `__enter__` again; one
+        // `__exit__` releases the view.
         let nested = OwnedRuntimeValue::from_owned_bits(
             py.core_token(),
-            crate::molt_context_enter_attached_body(py, view.bits()),
+            crate::test_support::with_enter(py, view.bits()),
         );
         assert!(!crate::exception_pending(py));
         assert_eq!(nested.bits(), view.bits());
         drop(nested);
         let result = OwnedRuntimeValue::from_owned_bits(
             py.core_token(),
-            crate::molt_context_exit_attached_body(
-                py,
-                view.bits(),
-                crate::MoltObject::none().bits(),
-            ),
+            crate::test_support::with_exit(py, view.bits(), crate::MoltObject::none().bits()),
         );
         assert!(!crate::exception_pending(py));
         assert!(!crate::is_truthy(py, crate::obj_from_bits(result.bits())));
@@ -56,7 +51,7 @@ fn memoryview_context_uses_public_hooks_and_releases_once() {
             backing.bits(),
             5
         ));
-        crate::molt_context_enter_attached_body(py, view.bits());
+        crate::test_support::with_enter(py, view.bits());
         assert!(crate::exception_pending(py));
         let error = crate::molt_exception_last_attached_body(py);
         assert_eq!(
@@ -65,7 +60,7 @@ fn memoryview_context_uses_public_hooks_and_releases_once() {
         );
         crate::dec_ref_bits(py, error);
         crate::clear_exception(py);
-        crate::molt_context_exit_attached_body(py, view.bits(), crate::MoltObject::none().bits());
+        crate::test_support::with_exit(py, view.bits(), crate::MoltObject::none().bits());
         assert!(!crate::exception_pending(py));
     });
 }

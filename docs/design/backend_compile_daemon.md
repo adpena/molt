@@ -220,7 +220,7 @@ profiles retain their normal optimization. No end-to-end speedup is claimed.
 
 The daemon and TIR memory tier share `molt_passes::resident_cache::ResidentCache`.
 It uses the already pinned [hashlink ordered map](https://docs.rs/hashlink/0.12.2/hashlink/linked_hash_map/struct.LinkedHashMap.html)
-with Rust's randomized hasher: one lookup promotes a live node in place, and
+with Rust's randomized hasher: an LRU lookup promotes a live node in place, and
 oldest removal drops its key/value owners immediately. Both custom heaps and
 logical clocks are deleted. Warm hits allocate nothing and retain no historical
 generations. Expected lookup/promotion is constant work after key hashing;
@@ -243,16 +243,26 @@ entry is refused before it can evict unrelated work; replacement retires the old
 value even when the new one cannot be retained. Zero-sized payloads still pay
 for metadata; byte arithmetic cannot overflow admission.
 
-Shared contexts/outputs are conservatively charged per entry. This can retain
-fewer artifacts than unique-allocation accounting, in exchange for avoiding a
-second ownership registry, pointer-identity bookkeeping and synchronization on
-every cache operation. Artifact buffers remain shared, not copied. The budget
-is explicitly an ownership charge: allocator headers/slack, table capacity
-rounding, active compiles, flight waiters and outputs retained by callers are
+The daemon charges each published archive and its emission provenance once.
+An index maps module and function lookup keys to the same immutable LRU
+generation. Either key promotes the generation. Each lookup key charges its
+typed key, context and index entry. The index adds a numeric LRU lookup to an
+archive hit.
+Replacing a key unlinks just that lookup. Eviction unlinks every remaining key
+in the generation. In-flight readers retain their own `Arc` to the original
+emission; a later lookup can only see a currently admitted generation.
+The budget is explicitly an ownership charge: allocator headers/slack, table
+capacity rounding, active compiles, flight waiters and outputs retained by callers are
 not process RSS. The mutation reclamation rule bounds historical table/free-node
 capacity relative to live entries. Health `cache_bytes` and TIR
 `resident_bytes` report that same charge; their configured limits use those
 units. Full process/resource acceptance remains V1-07.
+
+Native artifact capture reserves the observed output length, hashes the bytes
+during the read, and moves the completed buffer into the shared cache generation.
+The generation owns both the boxed bytes and their emission origin. Cache hits
+share that generation. If the reservation fails, capture continues to verify
+the output and reports that it skipped memory retention.
 
 The ownership weighers destructure the closed key/context/target types without
 `..`; adding a field fails the weigher until its allocation policy is explicit.
@@ -318,6 +328,25 @@ original-emission provenance carried by the compiled artifact entry. Protocol 5
 is the single combined revision; neither incompatible protocol-3 proposal is
 admitted. See [original emission origin](../spec/areas/tooling/0001-toolchains.md#original-emission-and-retained-cache-generations)
 for the partial-lease/ordered-assembly observation and its admission limits.
+
+#### Held link preparation
+
+A compatible native compiler advertises `held_link` on ping. The CLI can then
+submit one finalized addressed lease for runtime-symbol and shared-stdlib
+projection. The receiver keeps the validated document with its exact input
+identity and target until that connection commits or releases the generation.
+The commit uses the existing native artifact emitter and does not reopen the IR
+lease. Stdio and the daemon share the generation owner. Existing jobs and source
+queries retain their existing wire shapes.
+
+The daemon-disabled native and linked-Wasm CLI paths use the held compiler for
+ordinary builds. The projection memo covers the admitted compiler, program
+header and ordered body hashes, exact target, and every semantic prepare field.
+A matching memo uses the ordinary artifact fast path without loading bodies in
+the receiver. Explicit compile deadlines, verbose or backend tracing, IR and
+factgraph requests, JIT, and origin-capture builds retain their existing
+dispatch. Source discovery can close its idle child without interrupting another
+build's held generation.
 
 #### Content-addressed function transport (protocol 5)
 

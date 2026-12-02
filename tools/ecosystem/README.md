@@ -22,7 +22,6 @@ A feature's `status` maps to a verdict class; a package's verdict is the **min**
 ```
 supported   -> compatible                  (top of the lattice)
 typed-shim  -> compatible-via-typed-shim
-bridge      -> compatible-via-bridge       (policy decision pending — doc 24 OQ1)
 partial     -> partial
 unsupported -> incompatible-by-design      (worst)
 ```
@@ -98,13 +97,10 @@ gate in `pyproject.toml` (`[tool.molt.dx.commands].lint`), alongside the
 `check_stdlib_intrinsics` / `check_docs_architecture` family. The test suite is
 `tests/test_ecosystem_compat.py`.
 
-## One flagged interpretation worth knowing
+## Extension assessments
 
-doc 24's mission enumerates four verdict classes, but doc 24 Lane C verdicts ~8
-packages **PARTIAL** (import-green, function-blocked on a named arc). Collapsing
-those into any of the four would either falsely assert support or falsely assert
-a permanent exclusion, so a fifth class **`partial`** is introduced (ordered
-between `compatible-via-bridge` and `incompatible-by-design`). The four mission
-classes remain the canonical-named set; `partial` is the honest, fail-closed
-representation of doc 24's PARTIAL rows. Full rationale + every other
-interpretation is in the `_interpretation_notes` arrays of both manifests.
+D23 covers prebuilt CPython extension binaries, which Molt excludes. D28 covers
+the source-recompiled libmolt extension path. MarkupSafe's assessment covers
+its accelerated escape path. Its package compile probe is still pending.
+The feature assessment and the measured package probe appear in separate
+columns. [Python execution policy](../../docs/spec/areas/compat/contracts/cpython_bridge_policy.md)

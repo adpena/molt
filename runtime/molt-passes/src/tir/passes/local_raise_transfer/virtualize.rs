@@ -41,6 +41,8 @@
 //! no pop. Every exit edge leaves with the handled stack as the original
 //! leaves it: the bracket closed and the try's level cleared or popped.
 
+use std::collections::BTreeSet;
+
 use super::builtin_kinds_generated::{
     is_builtin_subclass, is_static_base_layout_builtin, renders_single_arg_as_str,
 };
@@ -126,13 +128,26 @@ enum TryLevel {
     Deferred,
 }
 
+/// The clause body's bracket level in the source, which the clone never
+/// opens: no operation it keeps can raise into it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bracket {
+    /// No clause bracket is open.
+    Closed,
+    /// A push opened it; its region markers and its pop go.
+    Pushed,
+    /// Its lazy region's start opened it (zero-cost: the clause body pays no
+    /// level); its region end closes it.
+    Lazy,
+}
+
 /// The facts that must agree wherever two paths of the clone join.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EntryFacts {
     /// The try's handler level.
     try_level: TryLevel,
-    /// The clause body's bracket level is open in the source (not pushed).
-    bracket_open: bool,
+    /// The clause body's bracket in the source.
+    bracket: Bracket,
     /// The label of the bracket's try region, once its first marker is seen.
     bracket_label: Option<i64>,
     /// The try's handled level holds None in the source too.
@@ -151,7 +166,8 @@ impl EntryFacts {
     /// bracket closed, and the try's level holding None or gone.
     fn leaves_cleanly(self) -> bool {
         // A deferred level the source still holds has no clone to clear.
-        !self.bracket_open && (self.popped || (self.cleared && self.try_level == TryLevel::Open))
+        self.bracket == Bracket::Closed
+            && (self.popped || (self.cleared && self.try_level == TryLevel::Open))
     }
 }
 
@@ -546,6 +562,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     }
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
     let unbased = unbased_flags(func);
+    let lazy = crate::tir::exception_regions::lazy_region_labels(func);
     let nones: HashSet<ValueId> = func
         .blocks
         .values()
@@ -571,7 +588,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
             } else {
                 TryLevel::Open
             },
-            bracket_open: false,
+            bracket: Bracket::Closed,
             bracket_label: None,
             cleared: false,
             popped: false,
@@ -626,6 +643,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 &exact,
                 exception,
                 position == 0 && block_id == site.continuation,
+                &lazy,
             );
             if matches!(role, OpRole::Keep | OpRole::Alias) {
                 if let Some(source) = copy_value_source(op)
@@ -789,13 +807,13 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
                 Some(seen) => {
                     if (
                         seen.try_level,
-                        seen.bracket_open,
+                        seen.bracket,
                         seen.bracket_label,
                         seen.cleared,
                         seen.popped,
                     ) != (
                         facts.try_level,
-                        facts.bracket_open,
+                        facts.bracket,
                         facts.bracket_label,
                         facts.cleared,
                         facts.popped,
@@ -920,6 +938,7 @@ fn classify(
     exact: &HashMap<ValueId, TirType>,
     exception: &VirtualException,
     handler_entry: bool,
+    lazy: &BTreeSet<i64>,
 ) -> OpRole {
     let code = exception.code;
     let renders = renders_single_arg_as_str(code);
@@ -935,14 +954,34 @@ fn classify(
         // first, and that push is an observer. The bracket's first marker
         // names its label; any other region marker is an observer.
         let label = label_of(op);
-        if facts.bracket_open
-            && label.is_some()
-            && (facts.bracket_label.is_none() || facts.bracket_label == label)
-        {
-            facts.bracket_label = label;
-            return OpRole::Delete;
+        match facts.bracket {
+            Bracket::Pushed
+                if label.is_some()
+                    && (facts.bracket_label.is_none() || facts.bracket_label == label) =>
+            {
+                facts.bracket_label = label;
+                return OpRole::Delete;
+            }
+            // A zero-cost clause body opens its bracket with its region start.
+            Bracket::Closed
+                if op.opcode == OpCode::TryStart
+                    && !facts.cleared
+                    && !facts.popped
+                    && label.is_some_and(|label| lazy.contains(&label)) =>
+            {
+                facts.bracket = Bracket::Lazy;
+                facts.bracket_label = label;
+                return OpRole::Delete;
+            }
+            Bracket::Lazy if label.is_some() && facts.bracket_label == label => {
+                if op.opcode == OpCode::TryEnd {
+                    facts.bracket = Bracket::Closed;
+                    facts.bracket_label = None;
+                }
+                return OpRole::Delete;
+            }
+            _ => return OpRole::Observer,
         }
-        return OpRole::Observer;
     }
     if uses_virtual && op.operands.len() == 1 {
         // No builtin exception defines `__bool__` or `__len__`, and an
@@ -970,16 +1009,16 @@ fn classify(
                 return OpRole::Observer;
             }
             Some(OpKind::ExceptionPush) => {
-                if facts.bracket_open || facts.cleared || facts.popped {
+                if facts.bracket != Bracket::Closed || facts.cleared || facts.popped {
                     return OpRole::Observer;
                 }
-                facts.bracket_open = true;
+                facts.bracket = Bracket::Pushed;
                 facts.bracket_label = None;
                 return OpRole::Delete;
             }
             Some(OpKind::ExceptionPop) => {
-                if facts.bracket_open {
-                    facts.bracket_open = false;
+                if facts.bracket == Bracket::Pushed {
+                    facts.bracket = Bracket::Closed;
                     facts.bracket_label = None;
                     return OpRole::Delete;
                 }
@@ -1478,6 +1517,61 @@ mod tests {
         assert!(!is_builtin_subclass(3, 32));
         assert!(renders_single_arg_as_str(32));
         assert!(is_static_base_layout_builtin(32));
+    }
+
+    fn region(opcode: OpCode, label: i64) -> TirOp {
+        let mut op = TirOp::new(opcode, vec![], vec![]);
+        op.attrs.insert("value".into(), AttrValue::Int(label));
+        op
+    }
+
+    #[test]
+    fn a_lazy_clause_bracket_opens_and_closes_by_its_region_markers() {
+        let placeholder = TirOp::new(OpCode::Copy, vec![], vec![]);
+        let exception = VirtualException {
+            code: 32,
+            operand: None,
+            constructor: placeholder.clone(),
+            trace: placeholder.clone(),
+            chain: placeholder.clone(),
+            origin: placeholder,
+        };
+        let open = EntryFacts {
+            try_level: TryLevel::Open,
+            bracket: Bracket::Closed,
+            bracket_label: None,
+            cleared: false,
+            popped: false,
+            replayable: true,
+            immediate: 0,
+        };
+        let empty = HashSet::default();
+        let exact = HashMap::default();
+        let role = |op: &TirOp, facts: &mut EntryFacts, lazy: &BTreeSet<i64>| {
+            classify(
+                op, false, facts, &empty, &empty, &empty, &exact, &exception, false, lazy,
+            )
+        };
+        // A zero-cost clause body: its region start opens the bracket and its
+        // region end closes it; neither exists in the clone.
+        let lazy = BTreeSet::from([9]);
+        let mut facts = open;
+        assert_eq!(
+            role(&region(OpCode::TryStart, 9), &mut facts, &lazy),
+            OpRole::Delete
+        );
+        assert_eq!(facts.bracket, Bracket::Lazy);
+        assert_eq!(
+            role(&region(OpCode::TryEnd, 9), &mut facts, &lazy),
+            OpRole::Delete
+        );
+        assert_eq!(facts.bracket, Bracket::Closed);
+        // A region that is not lazy (a nested try) is an observer.
+        let mut facts = open;
+        assert_eq!(
+            role(&region(OpCode::TryStart, 9), &mut facts, &BTreeSet::new()),
+            OpRole::Observer
+        );
     }
 
     #[test]
