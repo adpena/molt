@@ -594,32 +594,45 @@ pub(crate) unsafe fn replace_unique_item_owned(
     Some(old_bits)
 }
 
-/// Refill slot `index` of an iterator's exclusive `len`-item result cache with
-/// an owned value and return the old item for the caller to release after
-/// every store. None when the cache is shared, C-visible or of another length;
-/// the value stays the caller's. The cache stays the slot owner's only object,
-/// so no pin is needed: no Python code runs between the store and the return.
-pub(crate) unsafe fn refill_result_cache_item(
+/// Refill consecutive slots of an iterator's exclusive `len`-item result
+/// cache. Each borrowed input gains a cache edge. Return the displaced owners
+/// for the caller to release after every store is published. None when the
+/// cache is shared, C-visible or of another length. No Python code runs
+/// between admission and publication, so the cache needs no extra pin.
+///
+/// # Safety
+/// `ptr` is null or a live cache pointer. Inputs remain owned independently
+/// of the displaced slots throughout the refill.
+pub(crate) unsafe fn refill_result_cache<const N: usize>(
     py: &PyToken<'_>,
     ptr: *mut u8,
     len: usize,
     index: usize,
-    value_bits: u64,
-) -> Option<u64> {
+    values: [u64; N],
+) -> Option<[u64; N]> {
     if !unsafe { tuple_cache_mutation_allowed(ptr, len) } {
         return None;
     }
-    let old_bits = std::mem::replace(unsafe { tuple_slice_mut(ptr).get_mut(index)? }, value_bits);
+    let slots: &mut [u64; N] = unsafe { tuple_slice_mut(ptr) }
+        .get_mut(index..index.checked_add(N)?)?
+        .try_into()
+        .ok()?;
+    for value in values {
+        inc_ref_bits(py, value);
+    }
+    let old = std::mem::replace(slots, values);
     unsafe {
-        adjust_tuple_contains_refs(ptr, &[old_bits], &[value_bits]);
+        adjust_tuple_contains_refs(ptr, &old, &values);
         // A collection may have demoted the cache while it held atomic items.
         if !super::gc::gc_is_tracked(ptr)
-            && super::heap_lifecycle::value_requires_tracking(value_bits)
+            && values
+                .into_iter()
+                .any(super::heap_lifecycle::value_requires_tracking)
         {
             super::gc::gc_track_if_cyclic(py, ptr, TYPE_ID_TUPLE);
         }
     }
-    Some(old_bits)
+    Some(old)
 }
 
 /// Admission shared by fixed pairs and variable-length iterator result caches.

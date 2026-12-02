@@ -163,3 +163,42 @@ for sample in (itertools.count(), itertools.chain([1]), itertools.islice([1], 1)
     except TypeError:
         print("TypeError")
     print(next(sample))
+
+
+pair_events = []
+
+
+class PairPayload:
+    def __init__(self, label):
+        self.label = label
+
+    def __del__(self):
+        pair_events.append(("release", self.label))
+
+
+class PairPause:
+    def __await__(self):
+        yield "paused"
+
+
+def pair_payloads():
+    for label in ("first", "second"):
+        pair_events.append(("pull", label))
+        yield PairPayload(label)
+
+
+async def consume_pairs():
+    for index, payload in enumerate(pair_payloads(), 2**70):
+        pair_events.append(("before", index, payload.label))
+        await PairPause()
+        pair_events.append(("after", index, payload.label))
+        del payload
+
+
+pair_task = consume_pairs()
+try:
+    while True:
+        pair_events.append(("driver", pair_task.send(None)))
+except StopIteration:
+    pass
+print(pair_events)
