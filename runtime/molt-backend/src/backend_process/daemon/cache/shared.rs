@@ -1,7 +1,7 @@
 use molt_ir::deterministic_hash::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use molt_ir::addressed_program::{AdmittedWireBody, FunctionDigest};
+use molt_ir::addressed_program::{AddressedProgram, AdmittedWireBody, FunctionDigest};
 
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
@@ -97,28 +97,32 @@ impl DaemonCache {
             .collect()
     }
 
-    /// The resident bytes of each position `wanted` selects, under one lock.
-    /// The caller decodes them outside it.
-    pub(crate) fn resident_functions(
+    /// Pin the unshipped bodies in program order before adding the shipped
+    /// bodies can evict them. An incomplete lease still seeds the next request,
+    /// but none of its resident bodies need decoding.
+    pub(crate) fn admit_program(
         &self,
-        digests: &[FunctionDigest],
-        wanted: impl Fn(&FunctionDigest) -> bool,
-    ) -> Vec<Option<AdmittedWireBody>> {
+        program: &AddressedProgram,
+    ) -> Result<Vec<AdmittedWireBody>, Vec<usize>> {
         let mut lru = lock(&self.lru);
-        digests
-            .iter()
-            .map(|digest| wanted(digest).then(|| lru.get_function(*digest)).flatten())
-            .collect()
-    }
-
-    /// Keep admitted bodies, under one lock.
-    pub(crate) fn insert_functions(
-        &self,
-        functions: impl IntoIterator<Item = (FunctionDigest, AdmittedWireBody)>,
-    ) {
-        let mut lru = lock(&self.lru);
-        for (digest, wire) in functions {
-            lru.insert_function(digest, wire);
+        let mut pinned = Vec::new();
+        let mut missing = Vec::new();
+        for (position, digest) in program.digests().iter().enumerate() {
+            if !program.ships(digest) {
+                match lru.get_function(*digest) {
+                    Some(wire) if missing.is_empty() => pinned.push(wire),
+                    Some(_) => (),
+                    None => missing.push(position),
+                }
+            }
+        }
+        for (digest, wire) in program.shipped_wire() {
+            lru.insert_function(digest, wire.clone());
+        }
+        if missing.is_empty() {
+            Ok(pinned)
+        } else {
+            Err(missing)
         }
     }
 
