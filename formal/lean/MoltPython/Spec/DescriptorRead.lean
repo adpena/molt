@@ -361,4 +361,70 @@ private def classPatternProbe (row : Lean.Json) : Except String Lean.Json := do
 def classPatternOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM classPatternProbe
 
+/-- Class admission controls whether the existing attribute stage can run. -/
+private inductive ClassEntry where
+  | invalid | miss | fault (source : String) | enter (argsRoute : String)
+
+private def selectClassEntry (operand : String) (exactSubject : Bool)
+    (predicate argsRoute : String) : List String × ClassEntry :=
+  if operand != "type" then ([], .invalid)
+  else if exactSubject then ([], .enter argsRoute)
+  else
+    match predicate with
+    | "yes" => (["instance"], .enter argsRoute)
+    | "no" => (["instance"], .miss)
+    | "instance-error" => (["instance"], .fault "instance")
+    | "truth-yes" => (["instance", "bool"], .enter argsRoute)
+    | "truth-no" => (["instance", "bool"], .miss)
+    | "truth-edit" => (["instance", "bool"], .enter "fallback")
+    | _ => (["instance", "bool"], .fault "bool")
+
+private theorem non_type_skips_instance_protocol (operand predicate argsRoute : String)
+    (exactSubject : Bool) (notType : operand ≠ "type") :
+    selectClassEntry operand exactSubject predicate argsRoute = ([], .invalid) := by
+  simp [selectClassEntry, notType]
+
+private def collectClassEntry (trace : List String) (entry : ClassEntry)
+    (form : String) : List String × List String :=
+  let finish (prior : List String) (names : List String) :=
+    stagePatternAttrs names [] prior "normal"
+  match entry with
+  | .invalid => (trace, ["type", "operand"])
+  | .miss => (trace, ["miss"])
+  | .fault source => (trace, ["error", source, "same"])
+  | .enter argsRoute =>
+    if form == "empty" then finish trace []
+    else if form == "keyword" then finish trace ["x"]
+    else
+      let afterArgs := trace ++ ["args"]
+      match argsRoute with
+      | "value" => finish afterArgs ["x"]
+      | "bad-tuple" => (afterArgs, ["type", "tuple"])
+      | "error" => (afterArgs, ["error", "args", "same"])
+      | "fallback" => finish (afterArgs ++ ["fallback"]) ["x"]
+      | "fallback-error" => (afterArgs ++ ["fallback"], ["error", "fallback", "same"])
+      | _ => (afterArgs ++ ["fallback"], ["type", "arity"])
+
+private theorem kw_only_class_pattern_never_reads_match_args (tr : List String) (arg : String) :
+    collectClassEntry tr (.enter arg) "keyword" = (tr ++ ["x"], ["match"]) := rfl
+
+private def classAdmissionProbe (row : Lean.Json) : Except String Lean.Json := do
+  let operand ← row.getObjValAs? String "operand"
+  let exactSubject ← row.getObjValAs? Bool "exact_subject"
+  let predicate ← row.getObjValAs? String "predicate"
+  let argsRoute ← row.getObjValAs? String "args"
+  let form ← row.getObjValAs? String "form"
+  if !["type", "tuple", "pretender"].contains operand ||
+    !["yes", "no", "instance-error", "truth-yes", "truth-no", "truth-edit",
+      "truth-error"].contains predicate ||
+    !["value", "bad-tuple", "error", "fallback", "fallback-error", "missing"].contains argsRoute ||
+    !["empty", "keyword", "positional"].contains form ||
+    (exactSubject && operand != "type") then throw "unsupported class admission scenario"
+  let (trace, entry) := selectClassEntry operand exactSubject predicate argsRoute
+  let (events, outcome) := collectClassEntry trace entry form
+  return Lean.toJson [events, outcome]
+
+def classAdmissionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM classAdmissionProbe
+
 end MoltPython.Spec

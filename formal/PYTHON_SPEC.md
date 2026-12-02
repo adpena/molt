@@ -1405,3 +1405,14 @@ it does not model arbitrary instance checks, metaclass lookup, or
 recursive class patterns. See [CPython's class-match helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L663).
 Molt's frontend currently tests tuple/string membership rather than exact
 types at this boundary; that is a source/IR finding, not a guest result.
+
+`pattern.class_admission` checks the preceding boundary. An operand for a
+class pattern must actually be a class. A tuple of classes or an instance
+that offers `__instancecheck__` is not accepted, even if ordinary
+`isinstance` would accept it. Exact subjects skip the metaclass instance hook;
+the virtual path calls it and tests its result before touching attributes.
+Only positional patterns look up `__match_args__`; AttributeError from
+that lookup means absence after fallback, but unrelated lookup errors keep
+their identity. The same class attribute staging rule then continues.
+The oracle covers a custom metaclass and its lookup fallback, not arbitrary
+instance recursion or exact type layout. See [CPython's class match entry](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L604).
