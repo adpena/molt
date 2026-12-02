@@ -1217,3 +1217,20 @@ a non-view or already released view fails without a release notification.
 Exceptions raised by binding or acquisition retain their original identity.
 Only the controlled cases are observed here; all flags, validation order for
 extension descriptors, and read/write transfers are outside this operation.
+
+`buffer.strided_write` separates one-dimensional byte geometry from lease
+ownership. It normalizes signed bounds, composes slices by indices, snapshots
+the source before assigning, and rejects a length mismatch without editing
+the destination. Lean also checks that writing existing slots cannot alter
+the backing extent. The reference compares overlapping and independent
+sources, reverse and nonunit strides, empty and clipped bounds. It does not
+cover other item formats, multidimensional indexing, C stride descriptors,
+or zero-step error reporting. See [CPython's memoryview copy](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L345-L475)
+and [view assignment](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L2723-L2825).
+
+When every modeled destination byte is disjoint from every source byte, the
+same module proves streaming agrees with a snapshot. That is an optimization
+obligation, not a claim that Rust currently uses it. Before using it for native
+memory, the runtime would still need valid byte extents, stable leases and a
+conservative no-overlap check. Unproved or overlapping layouts must retain
+snapshot-equivalent semantics.

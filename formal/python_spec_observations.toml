@@ -546,3 +546,15 @@ model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
 checker = "formal/tests/check_python_buffer_hooks.py"
 reference_operation = "buffer.hooks"
 next = "Run the exact compiled fixture separately; this example does not test sys.unraisablehook, malicious callback inputs or a native ABI extension."
+
+[[fixtures]]
+path = "tests/differential/basic/memoryview_negative_stride.py"
+sha256 = "ee41323ce7fa5724448bcb3cd03b1ace2b135b4fa7166c27a4b96ffc234c1e7a"
+
+[[fixtures.observations]]
+id = "buffer.reverse-stride-subview-write"
+description = "Compose a subview's stride with a reversed base and write into the original byte positions."
+model = "formal/lean/MoltPython/Spec/BufferGeometry.lean"
+checker = "formal/tests/check_python_buffer_strided_write.py"
+reference_operation = "buffer.strided_write"
+next = "Verify exact native and Wasm program; this fixture does not cover the overlapping-source witness, membership, or the C export ABI."

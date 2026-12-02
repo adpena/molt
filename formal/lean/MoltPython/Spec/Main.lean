@@ -29,6 +29,7 @@ import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.FrameHomeReceipt
 import MoltPython.Spec.DictKeyIdentity
 import MoltPython.Spec.BufferCustody
+import MoltPython.Spec.BufferGeometry
 import MoltPython.Spec.FieldReceipt
 
 open Lean
@@ -90,6 +91,7 @@ private def response (args : Json) : Except String Json := do
     | "buffer.hooks" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.hookOutputs
     | "buffer.release_origin" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.originOutputs
     | "buffer.acquire" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.acquireOutputs
+    | "buffer.strided_write" => args.getObjValAs? (List Json) "inputs" >>= BufferGeometry.outputs
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
