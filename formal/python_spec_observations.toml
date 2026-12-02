@@ -142,4 +142,6 @@ next = "Run the exact admitted native and Wasm fixtures; the current reference a
 [[fixtures.observations]]
 id = "comprehension.generator-filter-failure"
 description = "Propagate generator expression filter failure during consumption."
-next = "Specify its distinct suspended frame, iteration-time exception and cleanup before claiming compiled coverage."
+model = "formal/lean/MoltPython/Spec/Comprehension.lean"
+checker = "formal/tests/check_python_genexpr_spec.py"
+next = "Run the exact compiled fixture and a 3.13-only second-acquisition witness; generator destruction and suspended nested captures are separate."

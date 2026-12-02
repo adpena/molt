@@ -65,11 +65,14 @@ private def loopItem (input : CompInput) (s : CompProgress) (i : Nat) : CompProg
   if s.failed then return s
   return { s with items := s.items ++ [i], walrus := Int.ofNat i }
 
+/-- Observed for these custom iterators on the pinned CPython minors. -/
+private def needsSecondAcquisition (minor : Nat) : Bool := minor == 13
+
 private def compTrace (input : CompInput) (savedHome : Int) : Lean.Json := Id.run do
   let start : CompProgress := {}
   let s := start.step s!"outer:{savedHome}" (input.fail == "outer")
   let s := if s.failed then s else s.step "iter:1" (input.fail == "iter")
-  let s := if s.failed || input.minor != 13 then s
+  let s := if s.failed || !needsSecondAcquisition input.minor then s
     else s.step "iter:2" (input.fail == "iter_again")
   let progress := (List.range (input.size + 1)).foldl (loopItem input) s
   let (after, progress) := (CompScope.mk savedHome progress).close
@@ -106,5 +109,76 @@ private def compOutput (row : Lean.Json) : Except String Lean.Json := do
 
 def comprehensionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM compOutput
+
+private structure GeneratorInput where
+  minor : Nat
+  empty : Bool
+  accept : Bool
+  fail : String
+  closeAt : Nat
+
+private inductive GeneratorState where
+  | suspended
+  | yielded
+  | closed
+  deriving DecidableEq
+
+private def resume (input : GeneratorInput) :
+    GeneratorState → List String × String × GeneratorState
+  | .closed => ([], "stop", .closed)
+  | .yielded => (["next:1"], "stop", .closed)
+  | .suspended =>
+    let acquisition := if needsSecondAcquisition input.minor then ["iter:2"] else []
+    if input.fail == "iter_again" then (acquisition, "same:RuntimeError", .closed)
+    else
+      let first := acquisition ++ ["next:0"]
+      if input.fail == "next" then (first, "same:RuntimeError", .closed)
+      else if input.empty then (first, "stop", .closed)
+      else
+        let filtered := first ++ ["filter"]
+        if input.fail == "stop_filter" then (filtered, "cause:RuntimeError", .closed)
+        else if !input.accept then (filtered ++ ["next:1"], "stop", .closed)
+        else
+          let value := filtered ++ ["value"]
+          if input.fail == "value" then (value, "same:RuntimeError", .closed)
+          else (value, "yield:0", .yielded)
+
+private theorem closed_generator_does_not_execute (input : GeneratorInput) :
+    resume input .closed = ([], "stop", .closed) := rfl
+
+private def generatorTrace (input : GeneratorInput) : Lean.Json := Id.run do
+  let visited := ["outer", "iter:1"]
+  let result := if input.fail == "outer" then (["outer"], ["same:RuntimeError"])
+    else if input.fail == "iter" then (visited, ["same:RuntimeError"])
+    else Id.run do
+      let mut events := visited ++ ["created"]
+      let mut results := ["created"]
+      let mut state := GeneratorState.suspended
+      for i in List.range 3 do
+        if i == input.closeAt then
+          events := events ++ ["close"]
+          state := .closed
+        let (effects, result, nextState) := resume input state
+        events := events ++ [s!"resume:{i}"] ++ effects
+        results := results ++ [result]
+        state := nextState
+      return (events, results)
+  return Lean.Json.mkObj [("events", Lean.toJson result.1), ("outcomes", Lean.toJson result.2)]
+
+private def generatorOutput (row : Lean.Json) : Except String Lean.Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let empty ← row.getObjValAs? Bool "empty"
+  let accept ← row.getObjValAs? Bool "accept"
+  let fail ← row.getObjValAs? String "fail"
+  let closeAt ← row.getObjValAs? Nat "close_at"
+  if !([12, 13, 14, 15].contains minor) || closeAt > 3 ||
+      !(["none", "outer", "iter", "iter_again", "next", "stop_filter", "value"].contains fail) then
+    throw "unmodeled generator expression input"
+  if fail == "iter_again" && !needsSecondAcquisition minor then
+    throw "second iterator acquisition is 3.13-only"
+  return generatorTrace ⟨minor, empty, accept, fail, closeAt⟩
+
+def generatorExpressionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM generatorOutput
 
 end MoltPython.Spec

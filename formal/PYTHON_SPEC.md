@@ -487,3 +487,24 @@ assigns the temporary loop slot before filters, and the closing path in
 `local_bindings.py` restores frame homes. This is a source-level linkage, not
 a lowering theorem or compiled conformance result. Nested binding cells,
 unbound outer locals, async suspension and destruction timing remain separate.
+
+`comprehension.generator` instead separates construction from resumption.
+The outer iterable and the first custom iterator acquisition run eagerly.
+On pinned CPython 3.13, the second acquisition occurs on the first resume,
+not at construction or after a close before first resume. The model covers
+an empty or single-item iterator, filter and value effects, close before or
+after first resume, and repeated exhaustion. It distinguishes true iterator
+exhaustion from a filter's `StopIteration`, which reaches the caller as
+`RuntimeError` with the original exception as cause
+([PEP 479](https://peps.python.org/pep-0479/)). Lean checks that resuming the
+closed state cannot perform any callback. Throw/send, external mutation,
+destruction, async protocols, and arbitrary nested loops are outside this
+projection. No generated native or Wasm behavior is established here.
+
+For the generic generator-expression witness, Molt's frontend emits
+`ITER_NEW` in the enclosing function and resumes the saved iterator with
+`ITER_NEXT` in the poll function. The iteration runtime's generic advance
+uses the `__next__` slot, not a reacquisition of the iterator. The observed
+frontend shape therefore lacks the second acquisition on the 3.13 route.
+This is a source/IR lead for a version-specific product check, not a report
+that an emitted program was executed.
