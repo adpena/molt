@@ -9,6 +9,7 @@ use crate::*;
 use molt_obj_model::MoltObject;
 use std::cmp::Ordering;
 
+use super::list_storage::ListStorage;
 use super::ops::{CompareOutcome, compare_objects};
 
 fn heapq_lt(_py: &PyToken<'_>, a_bits: u64, b_bits: u64) -> Option<bool> {
@@ -215,18 +216,32 @@ unsafe fn heapq_siftup(_py: &PyToken<'_>, heap_ptr: *mut u8, mut pos: usize) -> 
     }
 }
 
+fn require_heap_list<'a, 'py>(
+    py: &'a PyToken<'py>,
+    bits: u64,
+    argument: &str,
+) -> Option<(ListStorage<'a, 'py>, *mut u8)> {
+    let heap = ListStorage::from_bits(py, bits).or_else(|| {
+        raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &format!(
+                "{argument} must be list, not {}",
+                type_name(py, obj_from_bits(bits))
+            ),
+        )
+    })?;
+    Some((heap, heap.managed()?))
+}
+
 pub(crate) fn molt_heapq_heapify_attached_body(_py: &crate::PyToken<'_>, list_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_obj = obj_from_bits(list_bits);
-        let Some(list_ptr) = list_obj.as_ptr() else {
+        let Some((heap, list_ptr)) = require_heap_list(_py, list_bits, "heapify() argument") else {
             return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(list_ptr) != TYPE_ID_LIST {
-                return MoltObject::none().bits();
-            }
             let len = list_len(list_ptr);
-            if len < 2 {
+            if len < 2 || !heap.promote() {
                 return MoltObject::none().bits();
             }
             for idx in (0..len / 2).rev() {
@@ -245,12 +260,12 @@ pub(crate) fn molt_heapq_heappush_attached_body(
     item_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_obj = obj_from_bits(list_bits);
-        let Some(list_ptr) = list_obj.as_ptr() else {
+        let Some((heap, list_ptr)) = require_heap_list(_py, list_bits, "heappush() argument 1")
+        else {
             return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(list_ptr) != TYPE_ID_LIST {
+            if !heap.promote() {
                 return MoltObject::none().bits();
             }
             if !crate::object::list_mutation::extend_from_slice(
@@ -271,17 +286,16 @@ pub(crate) fn molt_heapq_heappush_attached_body(
 
 pub(crate) fn molt_heapq_heappop_attached_body(_py: &crate::PyToken<'_>, list_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_obj = obj_from_bits(list_bits);
-        let Some(list_ptr) = list_obj.as_ptr() else {
+        let Some((heap, list_ptr)) = require_heap_list(_py, list_bits, "heappop() argument") else {
             return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(list_ptr) != TYPE_ID_LIST {
-                return MoltObject::none().bits();
-            }
             let len = list_len(list_ptr);
             if len == 0 {
                 return raise_exception::<_>(_py, BuiltinExc::IndexError, "index out of range");
+            }
+            if !heap.promote() {
+                return MoltObject::none().bits();
             }
             let Some(last_item) = crate::object::seq_access::pin_item(_py, list_ptr, len - 1)
             else {
@@ -331,16 +345,16 @@ pub(crate) fn molt_heapq_heapreplace_attached_body(
     item_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_obj = obj_from_bits(list_bits);
-        let Some(list_ptr) = list_obj.as_ptr() else {
+        let Some((heap, list_ptr)) = require_heap_list(_py, list_bits, "heapreplace() argument 1")
+        else {
             return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(list_ptr) != TYPE_ID_LIST {
-                return MoltObject::none().bits();
-            }
             if list_len(list_ptr) == 0 {
                 return raise_exception::<_>(_py, BuiltinExc::IndexError, "index out of range");
+            }
+            if !heap.promote() {
+                return MoltObject::none().bits();
             }
             let Some(return_item) = crate::object::seq_access::pin_item(_py, list_ptr, 0) else {
                 return MoltObject::none().bits();
@@ -373,19 +387,16 @@ pub(crate) fn molt_heapq_heappushpop_attached_body(
     item_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let list_obj = obj_from_bits(list_bits);
-        let Some(list_ptr) = list_obj.as_ptr() else {
+        let Some((heap, list_ptr)) = require_heap_list(_py, list_bits, "heappushpop() argument 1")
+        else {
             return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(list_ptr) != TYPE_ID_LIST {
-                return MoltObject::none().bits();
-            }
             if list_len(list_ptr) == 0 {
                 inc_ref_bits(_py, item_bits);
                 return item_bits;
             }
-            let Some(top) = crate::object::seq_access::pin_item(_py, list_ptr, 0) else {
+            let Some(top) = heap.item(0) else {
                 return MoltObject::none().bits();
             };
             let compared = heapq_lt(_py, top.bits(), item_bits);
@@ -396,6 +407,9 @@ pub(crate) fn molt_heapq_heappushpop_attached_body(
             if lt {
                 if list_len(list_ptr) == 0 {
                     return raise_exception::<_>(_py, BuiltinExc::IndexError, "index out of range");
+                }
+                if !heap.promote() {
+                    return MoltObject::none().bits();
                 }
                 let Some(return_item) = crate::object::seq_access::pin_item(_py, list_ptr, 0)
                 else {
