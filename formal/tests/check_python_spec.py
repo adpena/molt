@@ -59,6 +59,7 @@ def main() -> None:
                          "check_python_mapping_match.py",
                          "check_python_collection_marker.py",
                          "check_python_mapping_rest.py",
+                         "check_python_sequence_match.py",
                          "check_python_weakref_observation.py",
                          "check_python_weakref_proxy.py",
                          "check_python_import_from_metadata.py",

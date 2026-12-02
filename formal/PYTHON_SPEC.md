@@ -1367,3 +1367,16 @@ case, not arbitrary key equality or duplicate enumeration.
 See [CPython's rest lowering](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6299-L6348).
 The current Molt lowering's default-bearing pop is a source-level
 discrepancy with the strict delete; this does not report a guest run.
+
+`pattern.sequence_unpack` checks the extraction phase after pattern
+admission. On the pinned CPython versions, a fixed pattern and a pattern
+that captures the starred portion unpack via iteration. A length report
+does not guarantee that unpacking will succeed; iterator errors preserve
+identity, and mismatched unpack counts raise ValueError. An ignored star
+can instead select the needed endpoints by index, reading a live length
+after an earlier item callback. All-wildcard patterns do not extract items.
+The checker covers four bounded forms with a list subtype, not arbitrary
+nested patterns or a new contract for callback counts.
+See [CPython's sequence-pattern lowering](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6485-L6553).
+Current Molt frontend IR instead indexes fixed matches and extracts ignored
+items in the all-wildcard case; these are IR observations, not guest runs.

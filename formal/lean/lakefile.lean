@@ -95,6 +95,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ClassAnnotations,
              `MoltPython.Spec.BisectProtocol,
              `MoltPython.Spec.MappingMatch,
+             `MoltPython.Spec.SequenceMatch,
              `MoltPython.Spec.WeakrefObservation,
              `MoltPython.Spec.ImportFromMetadata,
              `MoltPython.Spec.FrameHomeReceipt,

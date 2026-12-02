@@ -25,6 +25,7 @@ import MoltPython.Spec.ClassCell
 import MoltPython.Spec.ClassAnnotations
 import MoltPython.Spec.BisectProtocol
 import MoltPython.Spec.MappingMatch
+import MoltPython.Spec.SequenceMatch
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.FrameHomeReceipt
@@ -106,6 +107,7 @@ private def response (args : Json) : Except String Json := do
     | "pattern.mapping_keys" => args.getObjValAs? (List Json) "inputs" >>= mappingMatchOutputs
     | "pattern.collection_marker" => args.getObjValAs? (List Json) "inputs" >>= collectionMarkerOutputs
     | "pattern.mapping_rest" => args.getObjValAs? (List Json) "inputs" >>= mappingRestOutputs
+    | "pattern.sequence_unpack" => args.getObjValAs? (List Json) "inputs" >>= sequenceMatchOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
