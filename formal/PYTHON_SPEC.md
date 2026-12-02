@@ -1116,3 +1116,12 @@ controls distinguish normal and exceptional arrivals, incomplete or
 duplicate edge identity, nested type disagreement, owned representations,
 and order. No compiler output, runtime speedup or Python compatibility
 claim follows from this checker, and it does not emit CPython receipts.
+
+One retained integration replay consumes a recipe emitted by the actual
+Rust host optimizer unit test on the versioned loop exit, not a Python
+reimplementation of the planner. The two original incoming value IDs
+are 10 and 20 in structural edge order. The recipe fixture records the
+exact Rust source pin and test adapter digest; the Lean checks run its
+retained bytes on every integrated spec check. It is a historical
+test-only replay, not evidence for every build, a gate on production
+inlining, a generated guest run, or a speed measurement.

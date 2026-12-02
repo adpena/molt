@@ -62,12 +62,21 @@ def cases():
     yield long, [101, 3, 66, 4]
 
 
+def replay_host_recipe():
+    fixture = Path(__file__).with_name("data") / "frame_home_versioned_loop_exit.json"
+    row = json.loads(fixture.read_bytes())
+    if row["schema"] != "molt.frame-home.host-recipe.v1":
+        raise ValueError("unexpected host frame-home recipe version")
+    return row["proposal"], row["original_predecessor_values"]
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: check_frame_home_receipt.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     operation = "tir.frame_home_receipt"
     controls = list(cases())
+    controls.append(replay_host_recipe())
     with tempfile.TemporaryDirectory(prefix="molt-frame-home-receipt-") as directory:
         request = Path(directory) / "request.json"
 
@@ -86,7 +95,8 @@ def main():
         malformed["arrivals"][0]["value"] = True
         require_equal(checker, operation, malformed, 2, run([malformed]).returncode,
                       boundary="lean_frame_home", kind="protocol_error")
-    print(f"{len(controls)} isolated frame-home receipt controls passed; one malformed request rejected")
+    print(f"{len(controls)-1} isolated frame-home controls and one Rust host recipe passed; "
+          "one malformed request rejected")
 
 
 if __name__ == "__main__":

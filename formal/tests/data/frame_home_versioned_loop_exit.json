@@ -1,0 +1,38 @@
+{
+  "schema": "molt.frame-home.host-recipe.v1",
+  "scope": "retained test-only replay, not current product conformance",
+  "product_revision": "8226caf56046fca4eadc7ed34533fe8d7bdd138f",
+  "source_file": "runtime/molt-passes/src/tir/passes/frame_home_placement.rs",
+  "source_blob": "b81dd50d996c30434780abbf0f1cbd5b8d9c4cbb",
+  "test": "a_versioned_loop_exit_joins_the_two_values_of_its_counter",
+  "export_adapter_patch_sha256": "d09f7bbba68799980f942512d6f7c370ddeec975dba1f6f1a95a7ace6fa7c1ff",
+  "proposal": {
+    "arrivals": [
+      {
+        "binding": "raw",
+        "key": 257,
+        "normal": true,
+        "refcount_noop": true,
+        "type": "i64",
+        "value": 10
+      },
+      {
+        "binding": "raw",
+        "key": 1281,
+        "normal": true,
+        "refcount_noop": true,
+        "type": "i64",
+        "value": 20
+      }
+    ],
+    "edges": [
+      257,
+      1281
+    ],
+    "type": "i64"
+  },
+  "original_predecessor_values": [
+    10,
+    20
+  ]
+}
