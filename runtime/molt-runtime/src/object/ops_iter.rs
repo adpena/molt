@@ -3101,36 +3101,14 @@ unsafe fn retain_in_result_slot(
                 return Err(());
             }
             *slot = tuple;
-        } else if let Some(old_first) = refill_cache_item(py, cached, 2, 0, pair.0) {
-            // An exclusive cache stays exclusive across the first store.
-            let old_second = refill_cache_item(py, cached, 2, 1, pair.1);
+        } else if let Some([old_first, old_second]) =
+            crate::object::seq_access::refill_result_cache(py, cached, 2, 0, [pair.0, pair.1])
+        {
             dec_ref_bits(py, old_first);
-            if let Some(old_second) = old_second {
-                dec_ref_bits(py, old_second);
-            }
+            dec_ref_bits(py, old_second);
         }
         Ok(pair)
     }
-}
-
-/// Store a borrowed `value` into slot `index` of an exclusive result cache,
-/// returning the old item to release once every store is done.
-#[inline]
-unsafe fn refill_cache_item(
-    py: &PyToken<'_>,
-    cache: *mut u8,
-    len: usize,
-    index: usize,
-    value: u64,
-) -> Option<u64> {
-    inc_ref_bits(py, value);
-    let old = unsafe {
-        crate::object::seq_access::refill_result_cache_item(py, cache, len, index, value)
-    };
-    if old.is_none() {
-        dec_ref_bits(py, value);
-    }
-    old
 }
 
 /// A two-input zip step without a new result tuple.
@@ -3151,7 +3129,8 @@ unsafe fn zip_pair_advance(
         let stepped = zip_step_inputs(py, &*iters_ptr, policy, |index, value| {
             items[index] = value;
             if !cached.is_null()
-                && let Some(old) = refill_cache_item(py, cached, 2, index, value)
+                && let Some([old]) =
+                    crate::object::seq_access::refill_result_cache(py, cached, 2, index, [value])
             {
                 dec_ref_bits(py, old);
             }
@@ -4216,7 +4195,7 @@ mod tests {
                 );
                 dec_ref_bits(_py, first);
 
-                let text_ptr = alloc_string(_py, b"owned");
+                let text_ptr = alloc_string(_py, b"owned value");
                 assert!(!text_ptr.is_null());
                 let text_bits = MoltObject::from_ptr(text_ptr).bits();
                 let second = cached_pair_return(
@@ -4240,7 +4219,21 @@ mod tests {
                     Some(text_bits)
                 );
                 dec_ref_bits(_py, second);
-                dec_ref_bits(_py, MoltObject::from_ptr(cached).bits());
+
+                let pair = (
+                    MoltObject::from_int(3).bits(),
+                    MoltObject::from_bool(true).bits(),
+                );
+                assert_eq!(super::retain_in_result_slot(_py, slot, pair), Ok(pair));
+                assert_eq!(cached, second_ptr);
+                assert_eq!(crate::object::seq_access::tuple_pair(cached), Some(pair));
+                assert_eq!(
+                    (*second_header).load_metadata_flags() & HEADER_FLAG_CONTAINS_REFS,
+                    0,
+                    "refilling both slots must clear the last heap edge"
+                );
+                assert_eq!(refcount(text_bits), 1);
+                super::cached_pair_clear(_py, slot);
                 dec_ref_bits(_py, text_bits);
             }
         });
