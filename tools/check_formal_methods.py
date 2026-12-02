@@ -103,6 +103,7 @@ EXPECTED_LEAN_FILES = [
 
 # Quint models, their invariants, and max steps for CI simulation.
 QUINT_MODELS: list[tuple[str, str, int]] = [
+    ("molt_async_generator_custody.qnt", "Inv", 20),
     ("molt_build_determinism.qnt", "Inv", 12),
     ("molt_cache_coherence.qnt", "Inv", 15),
     ("molt_calling_convention.qnt", "Inv", 15),

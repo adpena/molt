@@ -577,3 +577,22 @@ and frame closure. [PEP 525](https://peps.python.org/pep-0525/) and
 [CPython's generator implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/genobject.c)
 ground the distinction. This projection omits an internal `await` with
 pending work, concurrent ownership, scheduling and shutdown hooks.
+
+[The Quint custody model](quint/molt_async_generator_custody.qnt) adds
+competition across an internal suspension without duplicating the Lean
+Python outcomes. Its owner/spent invariants are checked by the normal
+Quint gate. The deterministic trace parks one awaitable, refuses a
+competing awaitable, resumes the owner and checks that its rival stays
+spent even after release. Reproduce the independent CPython comparison
+from the repository root:
+
+```sh
+quint run formal/quint/molt_async_generator_custody.qnt \
+  --step=contendedStep --invariant=Inv --max-steps=4 --max-samples=1 \
+  --n-threads=1 --seed=1 --backend=rust --out-itf=/tmp/custody-{seq}.itf.json
+python3 formal/tests/check_async_generator_custody.py /tmp/custody-0.itf.json
+```
+
+The checker observes all four competing awaitable constructors. This
+bounded projection does not establish compiled runtime or scheduler
+conformance, cancellation, or asynchronous generator finalization.
