@@ -682,3 +682,15 @@ dispatch is verified. Source inspection found a direct tree partition at
 Molt's runtime match boundary, without the virtual call; that is not by
 itself an observed compiled mismatch. Arbitrary overridden branch results,
 custom `derive` behavior and traceback construction remain open.
+
+`exception.group_selector_custody` models two ordered selectors on bounded
+naked, flat, and nested exception trees. The original is active during the
+first selector. A matching handler installs its group as active; later
+selectors observe the most recent match even when the residual is empty.
+A later selector still runs and validates with no residual, but a valid
+selector then enters no handler. Rejected selector values and raised
+selector exceptions terminate dispatch with the active exception as
+context. The model reuses the shared partition operation and does not
+specify arbitrary dynamic matcher code or asynchronous frame switching.
+The checker records observable selector/handler order, active and raised
+identity, and residual leaf labels. See [CPython's CHECK_EG_MATCH](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c#L3137-L3159).

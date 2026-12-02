@@ -321,4 +321,79 @@ private def probeSplitDispatch (row : Lean.Json) : Except String Lean.Json := do
 def splitDispatchOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeSplitDispatch
 
+
+/-! Selectors are evaluated independently of the residual tree. The most
+recent matched subgroup is the active exception until another handler matches. -/
+
+private def leafLabels : Nat → ExceptionTree → List String
+  | 0, _ => []
+  | _ + 1, .leaf id => [id]
+  | fuel + 1, .group _ _ children => children.flatMap (leafLabels fuel)
+
+private inductive SelectorReply where
+  | valid (key : String)
+  | rejected (kind diagnostic : String) (identityPreserved : Bool)
+
+private def nextSelector (active : String) (reply : SelectorReply) (rest : Option ExceptionTree) :
+    List Lean.Json :=
+  let evaluated := Lean.Json.arr #[Lean.toJson "selector", Lean.toJson (1 : Nat), Lean.toJson active]
+  evaluated :: match reply with
+  | .rejected kind diagnostic same =>
+    [Lean.Json.arr #[Lean.toJson "error", Lean.toJson kind, Lean.toJson diagnostic,
+      Lean.toJson same, Lean.toJson active]]
+  | .valid key =>
+    let (hit, remainder) := partitionMaybe key rest
+    let describe := fun identity tree =>
+      Lean.Json.arr #[Lean.toJson identity, Lean.toJson (leafLabels 16 tree)]
+    (hit.map (fun tree => Lean.Json.arr #[Lean.toJson "handler", Lean.toJson (1 : Nat),
+                                         Lean.toJson true, Lean.toJson (leafLabels 16 tree)])).toList ++
+    (remainder.map (describe "residual")).toList
+
+private theorem exhausted_selectors_still_validate
+    (active kind diagnostic : String) (same : Bool) :
+    (nextSelector active (.rejected kind diagnostic same) none).length = 2 := rfl
+
+private theorem matched_active_identity_is_reported_after_exhaustion
+    (active : String) (key : String) :
+    nextSelector active (.valid key) none =
+      [Lean.Json.arr #[Lean.toJson "selector", Lean.toJson (1 : Nat), Lean.toJson active]] := rfl
+
+private def probeSelectorCustody (row : Lean.Json) : Except String Lean.Json := do
+  let v := ExceptionTree.leaf "v0"
+  let t := ExceptionTree.leaf "t0"
+  let root ← match (← row.getObjValAs? String "root") with
+    | "naked" => pure v
+    | "flat" => pure (.group "root" true [v, t])
+    | "nested" => pure (.group "root" true [v, .group "inner" true [t]])
+    | _ => throw "unmodeled selector initial tree"
+  let key ← match (← row.getObjValAs? String "first") with
+    | "miss" => pure "KeyError"
+    | "whole" => pure "Exception"
+    | "partial" => pure "ValueError"
+    | _ => throw "unmodeled initial selector"
+  let reply ← match (← row.getObjValAs? String "later") with
+    | "value" => pure (.valid "ValueError")
+    | "type" => pure (.valid "TypeError")
+    | "all" => pure (.valid "Exception")
+    | "miss" => pure (.valid "KeyError")
+    | "number" => pure (.rejected "TypeError"
+        "catching classes that do not inherit from BaseException is not allowed" false)
+    | "group" => pure (.rejected "TypeError"
+        "catching ExceptionGroup with except* is not allowed. Use except instead." false)
+    | "raise" => pure (.rejected "LookupError" "selector marker" true)
+    | _ => throw "unmodeled later selector"
+  let (hit, remainder) := partitionMaybe key (some root)
+  let active := match hit with
+    | some (.group _ true _) => "original"
+    | some _ => "first"
+    | none => "original"
+  let selected := (hit.map (fun tree =>
+    Lean.Json.arr #[Lean.toJson "handler", Lean.toJson (0 : Nat), Lean.toJson true,
+      Lean.toJson (leafLabels 16 tree)])).toList
+  let before := Lean.Json.arr #[Lean.toJson "selector", Lean.toJson (0 : Nat), Lean.toJson "original"]
+  return Lean.toJson ([before] ++ selected ++ nextSelector active reply remainder)
+
+def selectorCustodyOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeSelectorCustody
+
 end MoltPython.Spec
