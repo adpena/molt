@@ -1823,3 +1823,18 @@ observable through direct `next`. The reference probe also checks held
 result tuples keep their values, without modeling heap reuse or
 proving the fused product path equivalent. CPython authority is
 `Objects/enumobject.c` (`enum_new_impl`, `enum_next`).
+
+### Reverse sequence protocol
+
+`builtin.reverse_sequence` checks that `reversed(x)` returns the explicit
+reverse hook's value as-is, rejects an explicitly disabled hook, and
+falls back only when sequence item access and length are available.
+The fallback calls length before item access, walks descending indices
+without calling the forward iterator, consumes a source IndexError or
+StopIteration, and permanently retires after any item error. The length
+hint consults current size without changing the stored cursor. Python 3.12
+and 3.13 still call length at an empty position while the source is
+retained. Python 3.14 and 3.15 skip that call once no position remains. The
+authority is CPython `Objects/enumobject.c` (`reversed_new_impl`,
+`reversed_next`, `reversed_len`). Built-in list/range specializations,
+heap retirement and pickling are distinct proof obligations.

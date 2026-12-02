@@ -912,3 +912,15 @@ model = "formal/lean/MoltPython/Spec/EnumerateProtocol.lean"
 checker = "formal/tests/check_python_enumerate_protocol.py"
 reference_operation = "builtin.enumerate_protocol"
 next = "Run ordinary and explicit public class constructors, callback failure precedence, repeated next, and fused wide cursor witnesses in compiled native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/basic/parity_iterators.py"
+sha256 = "5c1c943f85996be7a991ce91339e05388468e5e7f070b1042bc290ab68a2d0eb"
+
+[[fixtures.observations]]
+id = "reversed.special-hook"
+description = "Use the declared reverse hook; the reference also checks fallback custody on a separate probe."
+model = "formal/lean/MoltPython/Spec/ReverseSequence.lean"
+checker = "formal/tests/check_python_reverse_sequence.py"
+reference_operation = "builtin.reverse_sequence"
+next = "Run existing hook observations in both guests and add separate sequence fallback, hint and sticky error witnesses."
