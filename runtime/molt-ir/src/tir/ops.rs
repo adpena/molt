@@ -1204,7 +1204,7 @@ impl TirOp {
         let operands = self.operands.as_slice();
         match rule {
             FreshContainerRule::Tuple => Some(FreshContainer::Tuple(operands)),
-            FreshContainerRule::Dict if operands.len() % 2 == 0 => {
+            FreshContainerRule::Dict if operands.len().is_multiple_of(2) => {
                 Some(FreshContainer::Dict(operands))
             }
             FreshContainerRule::Set => Some(FreshContainer::Set(operands)),

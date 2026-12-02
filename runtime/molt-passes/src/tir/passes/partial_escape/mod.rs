@@ -687,7 +687,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
         .all(|(&(bid, _), use_)| !materializes(use_) || bid == site.0)
         && web.len() == 1
         && !uses.values().any(|use_| *use_ == Use::Load)
-        && uses.values().any(|use_| materializes(use_))
+        && uses.values().any(&materializes)
     {
         return Err("every materialization already sits with the allocation");
     }

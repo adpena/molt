@@ -342,7 +342,7 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
                             && pairs.iter().step_by(2).all(|key| {
                                 types.get(key).is_some_and(|ty| {
                                     crate::tir::op_semantics::hashes_without_code(
-                                        &ty.semantic_type(),
+                                        ty.semantic_type(),
                                     )
                                 })
                             })
