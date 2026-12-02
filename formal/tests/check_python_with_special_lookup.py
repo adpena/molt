@@ -26,7 +26,11 @@ def main():
         reply = read_reply(checker, op, run(rows), len(rows))
         expected = [observe(row) for row in rows]
         compare_rows(checker, op, rows, expected, reply)
-        for key, value in (("enter", "invalid"), ("minor", 16), ("leave", True)):
+        legacy = dict(rows[0])
+        legacy.pop("syntax")
+        same_as_sync = read_reply(checker, op, run([legacy]), 1)
+        compare_rows(checker, op, [legacy], [observe(legacy)], same_as_sync)
+        for key, value in (("enter", "invalid"), ("minor", 16), ("leave", True), ("syntax", 42)):
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
@@ -38,7 +42,7 @@ def main():
         spec_sources / "ContextProtocol.lean",
     ])
     print(f"{len(rows)} context special lookup traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "4 invalid requests rejected")
 
 
 if __name__ == "__main__":

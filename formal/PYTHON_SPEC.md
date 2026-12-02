@@ -1087,3 +1087,11 @@ the order and missing-method messages. It is not on this formal branch at
 the source pin, so this model does not claim a formal-to-fixture association
 or a compiled target result. Exceptional body and nested unwind remain in
 the existing lifecycle operations.
+
+The same operation also accepts an asynchronous context manager scenario. It
+uses the shared version rule and descriptor-binding path, substituting
+`__aenter__` and `__aexit__` in the protocol. A truly missing async method
+raises the context-protocol `TypeError`, not a generic attribute error. An
+`AttributeError` raised inside an existing descriptor still escapes unchanged.
+This admission check complements, rather than repeats, the await and
+cancellation observations in the async lifecycle model.

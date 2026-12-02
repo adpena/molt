@@ -125,35 +125,43 @@ private def specialAnswer (trace : List String) (answer : Lean.Json) : Lean.Json
 private def specialError (kind message : String) (same : Bool := false) : Lean.Json :=
   Lean.Json.arr #[Lean.toJson "error", Lean.toJson kind, Lean.toJson message, Lean.toJson same]
 
-private def missingSpecial (modern : Bool) (method : Method) : Lean.Json :=
+private def missingSpecial (modern asynchronous : Bool) (method : Method) : Lean.Json :=
   let receiver := if modern then "with_special_lookup_reference.observe.<locals>.Manager" else "Manager"
-  let extra := if modern || method = .exit then " (missed __" ++ method.name ++ "__ method)" else ""
-  specialError "TypeError" ("'" ++ receiver ++ "' object does not support the context manager protocol" ++ extra)
+  let protocolWord := if asynchronous then "asynchronous " else ""
+  let methodPrefix := if asynchronous then "a" else ""
+  let extra := if modern || method = .exit then
+    " (missed __" ++ methodPrefix ++ method.name ++ "__ method)" else ""
+  specialError "TypeError" ("'" ++ receiver ++ "' object does not support the " ++ protocolWord ++
+    "context manager protocol" ++ extra)
 
-private def bindSpecial (modern : Bool) (mode : Method → String) :
+private def bindSpecial (modern asynchronous : Bool) (mode : Method → String) :
     List Method → List String × Option Lean.Json
   | [] => ([], none)
   | method :: rest =>
     match mode method with
-    | "absent" => ([], some (missingSpecial modern method))
+    | "absent" => ([], some (missingSpecial modern asynchronous method))
     | "attribute-error" => (["lookup-" ++ method.name],
         some (specialError "AttributeError" (method.name ++ " descriptor attribute error") true))
     | "failing" => (["lookup-" ++ method.name],
         some (specialError "ValueError" (method.name ++ " descriptor failed") true))
     | _ =>
-      let (trace, error) := bindSpecial modern mode rest
+      let (trace, error) := bindSpecial modern asynchronous mode rest
       (("lookup-" ++ method.name) :: trace, error)
 
 private def contextSpecialProbe (row : Lean.Json) : Except String Lean.Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let order ← parseContextLookupOrder ("3." ++ toString minor)
+  let protocolKind ← match row.getObjVal? "syntax" with
+    | .ok value => value.getStr?
+    | .error _ => pure "sync"
+  if !["sync", "async"].contains protocolKind then throw "unknown context manager syntax"
   let enter ← row.getObjValAs? String "enter"
   let leave ← row.getObjValAs? String "leave"
   let supported := ["working", "absent", "attribute-error", "failing", "noncallable"]
   if !(supported ++ ["raises-on-call", "replaces-exit"]).contains enter then
     throw "unknown enter descriptor result"
   if !supported.contains leave then throw "unknown exit descriptor result"
-  let (trace, bindingError) := bindSpecial (minor ≥ 14)
+  let (trace, bindingError) := bindSpecial (minor ≥ 14) (protocolKind == "async")
     (fun m => if m = .enter then enter else leave) order
   if let some failure := bindingError then return specialAnswer trace failure
   let notCallable := specialError "TypeError" "'int' object is not callable"
