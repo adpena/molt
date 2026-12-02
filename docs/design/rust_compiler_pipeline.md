@@ -82,6 +82,37 @@ stays only where its answer is a fact (the pinned CPython stdlib read as data, t
 in tests), run as a subprocess with its answer cached and keyed; and each phase's move carries its
 own before and after measurement.
 
+### Class facts and incremental compilation in Imre
+
+At Imre revision `c5e6864ecae4`, class capture and annotation reads are
+recorded against the class definition. Exact-call analysis queries a Salsa
+census of member writes for each file, then checks whether a write can affect
+the receiver or the class that defined its method. Molt needs equivalent
+dependencies for its own dynamic dispatch and frame rules.
+[Class capture](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/frontend/function_scope/class_metadata.rs#L14) ·
+[Member writes](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/analysis/exact_calls.rs#L70)
+
+Imre retains its semantic database in the `IncrementalCompiler` process.
+Its file entry point resolves imports and checks the reachable program on
+each revision. Its edit tests compare an independently constructed compiler
+with the retained one. Molt's equivalent oracle needs to exercise both
+provider insertion and withdrawal, used parameter renames, mutations of a
+class or callable, and recovery after a rejected revision.
+[Incremental compiler](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/lib.rs#L1057) ·
+[Edit controls](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/analysis/incremental_tests.rs#L80)
+
+On public Molt `7d2a890ad6`, a cold SQLGlot application build with an
+admitted LLVM compiler and runtime took 645.34 s wall. Discovery took
+258.07 s, IR lowering 104.64 s, and backend compilation 186.46 s. The
+executable reproduced 58,114 bytes of CPython output. For this workload a
+100-fold cold-build improvement requires 6.45 s for the entire invocation.
+Eliminating the measured discovery time alone would yield at most 1.67-fold
+with all other measured costs fixed. Each experiment should identify its
+effect on source analysis, emitted IR volume, and backend work as well as
+the public command's wall time. Imre's checked CLI rejected this SQLGlot
+input at the sealed export `builtins.type`; it supplies no equivalent cold
+build timing.
+
 ### Sharing the parsed module with ty
 
 For each admitted file and target Python version, the resident Rust frontend can hold
