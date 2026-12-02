@@ -22,6 +22,7 @@ from molt.backend_protocol_generated import (
 from molt.compiler_analysis.python_binding_facts import (
     PythonActivationPartition,
     PythonFunctionResult,
+    PythonSourceArgument,
     PythonSourceCall,
     PythonSourceCallDispatch,
     PythonSourceCallableDeclaration,
@@ -51,7 +52,6 @@ from molt.compiler_analysis.python_value_identity import source_callable_mask
 
 if TYPE_CHECKING:
     from molt.cli.syntax_facts import SyntaxFactsTable
-    from molt.compiler_analysis.python_binding_facts import PythonSourceArgument
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
     from molt.compiler_analysis.python_string_facts import SourceStringArguments

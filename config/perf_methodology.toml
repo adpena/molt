@@ -113,8 +113,10 @@ schema = "molt-perf-methodology-v1"
 # v187: Coalesce top-level syntax facts across discovery waves (HF-938).
 # v188: Empty effect-owner lookups skip iterator construction during binding.
 # v189: Deferred source scans can reuse resident Rust binding and compact import records.
-version = 189
-content_sha256 = "4f90c965215436c5ceb93566a5b2a371f08c26692ebb393dfcb5c8551e960356"
+# v190: Replay validated source revisions during discovery.
+# v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
+version = 191
+content_sha256 = "e828aa93b9ab5583c413254ec59abb77a0530c1924c8e88270a7f1cc52b17f2c"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -461,6 +463,10 @@ path = "src/molt/build_record_schema_generated.py"
 reason = "wire vocabulary for recording filesystem observations; the topology producer selects and reads the entries"
 
 [[methodology]]
+path = "src/molt/cli/owner_scans.py"
+role = "decode the Rust deferred-body transfers used to admit benchmark imports"
+
+[[methodology]]
 path = "src/molt/cli/python_import_topology.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
@@ -527,6 +533,10 @@ role = "canonical source/import analysis used to admit benchmark workload depend
 [[methodology]]
 path = "src/molt/compiler_analysis/python_string_facts.py"
 role = "proves computed names used by benchmark dependency admission"
+
+[[methodology]]
+path = "src/molt/compiler_analysis/python_import_scan.py"
+role = "select executable imports and source demands in admitted benchmark bodies"
 
 [[methodology]]
 path = "src/molt/compiler_analysis/python_imports.py"

@@ -823,7 +823,7 @@ def test_direct_operation_failure_preserves_outer_and_releases_owned_transaction
         raise OSError("publication interrupted")
 
     # Import scans publish as record files (cache frontier step 2).
-    monkeypatch.setattr(FrontendRecordFiles, "put", fail_publication)
+    monkeypatch.setattr(FrontendRecordFiles, "put_with_digest", fail_publication)
 
     def write() -> None:
         scans._write_persisted_import_scan(
