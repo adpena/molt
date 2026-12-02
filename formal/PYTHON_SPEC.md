@@ -508,3 +508,19 @@ uses the `__next__` slot, not a reacquisition of the iterator. The observed
 frontend shape therefore lacks the second acquisition on the 3.13 route.
 This is a source/IR lead for a version-specific product check, not a report
 that an emitted program was executed.
+
+`comprehension.chain` extends the observation to a bounded two-clause
+list, generator expression or mixed async generator expression. On pinned
+CPython 3.13 each generic synchronous comprehension clause reacquires its
+prepared iterator before stepping. It consumes the returned iterator, which
+need not be the initial iterator. An async outer clause does not repeat
+`__aiter__`, even when its synchronous inner clause reacquires. The checker
+separately observes successful identity-preserving and replacement acquisitions,
+the original exception object, and values already yielded before an inner
+failure. A failed materialization returns no collection. The version rule is
+shared with the single-clause models. See CPython 3.13's
+[generic synchronous clause](https://github.com/python/cpython/blob/v3.13.18/Python/compile.c#L5066-L5107)
+and [async clause](https://github.com/python/cpython/blob/v3.13.18/Python/compile.c#L5182-L5204).
+The syntactically optimized singleton clause, arbitrary nesting, mixed async
+materialization, cancellation and frame-local identity are not part of this
+operation. Reference tests do not establish compiled behavior.

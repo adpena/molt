@@ -181,4 +181,69 @@ private def generatorOutput (row : Lean.Json) : Except String Lean.Json := do
 def generatorExpressionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM generatorOutput
 
+/- Each named receiver exposes identity in its effects, independently of its
+values. A second acquisition can return a different iterator. -/
+private structure ChainInput where
+  minor : Nat
+  mode : String
+  outerSize : Nat
+  innerSize : Nat
+  fail : String
+  replace : Bool
+
+private def chainOutput (row : Lean.Json) : Except String Lean.Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let mode ← row.getObjValAs? String "mode"
+  let outerSize ← row.getObjValAs? Nat "outer_size"
+  let innerSize ← row.getObjValAs? Nat "inner_size"
+  let fail ← row.getObjValAs? String "fail"
+  let replace ← row.getObjValAs? Bool "replace"
+  if !([12, 13, 14, 15].contains minor) ||
+      !(["list", "generator", "mixed_async"].contains mode) ||
+      outerSize > 2 || innerSize > 2 ||
+      !(["none", "outer:first", "outer:again", "inner0:first", "inner0:again",
+        "inner1:first", "inner1:again"].contains fail) then
+    throw "unmodeled comprehension chain"
+  if (!needsSecondAcquisition minor && fail.endsWith ":again") ||
+      (mode == "mixed_async" && fail.startsWith "outer:") then
+    throw "invalid acquisition fault for comprehension chain"
+  let c : ChainInput := ⟨minor, mode, outerSize, innerSize, fail, replace⟩
+  let (events, pairs, failure) := Id.run do
+    let asyncOuter := c.mode == "mixed_async"
+    let mut events := [if asyncOuter then "outer:aiter" else "outer:first"]
+    let mut pairs : List (List Nat) := []
+    if c.fail == "outer:first" then return (events, pairs, true)
+    if c.mode != "list" then events := events ++ ["created"]
+    let outerAgain := !asyncOuter && needsSecondAcquisition c.minor
+    if outerAgain then
+      events := events ++ ["outer:again"]
+      if c.fail == "outer:again" then return (events, pairs, true)
+    let outerStep :=
+      if asyncOuter then "outer:anext"
+      else if outerAgain && c.replace then "outer:replacement:next" else "outer:next"
+    for a in List.range (c.outerSize + 1) do
+      events := events ++ [outerStep]
+      if a == c.outerSize then break
+      let inner := s!"inner{a}"
+      let first := inner ++ ":first"
+      events := events ++ [first]
+      if c.fail == first then return (events, pairs, true)
+      let again := inner ++ ":again"
+      if needsSecondAcquisition c.minor then
+        events := events ++ [again]
+        if c.fail == again then return (events, pairs, true)
+      let innerStep := inner ++
+        (if needsSecondAcquisition c.minor && c.replace then ":replacement:next" else ":next")
+      for b in List.range (c.innerSize + 1) do
+        events := events ++ [innerStep]
+        if b == c.innerSize then break
+        pairs := pairs ++ [[a, b]]
+    return (events, pairs, false)
+  return Lean.Json.mkObj [
+    ("events", Lean.toJson events), ("values", Lean.toJson (if mode == "list" && failure then [] else pairs)),
+    ("same_failure", Lean.toJson failure)]
+
+def comprehensionChainOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM chainOutput
+
 end MoltPython.Spec

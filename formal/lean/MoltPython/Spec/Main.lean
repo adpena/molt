@@ -35,6 +35,7 @@ private def response (args : Json) : Except String Json := do
     | "call.expand_mixed" => args.getObjValAs? (List Json) "inputs" >>= mixedExpansionOutputs
     | "comprehension.materialized" => args.getObjValAs? (List Json) "inputs" >>= comprehensionOutputs
     | "comprehension.generator" => args.getObjValAs? (List Json) "inputs" >>= generatorExpressionOutputs
+    | "comprehension.chain" => args.getObjValAs? (List Json) "inputs" >>= comprehensionChainOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
