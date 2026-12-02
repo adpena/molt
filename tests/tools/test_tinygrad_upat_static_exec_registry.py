@@ -7,6 +7,7 @@ from types import ModuleType
 import pytest
 
 from tools import tinygrad_upat_static_exec_registry
+from tools import tinygrad_off_shelf_adapter
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -125,3 +126,26 @@ def test_cli_fails_closed_when_capture_produces_no_records(
                 str(tmp_path / "_molt_static_exec_registry.py"),
             ]
         )
+
+
+def test_capture_prioritizes_pinned_suite_after_tools_are_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    original_path = sys.path[:]
+
+    def fail_import() -> None:
+        assert Path(sys.path[0]) == tmp_path.resolve()
+        assert sys.dont_write_bytecode
+        raise ModuleNotFoundError("probe import stopped")
+
+    monkeypatch.setattr(tinygrad_off_shelf_adapter, "_import_tinygrad", fail_import)
+    with pytest.raises(ModuleNotFoundError, match="probe import stopped"):
+        tinygrad_upat_static_exec_registry._capture_tinygrad_upat_matchers(
+            suite_root=tmp_path,
+            repo_root=ROOT,
+            workload="all",
+            iterations=1,
+        )
+    assert sys.path == original_path
+    assert not sys.dont_write_bytecode

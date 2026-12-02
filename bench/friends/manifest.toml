@@ -152,7 +152,7 @@ timeout_sec = 1800
 [suite.runners.cpython]
 role = "workload"
 json_stdout = true
-run_cmd = ["uv", "run", "--isolated", "--python", "{python}", "--with", "{scientific_numpy_requirement}", "python", "{repo_root}/tools/numpy_off_shelf_adapter.py", "--workload", "all", "--iterations", "5", "--json", "--require-version", "{scientific_numpy_version}"]
+run_cmd = ["uv", "run", "--isolated", "--no-project", "--python", "{python}", "--with", "{scientific_numpy_requirement}", "python", "{repo_root}/tools/numpy_off_shelf_adapter.py", "--workload", "all", "--iterations", "5", "--json", "--require-version", "{scientific_numpy_version}"]
 
 [suite.runners.molt]
 role = "workload"

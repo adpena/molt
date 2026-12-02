@@ -1973,10 +1973,11 @@ def test_friend_manifest_registers_numpy_off_the_shelf_suite() -> None:
     assert cpython.skip_reason is None
     assert cpython.role == "workload"
     assert cpython.json_stdout is True
-    assert cpython.run_cmd[:7] == [
+    assert cpython.run_cmd[:8] == [
         "uv",
         "run",
         "--isolated",
+        "--no-project",
         "--python",
         "{python}",
         "--with",

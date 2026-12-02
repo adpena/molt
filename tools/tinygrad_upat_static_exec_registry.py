@@ -192,12 +192,9 @@ def _capture_tinygrad_upat_matchers(
     workload: str,
     iterations: int,
 ) -> tuple[int, list[MatcherRecord]]:
+    from tools import tinygrad_off_shelf_adapter as adapter
+
     suite_root = suite_root.resolve()
-    repo_root = repo_root.resolve()
-    sys.path.insert(0, str(suite_root))
-    sys.path.insert(0, str(repo_root))
-    previous_dont_write_bytecode = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
     records: list[MatcherRecord] = []
 
     def capture_exec(source: object, globals=None, locals=None, *args, **kwargs):
@@ -209,40 +206,48 @@ def _capture_tinygrad_upat_matchers(
             records.append(MatcherRecord(source=source, globals_keys=keys))
         return original_upat_exec(source, globals, locals, *args, **kwargs)
 
-    from tools import tinygrad_off_shelf_adapter as adapter
-
-    with redirect_stdout(io.StringIO()):
-        adapter._import_tinygrad()
-    from tinygrad.uop import upat as tinygrad_upat  # noqa: PLC0415
-
-    upat_namespace = vars(tinygrad_upat)
-    had_upat_exec = "exec" in upat_namespace
-    original_upat_exec = upat_namespace.get("exec", builtins.exec)
-    upat_namespace["exec"] = capture_exec
-    try:
+    # Importing the adapter binds the Molt tool roots before the upstream
+    # package is placed first. Its capture must run against the pinned source.
+    with (
+        adapter._suite_root_import_path(repo_root),
+        adapter._suite_root_import_path(suite_root),
+        adapter._suppress_bytecode_writes(),
+    ):
         with redirect_stdout(io.StringIO()):
-            rc = adapter.main(
-                [
-                    "--suite-root",
-                    str(suite_root),
-                    "--workload",
-                    workload,
-                    "--iterations",
-                    str(iterations),
-                    "--json",
-                ]
+            tinygrad = adapter._import_tinygrad()
+        origin = getattr(tinygrad, "__file__", None)
+        if not isinstance(origin, str) or not Path(origin).resolve().is_relative_to(
+            suite_root / "tinygrad"
+        ):
+            raise RuntimeError(
+                f"tinygrad preparation loaded {origin!r} outside {suite_root}"
             )
-            _compile_loaded_tinygrad_pattern_matchers()
-    finally:
-        if had_upat_exec:
-            upat_namespace["exec"] = original_upat_exec
-        else:
-            with suppress(KeyError):
-                del upat_namespace["exec"]
-        sys.dont_write_bytecode = previous_dont_write_bytecode
-        for path_entry in (str(repo_root), str(suite_root)):
-            with suppress(ValueError):
-                sys.path.remove(path_entry)
+        from tinygrad.uop import upat as tinygrad_upat  # noqa: PLC0415
+
+        upat_namespace = vars(tinygrad_upat)
+        had_upat_exec = "exec" in upat_namespace
+        original_upat_exec = upat_namespace.get("exec", builtins.exec)
+        upat_namespace["exec"] = capture_exec
+        try:
+            with redirect_stdout(io.StringIO()):
+                rc = adapter.main(
+                    [
+                        "--suite-root",
+                        str(suite_root),
+                        "--workload",
+                        workload,
+                        "--iterations",
+                        str(iterations),
+                        "--json",
+                    ]
+                )
+                _compile_loaded_tinygrad_pattern_matchers()
+        finally:
+            if had_upat_exec:
+                upat_namespace["exec"] = original_upat_exec
+            else:
+                with suppress(KeyError):
+                    del upat_namespace["exec"]
     return rc, records
 
 
