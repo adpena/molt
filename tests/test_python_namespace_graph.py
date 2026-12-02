@@ -413,6 +413,45 @@ def test_escaped_module_values_meet_named_member_stores(tmp_path: Path) -> None:
     assert graph_python_namespace_writes([own], sources.get).escaped is None
 
 
+def test_escape_projection_tracks_writers_and_frame_policy(tmp_path: Path) -> None:
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    writes = replace(
+        NO_GRAPH_NAMESPACE_WRITES,
+        member_stores={"shared": "writer:20"},
+        local_definition_stores={"local": "writer:5", "shared": "writer:10"},
+        escaped=frozenset({first}),
+    )
+    index = PythonGraphNamespaceIndex()
+    index.merge(writes)
+    initial = index.premise(first, frozenset())
+    assert initial == writes.premise(first, frozenset())
+    assert index.premise(second, frozenset()).escape_writes == ()
+    native = index.premise(first, frozenset(), native_code=True)
+    assert native == writes.premise(first, frozenset(), native_code=True)
+    assert native.escape_writes == (("local", "writer:5"), ("shared", "writer:20"))
+
+    assert index.merge(replace(NO_GRAPH_NAMESPACE_WRITES, escaped=None)) is None
+    assert index.premise(second, frozenset()).escape_writes is initial.escape_writes
+    assert (
+        index.merge(replace(NO_GRAPH_NAMESPACE_WRITES, frame_locals_writer="writer:7"))
+        is None
+    )
+    assert index.premise(second, frozenset()).escape_writes is native.escape_writes
+
+    assert (
+        index.merge(
+            replace(NO_GRAPH_NAMESPACE_WRITES, member_stores={"shared": "writer:3"})
+        )
+        is None
+    )
+    revised = index.premise(first, frozenset({"child"}))
+    assert revised.foreign_writes == ("child", "local", "shared")
+    assert revised.escape_writes == (("local", "writer:5"), ("shared", "writer:3"))
+    assert index.premise(second, frozenset()).escape_writes is revised.escape_writes
+    assert native.escape_writer("shared") == "writer:20"
+
+
 def test_instance_class_writers_reach_every_premise(tmp_path: Path) -> None:
     """A constructor's result is exactly its class only while no code in the
     graph can assign `__class__` on an instance: a named store, a computed

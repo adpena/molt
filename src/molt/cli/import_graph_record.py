@@ -851,7 +851,7 @@ def _publish_import_graph(
             premise_rows.append(None)
             continue
         row = codec._namespace_premise_cache_identity(
-            replace(premise, foreign_universe=None)
+            replace(premise, escape_writes=(), foreign_universe=None)
         )
         assert row is not None
         row["escape_writes"] = escape_writes.index(premise.escape_writes)
