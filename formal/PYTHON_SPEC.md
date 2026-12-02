@@ -920,3 +920,18 @@ without an entries hook, and non-type results within a tuple are
 not modeled.
 See [PEP 560](https://peps.python.org/pep-0560/#mro-entries)
 and [CPython class building](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L25-L233).
+
+`object.class_cell` observes the prepared namespace and compiler-created
+`__class__` cell. A raising prepare hook or a non-mapping result stops
+before the body; a raising body stops before metaclass construction.
+A successful body writes the original cell through the namespace,
+and the method closure observes that same object. Returning a class
+with the original cell empty is a `RuntimeError`, even if a different
+cell was populated. Filling the original with another class is a
+`TypeError`. The oracle checks a real dict subclass and actual class
+syntax with and without a closure requirement. Lean proves replacement
+cannot satisfy the original-cell check. Arbitrary mapping objects,
+class namespace cells distinct from `__classcell__`, and general
+`super` dispatch are omitted.
+See [PEP 3135](https://peps.python.org/pep-3135/)
+and [CPython class construction](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L173-L228).

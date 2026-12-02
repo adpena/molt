@@ -10,6 +10,7 @@ from conformance_evidence import compare_rows, read_reply, require_equal
 from descriptor_reference import cases, class_cases, observe, observe_class
 from class_hook_reference import cases as class_hook_cases, observe as observe_class_hooks
 from class_bases_reference import cases as class_base_cases, observe as observe_class_bases
+from class_cell_reference import cases as class_cell_cases, observe as observe_class_cells
 from descriptor_write_reference import observe_write, write_cases
 
 
@@ -47,6 +48,8 @@ def main():
           (("mutation", "unknown"), ("failure", "late"), ("decorate", 0)))
     check(checker, "object.class_bases", list(class_base_cases()), observe_class_bases,
           (("left", "other"), ("right", False)))
+    check(checker, "object.class_cell", list(class_cell_cases()), observe_class_cells,
+          (("prepare", "unknown"), ("action", "opaque"), ("cell_needed", "true")))
 
 
 if __name__ == "__main__":

@@ -385,3 +385,14 @@ next = "Compare the exact compiled base substitutions and check inherited lifecy
 id = "object.class-subclass-kwargs-and-descriptor-composition"
 description = "Tie base replacement to inherited initializer keyword routing and class descriptor behavior."
 next = "Compose class base and hook models with dynamic method resolution; do not count the existing separate traces as composition."
+
+[[fixtures]]
+path = "tests/differential/basic/classcell_missing_error.py"
+sha256 = "00a53b293069b08ef4f0ef07af25b58e9de5fe3f09618e75987497ec636e909b"
+
+[[fixtures.observations]]
+id = "object.original-classcell-required"
+description = "Fail class construction when the metaclass leaves the original compiler-created class closure cell empty."
+model = "formal/lean/MoltPython/Spec/ClassCell.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Run the exact compiled zero-argument-super case rather than assuming runtime dispatch parity from this closure model."
