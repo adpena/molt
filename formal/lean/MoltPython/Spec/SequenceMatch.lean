@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.SliceGeometry
 
 /-! Bounded selected sequence-pattern observations from pinned CPython. -/
 set_option autoImplicit false
@@ -109,5 +110,41 @@ private def starredProbe (row : Lean.Json) : Except String Lean.Json := do
 
 def starredUnpackOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM starredProbe
+
+private def reuseSliceTuple (exactTuple : Bool) (size : Nat)
+    (normalized : SliceGeometry.Normalized) : Bool :=
+  exactTuple && SliceGeometry.wholeForward size normalized
+
+private theorem inherited_slice_cannot_return_subclass (size : Nat)
+    (normalized : SliceGeometry.Normalized) :
+    reuseSliceTuple false size normalized = false := rfl
+
+private def tupleSliceProbe (row : Lean.Json) : Except String Lean.Json := do
+  let exactTuple ← row.getObjValAs? Bool "exact"
+  let size ← row.getObjValAs? Nat "size"
+  let start ← row.getObjValAs? (Option Int) "start"
+  let stop ← row.getObjValAs? (Option Int) "stop"
+  let step ← row.getObjValAs? (Option Int) "step"
+  let wrapped ← row.getObjValAs? Bool "wrapped"
+  let fault ← row.getObjValAs? String "fault"
+  let args := [("step", step), ("start", start), ("stop", stop)]
+  if ![1, 3].contains size || !["none", "step", "start", "stop"].contains fault ||
+    (fault != "none" && (!wrapped || !(args.any fun (name, value) => name == fault && value.isSome)))
+    then throw "unsupported tuple slice scenario"
+  let mut events : List String := []
+  for (name, value) in args do
+    if wrapped && value.isSome then
+      events := events ++ [name]
+      if name == fault then
+        return Lean.Json.arr #[Lean.toJson events, Lean.toJson ["error", "same"]]
+    if name == "step" && value == some 0 then
+      return Lean.Json.arr #[Lean.toJson events, Lean.toJson ["error", "ValueError"]]
+  let normalized := SliceGeometry.normalize size ⟨start, stop, step.getD 1⟩
+  let same := reuseSliceTuple exactTuple size normalized
+  return Lean.Json.arr #[Lean.toJson events, Lean.Json.arr #[Lean.toJson "tuple",
+    Lean.toJson same, Lean.toJson (SliceGeometry.selected size normalized)]]
+
+def tupleSliceOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM tupleSliceProbe
 
 end MoltPython.Spec

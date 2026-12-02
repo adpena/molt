@@ -1,14 +1,12 @@
 import Lean.Data.Json
+import MoltPython.Spec.SliceGeometry
 
 /-! One-dimensional byte view geometry and snapshot-before-publication. -/
 set_option autoImplicit false
 namespace MoltPython.Spec.BufferGeometry
 open Lean
 
-private structure Slice where
-  start : Option Int
-  stop : Option Int
-  step : Int
+open SliceGeometry
 
 private def decode (row : Json) : Except String Slice := do
   let start ← row.getObjValAs? (Option Int) "start"
@@ -16,23 +14,6 @@ private def decode (row : Json) : Except String Slice := do
   let step := (← row.getObjValAs? (Option Int) "step").getD 1
   if step == 0 then throw "zero step is outside this probe"
   return ⟨start, stop, step⟩
-
-private def clip (n : Int) (backwards : Bool) (value : Int) : Int :=
-  let translated := if value < 0 then value + n else value
-  if backwards then min (n-1) (max (-1) translated)
-  else min n (max 0 translated)
-
-private def positions (size : Nat) (spec : Slice) : List Nat :=
-  let n := Int.ofNat size
-  let backwards := spec.step < 0
-  let start := (spec.start.map (clip n backwards)).getD (if backwards then n-1 else 0)
-  let stop := (spec.stop.map (clip n backwards)).getD (if backwards then -1 else n)
-  let raw := List.range size
-  let ordered := if backwards then raw.reverse else raw
-  ordered.filter fun value =>
-    let index := Int.ofNat value
-    if backwards then index ≤ start && index > stop && (start-index) % (-spec.step) == 0
-    else index ≥ start && index < stop && (index-start) % spec.step == 0
 
 private def gather (data : List Nat) (slots : List Nat) : List Nat :=
   slots.filterMap fun slot => data[slot]?

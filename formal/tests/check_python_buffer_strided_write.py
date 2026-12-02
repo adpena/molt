@@ -35,7 +35,7 @@ def main():
     record_reference_pass(checker, op, rows, expected, reply, [
         script, script.with_name("buffer_strided_write_reference.py"),
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
-        spec_sources / "BufferGeometry.lean",
+        spec_sources / "BufferGeometry.lean", spec_sources / "SliceGeometry.lean",
     ])
     print(f"{len(rows)} strided buffer write traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")

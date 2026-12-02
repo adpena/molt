@@ -1427,3 +1427,15 @@ A guard can mutate a capture itself or raise its original exception.
 The oracle starts at successful extraction and a releasable previous
 binding; it does not constrain partial failure or arbitrary finalizer
 eligibility. See [CPython OR binding reconciliation](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6349-L6469) and [publication before guard](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6624-L6643).
+
+`tuple.slice_identity` checks inherited tuple slicing on both an exact
+tuple and a subclass with visible iteration and length hooks. Slice
+index callbacks run in step, start, stop order; zero or a callback error
+prevents later conversion, and the original callback error escapes.
+The position calculation is shared with the buffer slice model. Only a
+simple normalized full slice of an exact tuple reuses the receiver; a
+tuple subclass produces a base tuple without calling its iteration or
+length override, and gathered items keep their original identities.
+The bounded corpus covers nonempty tuples and does not model tuple
+singleton internals, overridden subscription, or arbitrary index effects.
+See [CPython tuple subscription](https://github.com/python/cpython/blob/v3.15.2/Objects/tupleobject.c).
