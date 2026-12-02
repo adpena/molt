@@ -1838,3 +1838,14 @@ retained. Python 3.14 and 3.15 skip that call once no position remains. The
 authority is CPython `Objects/enumobject.c` (`reversed_new_impl`,
 `reversed_next`, `reversed_len`). Built-in list/range specializations,
 heap retirement and pickling are distinct proof obligations.
+
+### Find the next unclassified behavior
+
+Run `python3 formal/tests/python_spec_triage.py --json` with the newest
+pinned CPython to list source-hash-bound review leads. It runs on the
+verified-subset inventory, not a second file glob. Each equivalent
+program, including one with no clue or an AST parse gap, remains in the
+report. Lines are places to read, not evidence of the called object,
+runtime behavior, applicable versions, or full coverage. For example a
+name spelled `list` can resolve to a user binding. Curate a named
+observation and compare actual runs before changing the evidence ledger.
