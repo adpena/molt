@@ -1144,6 +1144,19 @@ name = "function_defaults_version"
 type = 2
 
 [[import]]
+name = "function_positional_default_or_callable"
+type = 3
+# Retaining the returned default or callable writes its refcount.
+effects = "nothrow_write"
+return_contract = "owned_object"
+
+[[import]]
+name = "function_keyword_default_or_callable"
+type = 3
+effects = "nothrow_write"
+return_contract = "owned_object"
+
+[[import]]
 name = "function_is_coroutine"
 return_contract = "owned_object"
 type = 2

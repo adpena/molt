@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from molt.memory_guard_paths import STATE_ROOT_ENV
 from molt.process_environment import ProcessEnvironment
 
 from tools import memory_guard
@@ -1239,7 +1240,7 @@ def test_windows_wrapper_terminalizes_worker_exit_running_summary(
         ],
         hide_command_argv=True,
         # Model an outer wrapper, independent of the test runner's worker flag.
-        environ={},
+        environ={STATE_ROOT_ENV: str(tmp_path)},
     )
 
     payload = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -1684,7 +1685,10 @@ def test_windows_protects_external_codex_descendants_but_not_owned_children(
     assert 31 not in protected
 
 
-def test_hidden_argv_uses_subprocess_worker_on_windows(monkeypatch) -> None:
+def test_hidden_argv_uses_subprocess_worker_on_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = memory_guard
     host_run = subprocess.run
     calls: dict[str, object] = {}
@@ -1729,7 +1733,7 @@ def test_hidden_argv_uses_subprocess_worker_on_windows(monkeypatch) -> None:
         ["--", "python", "-c", "print('ok')"],
         hide_command_argv=True,
         execve=fail_execve,
-        environ={},
+        environ={STATE_ROOT_ENV: str(tmp_path)},
     )
 
     assert rc == 37

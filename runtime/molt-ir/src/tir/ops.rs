@@ -862,6 +862,17 @@ impl TirOp {
             .insert(FRAME_LOCATION_ATTR.into(), AttrValue::Int(location));
     }
 
+    pub fn function_reference_role(&self) -> crate::FunctionReferenceRole {
+        self.origin
+            .or_else(|| super::op_kinds_generated::opcode_canonical_kind_table(self.opcode))
+            .map_or(crate::FunctionReferenceRole::None, |kind| {
+                kind.function_reference_role().with_python_signature(|| {
+                    self.attrs
+                        .contains_key(crate::call_binding::PYTHON_SIGNATURE_ATTR)
+                })
+            })
+    }
+
     pub fn with_origin(mut self, origin: crate::OpKind) -> Self {
         self.origin = Some(origin);
         self

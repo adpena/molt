@@ -15,6 +15,20 @@ use crate::deterministic_hash::HashMap;
 
 use crate::FunctionIR;
 
+mod published;
+
+impl crate::FunctionReferenceRole {
+    /// A stable cell gains a required target when Rust publishes the function
+    /// signature on this read. Prior to publication its string payload is data.
+    pub fn with_python_signature(self, has_signature: impl FnOnce() -> bool) -> Self {
+        match self {
+            Self::Published if has_signature() => Self::Required,
+            Self::Published => Self::None,
+            role => role,
+        }
+    }
+}
+
 /// Dense identity of one function in its document (I1, I3, I4).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
@@ -187,7 +201,9 @@ impl FunctionSet {
 /// Ensures: I2 and I3 for every op.
 /// Raises: Err naming the function, the op kind and the unresolved symbol.
 pub fn resolve_function_references(functions: &mut [FunctionIR]) -> Result<(), String> {
-    resolve_function_references_in(functions, OutsideSymbols::Reject)
+    resolve_function_references_in(functions, OutsideSymbols::Reject)?;
+    published::link_reads(functions);
+    Ok(())
 }
 
 /// What decode does with a required reference whose symbol names no row.
@@ -219,7 +235,7 @@ pub fn resolve_function_references_in(
     let mut resolved: Vec<(usize, usize, FunctionId)> = Vec::new();
     for (function_index, function) in functions.iter().enumerate() {
         for (op_index, op) in function.ops.iter().enumerate() {
-            let role = op.kind.function_reference_role();
+            let role = op.function_reference_role();
             if role == crate::FunctionReferenceRole::None {
                 continue;
             }

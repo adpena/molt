@@ -367,7 +367,12 @@ fn generated_function_references_retain_exact_symbols_without_guessed_companions
     let reference_kinds = molt_ir::OpKind::ALL
         .iter()
         .copied()
-        .filter(|kind| kind.function_reference_role() != molt_ir::FunctionReferenceRole::None);
+        // These raw wire spellings carry no compiler-published Python signature.
+        .filter(|kind| {
+            kind.function_reference_role()
+                .with_python_signature(|| false)
+                != molt_ir::FunctionReferenceRole::None
+        });
     for kind in reference_kinds {
         let function = |name: &str, ops: Vec<OpIR>| FunctionIR {
             module: None,

@@ -407,6 +407,13 @@ class ImportGraphContext:
         default=None, compare=False, repr=False
     )
 
+    def syntax_facts_table(self) -> SyntaxFactsTable:
+        return (
+            default_syntax_facts_table()
+            if self.syntax_facts is None
+            else self.syntax_facts
+        )
+
     def measure(self, stage: _ImportGraphStage) -> AbstractContextManager[None]:
         diagnostics = self.scan_diagnostics
         return nullcontext() if diagnostics is None else diagnostics.graph_stage(stage)
@@ -853,7 +860,7 @@ def _publish_import_graph(
     coordinate = context.payload()
     payload = {
         "schema": _SCHEMA,
-        "producer": _frontend_semantic_tooling_fingerprint(),
+        "producer": _record_producer(context),
         "context": coordinate,
         "contexts": contexts,
         "premises": premise_rows,
@@ -972,6 +979,14 @@ def _store_import_graph(
             records.save()
 
 
+def _record_producer(context: ImportGraphContext) -> str:
+    """The producers of a settled graph: the Python frontend and the Rust
+    syntax facts producer, whose namespace summaries decide its premises
+    (HF-900: a producer change replayed stale reflection facts)."""
+    frontend = _frontend_semantic_tooling_fingerprint()
+    return f"{frontend}:{context.syntax_facts_table().producer_fingerprint()}"
+
+
 def _replay(
     context: ImportGraphContext,
     *,
@@ -1024,7 +1039,7 @@ def _replay(
         return None
     if (
         value.get("schema") != _SCHEMA
-        or value.get("producer") != _frontend_semantic_tooling_fingerprint()
+        or value.get("producer") != _record_producer(context)
         or _bytes(value["context"]) != coordinate
     ):
         return None
@@ -1052,11 +1067,7 @@ def _replay(
         import_scan_diagnostics=context.scan_diagnostics,
         module_root_aliases=context.entry.module_root_aliases,
         normal_none_intrinsics=context.normal_none_intrinsics,
-        syntax_facts=(
-            default_syntax_facts_table()
-            if context.syntax_facts is None
-            else context.syntax_facts
-        ),
+        syntax_facts=context.syntax_facts_table(),
     )
     query_sources = tuple(
         _RecordedQuerySource.decode(raw) for raw in _list(value["query_sources"])

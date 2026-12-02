@@ -983,8 +983,8 @@ ordinary proven positional call: operands permuted into entry order, so evaluati
 unchanged and no name is compared at run time. A call it cannot bind keeps its keyword form and
 takes `molt_call_vector_owned(callable, words, npos, nkw)`, whose spilled words are the adopted
 values then the keyword-name literals: no builder, no tuple. The refusal is a build diagnostic
-(`MOLT_INLINE_STATS=1`, `tir/call_binding.txt`), never an error. Keyword-only defaults are never
-bound (`__kwdefaults__` mutates in place). Keyword calls of other callees keep the builder until
+(`MOLT_INLINE_STATS=1`, `tir/call_binding.txt`), never an error. Keyword calls that omit a keyword-only default
+use the vector binder, which reads the mutable `__kwdefaults__` at call time. Keyword calls of other callees keep the builder until
 slice 4 moves them to the vector entry. Slices 2-6 (positional defaults through
 `function_default`, fixed-shape `*t`/`**d`, keyword calls of unknown callees, unknown-shape stars,
 unknown-callee inline admission) are in `docs/agent/V1_HANDOFF_FINDINGS.md`, HF-670.
@@ -1006,15 +1006,69 @@ warmup, eight alternating pairs produced these medians on the complete executabl
 | LLVM | 12,450,488,972 → 9,360,480,703 | 422.49 → 321.72 | 7,070,584 → 7,070,392 |
 | Cranelift | 12,774,043,919 → 9,593,753,673 | 432.16 → 324.54 | 7,963,000 → 7,966,968 |
 
-Each binary still resumes the globally retained generator 800,000 times and executes 800,000
-bisections. The outer call through the local `bb` also remains generic. It omits positional
-and keyword-only defaults. Three LLVM product builds with prebuilt tools and a fresh compiler
+At this first-slice revision, each binary resumed the globally retained generator 800,000 times
+and executed 800,000 bisections. The outer call through the local `bb` still used the generic
+entry for its omitted positional and keyword-only defaults. Three LLVM product builds with prebuilt tools and a fresh compiler
 cache per sample took median 5.65 s before and 6.01 s after within the compiler. The backend
 subprocess took median 1.90 s and 1.92 s. Guarded process-tree peak RSS medians were 914.0 MB
 and 967.9 MB. A shared-cache provider-edit witness checked both qualified and from-import calls
 through a stable definition, decoration and rebinding, mutation of `__code__` and
 `__kwdefaults__`, and restoration of the original source. Each generation matched CPython on
 large integers, subclass overrides, binding errors, exception flow and finalizer ordering.
+
+**Captured functions and live defaults (HF-847, HF-670, 2026-12-01).** In the complete
+document Rust links an init-dominated static cell read to the unique synchronous, closure-free
+`func_new` stored there. Its definition must dominate that store on normal and exceptional
+paths, and no parameter, mutable variable write or second store may provide another value.
+The read carries the function table identity and the definition's `PythonSignature`. Object
+partitioning projects that identity to a local body or an external declaration. Static cell
+eligibility already excludes observable namespace and code rebinding.
+
+Before lifetime placement, the binder follows the existing SSA value-forwarding relation from
+the captured callable, including frame-home stores. It checks the physical entry and supplied
+argument custody and binds fixed positional and keyword-only parameters in entry order.
+After all supplied arguments are evaluated, it reads omitted positional arguments from the
+current defaults tuple, relative to its end. It looks up each omitted keyword-only argument
+by its code-object name in the current keyword defaults. In-place dictionary changes need no
+function version change.
+
+Each probe retains its result, so its ABI permits a refcount write. A missing default, a rich
+key that might invoke Python, a keyword dictionary subclass, or a default equal to the
+callable sends the original arguments to the ordinary binder. Free-threaded execution takes
+that path for omitted defaults. The ordinary binder keeps its dictionary alive through a
+reentrant equality callback and reads the current dictionary again for each later parameter.
+Fast and fallback calls keep the same source location, exception handler and result custody.
+
+The vendored FASTA captures `bb = bisect.bisect`, then calls it with `lo`, `hi` and `key`
+omitted. At size 100,000 both native backends emitted direct calls to the published
+`bisect_right` and matched 1,016,745 CPython 3.12.16 bytes. Against public `dffacf93e668`,
+eight alternating pairs after warmup gave these complete-process medians.
+
+| Backend | Retired instructions, before → after | Wall ms, before → after | Machine-code section bytes, before → after |
+| --- | ---: | ---: | ---: |
+| LLVM | 9,270,473,806 → 6,557,663,386 | 365.26 → 265.69 | 7,067,832 → 7,045,432 |
+| Cranelift | 9,527,568,414 → 6,824,713,348 | 382.24 → 276.48 | 7,964,728 → 7,943,928 |
+
+Each product reduced general positional call entries from 1,600,013 to 800,013. Each added
+1,600,000 positional and 800,000 keyword-default probes, increasing total counted runtime
+entries from 5,070,200 to 6,670,200. Both still resume the globally retained generator and
+run the bisection 800,000 times. Four fresh application-cache builds per backend with prebuilt
+tools took median LLVM 7.83 s → 7.92 s and Cranelift 4.07 s → 4.33 s. Backend subprocess medians were
+2.41 s → 2.47 s and 0.55 s → 0.59 s, and guarded peak process-tree RSS medians were
+1102 MB → 1086 MB and 701 MB → 704 MB, respectively. Provider-only edits, rebindings, changed signatures
+and restoration through one application cache tested both native backends.
+
+LLVM's linked Wasm also matched the byte oracle. Linked size was 8,376,673 → 8,381,605 bytes. Eight paired Node 26.13.0 executions, including startup and JIT, took median 1015.62 → 761.44 ms. The relocatable application contains three direct call relocations to the external `bisect_right` entry after live default checks.
+
+In a lexical inventory of 690 CPython 3.12.16 standard-library files, 605 calls use a local
+attribute capture. Sixteen spell an imported module, and two match a fixed Python source
+definition with the observed positional shape. Both supply every parameter. The ten bundled
+CLBG programs have nine such capture sites, including the two FASTA sites with omitted defaults.
+On the sealed SQLGlot application input, 272 observed cross-file calls to matching-name,
+undecorated fixed Python functions omitted defaults, including 117 that omitted at least two.
+The corresponding HTML5 plain-function cohort had zero. The ordinary method cohorts had 2,302
+and 9,495 such events, respectively. Receiver and descriptor identity, inter-module catalog
+publication and shared resolution of several defaults remain open.
 
 **Invariant J2 (call refinement).** For every site, when its guard holds, the native call and the
 generic call produce the same observable result, exceptions and reference effects. Check: a test

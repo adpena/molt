@@ -1428,7 +1428,7 @@ def _render_simpleir_runtime_semantics(data: dict) -> str:
         "/// Whether an operation's wire `s_value` names a compiled function\n"
         "/// (HF-847 slice 1); decode moves it into a typed `callee`.\n"
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
-        "pub enum FunctionReferenceRole {\n    None,\n    Optional,\n    Required,\n}\n\n"
+        "pub enum FunctionReferenceRole {\n    None,\n    Optional,\n    Required,\n    Published,\n}\n\n"
     )
     lines.append(
         _wire.fact(

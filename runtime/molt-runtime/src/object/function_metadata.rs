@@ -211,9 +211,11 @@ pub(crate) unsafe fn write_public(
                     TYPE_ID_DICT
                 };
                 if !obj_from_bits(bits).is_none()
-                    && obj_from_bits(bits)
-                        .as_ptr()
-                        .is_none_or(|p| object_type_id(p) != expected)
+                    && obj_from_bits(bits).as_ptr().is_none_or(|ptr| {
+                        object_type_id(ptr) != expected
+                            && (field != Field::KeywordDefaults
+                                || super::layout::dict_subclass_storage_slot(ptr).is_none())
+                    })
                 {
                     let label = if field == Field::Defaults {
                         "tuple"

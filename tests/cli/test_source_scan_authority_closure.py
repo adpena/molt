@@ -2380,6 +2380,53 @@ def test_graph_initializer_premise_separates_inventory_from_executed_writers(
     assert "selected_leaf" in result.graph
 
 
+_NAMED_LAZY_CACHE = "    global Lazy\n    Lazy = 1\n    return Lazy\n"
+_COMPUTED_LAZY_CACHE = "    globals()[name] = 1\n    return 1\n"
+
+
+@pytest.mark.parametrize(
+    ("cache", "use", "reflected"),
+    [
+        # A PEP 562 cache that names its global leaves the reflecting helper
+        # dormant: no code runs it, so no namespace mapping is reached.
+        (_NAMED_LAZY_CACHE, "lazy.helper()", False),
+        # A computed own-namespace key leaves the module's written names
+        # unknown: any global read may return any module-owned callable, so
+        # the module escapes and the helper's reflection joins (HF-900).
+        (_COMPUTED_LAZY_CACHE, "lazy.helper()", True),
+        # A call reaches a computed ``sys.modules`` entry's mapping.
+        (_NAMED_LAZY_CACHE, "lazy.reflect(lazy.Owner)", True),
+    ],
+)
+def test_namespace_reflection_joins_only_with_an_activated_reader(
+    tmp_path: Path, cache: str, use: str, reflected: bool
+) -> None:
+    _source(
+        tmp_path / "lazy.py",
+        "import sys\n"
+        "class Owner:\n    pass\n"
+        "def helper():\n    return Owner\n"
+        "def reflect(owner):\n    return sys.modules[owner.__module__].__dict__\n"
+        "def __getattr__(name):\n"
+        "    if name != 'Lazy':\n        raise AttributeError(name)\n" + cache,
+    )
+    entry = _source(tmp_path / "entry.py", f"import lazy\n{use}\n")
+    stdlib = tmp_path / "stdlib"
+    stdlib.mkdir()
+    result = discovery._discover_module_graph_from_paths(
+        (entry,), [tmp_path], [tmp_path], stdlib, None, set(), full_scan_roots=False
+    )
+    premises = {
+        module: source.namespace_premise
+        for module, source in result.scan_authority.by_module.items()
+    }
+    assert {"entry", "lazy"} <= premises.keys()
+    assert all(premise is not None for premise in premises.values())
+    assert {
+        module: premise.namespace_reflected for module, premise in premises.items()
+    } == dict.fromkeys(premises, reflected)
+
+
 def test_cached_module_spec_truth_keeps_import_callback_effects(tmp_path: Path) -> None:
     _source(tmp_path / "provider.py", "marker = 1\n")
     entry_source = (

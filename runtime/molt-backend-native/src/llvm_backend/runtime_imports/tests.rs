@@ -144,6 +144,21 @@ fn llvm_attributes_follow_manifest_effects() {
     );
 }
 
+#[test]
+fn acquiring_a_live_function_default_can_write_its_refcount() {
+    let ctx = Context::create();
+    let module = ctx.create_module("runtime_live_defaults");
+    let imports = LlvmRuntimeImports::default();
+    for function in [
+        RuntimeFn::FunctionPositionalDefaultOrCallable,
+        RuntimeFn::FunctionKeywordDefaultOrCallable,
+    ] {
+        let declared = imports.get(&ctx, &module, function);
+        assert!(has_fn_attr(declared, "willreturn"));
+        assert_eq!(memory_attr(declared), None, "{}", function.symbol());
+    }
+}
+
 /// Entries that run Python code lost the unsound `willreturn` the hand-written
 /// table gave them: `__next__`, `__str__`, `__del__` and `__bool__` may loop.
 #[test]

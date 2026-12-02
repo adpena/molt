@@ -403,12 +403,8 @@ impl TirModule {
         for function in &mut functions {
             for block in function.blocks.values_mut() {
                 for op in &mut block.ops {
-                    let kind = op.origin.or_else(|| {
-                        super::op_kinds_generated::opcode_canonical_kind_table(op.opcode)
-                    });
-                    if kind.is_none_or(|kind| {
-                        kind.function_reference_role() == crate::FunctionReferenceRole::None
-                    }) || op.callee.is_some()
+                    if op.function_reference_role() == crate::FunctionReferenceRole::None
+                        || op.callee.is_some()
                     {
                         continue;
                     }

@@ -880,11 +880,17 @@ pub fn extern_direct_callee(op: &OpIR) -> Option<crate::FunctionId> {
 }
 
 impl OpIR {
+    pub fn function_reference_role(&self) -> crate::FunctionReferenceRole {
+        self.kind
+            .function_reference_role()
+            .with_python_signature(|| self.cold().python_signature.is_some())
+    }
+
     /// The linker symbol a function reference names (HF-847 slice 1, I7): its
     /// typed callee's row in `table`, else the runtime or external symbol an
     /// optional reference kept at decode (HF-821 B1). None for any other op.
     pub fn reference_symbol<'a>(&'a self, table: &'a crate::FunctionTable) -> Option<&'a str> {
-        if self.kind.function_reference_role() == crate::FunctionReferenceRole::None {
+        if self.function_reference_role() == crate::FunctionReferenceRole::None {
             return None;
         }
         match self.callee {
