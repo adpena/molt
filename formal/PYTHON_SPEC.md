@@ -1713,3 +1713,11 @@ shares the dictionary iterator size guard without assuming either
 container shares the other's storage or ordering. Same-size replacement
 of entries and set-iterator reduction are outside this model. See
 [CPython's set iterator](https://github.com/python/cpython/blob/v3.15.2/Objects/setobject.c).
+
+`builtin.range` checks arity and keyword rejection, left-to-right index
+conversion after argument evaluation, first failure custody, and zero-step
+validation. Successful construction preserves exact integer bounds and a
+bounded iteration prefix even when `len` exceeds the host index width.
+The host limit is explicit in the model, not inferred from the guest target.
+The checker does not establish parity for membership, slicing, counted-loop
+lowering, or Wasm's active length width. See [CPython's range implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c).

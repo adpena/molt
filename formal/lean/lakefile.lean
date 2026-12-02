@@ -73,7 +73,7 @@ lean_lib MoltPython where
   roots := #[`MoltPython.Syntax, `MoltPython.Values, `MoltPython.Env,
              `MoltPython.Semantics.EvalExpr, `MoltPython.Semantics.Determinism,
              `MoltPython.Semantics.FuelMono,
-             `MoltPython.Properties.TypeSafety, `MoltPython.Spec.IntDivMod, `MoltPython.Spec.ExpressionProtocol,
+             `MoltPython.Properties.TypeSafety, `MoltPython.Spec.IntDivMod, `MoltPython.Spec.ExpressionProtocol, `MoltPython.Spec.RangeProtocol,
              `MoltPython.Spec.StatementExit, `MoltPython.Spec.ControlProtocol,
              `MoltPython.Spec.ListStore, `MoltPython.Spec.ListProtocol,
              `MoltPython.Spec.CellStore, `MoltPython.Spec.CellProtocol,

@@ -788,3 +788,27 @@ model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_set_iterator.py"
 reference_operation = "set.iterator"
 next = "Run the compiled fixture, then add distinct guest checks for hint-only observation, sticky failure and retirement."
+
+[[fixtures]]
+path = "tests/differential/basic/range_bound_semantics.py"
+sha256 = "248539be24e238bf9b9629909b49c928dfd44baa1c38273bcc2e6d407a59cd53"
+
+[[fixtures.observations]]
+id = "range.bound-index-custody"
+description = "Evaluate arguments before index conversion; preserve left-to-right failures and zero-step ordering."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_range_protocol.py"
+reference_operation = "builtin.range"
+next = "Execute the exact native and Wasm witnesses; keep counted lowering and host length width separately attributable."
+
+[[fixtures]]
+path = "tests/differential/overflow_scalar/range_bound_operator_index_bigint.py"
+sha256 = "6c90270bad78fa09e80b46b30f56ea41f0797105e286c7a6c90775c32cad8969"
+
+[[fixtures.observations]]
+id = "range.exact-big-bound"
+description = "Retain exact large integers after index conversion and across iteration."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_range_protocol.py"
+reference_operation = "builtin.range"
+next = "Execute the exact native and Wasm witnesses; keep counted lowering and host length width separately attributable."
