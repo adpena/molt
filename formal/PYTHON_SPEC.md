@@ -1040,3 +1040,23 @@ before and after referent death. Neither this model nor its exact CPython
 comparison records verify compiled Molt. The optional product differential
 case is not attached to the existing proxy attribute-forwarding fixture:
 its bytes do not contain the new observation.
+
+### Import-from missing-name diagnostics
+
+`import.from_metadata` begins after a receiver has been selected. The CPython
+oracle runs the actual `IMPORT_FROM` opcode against an authored receiver;
+it supplies that receiver through an import hook to isolate loader traffic.
+On 3.12 a string `__file__` supplies the path, and failures when probing the
+initialization flag are cleared. On the tested 3.13 through 3.15 versions,
+an absent `__spec__` differs from `__spec__ = None`. Location-bearing origin
+metadata can precede the module file, and errors raised by metadata
+callbacks propagate without losing identity.
+
+The selected name and current module name are separate model values. Lean
+proves that a metadata callback updating the latter cannot change the former.
+A string subclass may affect diagnostic rendering while the original object
+is retained in `ImportError.path`; the oracle verifies both, without calling
+the formatting hook again to report the underlying string. The reports check
+the exact diagnostic, typed fields, and callback order. Full import
+resolution, shadowing, unusual name quoting and lone-surrogate storage are
+separate. This is not whole-fixture or compiled native/Wasm evidence.

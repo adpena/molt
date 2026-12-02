@@ -441,3 +441,20 @@ model = "formal/lean/MoltPython/Spec/WeakrefObservation.lean"
 checker = "formal/tests/check_python_weakref_observation.py"
 reference_operation = "stdlib.weakref_observation"
 next = "Verify exact Rust and compiled native and Wasm conformance; do not transfer this evidence to weakref construction or subclass attributes."
+
+[[fixtures]]
+path = "tests/differential/basic/from_import_missing_name.py"
+sha256 = "4bcc2ebb668233487b300403721d8a12d5fb4720e7c09533f64e0ea6af713958"
+
+[[fixtures.observations]]
+id = "import.from-error-metadata"
+description = "Observe versioned file versus spec origin, rendering and object identity, callback exception custody, circular initialization, and retention of a name before metadata callbacks."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_from_metadata.py"
+reference_operation = "import.from_metadata"
+next = "Run the actual differential fixture on enforced native and Wasm coordinates; quoting, surrogate strings and arbitrary metadata are outside this observation."
+
+[[fixtures.observations]]
+id = "import.from-attribute-or-cache-resolution"
+description = "Distinguish a present normal attribute, missing attribute, non-AttributeError hook failure, and circular child cache value."
+next = "Model and test attribute and child-cache dispatch separately; missing-name metadata evidence is not resolution evidence."
