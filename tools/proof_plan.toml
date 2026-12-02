@@ -4264,7 +4264,7 @@ timeout_seconds = 300
 cache_domain = "lean"
 dependencies = ["formal.lean.sorry-baseline"]
 cwd = "formal/lean"
-argv = ["bash", "checks/check_boxed_words.sh"]
+argv = ["lean", "--run", "checks/RunBoxedWords.lean"]
 toolchains = ["python", "lean", "rustc", "cargo"]
 
 [[command]]

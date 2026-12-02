@@ -8801,8 +8801,9 @@
     },
     {
       "argv": [
-        "bash",
-        "checks/check_boxed_words.sh"
+        "lean",
+        "--run",
+        "checks/RunBoxedWords.lean"
       ],
       "cache_domain": "lean",
       "cell": "linux-x86_64-formal-verification",
