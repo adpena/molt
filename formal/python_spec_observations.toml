@@ -582,3 +582,32 @@ model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
 checker = "formal/tests/check_python_attribute_fallback_capture.py"
 reference_operation = "object.fallback_capture"
 next = "Run the exact application fixture separately; the captured-fallback observation does not cover its other descriptor mutation routes."
+
+[[fixtures]]
+path = "tests/differential/basic/list_sort_stability.py"
+sha256 = "8ecccc209be9eaa610e89e5d29bb79df6cfd278726ac3a220ed08e51a7522787"
+
+[[fixtures.observations]]
+id = "list.sort-stable-equal-keys"
+description = "Keep the original relative order of items whose sort keys tie."
+model = "formal/lean/MoltPython/Spec/ListProtocol.lean"
+checker = "formal/tests/check_python_list_sort_custody.py"
+reference_operation = "list.sort_custody"
+next = "Run this exact fixture on both native backends and Wasm. The four-item reference cases do not prove arbitrary comparator traces."
+
+[[fixtures]]
+path = "tests/differential/basic/list_slice_lifecycle.py"
+sha256 = "0ddb86be947b5f77b9dd731225468cce471c5150a0ed5853e2fa8d940e870433"
+
+[[fixtures.observations]]
+id = "list.slice-self-source-snapshot"
+description = "Preserve the original replacement sequence when a contiguous slice assigns from its own list."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_list_slice_rhs.py"
+reference_operation = "list.slice_rhs_custody"
+next = "Verify the compiled exact self-assignment fixture separately. Other slices and lifetime probes retain their own obligations."
+
+[[fixtures.observations]]
+id = "list.slice-heap-and-finalizer-custody"
+description = "Retain heap items on copies and preserve weak references and observable finalizers on release."
+next = "Attach a bounded proof for slice-owned references and publish-before-release before counting this obligation as modeled."
