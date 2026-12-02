@@ -296,6 +296,15 @@ def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
         assert import_graph_record.replay_import_graph(context) is None, defect
 
     assert files.put("import-graph", key, stored.payload)
+    with monkeypatch.context() as patch:
+        # The Rust syntax facts producer decides the premises; another one
+        # re-derives them (HF-900: a producer change replayed stale reflection).
+        patch.setattr(
+            import_graph_record.SyntaxFactsTable,
+            "producer_fingerprint",
+            lambda self: "another syntax facts producer",
+        )
+        assert import_graph_record.replay_import_graph(context) is None
     peer.write_text(peer_source.format(7), encoding="utf-8")
     edit_work = cli_module_resolution._ImportScanDiagnostics()
     replayed = import_graph_record.replay_import_graph(
