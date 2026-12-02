@@ -399,8 +399,7 @@ fn daemon_cache_can_share_bytes_across_keys() {
         .module;
     let module_key = module_key.unwrap();
     let function_key = function_key.unwrap();
-    cache.insert(Arc::clone(&module_key), Arc::clone(&shared));
-    cache.insert(Arc::clone(&function_key), shared);
+    cache.insert_artifact(Some(&module_key), Some(&function_key), shared);
 
     let module = cache.get_entry(&module_key).expect("module entry");
     let function = cache.get_entry(&function_key).expect("function entry");
