@@ -39,12 +39,10 @@ reports timing and read-only Developer Tools information without changing settin
 
 ### Local repo workflow
 
-Clone the compiler repository, then create its development environment. In
-PowerShell or a POSIX shell, run:
+Clone the compiler with `git clone https://github.com/adpena/molt.git`.
+Run `cd molt` to enter the checkout, then create its development environment:
 
 ```bash
-git clone https://github.com/adpena/molt.git
-cd molt
 uv sync --locked --group dev
 ```
 
