@@ -7,11 +7,21 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
-import subprocess
+import sys
 import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
+
+from tools.command_execution import CommandExecutor  # noqa: E402
+
+_COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 AREAS = ("src/molt",)
 
 
@@ -24,7 +34,12 @@ class Count:
 
 
 def git(*args: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.check_output(["git", "-C", str(ROOT), *args], input=stdin)
+    result = _COMMANDS.run(
+        ["git", *args], cwd=ROOT, input=stdin, capture_output=True, check=True
+    )
+    if not isinstance(result.stdout, bytes):
+        raise TypeError("Git census requires byte output")
+    return result.stdout
 
 
 def area(path: Path) -> str:
