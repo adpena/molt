@@ -1763,3 +1763,12 @@ fallback. An absent or None class hook does not make the class generic.
 Exact built-in `type` and `list` produce aliases with their original
 arguments; plain `str` does not. See [PEP 560](https://peps.python.org/pep-0560/)
 and [CPython subscript dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+
+`object.inplace_dispatch` observes user-defined in-place addition before
+the existing reflected addition protocol. The left hook wins even over
+a strict subtype's reflected hook when it succeeds. An absent hook or
+`NotImplemented` enters the ordinary arithmetic schedule; returning a
+new value or the receiver ends dispatch, and a raising or noncallable
+hook does not fall back. The model does not cover built-in sequence
+mutation or attribute/store side effects. See
+[CPython's Numeric In-Place Dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).

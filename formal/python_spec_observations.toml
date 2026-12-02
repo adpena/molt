@@ -868,3 +868,15 @@ model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
 checker = "formal/tests/check_python_class_subscription.py"
 reference_operation = "class.subscription"
 next = "Run ordinary and optional metaclass lookup cases in compiled native and Wasm guests."
+
+[[fixtures]]
+path = "tests/differential/basic/augassign_inplace_dunder_matrix.py"
+sha256 = "2621d458c55fbe361ce8ade4171513d9a6eab42217bd3229f2865b14c3745a78"
+
+[[fixtures.observations]]
+id = "object.inplace-add-fallback"
+description = "A user addition slot gets the first opportunity; only absence or NotImplemented enters reflected addition."
+model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
+checker = "formal/tests/check_python_inplace_dispatch.py"
+reference_operation = "object.inplace_dispatch"
+next = "Execute the addition case and reflective fallback in native and Wasm; do not infer other operators."

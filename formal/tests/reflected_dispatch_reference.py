@@ -2,7 +2,7 @@
 from itertools import product
 import json
 
-def observe(relation, compare, forward, reflected):
+def observe(relation, compare, forward, reflected, inplace=None):
     seen = []
     failure = LookupError("callback failed")
     token = object()
@@ -41,6 +41,16 @@ def observe(relation, compare, forward, reflected):
         def __add__(self, other):
             return action("add", forward)
 
+    if inplace == "none":
+        Base.__iadd__ = None
+    elif inplace is not None and inplace != "omit":
+        def iadd(self, other):
+            if inplace == "self":
+                seen.append("iadd")
+                return self
+            return action("iadd", inplace)
+        Base.__iadd__ = iadd
+
     class Inherits(Base):
         pass
 
@@ -52,7 +62,11 @@ def observe(relation, compare, forward, reflected):
 
     right = {"same":Base, "inherits":Inherits, "overrides":Overrides, "unrelated":Unrelated}[relation]()
     try:
-        result = Base() + right
+        result = Base()
+        if inplace is None:
+            result = result + right
+        else:
+            result += right
         return [seen, ["returned", result is token]]
     except LookupError as exc:
         return [seen, ["callback-error", exc is failure]]

@@ -92,7 +92,7 @@ private def parseAction (name : String) : Except String Action :=
   | "raise" => .ok .raises
   | _ => .error "unknown numeric callback action"
 
-private def probe (row : Json) : Except String Json := do
+private def probe (row : Json) (inplace : String := "omit") : Except String Json := do
   let relation : Relation ← match ← row.getObjValAs? String "relation" with
     | "same" => pure .same
     | "inherits" => pure .inherits
@@ -109,13 +109,26 @@ private def probe (row : Json) : Except String Json := do
     | _ => throw "unknown overload comparison"
   let direct ← row.getObjValAs? String "forward" >>= parseAction
   let reflected ← row.getObjValAs? String "reflected" >>= parseAction
+  let entered := [toJson "iadd"]
+  if inplace == "return" then return answer entered (.arr #[toJson "returned", toJson true])
+  if inplace == "self" then return answer entered (.arr #[toJson "returned", toJson false])
+  if inplace == "raise" then return callbackError entered
+  if inplace == "none" then return answer [] (toJson ["unsupported"])
+  let prior := if inplace == "decline" then entered else []
   let (events, priority) := overload relation comparison
   return match priority with
-    | none => callbackError events
-    | some preferred => invoke relation direct reflected (schedule relation preferred) events
+    | none => callbackError (prior ++ events)
+    | some preferred => invoke relation direct reflected (schedule relation preferred) (prior ++ events)
 
 end ReflectedDispatch
 
 def reflectedDispatchOutputs (inputs : List Json) : Except String (List Json) :=
-  inputs.mapM ReflectedDispatch.probe
+  inputs.mapM fun row => ReflectedDispatch.probe row
+
+def inplaceDispatchOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM fun row => do
+    let action ← row.getObjValAs? String "inplace"
+    if !["omit", "return", "self", "raise", "none", "decline"].contains action then
+      throw "unknown in-place arithmetic action"
+    ReflectedDispatch.probe row action
 end MoltPython.Spec
