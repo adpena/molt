@@ -5674,7 +5674,7 @@ _REGISTRY_JSON = r"""{
       "kind": "string",
       "name": "MOLT_STDLIB_CACHE_KEY",
       "output_neutral": false,
-      "owner": "runtime/molt-backend/src/backend_process/daemon/compile/target.rs",
+      "owner": "runtime/molt-backend/src/backend_process/native_job.rs",
       "summary": "Expected cache key of the shared stdlib archive named by MOLT_STDLIB_OBJ; src/molt/cli/backend_compile.py sets it for the backend child, which admits the cached archive only when the sidecar key and MOLT_STDLIB_CACHE_MANIFEST both match; a person never sets it.",
       "values": []
     },
@@ -5684,7 +5684,7 @@ _REGISTRY_JSON = r"""{
       "kind": "string",
       "name": "MOLT_STDLIB_CACHE_MANIFEST",
       "output_neutral": false,
-      "owner": "runtime/molt-backend/src/backend_process/daemon/compile/target.rs",
+      "owner": "runtime/molt-backend/src/backend_process/native_job.rs",
       "summary": "Expected manifest text (cache variant, target triple and compiler fingerprint) of the shared stdlib archive; src/molt/cli/backend_compile.py sets it for the backend child beside MOLT_STDLIB_CACHE_KEY, and a mismatch with the archive sidecar is a cache miss; a person never sets it.",
       "values": []
     },
