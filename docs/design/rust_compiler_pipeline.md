@@ -101,11 +101,16 @@ class or callable, and recovery after a rejected revision.
 [Incremental compiler](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/lib.rs#L1057) ·
 [Edit controls](https://github.com/astral-experiments/imre/blob/c5e6864ecae47d18ca3159eaf44efbc90569741b/crates/imre-compiler/src/analysis/incremental_tests.rs#L80)
 
-On public Molt `7d2a890ad6`, a cold SQLGlot application build with an
-admitted LLVM compiler and runtime took 645.34 s wall. Discovery took
-258.07 s, IR lowering 104.64 s, and backend compilation 186.46 s. The
-executable reproduced 58,114 bytes of CPython output. For this workload a
-100-fold cold-build improvement requires 6.45 s for the entire invocation.
+On public Molt `7d2a890ad6`, a native build of the SQLGlot 30.24.0
+TPC-H application took 645.34 s wall on an Apple M5 Max with 128 GiB of
+memory running macOS 26.4 arm64. The application cache started empty. The
+release LLVM compiler and dev-fast runtime were already admitted. The guest
+build used the dev profile. Discovery took 258.07 s, IR lowering 104.64 s,
+and backend compilation took 186.46 s. The executable reproduced all
+58,114 bytes from independent CPython 3.15.2 execution. A **1,000×
+cold-build improvement** requires the entire build invocation to finish in
+**0.645 s** under these conditions. Guest execution and edits have separate
+measurements below.
 Eliminating the measured discovery time alone would yield at most 1.67-fold
 with all other measured costs fixed. Each experiment should identify its
 effect on source analysis, emitted IR volume, and backend work as well as
@@ -209,7 +214,7 @@ timings. A source count measures maintenance and a producer count measures
 live migration; file moves or a downstream IR rewrite alone cannot establish
 that a Python producer was retired.
 
-The first whole-callable comparison used source checkpoint `669d37704b` and
+The experimental whole-callable comparison used source checkpoint `669d37704b` and
 an admitted release compiler. Both fresh generators produced identical module
 headers and 7,139 canonical function records across 181 captured sources.
 Semantic admission selected 764 Rust bodies in 84 modules, covering 16,219 of
@@ -218,14 +223,48 @@ and selection premises. Eight of the 764 accepted records differed from their
 historical captures in both fresh generators. The checkout still contained
 39,561 hand-maintained frontend lines, 144 more than the baseline.
 
-On a separate two-file application, the ordinary CLI compiled, linked and ran
+On a separate two-file application, the experimental CLI compiled, linked and ran
 both native LLVM and linked Wasm through cold, unchanged, edited and unchanged
 builds. Both targets matched CPython in all four states. A source edit lowered
 four callable bodies in Rust and two supporting bodies in Python. Three
 unchanged modules reused 17 bodies. The next build reused all 23 selected
-bodies. The CLI reports these counts in `frontend_parallel.source_lowering`
-of its build diagnostics. The operation counts describe the published bodies,
-including their compiler-generated frame-location instructions.
+bodies. Only the experimental compiler reported these counts in
+`frontend_parallel.source_lowering`. They include compiler-generated
+frame-location instructions.
+
+### Native product acceptance for the experimental producer
+
+Experimental build `b2305303df` failed the five-import and SQLGlot
+performance acceptance. Public Molt excludes both the experimental body
+producer and its diagnostic counters. The multiline method position fix
+and the revision-based Python census operate independently of that producer.
+
+Each cell below is one guarded build on the machine and profiles described
+above. Both compilers used the same runtime for each workload, the same
+staged source paths and independent application caches. A no-op repeated
+the cold command. The five-import edit changed the replacement in a regular
+expression. The SQLGlot edit renamed an output key while retaining parsing,
+optimization, serialization and Spark SQL generation.
+
+| Native build | Public wall, s | Experimental wall, s | Public child CPU, s | Experimental child CPU, s | Public peak tree, GB | Experimental peak tree, GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Five-import, cold | 39.31 | 34.65 | 19.11 | 19.27 | 3.085 | 3.294 |
+| Five-import, no-op | 4.67 | 5.82 | 3.60 | 3.60 | 0.446 | 0.443 |
+| Five-import, edit | 6.38 | 7.58 | 5.46 | 5.83 | 0.774 | 0.831 |
+| SQLGlot, cold | 645.34 | 653.85 | 347.26 | 350.03 | 5.490 | 7.063 |
+| SQLGlot, no-op | 22.66 | 19.95 | 13.58 | 12.36 | 1.566 | 1.600 |
+| SQLGlot, edit | 89.30 | 106.70 | 19.98 | 20.44 | 3.531 | 4.017 |
+
+The SQLGlot cold graph took 258.07 s on public and 253.28 s on the
+experiment. IR lowering took 104.64 s and 124.63 s respectively.
+The experiment assigned 764 of 7,139 bodies and 16,219 of 1,881,413
+operations to Rust. Both cold SQLGlot executables were 61,990,440 bytes
+and matched the independent output with SHA-256
+`00c5fa84c975fa68abf28c2a92951fa5c966091c675e3b265c1d450444cd5125`.
+The edited executables reproduced all 58,121 expected bytes. Measured
+separately, cold SQLGlot guest execution took 2.18 s on public and 2.10 s
+on the experiment. The matched evidence is
+`source-frontend-20261202/native-product/matched-results.json`.
 
 ## Order
 
