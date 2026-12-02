@@ -156,6 +156,17 @@ impl ExecutionIrAssertions for str {
     }
 }
 
+/// The SSA name of the value the first instruction matching `call` defines
+/// (an execution pattern, as [`ExecutionIrAssertions`] expands it).
+fn execution_result_of(ir: &str, call: &str) -> String {
+    let expanded = execution_ir_pattern(call);
+    ir.lines()
+        .find(|line| line.contains(&expanded))
+        .and_then(|line| line.trim().split_once(" = "))
+        .map(|(name, _)| name.to_string())
+        .unwrap_or_else(|| panic!("{call} defines a value: {ir}"))
+}
+
 fn make_backend(ctx: &Context) -> LlvmBackend<'_> {
     LlvmBackend::new_for_target(
         ctx,

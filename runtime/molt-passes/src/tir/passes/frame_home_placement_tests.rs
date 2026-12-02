@@ -155,9 +155,8 @@ fn loop_function(first: ValueId, body: Vec<TirOp>, next: ValueId) -> TirFunction
     func
 }
 
-/// The terminal phase's order: the nothrow proofs, then placement.
+/// The terminal phase's placement.
 fn place(func: &mut TirFunction) -> PassStats {
-    prove_home_writes_nothrow(func);
     run(func, &mut AnalysisManager::new(), true, Bindings::Unowned)
 }
 
@@ -259,12 +258,14 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     );
     // The exit writes the header's binding.
     assert_eq!(home_writes_in(&func, BlockId(4)), vec![(0, ValueId(2))]);
-    // The store before the loop stays, with its nothrow proof; every written
-    // home carries one.
+    // The store before the loop stays; every home write raises nothing.
     assert_eq!(home_writes_in(&func, BlockId(0)), vec![(0, ValueId(1))]);
     for block in func.blocks.values() {
         for op in block.ops.iter().filter(|op| is_home_store(op)) {
-            assert!(op.has_proof(ProofKind::Nothrow), "{op:?}");
+            assert!(
+                super::super::effects::op_effects_with_types(op, &HashMap::default()).nothrow,
+                "{op:?}"
+            );
         }
     }
 }
@@ -498,14 +499,18 @@ fn a_binding_that_may_finalize_keeps_its_store() {
     assert_eq!(poll_blocks(&func), vec![BlockId(2)]);
 }
 
-/// A parameter store boxes nothing: it carries the proof, though it moves.
+/// A home store raises nothing, by its kind: boxing into a home is a
+/// fixed-size allocation.
 #[test]
-fn a_store_that_boxes_nothing_is_nothrow() {
+fn a_home_store_is_nothrow() {
     let mut func = loop_function(ValueId(0), vec![poll()], ValueId(1));
     place(&mut func);
     let entry = &func.blocks[&BlockId(0)];
     let first = entry.ops.iter().find(|op| is_home_store(op)).unwrap();
-    assert!(first.has_proof(ProofKind::Nothrow));
+    assert!(
+        !first.has_proof(ProofKind::Nothrow),
+        "no proof: the kind says it"
+    );
     let mut effects_types = HashMap::default();
     effects_types.insert(ValueId(0), TirType::DynBox);
     assert!(super::super::effects::op_effects_with_types(first, &effects_types).nothrow);
@@ -1097,18 +1102,16 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
 }
 
 /// Owned placement (design 79, part 3): a quiet instance's home store leaves
-/// the loop's normal path. The allocation stays a reader, but only of its
-/// failure: the home is written on its check's exceptional edge, so a
-/// traceback shows the binding CPython's frame holds there. The poll's cold
-/// path and the loop's exit write it too.
+/// the loop's normal path. The allocation is fixed-size and raises nothing,
+/// so it is no reader and has no check; the home is written only on the
+/// poll's cold path and the loop's exit.
 #[test]
-fn a_quiet_owned_binding_is_written_on_failure_and_poll_paths_only() {
+fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
     let object = ValueId(10);
     let mut func = loop_function(
         ValueId(1),
         vec![
             quiet_allocation(ValueId(5), object),
-            check(),
             store(object, None, 1),
             poll(),
         ],
@@ -1120,7 +1123,6 @@ fn a_quiet_owned_binding_is_written_on_failure_and_poll_paths_only() {
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
-    prove_home_writes_nothrow(&mut func);
     let stats = run(
         &mut func,
         &mut AnalysisManager::new(),
@@ -1140,51 +1142,28 @@ fn a_quiet_owned_binding_is_written_on_failure_and_poll_paths_only() {
         "the normal path writes no home: {:?}",
         body.ops
     );
-    // The allocation's check now names a cold block that writes the home and
-    // continues to the handler.
-    let labels = dominators::exception_label_to_block(&func);
-    let check = body
-        .ops
-        .iter()
-        .find(|op| op.opcode == OpCode::CheckException && !op.is_async_work_poll())
-        .expect("the allocation's check");
-    let cold = dominators::exception_transfer_target(check, &labels).expect("a cold target");
-    assert_ne!(cold, BlockId(9));
-    // The binding the header carries is written under its flag: the body
-    // ran, so the home holds the previous iteration's instance.
-    let cold_block = &func.blocks[&cold];
-    let Terminator::CondBranch {
-        then_block,
-        else_block,
-        ..
-    } = cold_block.terminator
-    else {
-        panic!(
-            "a carried write tests the header's flag: {:?}",
-            cold_block.terminator
-        );
-    };
-    assert_eq!(else_block, BlockId(9));
-    let write = &func.blocks[&then_block];
+    // The allocation sends nothing to the handler: only the poll's cold
+    // path and the exit write the slot.
+    let writes = func
+        .blocks
+        .values()
+        .filter(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| is_home_store(op) && home_slot(op) == Some(1))
+        })
+        .count();
     assert!(
-        write
+        writes >= 2,
+        "the poll's cold path and the exit write the home"
+    );
+    assert!(
+        !body
             .ops
             .iter()
-            .any(|op| is_home_store(op) && home_slot(op) == Some(1)),
-        "{:?}",
-        write.ops
-    );
-    assert!(matches!(
-        write.terminator,
-        Terminator::Branch {
-            target: BlockId(9),
-            ..
-        }
-    ));
-    assert_eq!(
-        labels.get(&HANDLER_LABEL),
-        Some(&BlockId(9)),
-        "the handler keeps its label"
+            .any(|op| op.opcode == OpCode::CheckException && !op.is_async_work_poll()),
+        "the allocation has no check"
     );
 }
 
@@ -1209,7 +1188,6 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
-    prove_home_writes_nothrow(&mut func);
     run(
         &mut func,
         &mut AnalysisManager::new(),

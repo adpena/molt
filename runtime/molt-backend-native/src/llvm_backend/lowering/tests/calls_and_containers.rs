@@ -698,8 +698,7 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         let ir = llvm_fn.print_to_string().to_string();
         if width == 2 {
             assert_eq!(
-                ir.matches_execution("call i64 @molt_dict_from_pairs(")
-                    .count(),
+                ir.matches_execution("call i64 @molt_dict_literal(").count(),
                 1,
                 "{ir}"
             );
@@ -715,8 +714,7 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
             );
             assert!(
                 ir.find_execution("call i64 @molt_int_from_i64(").unwrap()
-                    < ir.find_execution("call i64 @molt_dict_from_pairs(")
-                        .unwrap(),
+                    < ir.find_execution("call i64 @molt_dict_literal(").unwrap(),
                 "{ir}"
             );
             assert_eq!(
@@ -772,12 +770,12 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         assert_eq!(mutations.len(), 2, "{ir}");
         let mutation = mutations[0];
         assert!(
-            ir[..mutation].contains_execution("%aggregate_box_failed = icmp eq i64"),
-            "boxing failure must precede mutation: {ir}"
+            !ir.contains_execution("%aggregate_box_failed"),
+            "a full-range int box is a fixed allocation and never fails: {ir}"
         );
         assert!(
             !ir[..mutation].contains_execution("@molt_exception_pending()"),
-            "allocation and boxing report failure through their words: {ir}"
+            "allocation reports failure through its word: {ir}"
         );
         assert!(
             ir[mutation..].contains_execution("@molt_exception_pending()"),
@@ -843,7 +841,7 @@ fn dictionary_full_pairs_materialize_once_before_the_constructor() {
             .collect()
     };
     let boxes = at("call i64 @molt_int_from_i64(");
-    let constructors = at("call i64 @molt_dict_from_pairs(");
+    let constructors = at("call i64 @molt_dict_literal(");
     assert_eq!(boxes.len(), 2, "each distinct value is boxed once: {ir}");
     assert_eq!(constructors.len(), 1, "{ir}");
     assert!(
@@ -928,8 +926,9 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
                 "{ir}"
             );
             assert!(
-                ir.contains_execution("%direct_call_result = phi i64 [ %direct_call, "),
-                "a failed box skips the callee and yields None: {ir}"
+                ir.contains_execution("ret i64 %direct_call")
+                    && !ir.contains_execution("%direct_call_result = phi"),
+                "a fixed box never fails, so the callee always runs: {ir}"
             );
         } else {
             assert!(
@@ -951,7 +950,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
         (OpCode::BuildList, None, 1, "molt_list_from_values"),
         (OpCode::BuildTuple, None, 1, "molt_tuple_from_values"),
         (OpCode::BuildSet, None, 1, "molt_set_new"),
-        (OpCode::BuildDict, None, 2, "molt_dict_from_pairs"),
+        (OpCode::BuildDict, None, 2, "molt_dict_literal"),
         (
             OpCode::Copy,
             Some(OpKind::FrozensetNew),
@@ -1232,11 +1231,18 @@ fn iterator_calls_box_and_retire_raw_inputs() {
             ir.find_execution(&call).unwrap() < ir.find_execution(input_release).unwrap(),
             "iterator input must remain owned through the runtime borrow: {ir}"
         );
+        // The box is a fixed allocation, so the call is the only path and its
+        // own result is the discarded owner.
+        let result = execution_result_of(&ir, &call);
         assert!(
-            ir.contains_execution(
-                "call void @__molt_inline_release(i64 %boxed_call_result, i64 %rc_admission)"
-            ),
+            ir.contains_execution(&format!(
+                "call void @__molt_inline_release(i64 {result}, i64 %rc_admission)"
+            )),
             "discarded iterator result must be retired: {ir}"
+        );
+        assert!(
+            !ir.contains_execution("%boxed_call_result = phi"),
+            "a fixed box has no failure path to merge: {ir}"
         );
     }
 
@@ -1567,10 +1573,7 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
         "{ir}"
     );
     assert!(!ir.contains_execution("molt_list_builder"), "{ir}");
-    assert!(
-        ir.contains_execution("call i64 @molt_dict_from_pairs"),
-        "{ir}"
-    );
+    assert!(ir.contains_execution("call i64 @molt_dict_literal"), "{ir}");
     assert!(!ir.contains_execution("call i64 @molt_dict_set"), "{ir}");
     assert!(ir.contains_execution("call i64 @molt_set_add"), "{ir}");
     assert!(
@@ -1684,19 +1687,24 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
             1,
             "only the fresh raw-I64 box is released, never the borrowed text: {ir}"
         );
-        let checked = ir.find_execution("label %sequence_abort").unwrap();
+        // A full-range int box is a fixed allocation (verified-subset contract,
+        // "Allocation failure"): it ends the process on failure, so nothing
+        // branches on it and the construction always runs.
+        assert!(
+            !ir.contains_execution("label %sequence_abort"),
+            "a fixed box has no failure block: {ir}"
+        );
         let construct = ir.find_execution(&format!("@{constructor}(i64")).unwrap();
         let release = ir
             .find_execution("call void @__molt_inline_release")
             .unwrap();
         assert!(
-            checked < construct && construct < release,
-            "a failed box skips construction, and the sequence retains every word \
-             before the temporary box is released: {ir}"
+            construct < release,
+            "the sequence retains every word before the temporary box is released: {ir}"
         );
         assert!(
-            ir.contains_execution("%sequence_result = phi i64 [ %sequence_constructed, "),
-            "{ir}"
+            !ir.contains_execution("%sequence_result = phi"),
+            "construction is the only path: {ir}"
         );
         assert_eq!(ir.matches_execution("ret i64").count(), 1, "{ir}");
     }

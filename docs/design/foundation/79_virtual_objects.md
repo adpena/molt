@@ -33,8 +33,14 @@ function can reach a set of SSA values, allocated only where something can obser
 
 1. **Allocation effects.** A planned class allocation is its own operation with allocation-only
    effects (`ObjectAllocPlanned`, family Z slice S1): it reads no arbitrary heap and runs no Python
-   code. Its one failure is `MemoryError`, which the frame model already treats as unobservable
-   for literal materialization (`op_failure_is_unobservable`).
+   code. As built (V4 slice 1, owner decision 2026-11-30), its size is fixed when it is compiled,
+   so it raises nothing: allocation failure splits into two typed effects
+   (`allocation_failure` in `op_kinds.toml` and `runtime_abi.toml`; verified-subset contract,
+   "Allocation failure"). A fixed-size allocation (a planned instance, a tuple, list, dict or
+   slice literal, a boxed int, a literal constant) ends the process with one diagnostic; a
+   size-dependent one raises `MemoryError`. `memory_error_only_throw_opcodes`,
+   `literal_materialization_opcodes` and `op_failure_is_unobservable` are deleted, and with them
+   placement's cold failure checks: a fixed allocation is no reader and has no check.
 2. **Field stores that cannot raise.** A fixed-offset store releases the field's previous value;
    it can run code only if that value can finalize. A store into an object this function
    allocated, before the object escapes, releases a value the function itself stored (or the
@@ -73,13 +79,37 @@ function can reach a set of SSA values, allocated only where something can obser
    later write of a published object reuses it. A merge of published and unpublished paths
    carries the object, or `None`, in a block parameter. A write after that merge tests the
    parameter and allocates only on `None`. A field access after a possible publication, and an
-   exception edge that merges the two states, refuse the candidate. A
-   materialization repeats the allocation's check, retargeted through placement's failure block
-   to the handler it continues to; on a path an exception edge enters it takes no check, as the
-   pending exception is the one that unwinds. A body with handlers is refused until a
-   materialization knows each point's region (the next slice). Spliced frames
+   exception edge that merges the two states, refuse the candidate. A materialization is a
+   fixed allocation and takes no check (V4 slice 1). A body with handlers is still refused. Spliced frames
    (`spliced_frame.rs`) and `local_raise_transfer::virtualize` use the object as an escape until
    they list a virtual object as its field values (Graal's `VirtualObjectState`).
+   As built (V4, 2026-11-30), a fresh tuple or dict (`TirOp::fresh_container`: `BuildTuple`,
+   `BuildDict` and the frontend's `tuple_new`/`dict_new` carriers, one recognizer) is a second
+   allocation kind in the same lattice, dataflow and builder: its fields are its constructor
+   operands, nothing stores into it, and a materialization reruns the constructor over the
+   current fields. Fact 1 marks it quiet when no global lifetime observer exists (neither can be
+   weakly referenced), every item, key and value releases no code, and every dict key is an exact
+   scalar that hashes without code. An owned alias (`binding_alias`, an inlined callee's parameter
+   binding) is another name of the object. Before placement, an `UnpackSequence` of a fresh tuple
+   whose count matches reads its items (`deforestation::tuple_scalarize`), whatever else uses the
+   tuple, so the unpack is no reader.
+   As built (V4d, 2026-11-30), every other use is an escape: a call, a return, a store into
+   another object, an identity test, an edge to a parameter outside the web. The escape
+   materializes the object once on its path and reads it. The state is `Virtual`, `Real` or
+   `Mixed`, with whether the home slot holds the object (`Holds`, `Stale`, `Mixed`); a write
+   of a `Real` object the slot holds is dropped, one the slot may not hold writes it again. A
+   web whose sites read the object (an escape, or a write the slot may not hold) carries the
+   object, or `None` where it is still virtual, through each merge. At a single-predecessor
+   block, the transfer binds the incoming object's state to the original web parameter,
+   even after its block arguments have been expanded into field values. Other webs carry
+   the `bool` flag V3 built, which costs no reference count in a loop. A web parameter that some
+   edge passes `None` (a binding before its loop's first iteration) carries a presence flag, so
+   `d = None; for ...: d = {...}; return d` builds the dict once after the loop, or returns
+   `None` when the loop never ran. A guarded site (a `Mixed` or presence test) splits its block
+   into a guard chain, the materialization and a join; one block holds at most one. A lifetime
+   boundary (`DelBoundary`, an inlined callee's scope exit) of a quiet object is no escape:
+   its release time is unobservable (fact 1). The pass never takes its own materializations
+   as candidates again.
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).

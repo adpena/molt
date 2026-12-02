@@ -43,11 +43,8 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         fixed_layout_allocations += 1;
         let root = alias.root(allocation.result);
         let effects = super::super::effects::op_effects_with_types(op, exact_types);
-        // A planned allocation may throw only its own MemoryError, which
-        // deleting the allocation deletes with it.
-        let removable_throw =
-            effects.nothrow || super::super::effects::op_failure_is_unobservable(op);
-        if removable_throw
+        // A fixed allocation raises nothing: its failure ends the process.
+        if effects.nothrow
             && !effects.may_access_arbitrary_heap
             && !finalizer_roots.contains(&root)
             && matches!(

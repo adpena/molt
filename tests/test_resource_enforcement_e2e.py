@@ -10,6 +10,7 @@ never a `molt` that happens to be first on PATH.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -179,3 +180,31 @@ if __name__ == "__main__":
             failed += 1
             print(f"  FAIL  {t.__name__}: {e}")
     print(f"\n{passed}/{passed + failed} passed")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGABRT is a POSIX signal")
+def test_fixed_allocation_failure_ends_the_process_with_its_diagnostic() -> None:
+    """A tuple literal's size is fixed when it is compiled: when the memory
+    budget refuses it, the process ends with one diagnostic and SIGABRT, and
+    no `except MemoryError` runs (verified-subset contract, "Allocation
+    failure"). The list's size is a run-time count, so it would raise."""
+    source = (
+        "items = [None] * 1000000\n"
+        "try:\n"
+        "    for i in range(1000000):\n"
+        "        items[i] = (i, i)\n"
+        "except MemoryError:\n"
+        "    print('caught')\n"
+        "print('finished')\n"
+    )
+    result = _run_molt(source, {"MOLT_RESOURCE_MAX_MEMORY": "16777216"}, timeout=600)
+    # `molt run` reports the program's SIGABRT as its 8-bit exit status.
+    assert result.returncode & 0xFF == -signal.SIGABRT & 0xFF, (
+        result.returncode,
+        result.stderr,
+    )
+    assert result.stdout == ""
+    assert (
+        "molt: fatal error: out of memory allocating a tuple of 2 items"
+        in result.stderr.splitlines()
+    ), result.stderr

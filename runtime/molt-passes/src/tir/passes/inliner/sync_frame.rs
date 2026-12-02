@@ -4,7 +4,6 @@
 //! slot is the frontend's localsplus index, independent of the inlined body's
 //! new value numbers.
 
-use crate::tir::op_kinds_generated::ProofKind;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -21,9 +20,7 @@ use crate::tir::dominators::{
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, HomeJoin, JoinPolicy};
-use crate::tir::passes::{
-    frame_elision, frame_home_placement, frame_location_placement, spliced_frame,
-};
+use crate::tir::passes::{frame_elision, frame_location_placement, spliced_frame};
 use crate::tir::values::ValueId;
 
 /// What holds a home's binding at a frame point.
@@ -197,7 +194,6 @@ impl SyncFrame {
             return Err(R::CodegenPartition);
         }
         let shape = entry_shape(func).ok_or(R::EntryMarker)?;
-        let mut carriers = None;
         for (&id, block) in &func.blocks {
             for (at, op) in block.ops.iter().enumerate() {
                 if is_marker(op, OpKind::TraceEnterSlot) && (id != func.entry_block || at != 0) {
@@ -211,18 +207,6 @@ impl SyncFrame {
                         || op.results.len() != 1
                     {
                         return Err(R::HomeStore);
-                    }
-                    // Module inlining precedes the pass that records this
-                    // proof. Query the same representation rule lazily.
-                    if !op.has_proof(ProofKind::Nothrow)
-                        && frame_home_placement::boxes_heap_int(
-                            op,
-                            carriers.get_or_insert_with(|| {
-                                crate::representation_facts::analyze_representations(func)
-                            }),
-                        )
-                    {
-                        return Err(R::HeapIntHome);
                     }
                 }
                 let refusal = match op.origin {

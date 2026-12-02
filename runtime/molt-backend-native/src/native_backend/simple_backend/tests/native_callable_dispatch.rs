@@ -18,7 +18,7 @@
 //!      runtime extension-init transaction and receives one owned module;
 //!   3. malformed arity and missing-symbol inputs still fail closed;
 //!   4. structured-data parsers ignore stale raw-literal metadata, release raw
-//!      input boxes, preserve boxing failures, and consume every owned result.
+//!      input boxes, and consume every owned result.
 
 use crate::native_backend::simple_backend::NativeBackendModuleContext;
 use crate::native_backend::simple_backend::tests::{
@@ -1564,7 +1564,6 @@ static HASH_FAIL_ALLOC: AtomicU64 = AtomicU64::new(0);
 static HASH_FAIL_INSERT: AtomicU64 = AtomicU64::new(0);
 static HASH_INSERTS: AtomicU64 = AtomicU64::new(0);
 static HASH_ERROR: AtomicU64 = AtomicU64::new(0);
-static HASH_FAIL_BOX: AtomicU64 = AtomicU64::new(0);
 static HASH_BOXES: AtomicU64 = AtomicU64::new(0);
 static mut TOKENS: [u64; MAX_OWNERS] = [0; MAX_OWNERS];
 static mut REFS: [u64; MAX_OWNERS] = [0; MAX_OWNERS];
@@ -1606,7 +1605,6 @@ pub extern "C" fn cleanup_oracle_reset() {
     HASH_FAIL_INSERT.store(0, Ordering::SeqCst);
     HASH_INSERTS.store(0, Ordering::SeqCst);
     HASH_ERROR.store(0, Ordering::SeqCst);
-    HASH_FAIL_BOX.store(0, Ordering::SeqCst);
     HASH_BOXES.store(0, Ordering::SeqCst);
     unsafe { EXCEPTION_PENDING_RECORD.pending = 0; }
 }
@@ -1726,8 +1724,6 @@ pub extern "C" fn cleanup_hash_inserts() -> u64 { HASH_INSERTS.load(Ordering::Se
 #[no_mangle]
 pub extern "C" fn cleanup_hash_error() -> u64 { HASH_ERROR.load(Ordering::SeqCst) }
 #[no_mangle]
-pub extern "C" fn cleanup_hash_box_fail(index: u64) { HASH_FAIL_BOX.store(index, Ordering::SeqCst); }
-#[no_mangle]
 pub extern "C" fn cleanup_hash_boxes() -> u64 { HASH_BOXES.load(Ordering::SeqCst) }
 #[export_name = "molt_dict_set@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_dict_set(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64) -> u64 {
@@ -1765,12 +1761,12 @@ pub extern "C" fn attached_molt_dict_update_missing(_context: u64, _arg0: u64, _
     molt_dict_update_missing(_arg0, _arg1, _arg2)
 }
 pub fn molt_dict_update_missing(value: u64, _: u64, _: u64) -> u64 { value }
-#[export_name = "molt_dict_from_pairs@EXECUTION_SUFFIX@"]
-pub unsafe extern "C" fn attached_molt_dict_from_pairs(_context: u64, _arg0: *const u64, _arg1: *const u64, _arg2: u64) -> u64 {
+#[export_name = "molt_dict_literal@EXECUTION_SUFFIX@"]
+pub unsafe extern "C" fn attached_molt_dict_literal(_context: u64, _arg0: *const u64, _arg1: *const u64, _arg2: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
-    unsafe { molt_dict_from_pairs(_arg0, _arg1, _arg2) }
+    unsafe { molt_dict_literal(_arg0, _arg1, _arg2) }
 }
-pub unsafe fn molt_dict_from_pairs(keys: *const u64, values: *const u64, len: u64) -> u64 {
+pub unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u64 {
     let result = hash_new();
     if EXCEPTION_PENDING_RECORD.pending != 0 { return result; }
     for index in 0..len as usize {
@@ -1908,8 +1904,8 @@ pub fn molt_int_from_i64(value: i64) -> u64 {
     if (-(1_i64 << 46)..(1_i64 << 46)).contains(&value) {
         INT_TAG | ((value as u64) & INT_MASK)
     } else {
-        let boxing = HASH_BOXES.fetch_add(1, Ordering::SeqCst) + 1;
-        if HASH_FAIL_BOX.load(Ordering::SeqCst) == boxing { return hash_failure(200 + boxing); }
+        // A mint is a fixed allocation: it never returns failure.
+        HASH_BOXES.fetch_add(1, Ordering::SeqCst);
         let token = molt_classmethod_new(BOXED_NONE);
         unsafe { INTEGERS[owner_index(token).unwrap()] = value; }
         token
@@ -2070,7 +2066,6 @@ pub fn molt_refcount_admission() -> u64 { 0 }
     fn cleanup_hash_mode(allocate: u64, insert: u64);
     fn cleanup_hash_inserts() -> u64;
     fn cleanup_hash_error() -> u64;
-    fn cleanup_hash_box_fail(index: u64);
     fn cleanup_hash_boxes() -> u64;
     #[link_name = "molt_exception_pending@EXECUTION_SUFFIX@"] fn molt_exception_pending(_context: u64) -> u64;
     fn cleanup_oracle_reset();
@@ -2139,7 +2134,9 @@ fn main() {
         assert_counts("binding alias", 1, 1, 2, 0);
         reset();
         cleanup_box_alias(fixed_execution_context());
-        assert_counts("box alias", 1, 1, 2, 0);
+        // Boxing is a fixed allocation: pure and nothrow like unboxing, so an
+        // alias nothing reads is dead and takes no reference.
+        assert_counts("box alias", 1, 0, 1, 0);
         reset();
         cleanup_unbox_alias(fixed_execution_context());
         assert_counts("unbox alias", 1, 0, 1, 0);
@@ -2386,9 +2383,8 @@ fn main() {
             ("set raw", cleanup_hash_set_raw as unsafe extern "C" fn(u64) -> u64, "abiibi"),
             ("frozenset raw", cleanup_hash_frozenset_raw as unsafe extern "C" fn(u64) -> u64, "abiibi"),
         ] {
-            for (allocate, insert, boxing) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0), (0, 0, 1), (0, 0, 2)] {
+            for (allocate, insert) in [(0, 0), (1, 0), (0, 1), (0, 2), (0, 3)] {
                 cleanup_hash_mode(allocate, insert);
-                cleanup_hash_box_fail(boxing);
                 let result = run(fixed_execution_context());
                 let (mut calls, mut boxes, mut allocations, mut error) = (0, 0, 0, 0);
                 for step in steps.bytes() {
@@ -2399,7 +2395,6 @@ fn main() {
                         }
                         b'b' => {
                             boxes += 1;
-                            if boxes == boxing { error = 200 + boxing; break; }
                             allocations += 1;
                         }
                         b'i' => {
@@ -2725,7 +2720,7 @@ fn native_direct_symbol_rejects_empty_symbol() {
 }
 
 #[test]
-fn native_fixed_aggregates_execute_aliases_and_box_failure_cleanup() {
+fn native_fixed_aggregates_execute_aliases_and_consumer_failure_cleanup() {
     let rustc = rustc_path();
     let names = [
         "fixed_tuple",
@@ -2852,7 +2847,6 @@ const NONE: u64 = @NONE@;
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static mut PENDING_RECORD: TestThreadRecord = TestThreadRecord { pending: 0, invocation: 0, work: 0, rest: [0; 11] };
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-static FAIL: AtomicU64 = AtomicU64::new(0);
 static CTOR_FAIL: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static DICT_SETS: AtomicU64 = AtomicU64::new(0);
@@ -2866,10 +2860,11 @@ pub extern "C" fn attached_molt_int_from_i64(_context: u64, _arg0: i64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_int_from_i64(_arg0)
 }
+// A mint is a fixed allocation: its failure ends the process, so it always
+// returns an object (verified-subset contract, "Allocation failure").
 pub fn molt_int_from_i64(value: i64) -> u64 {
     let attempt = ATTEMPTS.fetch_add(1, SeqCst) + 1;
     assert_eq!(value, if attempt == 1 {1_i64 << 62} else {(1_i64 << 62) + (1_i64 << 31)});
-    if FAIL.load(SeqCst) == attempt { unsafe {PENDING_RECORD.pending = 1;} return NONE; }
     assert!(attempt <= 2, "one materialization per distinct value");
     if attempt == 1 {FIRST.store(1, SeqCst)} else {SECOND.store(1, SeqCst)}
     0x7ffc000000000100 + attempt
@@ -3086,10 +3081,10 @@ pub extern "C" fn attached_molt_async_work_poll_and_exception_pending(_context: 
     molt_async_work_poll_and_exception_pending()
 }
 pub fn molt_async_work_poll_and_exception_pending() ->u64 {molt_exception_pending()}
-#[no_mangle] pub extern "C" fn fixed_reset(failure:u64, ctor_failure:u64) {
+#[no_mangle] pub extern "C" fn fixed_reset(ctor_failure:u64) {
     assert_eq!(fixed_live(),0); ATTEMPTS.store(0,SeqCst); CALLS.store(0,SeqCst);
     DICT_SETS.store(0,SeqCst);
-    FAIL.store(failure,SeqCst); CTOR_FAIL.store(ctor_failure,SeqCst); unsafe {PENDING_RECORD.pending=0;}
+    CTOR_FAIL.store(ctor_failure,SeqCst); unsafe {PENDING_RECORD.pending=0;}
 }
 #[no_mangle] pub extern "C" fn fixed_live()->u64 {FIRST.load(SeqCst)+SECOND.load(SeqCst)+RESULT.load(SeqCst)}
 #[no_mangle] pub extern "C" fn fixed_attempts()->u64 {ATTEMPTS.load(SeqCst)}
@@ -3120,74 +3115,77 @@ extern "C" { fn fixed_execution_context() -> u64;
  #[link_name = "fixed_vec_min@EXECUTION_SUFFIX@"] fn fixed_vec_min(_context: u64)->u64; #[link_name = "fixed_vec_min_discard@EXECUTION_SUFFIX@"] fn fixed_vec_min_discard(_context: u64);
  #[link_name = "fixed_vec_max@EXECUTION_SUFFIX@"] fn fixed_vec_max(_context: u64)->u64; #[link_name = "fixed_vec_max_discard@EXECUTION_SUFFIX@"] fn fixed_vec_max_discard(_context: u64);
  #[link_name = "fixed_operator_index@EXECUTION_SUFFIX@"] fn fixed_operator_index(_context: u64)->u64; #[link_name = "fixed_operator_index_discard@EXECUTION_SUFFIX@"] fn fixed_operator_index_discard(_context: u64);
- fn fixed_reset(failure:u64,ctor_failure:u64); fn fixed_live()->u64;
+ fn fixed_reset(ctor_failure:u64); fn fixed_live()->u64;
  fn fixed_attempts()->u64; fn fixed_calls()->u64; fn fixed_dict_set_calls()->u64;
  #[link_name = "molt_exception_pending@EXECUTION_SUFFIX@"] fn molt_exception_pending(_context: u64)->u64;
  #[link_name = "molt_dec_ref_obj@EXECUTION_SUFFIX@"] fn molt_dec_ref_obj(_context: u64, value:u64);
 }
 fn main() {unsafe {
- for run in [fixed_tuple as unsafe extern "C" fn(u64)->u64, fixed_list, fixed_class, fixed_slice, fixed_subscript_slice, fixed_vec_sum, fixed_vec_prod, fixed_vec_min, fixed_vec_max] {
-  for (failure,ctor_failure) in [(0,0),(1,0),(2,0),(0,1)] {
-   fixed_reset(failure,ctor_failure); let result=run(fixed_execution_context());
-   let success=failure==0 && ctor_failure==0;
+ // Every mint is fixed, so every consumer runs. A fixed constructor (tuple,
+ // list, slice) never fails; the others may fail with their exception pending.
+ for (run,fixed) in [(fixed_tuple as unsafe extern "C" fn(u64)->u64,true), (fixed_list,true), (fixed_class,false), (fixed_slice,true), (fixed_subscript_slice,false), (fixed_vec_sum,false), (fixed_vec_prod,false), (fixed_vec_min,false), (fixed_vec_max,false)] {
+  for ctor_failure in if fixed {&[0][..]} else {&[0,1][..]} {
+   let ctor_failure=*ctor_failure;
+   fixed_reset(ctor_failure); let result=run(fixed_execution_context());
+   let success=ctor_failure==0;
    assert_eq!(result,if success {0x7ffc000000000200} else {NONE});
-   assert_eq!(fixed_attempts(),if failure==1 {1} else {2});
-   assert_eq!(fixed_calls(),u64::from(failure==0));
+   assert_eq!(fixed_attempts(),2);
+   assert_eq!(fixed_calls(),1);
    assert_eq!(fixed_live(),if success {4} else {0});
    assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
    if success {molt_dec_ref_obj(fixed_execution_context(), result)} assert_eq!(fixed_live(),0);
   }
  }
- for run in [fixed_discard as unsafe extern "C" fn(u64), fixed_class_discard, fixed_slice_discard, fixed_subscript_slice_discard, fixed_vec_sum_discard, fixed_vec_prod_discard, fixed_vec_min_discard, fixed_vec_max_discard] {
-  for (failure,consumer_failure) in [(0,0),(1,0),(2,0),(0,1)] {
-   fixed_reset(failure,consumer_failure); run(fixed_execution_context()); assert_eq!(fixed_live(),0);
-   assert_eq!(fixed_attempts(),if failure==1 {1} else {2});
-   assert_eq!(fixed_calls(),u64::from(failure==0));
-   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(failure!=0 || consumer_failure!=0));
+ for (run,fixed) in [(fixed_discard as unsafe extern "C" fn(u64),true), (fixed_class_discard,false), (fixed_slice_discard,true), (fixed_subscript_slice_discard,false), (fixed_vec_sum_discard,false), (fixed_vec_prod_discard,false), (fixed_vec_min_discard,false), (fixed_vec_max_discard,false)] {
+  for consumer_failure in if fixed {&[0][..]} else {&[0,1][..]} {
+   let consumer_failure=*consumer_failure;
+   fixed_reset(consumer_failure); run(fixed_execution_context()); assert_eq!(fixed_live(),0);
+   assert_eq!(fixed_attempts(),2);
+   assert_eq!(fixed_calls(),1);
+   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(consumer_failure!=0));
   }
  }
  // operator.index returns a fresh owned result after borrowing one boxed input.
- for (failure,consumer_failure) in [(0,0),(1,0),(0,1)] {
-  let success=failure==0 && consumer_failure==0;
-  fixed_reset(failure,consumer_failure); let result=fixed_operator_index(fixed_execution_context());
+ for consumer_failure in [0,1] {
+  let success=consumer_failure==0;
+  fixed_reset(consumer_failure); let result=fixed_operator_index(fixed_execution_context());
   assert_eq!(result,if success {0x7ffc000000000200} else {NONE});
-  assert_eq!(fixed_attempts(),1); assert_eq!(fixed_calls(),u64::from(failure==0));
+  assert_eq!(fixed_attempts(),1); assert_eq!(fixed_calls(),1);
   assert_eq!(fixed_live(),u64::from(success));
   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
   if success {molt_dec_ref_obj(fixed_execution_context(), result)} assert_eq!(fixed_live(),0);
-  fixed_reset(failure,consumer_failure); fixed_operator_index_discard(fixed_execution_context());
+  fixed_reset(consumer_failure); fixed_operator_index_discard(fixed_execution_context());
   assert_eq!(fixed_live(),0); assert_eq!(fixed_attempts(),1);
-  assert_eq!(fixed_calls(),u64::from(failure==0));
+  assert_eq!(fixed_calls(),1);
   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
  }
  // An owned result may alias a borrowed operand: the key keeps its box through
  // the result's own credit after the transaction releases its temporaries.
  for (run,discard) in [(fixed_index as unsafe extern "C" fn(u64)->u64,fixed_index_discard as unsafe extern "C" fn(u64)),(fixed_dict_get,fixed_dict_get_discard)] {
- for (failure,consumer_failure) in [(0,0),(1,0),(2,0),(0,1)] {
-  let success=failure==0 && consumer_failure==0;
-  fixed_reset(failure,consumer_failure); let result=run(fixed_execution_context());
+ for consumer_failure in [0,1] {
+  let success=consumer_failure==0;
+  fixed_reset(consumer_failure); let result=run(fixed_execution_context());
   assert_eq!(result,if success {0x7ffc000000000102} else {NONE});
-  assert_eq!(fixed_attempts(),if failure==1 {1} else {2});
-  assert_eq!(fixed_calls(),u64::from(failure==0));
+  assert_eq!(fixed_attempts(),2);
+  assert_eq!(fixed_calls(),1);
   assert_eq!(fixed_live(),u64::from(success));
   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
   if success {molt_dec_ref_obj(fixed_execution_context(), result)} assert_eq!(fixed_live(),0);
-  fixed_reset(failure,consumer_failure); discard(fixed_execution_context());
-  assert_eq!(fixed_live(),0); assert_eq!(fixed_calls(),u64::from(failure==0));
+  fixed_reset(consumer_failure); discard(fixed_execution_context());
+  assert_eq!(fixed_live(),0); assert_eq!(fixed_calls(),1);
   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
  }
  }
  // Statements discard the borrowed container return, which aliases the first
  // operand's box; only the transaction releases that box.
  for (run,boxes,dict_sets) in [(fixed_store_index as unsafe extern "C" fn(u64),2,0),(fixed_del_index,1,0),(fixed_dict_set,2,1),(fixed_dict_update_missing,2,0),(fixed_set_add,2,0)] {
-  for (failure,consumer_failure) in [(0,0),(1,0),(2,0),(0,1)] {
-   fixed_reset(failure,consumer_failure); run(fixed_execution_context());
-   let failed_box=failure!=0 && failure<=boxes;
-   assert_eq!(fixed_attempts(),if failed_box {failure} else {boxes});
-   assert_eq!(fixed_calls(),u64::from(!failed_box));
-   assert_eq!(fixed_dict_set_calls(),if failed_box {0} else {dict_sets},"dict_set selects its direct provider, never the general store protocol");
+  for consumer_failure in [0,1] {
+   fixed_reset(consumer_failure); run(fixed_execution_context());
+   assert_eq!(fixed_attempts(),boxes);
+   assert_eq!(fixed_calls(),1);
+   assert_eq!(fixed_dict_set_calls(),dict_sets,"dict_set selects its direct provider, never the general store protocol");
    assert_eq!(fixed_live(),0);
-   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(failed_box || consumer_failure!=0));
+   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(consumer_failure!=0));
   }
  }
 }}

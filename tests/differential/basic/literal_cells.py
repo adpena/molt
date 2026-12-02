@@ -1,15 +1,14 @@
-# MOLT_ENV: MOLT_CAPABILITIES=thread.spawn,thread.shared
 """Literals keep CPython's observable identity after their first evaluation.
 
 A compiled str, bytes or big-int literal is built once, on its first
 evaluation, and loaded from its cell afterwards (call_anatomy.md 4.9). Every
 evaluation must still yield an equal object; identifier-like strings must stay
 the interned singletons CPython makes them; and a literal first reached in a
-cold branch, a generator, a loop or another thread must behave the same.
+cold branch, a generator or a loop must behave the same (another thread:
+literal_cells_threads.py).
 """
 
 import sys
-import threading
 
 
 def name_literal():
@@ -61,21 +60,6 @@ def generator():
 
 
 print("generator", list(generator()))
-
-results = []
-
-
-def worker():
-    results.append(spaced_literal())
-
-
-threads = [threading.Thread(target=worker) for _ in range(8)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
-print("threads", len(results), all(value == "two words" for value in results))
-print("threads same object", all(value is results[0] for value in results))
 
 # Mutating a value built from a literal never changes the literal.
 built = bytearray(bytes_literal())

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from itertools import product
 
 from .errors import OpKindTableError
+from .schema import opcode_raises
 
 
 PRIMITIVE_SCALAR_TYPES = frozenset(
@@ -96,7 +97,7 @@ def primitive_effect_cases(data: dict) -> tuple[PrimitiveEffectCase, ...]:
         for name in names:
             opcode = opcodes[name]
             if not (
-                opcode["may_throw"]
+                opcode_raises(opcode)
                 and opcode["side_effecting"]
                 and opcode["purity"] == "impure"
             ):

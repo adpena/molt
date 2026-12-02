@@ -2376,9 +2376,9 @@ no `CodeIs`, no slow call. The recursion check stays, inline on the thread recor
 backends and ignore the fact until they consume the late lowering. Calls with defaults, keywords
 or `*args` keep the guarded path.
 
-DCE now removes a literal materialization nothing reads (`literal_materialization_opcodes`:
-`ConstStr`, `ConstBytes`, `ConstBigInt`): a source literal is a code constant, CPython never
-allocates one at run time, so its allocation failure is not observable. `fib` had rebuilt its
+DCE now removes a literal materialization nothing reads (`ConstStr`, `ConstBytes`,
+`ConstBigInt`): a literal allocates a fixed size, so it raises nothing (`allocation_failure =
+"fixed"`; verified-subset contract, "Allocation failure"). `fib` had rebuilt its
 own name literal on every call once `StaticCellLoad` stopped reading it (`string_from_bytes`,
 `const_data_literal_lookup` and `memcmp`, about 25% of its samples).
 

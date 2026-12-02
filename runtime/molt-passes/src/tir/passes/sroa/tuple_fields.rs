@@ -1,6 +1,7 @@
 //! Forward constant-index reads of a materialized exact tuple after drop insertion.
-//! Construction can fail and a published frame home can expose the tuple. Keep the
-//! allocation, its exception observation, publication, and every planned release.
+//! A published frame home can expose the tuple. Keep the allocation, its
+//! publication, and every planned release (construction raises nothing: a
+//! tuple allocates a fixed size).
 //! A boxed-neutral member can be read again at the index site without extending
 //! a reference or changing the independent ownership of the original subscript.
 
@@ -8,9 +9,7 @@ use molt_ir::OpKind;
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::analysis::AnalysisManager;
-use crate::tir::dominators::{
-    ProgramPointDominance, checked_exception_observer, exception_label_to_block,
-};
+use crate::tir::dominators::ProgramPointDominance;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{kind_to_opcode_table, opcode_canonical_kind_table};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
@@ -48,10 +47,12 @@ pub(crate) fn forward_materialized_tuple_fields(
         ..Default::default()
     };
     if !func.blocks.values().any(|block| {
-        block
-            .ops
-            .iter()
-            .any(|op| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew))
+        block.ops.iter().any(|op| {
+            matches!(
+                op.fresh_container(),
+                Some(crate::tir::ops::FreshContainer::Tuple(_))
+            )
+        })
     }) {
         return stats;
     }
@@ -63,16 +64,15 @@ pub(crate) fn forward_materialized_tuple_fields(
             let [result] = op.results.as_slice() else {
                 continue;
             };
+            if let Some(crate::tir::ops::FreshContainer::Tuple(items)) = op.fresh_container()
+                && plain_borrowing_op(op)
+            {
+                // A tuple allocates a fixed size: it raises nothing, so the
+                // tuple exists wherever its definition is available.
+                tuples.insert(*result, (block.id, index, items));
+                continue;
+            }
             match lifted_kind(op) {
-                Some(OpKind::TupleNew) if plain_borrowing_op(op) => {
-                    if let Some(check) = block.ops.get(index + 1)
-                        && check.opcode == OpCode::CheckException
-                        && !check.is_async_work_poll()
-                        && !check.has_checked_invocation_binding()
-                    {
-                        tuples.insert(*result, (block.id, index + 1, &op.operands));
-                    }
-                }
                 Some(OpKind::Const) => {
                     if op.operands.is_empty()
                         && let Some(AttrValue::Int(value)) = op.attrs.get("value")
@@ -94,10 +94,9 @@ pub(crate) fn forward_materialized_tuple_fields(
     }
     let forwarded = build_forwarding_map(func, forwarded_python_value_source);
     let origin = |value| forwarded.get(&value).copied().unwrap_or(value);
-    let labels = exception_label_to_block(func);
     let mut candidates = Vec::new();
     for (bid, at, receiver, key) in reads {
-        let Some(&(owner, check, elements)) = tuples.get(&origin(receiver)) else {
+        let Some(&(owner, built, elements)) = tuples.get(&origin(receiver)) else {
             continue;
         };
         let Some(&index) = constants.get(&origin(key)) else {
@@ -113,13 +112,7 @@ pub(crate) fn forward_materialized_tuple_fields(
         else {
             continue;
         };
-        if checked_exception_observer(&func.blocks[&owner].ops[check], |label| {
-            labels.get(&label).copied()
-        })
-        .is_some()
-        {
-            candidates.push((bid, at, owner, check, element));
-        }
+        candidates.push((bid, at, owner, built, element));
     }
     if candidates.is_empty() {
         return stats;
@@ -128,9 +121,9 @@ pub(crate) fn forward_materialized_tuple_fields(
     let (alias, ranges) = fixed_layout_inputs(func, am);
     let facts = ScalarFacts::with_types(func, alias.exact_scalar_types());
     let neutral = crate::representation_facts::non_heap_boxed_values_from(&facts, ranges);
-    for (bid, at, owner, check, element) in candidates {
+    for (bid, at, owner, built, element) in candidates {
         if !neutral.contains(&element)
-            || !dominance.definition_available(owner, Some(check), bid, at)
+            || !dominance.definition_available(owner, Some(built), bid, at)
         {
             continue;
         }

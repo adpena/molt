@@ -12,6 +12,9 @@ from tools.correspondence_sources import parse_rust_enum_variants
 
 from .paths import TABLE, tir_path
 from .schema import (
+    ALLOCATION_FAILURE_VALUES,
+    FRESH_CONTAINER_RULES,
+    opcode_raises,
     FUNCTION_REFERENCE_ROLES,
     _SIMPLEIR_OP_VALUE_RULES,
     _BOXED_ALLOCATION_LAYOUT_RULES,
@@ -142,6 +145,18 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(f"opcode {name}: 'may_throw' must be a bool")
         if not isinstance(row.get("side_effecting"), bool):
             raise OpKindTableError(f"opcode {name}: 'side_effecting' must be a bool")
+        allocation_failure = row.get("allocation_failure")
+        if allocation_failure not in ALLOCATION_FAILURE_VALUES:
+            raise OpKindTableError(
+                f"opcode {name}: 'allocation_failure' must be one of "
+                f"{sorted(ALLOCATION_FAILURE_VALUES)}, got {allocation_failure!r}"
+            )
+        # A sized allocation raises MemoryError, so the op raises.
+        if allocation_failure == "sized" and not row["may_throw"]:
+            raise OpKindTableError(
+                f"opcode {name}: allocation_failure = 'sized' raises MemoryError, "
+                "so it requires may_throw = true"
+            )
         purity = row.get("purity")
         if purity not in _PURITY_VALUES:
             raise OpKindTableError(
@@ -282,7 +297,7 @@ def load_table(table_path: Path = TABLE) -> dict:
                 result_type
                 != ("bool" if comparison in {"truth", "containment"} else None)
                 or result_arity != "one"
-                or not row["may_throw"]
+                or not opcode_raises(row)
                 or not row["side_effecting"]
                 or purity != "impure"
             ):
@@ -744,6 +759,13 @@ def load_table(table_path: Path = TABLE) -> dict:
         _BOXED_ALLOCATION_LAYOUT_RULES,
         "boxed allocation layout rule",
     )
+    _validate_opcode_rule_rows(
+        data,
+        "fresh_container_rules",
+        seen_opcodes,
+        FRESH_CONTAINER_RULES,
+        "fresh container rule",
+    )
     _validate_gvn_always_numberable_facts(data, opcodes_by_name)
     _validate_gvn_value_keyed_constant_facts(data, opcodes_by_name)
     _validate_gvn_numberable_attr_key_facts(data, opcodes_by_name)
@@ -997,6 +1019,36 @@ def load_table(table_path: Path = TABLE) -> dict:
         raise OpKindTableError(
             "nothrow_copy_kinds requires unique registered Copy-carrier spellings"
         )
+    fresh = data.get("copy_kind_fresh_container")
+    if not isinstance(fresh, dict) or any(
+        kind not in registered
+        or mapper_opcode_by_spelling.get(kind, "Copy") != "Copy"
+        or container not in FRESH_CONTAINER_RULES
+        for kind, container in fresh.items()
+    ):
+        raise OpKindTableError(
+            "copy_kind_fresh_container maps registered Copy-carrier spellings to "
+            f"one of {sorted(FRESH_CONTAINER_RULES)}"
+        )
+    copy_allocation = data.get("copy_kind_allocation_failure")
+    if not isinstance(copy_allocation, dict) or any(
+        kind not in registered
+        or mapper_opcode_by_spelling.get(kind, "Copy") != "Copy"
+        or failure not in ALLOCATION_FAILURE_VALUES
+        for kind, failure in copy_allocation.items()
+    ):
+        raise OpKindTableError(
+            "copy_kind_allocation_failure maps registered Copy-carrier spellings to "
+            f"one of {sorted(ALLOCATION_FAILURE_VALUES)}"
+        )
+    # An unlisted carrier is "sized" and may raise MemoryError: a nothrow
+    # carrier states why its allocations cannot raise.
+    for kind in nothrow:
+        if copy_allocation.get(kind, "sized") == "sized":
+            raise OpKindTableError(
+                f"nothrow_copy_kinds {kind}: a sized allocation raises MemoryError; "
+                "list it in copy_kind_allocation_failure as 'none' or 'fixed'"
+            )
     if not isinstance(exact_copy_results, dict) or any(
         kind not in registered
         or mapper_opcode_by_spelling.get(kind, "Copy") != "Copy"
@@ -1423,7 +1475,7 @@ def _validate_disjoint_opcode_role_sets(
 def _validate_gvn_always_numberable_facts(data: dict, opcodes: dict[str, dict]) -> None:
     for opcode in data.get("gvn_always_numberable_opcodes", []):
         row = opcodes[opcode]
-        if row["may_throw"] or row["side_effecting"] or row["purity"] != "pure":
+        if opcode_raises(row) or row["side_effecting"] or row["purity"] != "pure":
             raise OpKindTableError(
                 f"gvn_always_numberable_opcodes {opcode}: unconditional "
                 "elimination requires pure, non-throwing effects"

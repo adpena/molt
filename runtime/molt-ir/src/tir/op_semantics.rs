@@ -421,6 +421,7 @@ pub fn op_instance_effects_for_op(
     effects.nothrow |= op.has_proof(ProofKind::Nothrow);
     // Its only callback was a release that runs no code (design 79, part 3).
     effects.may_call_python &= !op.has_proof(ProofKind::CallbackFree);
+    refine_fresh_hash_aggregate(op, value_types, &mut effects);
     if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None && op.proven_target() {
         // The frontend proved the selection (design 78, 3.8; `super()`: 5.9 B):
         // the exact receiver's namespace-closed class resolves the name to a
@@ -434,6 +435,58 @@ pub fn op_instance_effects_for_op(
         effects.may_access_arbitrary_heap = false;
     }
     effects
+}
+
+/// Exact scalar types whose hashing and equality run no code and raise
+/// nothing, against each other too. Bytes is out: comparing bytes with str
+/// warns under `-b` and raises under `-bb`.
+pub fn hashes_without_code(ty: &TirType) -> bool {
+    matches!(
+        ty,
+        TirType::I64
+            | TirType::BigInt
+            | TirType::Bool
+            | TirType::F64
+            | TirType::Str
+            | TirType::None
+    )
+}
+
+/// A fresh dict or set literal (`BuildDict`/`BuildSet` or the preserved
+/// `dict_new`/`set_new` carrier) whose every key is an exact scalar that
+/// hashes without code: inserting the keys runs no Python and raises nothing.
+/// What remains is the allocation (the op's or carrier's allocation-failure
+/// class) and, for a repeated dict key, the release of the value it replaces,
+/// which runs no code when every value is such a scalar too.
+pub fn refine_fresh_hash_aggregate(
+    op: &TirOp,
+    exact: &HashMap<ValueId, TirType>,
+    effects: &mut OpcodeEffects,
+) {
+    use super::op_kinds_generated::{
+        AllocationFailure, copy_kind_allocation_failure_table, opcode_allocation_failure_table,
+    };
+    use super::ops::FreshContainer;
+    let scalar = |value: &ValueId| exact.get(value).is_some_and(hashes_without_code);
+    let keys_quiet = match op.fresh_container() {
+        Some(FreshContainer::Dict(pairs)) => pairs.iter().step_by(2).all(scalar),
+        Some(FreshContainer::Set(members)) => members.iter().all(scalar),
+        Some(FreshContainer::Tuple(_)) | None => return,
+    };
+    let allocation = match op.origin.filter(|_| op.opcode == OpCode::Copy) {
+        Some(kind) => copy_kind_allocation_failure_table(kind),
+        None => opcode_allocation_failure_table(op.opcode),
+    };
+    if !keys_quiet {
+        return;
+    }
+    if allocation != AllocationFailure::Sized {
+        effects.nothrow = true;
+    }
+    if op.operands.iter().all(scalar) {
+        effects.may_call_python = false;
+        effects.may_access_arbitrary_heap = false;
+    }
 }
 
 /// Conditional CFG transfer applies Python truthiness just like `Bool`.

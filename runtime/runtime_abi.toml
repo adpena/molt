@@ -524,6 +524,7 @@ type = 3
 
 [[import]]
 name = "heap_alloc"
+allocation_failure = "fixed"
 return_contract = "raw_bits"
 type = 2
 
@@ -1714,6 +1715,7 @@ type = 3
 
 [[import]]
 name = "int_from_i64"
+allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 2
 
@@ -2297,6 +2299,15 @@ name = "dict_keys"
 type = 2
 
 # Existing C ABI: two native pointers and a u64 item count.
+# A compiled dict literal: two borrowed word ranges of keys and values and
+# their count, a compile-time count (`dict_from_pairs` is the C API's, whose
+# count is a run-time value).
+[[import]]
+name = "dict_literal"
+allocation_failure = "fixed"
+return_contract = "owned_object"
+type = 17
+
 [[import]]
 name = "dict_from_pairs"
 return_contract = "owned_object"
@@ -2651,6 +2662,7 @@ type = 4
 
 [[import]]
 name = "slice_new"
+allocation_failure = "fixed"
 type = 4
 
 [[import]]
@@ -2686,11 +2698,13 @@ type = 2
 # length, never boxed operands.
 [[import]]
 name = "tuple_from_values"
+allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3
 
 [[import]]
 name = "list_from_values"
+allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3
 
@@ -2727,6 +2741,7 @@ callable_arity = 1
 # payload, the molt_codegen_abi::literal_cell::LiteralKind word, the length.
 [[import]]
 name = "literal_cell_fill"
+allocation_failure = "fixed"
 return_contract = "borrowed_object"
 type = 18
 

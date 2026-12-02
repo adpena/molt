@@ -884,11 +884,15 @@ mod tests {
             // immortal, so nothing is released after the access.
             assert_eq!(run.runtime_calls, [RuntimeFn::LiteralCellFill, entry]);
             assert!(run.refcounts.is_empty(), "{opcode:?}: {:?}", run.refcounts);
-            // A name that cannot be built skips the access: None, the
-            // exception pending, nothing released.
+            // A name is a fixed-size literal: building it never fails, even
+            // where sized allocations do, so the access runs alike.
             let run = object_op(access, TirType::DynBox, &inputs, Some(true));
-            assert_eq!(run.results, [Value::Word(NONE_WORD)], "{opcode:?}");
-            assert_eq!(run.runtime_calls, [RuntimeFn::LiteralCellFill]);
+            assert_eq!(
+                run.results,
+                [Value::Word(literal_word(entry, &key(&args)))],
+                "{opcode:?}"
+            );
+            assert_eq!(run.runtime_calls, [RuntimeFn::LiteralCellFill, entry]);
             assert!(run.refcounts.is_empty());
         }
     }

@@ -35,7 +35,8 @@ mod tests {
     fn pending_byte_confirms_the_current_exception_only_when_set() {
         let probe = kernel!(; |b, inputs| -> () {
             let thread = b.thread_record_word();
-            let constructor = b.runtime_callee(RuntimeFn::IntFromI64);
+            // A sized constructor: the model fails it when asked to.
+            let constructor = b.runtime_callee(RuntimeFn::SetNew);
             b.call(constructor, &[inputs[0]]);
             let answer = exception_pending_word(b, thread);
             ((), vec![b.word_value(answer)])
@@ -43,9 +44,9 @@ mod tests {
         for (hint, fail, answer, confirm_calls) in
             [(0, false, 0, 0), (0xff, false, 0, 1), (1, true, 1, 1)]
         {
-            let run = run_with_pending_byte(&probe, &[Value::Word(i64::MAX as u64)], fail, hint);
+            let run = run_with_pending_byte(&probe, &[Value::Word(4)], fail, hint);
             assert_eq!(run.results, [Value::Word(answer)]);
-            assert_eq!(run.runtime_calls[0], RuntimeFn::IntFromI64);
+            assert_eq!(run.runtime_calls[0], RuntimeFn::SetNew);
             assert_eq!(
                 &run.runtime_calls[1..],
                 vec![RuntimeFn::ExceptionPending; confirm_calls]

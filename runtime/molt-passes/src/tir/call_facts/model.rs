@@ -103,8 +103,6 @@ pub enum FrameStateRefusal {
     EntryMarker,
     /// A home is stored out of its shape or not as a plain copy.
     HomeStore,
-    /// A home store boxes a heap integer that may fail.
-    HeapIntHome,
     /// A `frame_home_load` reads a home back.
     HomeLoad,
     /// A `frame_home_clear` (`del` of a local).
@@ -149,7 +147,6 @@ impl FrameStateRefusal {
             Self::CodegenPartition => "FrameState(CodegenPartition)",
             Self::EntryMarker => "FrameState(EntryMarker)",
             Self::HomeStore => "FrameState(HomeStore)",
-            Self::HeapIntHome => "FrameState(HeapIntHome)",
             Self::HomeLoad => "FrameState(HomeLoad)",
             Self::HomeClear => "FrameState(HomeClear)",
             Self::HomeTake => "FrameState(HomeTake)",

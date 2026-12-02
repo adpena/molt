@@ -45,8 +45,17 @@ import tomllib
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-ROOT_DEFAULT = Path(__file__).resolve().parents[1]
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
+
+from tools.op_kinds.schema import opcode_raises  # noqa: E402
+
+ROOT_DEFAULT = _REPO_ROOT
 BASELINE_REL = "tools/call_fact_coverage_baseline.json"
 OP_KINDS_REL = "runtime/molt-ir/src/tir/op_kinds.toml"
 
@@ -176,7 +185,7 @@ def _call_opcode_may_throw(root: Path) -> dict[str, bool]:
     for o in data.get("opcode", []):
         name = o.get("name", "")
         if any(k in name.lower() for k in ("call", "invoke", "ord_at")):
-            out[name] = bool(o.get("may_throw", True))
+            out[name] = opcode_raises(o)
     return out
 
 

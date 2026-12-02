@@ -677,8 +677,11 @@ fn finalizer_bearing_allocation_artifact_cannot_erase_fields() {
     assert_eq!(n_stores(&func), 1);
 }
 
+/// A tuple raises nothing (a fixed-size allocation), so a read wherever its
+/// definition is available forwards a reference-neutral member: on the normal
+/// path and in a handler a later check reaches alike.
 #[test]
-fn materialized_tuple_reads_require_success_and_a_reference_neutral_member() {
+fn materialized_tuple_reads_require_a_reference_neutral_member() {
     use molt_ir::OpKind;
 
     let mut func = TirFunction::new(
@@ -733,7 +736,7 @@ fn materialized_tuple_reads_require_success_and_a_reference_neutral_member() {
         },
     );
     let stats = super::forward_materialized_tuple_fields(&mut func, &mut AnalysisManager::new());
-    assert_eq!(stats.values_changed, 1);
+    assert_eq!(stats.values_changed, 2);
     let ops = &func.blocks[&func.entry_block].ops;
     assert_eq!(ops[3].origin, constructor.origin);
     assert_eq!(ops[3].operands, constructor.operands);
@@ -749,5 +752,11 @@ fn materialized_tuple_reads_require_success_and_a_reference_neutral_member() {
     assert_eq!(ops[8].opcode, OpCode::Index);
     assert_eq!(ops[9].opcode, OpCode::DecRef);
     assert_eq!(ops[9].operands, release.operands);
-    assert_eq!(func.blocks[&handler].ops[0].opcode, OpCode::Index);
+    assert_eq!(
+        (
+            func.blocks[&handler].ops[0].opcode,
+            &func.blocks[&handler].ops[0].operands
+        ),
+        (OpCode::Copy, &vec![two])
+    );
 }

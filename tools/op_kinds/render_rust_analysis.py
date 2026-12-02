@@ -4,6 +4,7 @@ from .primitive_effects import comparison_warning_pairs
 from .render_wire import kind_ref
 
 from .schema import (
+    FRESH_CONTAINER_RULES,
     _BOXED_ALLOCATION_LAYOUT_RULES,
     _CHECKED_DEMOTION_RULES,
     _METHOD_LOOKUP_RULES,
@@ -997,6 +998,20 @@ def _render_simple_opcode_rule_table(
 
 def _render_residual_tir_semantic_roles(opcodes: list[dict], data: dict) -> str:
     parts = [
+        _render_simple_opcode_rule_table(
+            opcodes,
+            data,
+            table_key="fresh_container_rules",
+            enum_name="FreshContainerRule",
+            fn_name="opcode_fresh_container_rule_table",
+            variants=FRESH_CONTAINER_RULES,
+            docs=[
+                "The container an operation builds fresh from its operands",
+                "(`TirOp::fresh_container`); the preserved carriers' twin is",
+                "`copy_kind_fresh_container_table`.",
+            ],
+        ),
+        "\n",
         _render_simple_opcode_rule_table(
             opcodes,
             data,

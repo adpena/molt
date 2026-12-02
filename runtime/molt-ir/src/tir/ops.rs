@@ -5,6 +5,18 @@ use super::types::TirType;
 use super::values::ValueId;
 use crate::ir::ParameterCustody;
 
+/// A container an op builds fresh from its operands
+/// ([`TirOp::fresh_container`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshContainer<'a> {
+    /// A tuple of these items, in order.
+    Tuple(&'a [ValueId]),
+    /// A dict of these alternating keys and values, in insertion order.
+    Dict(&'a [ValueId]),
+    /// A set of these members.
+    Set(&'a [ValueId]),
+}
+
 /// Dialect namespace for operations (MLIR-style).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum Dialect {
@@ -1169,6 +1181,35 @@ impl TirOp {
             self.attrs.get(ASYNC_WORK_POLL_ATTR),
             Some(AttrValue::Bool(true))
         )
+    }
+
+    /// The container this op builds fresh from its operands, when it does:
+    /// the typed constructor and the frontend's preserved carrier (a `Copy`
+    /// with origin `tuple_new`, `dict_new` or `set_new`) lower alike, so this
+    /// is the one recognizer for both spellings (generated:
+    /// `fresh_container_rules`, `copy_kind_fresh_container`).
+    #[inline]
+    pub fn fresh_container(&self) -> Option<FreshContainer<'_>> {
+        use super::op_kinds_generated::{
+            FreshContainerRule, copy_kind_fresh_container_table, opcode_fresh_container_rule_table,
+        };
+        if self.results.len() != 1 {
+            return None;
+        }
+        let rule = if self.opcode == OpCode::Copy {
+            copy_kind_fresh_container_table(self.origin?)
+        } else {
+            opcode_fresh_container_rule_table(self.opcode)
+        };
+        let operands = self.operands.as_slice();
+        match rule {
+            FreshContainerRule::Tuple => Some(FreshContainer::Tuple(operands)),
+            FreshContainerRule::Dict if operands.len().is_multiple_of(2) => {
+                Some(FreshContainer::Dict(operands))
+            }
+            FreshContainerRule::Set => Some(FreshContainer::Set(operands)),
+            FreshContainerRule::Dict | FreshContainerRule::None => None,
+        }
     }
 
     /// The exact type proved for this op's result.

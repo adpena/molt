@@ -214,14 +214,20 @@ fn make_func_with_block(ops: Vec<TirOp>) -> TirFunction {
     })
 }
 
+/// A literal's fixed-size allocation raises nothing, so its check goes; a
+/// sized allocation (a set literal's inserts can grow it) and a key whose
+/// hash may run code keep theirs.
 #[test]
-fn aggregate_allocation_and_callback_failures_keep_their_exception_checks() {
-    for opcode in [
-        OpCode::BuildList,
-        OpCode::BuildTuple,
-        OpCode::BuildDict,
-        OpCode::BuildSet,
-        OpCode::BuildSlice,
+fn fixed_literals_drop_their_checks_and_raising_ones_keep_them() {
+    for (opcode, operands, keeps) in [
+        (OpCode::BuildList, vec![], false),
+        (OpCode::BuildTuple, vec![], false),
+        (OpCode::BuildSlice, vec![], false),
+        // No key to hash: only the fixed table remains.
+        (OpCode::BuildDict, vec![], false),
+        // An untyped key's `__hash__` may raise.
+        (OpCode::BuildDict, vec![ValueId(1), ValueId(2)], true),
+        (OpCode::BuildSet, vec![], true),
     ] {
         let mut function = make_func_with_block(vec![
             make_check_exception(),
@@ -231,7 +237,7 @@ fn aggregate_allocation_and_callback_failures_keep_their_exception_checks() {
                 callee: None,
                 dialect: Dialect::Molt,
                 opcode,
-                operands: vec![],
+                operands: operands.clone(),
                 results: vec![ValueId(0)],
                 attrs: AttrDict::default(),
                 source_span: None,
@@ -242,9 +248,10 @@ fn aggregate_allocation_and_callback_failures_keep_their_exception_checks() {
         let ops = &function.blocks[&function.entry_block].ops;
         let allocation = ops.iter().position(|op| op.opcode == opcode).unwrap();
         assert_eq!(
-            ops[allocation + 1].opcode,
-            OpCode::CheckException,
-            "{opcode:?} can fail even with no elements"
+            ops.get(allocation + 1).map(|op| op.opcode) == Some(OpCode::CheckException),
+            keeps,
+            "{opcode:?} with {} operands",
+            operands.len()
         );
     }
 }
@@ -312,14 +319,16 @@ fn redundant_check_after_pure_ops_dropped() {
     assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
 }
 
+/// Full-width boxing allocates a fixed-size int: it raises nothing, so the
+/// check after it observes nothing, locally or in a successor.
 #[test]
-fn full_width_boxing_preserves_local_and_successor_exception_edges() {
+fn full_width_boxing_raises_nothing_locally_or_across_cfg() {
     use crate::tir::op_kinds_generated::{GvnNumberingRole, opcode_gvn_numbering_role_table};
 
     assert_eq!(
         opcode_gvn_numbering_role_table(OpCode::BoxVal),
         GvnNumberingRole::Never,
-        "a repeated box can independently fail allocation"
+        "each box makes a new object"
     );
     for split_block in [false, true] {
         let boxed = TirOp {
@@ -345,21 +354,21 @@ fn full_width_boxing_preserves_local_and_successor_exception_edges() {
             make_func_with_block(ops)
         };
         let stats = run(&mut func);
-        assert_eq!(stats.ops_removed, 0, "split_block={split_block}");
+        assert_eq!(stats.ops_removed, 1, "split_block={split_block}");
         assert_eq!(
             func.blocks
                 .values()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::CheckException)
                 .count(),
-            2,
-            "successful input materialization cannot prove boxing non-throwing"
+            1,
+            "the check after the box observes nothing"
         );
     }
 }
 
 #[test]
-fn untargeted_observers_preserve_literal_and_poll_failures_locally_and_across_cfg() {
+fn untargeted_observers_preserve_poll_failures_and_literals_raise_nothing() {
     for literal in [
         None,
         Some(OpCode::ConstStr),
@@ -393,9 +402,12 @@ fn untargeted_observers_preserve_literal_and_poll_failures_locally_and_across_cf
                 ops.push(make_check_exception());
                 make_func_with_block(ops)
             };
+            // A literal allocates a fixed size and raises nothing: one check
+            // after it goes. A poll's work may raise, so every check stays.
+            let removed = usize::from(literal.is_some());
             let stats = run(&mut func);
             assert_eq!(
-                stats.ops_removed, 0,
+                stats.ops_removed, removed,
                 "{literal:?} split_block={split_block}: observation does not clear pending state"
             );
             assert_eq!(
@@ -404,7 +416,7 @@ fn untargeted_observers_preserve_literal_and_poll_failures_locally_and_across_cf
                     .flat_map(|block| &block.ops)
                     .filter(|op| op.opcode == OpCode::CheckException)
                     .count(),
-                3
+                3 - removed
             );
         }
     }

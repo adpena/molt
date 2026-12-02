@@ -175,9 +175,10 @@ fn source_line(func: &TirFunction, step: &StepLoop) -> String {
 /// The items of the tuple a step loop iterates, when the function builds it.
 fn tuple_items(func: &TirFunction, facts: &StepLoopFacts, step: &StepLoop) -> Option<Vec<ValueId>> {
     let op = facts.def_use.root_op(func, step.iterable)?;
-    let built = op.opcode == OpCode::BuildTuple
-        || (op.opcode == OpCode::Copy && op.origin == Some(molt_ir::OpKind::TupleNew));
-    (built && op.results.len() == 1).then(|| op.operands.clone())
+    match op.fresh_container()? {
+        crate::tir::ops::FreshContainer::Tuple(items) => Some(items.to_vec()),
+        crate::tir::ops::FreshContainer::Dict(_) | crate::tir::ops::FreshContainer::Set(_) => None,
+    }
 }
 
 fn plan(

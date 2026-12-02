@@ -194,8 +194,7 @@ fn assert_entry_only_allocas(llvm_fn: FunctionValue<'_>, ir: &str) {
 }
 
 #[test]
-fn constructor_operands_box_each_distinct_operand_once_and_stop_at_first_failure() {
-    let none = nanbox::QNAN | nanbox::TAG_NONE;
+fn constructor_operands_box_each_distinct_operand_once_and_never_branch_on_a_box() {
     for constructor in OperandConstructor::ALL {
         let ctx = Context::create();
         let backend = make_constructor_backend(&ctx);
@@ -213,9 +212,6 @@ fn constructor_operands_box_each_distinct_operand_once_and_stop_at_first_failure
         };
         let label = constructor.label();
         let boxes = at("call i64 @molt_int_from_i64(");
-        // A heap box is checked against None, which the runtime returns exactly
-        // when its allocation raised; boxing needs no exception poll.
-        let checks = at(&format!("label %{label}_abort"));
         let construct = at(&format!("call i64 @{}(", constructor.symbol()));
         let releases = at("call void @__molt_inline_release(");
         assert_eq!(
@@ -223,47 +219,27 @@ fn constructor_operands_box_each_distinct_operand_once_and_stop_at_first_failure
             2,
             "{constructor:?}: one box per distinct operand keeps the repeated word's identity: {ir}"
         );
-        assert_eq!(
-            checks.len(),
-            2,
-            "{constructor:?}: each minted box branches to the failure block: {ir}"
-        );
+        // A full-range int box is a fixed allocation (verified-subset
+        // contract, "Allocation failure"): its failure ends the process, so
+        // no box branches, polls or publishes None.
         assert!(
-            !ir.contains_execution("@molt_exception_pending("),
-            "{constructor:?}: a box reports failure through its word: {ir}"
+            !ir.contains_execution(&format!("%{label}_abort"))
+                && !ir.contains_execution("@molt_exception_pending("),
+            "{constructor:?}: a fixed box has no failure path: {ir}"
         );
         assert_eq!(construct.len(), 1, "{constructor:?}: {ir}");
         assert!(
-            boxes[0] < checks[0]
-                && checks[0] < boxes[1]
-                && boxes[1] < checks[1]
-                && checks[1] < construct[0],
-            "{constructor:?}: a failed box skips every later box and the constructor: {ir}"
+            boxes[0] < boxes[1] && boxes[1] < construct[0],
+            "{constructor:?}: every operand is boxed before the constructor: {ir}"
         );
         assert_eq!(
             releases.len(),
             2,
-            "{constructor:?}: each minted owner is released exactly once on both paths: {ir}"
+            "{constructor:?}: each minted owner is released exactly once: {ir}"
         );
         assert!(
             releases.iter().all(|&release| release > construct[0]),
             "{constructor:?}: minted owners outlive the constructor's retain: {ir}"
-        );
-        let constructed = if matches!(
-            constructor,
-            OperandConstructor::PreservedSlice | OperandConstructor::DirectSlice
-        ) {
-            "molt_slice_new".to_string()
-        } else {
-            format!("{label}_constructed")
-        };
-        assert!(
-            ir.contains_execution(&format!("%{label}_result = phi i64 [ %{constructed}, ")),
-            "{constructor:?}: {ir}"
-        );
-        assert!(
-            ir.contains_execution(&format!("[ {none}, %{label}_abort")),
-            "{constructor:?}: a failed box publishes None with its exception pending: {ir}"
         );
         assert_eq!(
             ir.contains_execution("alloca i64, i64"),
@@ -299,7 +275,7 @@ fn slice_bounds_are_direct_operands_padded_with_none() {
     let empty_ir = without_bounds.print_to_string().to_string();
     assert!(
         start_ir.contains_execution(&format!(
-            "%slice_constructed = call i64 @molt_slice_new(i64 %boxed_int, i64 {none}, i64 {none})"
+            "%slice_result = call i64 @molt_slice_new(i64 %boxed_int, i64 {none}, i64 {none})"
         )),
         "the present bound is boxed once and the omitted bounds are None: {start_ir}"
     );
@@ -471,7 +447,6 @@ pub static ABI: u8 = 0;
 const NONE: u64 = @NONE@;
 static mut PENDING: u8 = 0;
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-static FAIL: AtomicU64 = AtomicU64::new(0);
 static CTOR_FAIL: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static RESULT: AtomicU64 = AtomicU64::new(0);
@@ -484,10 +459,8 @@ static RETAINED_LEN: AtomicU64 = AtomicU64::new(0);
 fn molt_int_from_i64(value: i64) -> u64 {
     let attempt = ATTEMPTS.fetch_add(1, SeqCst) + 1;
     assert_eq!(value, if attempt == 1 { 1_i64 << 62 } else { (1_i64 << 62) + (1_i64 << 31) });
-    if FAIL.load(SeqCst) == attempt {
-        unsafe { PENDING = 1; *core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD).cast::<u8>() = 1; }
-        return NONE;
-    }
+    // A mint is a fixed allocation: its failure ends the process, so it
+    // always returns an object (verified-subset contract, "Allocation failure").
     assert!(attempt <= 2, "one box per distinct operand");
     if attempt == 1 { FIRST.store(1, SeqCst) } else { SECOND.store(1, SeqCst) }
     0x7ffc000000000100 + attempt
@@ -514,7 +487,7 @@ unsafe fn words<'a>(address: u64, len: u64) -> &'a [u64] {
 }
 fn construct(values: &[u64]) -> u64 {
     CALLS.fetch_add(1, SeqCst);
-    assert_eq!(molt_exception_pending(), 0, "no constructor runs after a failed box");
+    assert_eq!(molt_exception_pending(), 0, "a constructor runs with no exception pending");
     let expected = [EXPECTED[0].load(SeqCst), EXPECTED[1].load(SeqCst), EXPECTED[2].load(SeqCst)];
     assert_eq!(values, &expected, "one box per distinct operand, in operand order");
     for (word, refs) in [(0x7ffc000000000101, &FIRST), (0x7ffc000000000102, &SECOND)] {
@@ -562,12 +535,11 @@ unsafe fn molt_guarded_class_def(
     construct(&[bases[0], attrs[0], attrs[1]])
 }
 #[no_mangle]
-pub extern "C" fn fixed_reset(failure: u64, ctor_failure: u64) {
+pub extern "C" fn fixed_reset(ctor_failure: u64) {
     assert_eq!(fixed_live(), 0);
     ATTEMPTS.store(0, SeqCst);
     CALLS.store(0, SeqCst);
     RETAINED_LEN.store(0, SeqCst);
-    FAIL.store(failure, SeqCst);
     CTOR_FAIL.store(ctor_failure, SeqCst);
     unsafe { PENDING = 0; }
 }
@@ -676,7 +648,6 @@ pub extern "C" fn molt_refcount_admission_attached(context: u64) -> u64 {
 const HARNESS: &str = r#"
 const NONE: u64 = @NONE@;
 const REPEATED: [u64; 3] = [0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102];
-const EVERY_FAILURE: [(u64, u64); 4] = [(0, 0), (1, 0), (2, 0), (0, 1)];
 
 extern "C" {
     fn fixed_execution_context() -> u64;
@@ -704,7 +675,7 @@ extern "C" {
     fn fixed_preserved_slice_discard(context: u64);
     #[link_name = "fixed_direct_slice_discard@EXECUTION_SUFFIX@"]
     fn fixed_direct_slice_discard(context: u64);
-    fn fixed_reset(failure: u64, ctor_failure: u64);
+    fn fixed_reset(ctor_failure: u64);
     fn fixed_expect(first: u64, second: u64, third: u64);
     fn fixed_live() -> u64;
     fn fixed_attempts() -> u64;
@@ -719,28 +690,20 @@ fn run(
     name: &str,
     construct: unsafe extern "C" fn(u64) -> u64,
     words: [u64; 3],
-    failures: &[(u64, u64)],
+    ctor_failures: &[u64],
 ) {
     let boxes = [0x7ffc000000000101u64, 0x7ffc000000000102].iter().filter(|word| words.contains(word)).count() as u64;
     let retained = words.iter().filter(|&&word| word != NONE).count() as u64;
-    for &(failure, ctor_failure) in failures {
+    for &ctor_failure in ctor_failures {
         unsafe {
-            fixed_reset(failure, ctor_failure);
+            fixed_reset(ctor_failure);
             fixed_expect(words[0], words[1], words[2]);
             let result = construct(fixed_execution_context());
-            let success = failure == 0 && ctor_failure == 0;
-            let case = (name, failure, ctor_failure);
+            let success = ctor_failure == 0;
+            let case = (name, ctor_failure);
             assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case:?}");
-            assert_eq!(
-                fixed_attempts(),
-                if failure == 0 { boxes } else { failure },
-                "boxing stops at the first failure: {case:?}"
-            );
-            assert_eq!(
-                fixed_calls(),
-                u64::from(failure == 0),
-                "no constructor runs after a failed box: {case:?}"
-            );
+            assert_eq!(fixed_attempts(), boxes, "every distinct operand is boxed once: {case:?}");
+            assert_eq!(fixed_calls(), 1, "a box never fails, so the constructor runs: {case:?}");
             assert_eq!(
                 fixed_live(),
                 if success { retained + 1 } else { 0 },
@@ -760,50 +723,41 @@ fn run(
 }
 
 fn main() {
-    for (name, construct) in [
-        ("tuple", fixed_tuple as unsafe extern "C" fn(u64) -> u64),
-        ("list", fixed_list),
-        ("class", fixed_class),
-        ("slice", fixed_slice),
-        ("preserved_slice", fixed_preserved_slice),
-        ("direct_slice", fixed_direct_slice),
+    // Tuple, list and slice constructors are fixed allocations and never fail;
+    // a class definition may raise with its exception pending.
+    for (name, construct, ctor_failures) in [
+        ("tuple", fixed_tuple as unsafe extern "C" fn(u64) -> u64, &[0][..]),
+        ("list", fixed_list, &[0][..]),
+        ("class", fixed_class, &[0, 1][..]),
+        ("slice", fixed_slice, &[0][..]),
+        ("preserved_slice", fixed_preserved_slice, &[0][..]),
+        ("direct_slice", fixed_direct_slice, &[0][..]),
     ] {
-        run(name, construct, REPEATED, &EVERY_FAILURE);
+        run(name, construct, REPEATED, ctor_failures);
     }
-    run("slice_start", fixed_slice_start, [0x7ffc000000000101, NONE, NONE], &[(0, 0), (1, 0), (0, 1)]);
-    run("slice_empty", fixed_slice_empty, [NONE; 3], &[(0, 0), (0, 1)]);
+    run("slice_start", fixed_slice_start, [0x7ffc000000000101, NONE, NONE], &[0]);
+    run("slice_empty", fixed_slice_empty, [NONE; 3], &[0]);
     for (name, discard) in [
         ("tuple", fixed_tuple_discard as unsafe extern "C" fn(u64)),
         ("slice", fixed_slice_discard),
         ("preserved_slice", fixed_preserved_slice_discard),
         ("direct_slice", fixed_direct_slice_discard),
     ] {
-        for failure in [0, 1, 2] {
-            unsafe {
-                fixed_reset(failure, 0);
-                fixed_expect(REPEATED[0], REPEATED[1], REPEATED[2]);
-                discard(fixed_execution_context());
-                let case = (name, failure);
-                assert_eq!(fixed_live(), 0, "a discarded owner is released: {case:?}");
-                assert_eq!(
-                    fixed_attempts(),
-                    if failure == 0 { 2 } else { failure },
-                    "{case:?}"
-                );
-                assert_eq!(fixed_calls(), u64::from(failure == 0), "{case:?}");
-                assert_eq!(
-                    molt_exception_pending(fixed_execution_context()),
-                    u64::from(failure != 0),
-                    "{case:?}"
-                );
-            }
+        unsafe {
+            fixed_reset(0);
+            fixed_expect(REPEATED[0], REPEATED[1], REPEATED[2]);
+            discard(fixed_execution_context());
+            assert_eq!(fixed_live(), 0, "a discarded owner is released: {name}");
+            assert_eq!(fixed_attempts(), 2, "{name}");
+            assert_eq!(fixed_calls(), 1, "{name}");
+            assert_eq!(molt_exception_pending(fixed_execution_context()), 0, "{name}");
         }
     }
 }
 "#;
 
 #[test]
-fn constructor_operands_execute_identity_failures_and_discarded_results() {
+fn constructor_operands_execute_identity_and_discarded_results() {
     let rustc = native_object_execution::rustc_path();
     let ctx = Context::create();
     let backend = make_constructor_backend(&ctx);
@@ -900,14 +854,11 @@ static mut PENDING: u8 = 0;
 static PENDING_ERROR: AtomicU64 = AtomicU64::new(0);
 static mut TASK_BUF: [u64; 16] = [0; 16];
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-static FAIL: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static NEWS: AtomicU64 = AtomicU64::new(0);
 static GROWS: AtomicU64 = AtomicU64::new(0);
 static INSERTS: AtomicU64 = AtomicU64::new(0);
 static BUILDER_FAIL: AtomicU64 = AtomicU64::new(0);
-static DICT_FAIL: AtomicU64 = AtomicU64::new(0);
-static INSERT_FAIL: AtomicU64 = AtomicU64::new(0);
 static FIRST: AtomicU64 = AtomicU64::new(0);
 static SECOND: AtomicU64 = AtomicU64::new(0);
 static RESULT: AtomicU64 = AtomicU64::new(0);
@@ -917,7 +868,6 @@ static TASK_REFS: AtomicU64 = AtomicU64::new(0);
 static EXISTING_REFS: AtomicU64 = AtomicU64::new(0);
 static OTHER_REFS: AtomicU64 = AtomicU64::new(0);
 static OWNED_CASE: AtomicU64 = AtomicU64::new(0);
-static ABORTS: AtomicU64 = AtomicU64::new(0);
 static EXTRACTS: AtomicU64 = AtomicU64::new(0);
 static POSTCALLS: AtomicU64 = AtomicU64::new(0);
 static BINDS: AtomicU64 = AtomicU64::new(0);
@@ -939,7 +889,6 @@ static HOME_HELD: AtomicU64 = AtomicU64::new(0);
 static HOME_REENTER: AtomicU64 = AtomicU64::new(0);
 static HOME_REENTRIES: AtomicU64 = AtomicU64::new(0);
 static HOME_SUCCESSES: AtomicU64 = AtomicU64::new(0);
-static HOME_FAILURE_HANDLERS: AtomicU64 = AtomicU64::new(0);
 static HOME_ORIGINS: AtomicU64 = AtomicU64::new(0);
 
 fn home_pair() -> (u64, u64) {
@@ -960,10 +909,6 @@ fn molt_frame_home_load(home: u64) -> u64 {
         HOME_RAW => {
             if pending() { return HOME_MISSING; }
             let boxed = molt_int_from_i64(bits as i64);
-            if pending() {
-                assert_eq!(home_pair(), (HOME_RAW, bits));
-                return HOME_MISSING;
-            }
             unsafe { HOME = [HOME_PLAIN, boxed]; }
             boxed
         }
@@ -982,14 +927,13 @@ fn molt_frame_home_take(home: u64) -> u64 {
     value
 }
 #[no_mangle]
-pub extern "C" fn fam_home_reset(failure: u64, reenter: u64) {
-    fam_reset(failure);
+pub extern "C" fn fam_home_reset(reenter: u64) {
+    fam_reset();
     assert_eq!(HOME_HELD.load(SeqCst), 0);
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
     HOME_REENTER.store(reenter, SeqCst);
     HOME_REENTRIES.store(0, SeqCst);
     HOME_SUCCESSES.store(0, SeqCst);
-    HOME_FAILURE_HANDLERS.store(0, SeqCst);
     HOME_ORIGINS.store(0, SeqCst);
     // A transferred old binding, or a cell handle, starts with one owner.
     if reenter != 0 { EXISTING_REFS.store(1, SeqCst); }
@@ -1044,18 +988,12 @@ fn fam_home_store_check(view: u64)  {
     assert_eq!(FIRST.load(SeqCst), 1, "the home, not call preparation, owns the box");
 }
 fn fam_home_store_failed()  {
-    assert!(pending(), "only the authored exceptional edge reaches this handler");
-    assert_eq!(HOME_FAILURE_HANDLERS.fetch_add(1, SeqCst), 0);
-    assert_eq!(HOME_SUCCESSES.load(SeqCst), 0);
-    assert_eq!(HOME_REENTRIES.load(SeqCst), 1);
-    assert_eq!(home_pair(), (HOME_RAW, FIRST_RAW as u64));
-    assert_eq!(PENDING_ERROR.load(SeqCst), 0xb001);
+    panic!("a home store boxes a fixed allocation, which never raises");
 }
 #[no_mangle]
-pub extern "C" fn fam_home_route_check(failure: u64) {
-    assert_eq!(HOME_SUCCESSES.load(SeqCst), u64::from(failure == 0));
-    assert_eq!(HOME_FAILURE_HANDLERS.load(SeqCst), u64::from(failure != 0));
-    assert_eq!(HOME_ORIGINS.load(SeqCst), u64::from(failure != 0), "one Origin per failed store");
+pub extern "C" fn fam_home_route_check() {
+    assert_eq!(HOME_SUCCESSES.load(SeqCst), 1);
+    assert_eq!(HOME_ORIGINS.load(SeqCst), 0, "no store raised");
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
 }
 fn fam_home_cell_check(view: u64, taken: u64)  {
@@ -1101,11 +1039,9 @@ fn owned_result() -> u64 {
 
 fn molt_int_from_i64(value: i64) -> u64 {
     assert!(!pending(), "boxing must stop at the first pending error");
-    let attempt = ATTEMPTS.fetch_add(1, SeqCst) + 1;
-    if FAIL.load(SeqCst) == attempt {
-        PENDING_ERROR.store(0xb000 + attempt, SeqCst);
-        return raise();
-    }
+    // A mint is a fixed allocation: its failure ends the process, so it
+    // always returns an object (verified-subset contract, "Allocation failure").
+    ATTEMPTS.fetch_add(1, SeqCst);
     let (word, refs) = match value {
         FIRST_RAW => (0x7ffc000000000101, &FIRST),
         SECOND_RAW => (0x7ffc000000000102, &SECOND),
@@ -1138,20 +1074,11 @@ fn molt_dec_ref_obj(word: u64)  {
             molt_dec_ref_obj(unsafe { core::ptr::addr_of!(TASK_BUF[index]).read() });
         }
     } else if word == EXISTING && HOME_REENTER.load(SeqCst) == 1 {
-        // A displaced old binding reenters after complete publication. On OOM
-        // it observes the unchanged raw new binding and the original error.
+        // A displaced old binding reenters after complete publication.
         HOME_REENTRIES.fetch_add(1, SeqCst);
-        if pending() {
-            assert_eq!(home_pair(), (HOME_RAW, FIRST_RAW as u64));
-            assert_eq!(PENDING_ERROR.load(SeqCst), 0xb001);
-        } else {
-            assert_eq!(home_pair(), (HOME_PLAIN, 0x7ffc000000000101));
-            assert_eq!(FIRST.load(SeqCst), 1);
-        }
-    } else if matches!(word, EXISTING | OTHER) && pending() {
-        // An adopted input's finalizer can raise. The runtime's canonical
-        // call-input release boundary preserves the earlier boxing exception.
-        PENDING_ERROR.store(0xd00d, SeqCst);
+        assert!(!pending());
+        assert_eq!(home_pair(), (HOME_PLAIN, 0x7ffc000000000101));
+        assert_eq!(FIRST.load(SeqCst), 1);
     }
 }
 
@@ -1164,7 +1091,7 @@ fn release_words(words: &[u64]) {
     for &word in words { molt_dec_ref_obj(word); }
 }
 fn check_adopted_refs(first: u64, second: u64) {
-    assert!(!pending(), "a failed box must skip the consumer entirely");
+    assert!(!pending(), "a consumer runs with no exception pending");
     assert_eq!(FIRST.load(SeqCst), first, "one owner per transferred raw position, plus any borrow");
     assert_eq!(SECOND.load(SeqCst), second);
     let existing = if OWNED_CASE.load(SeqCst) == 7 { 0 } else { 2 };
@@ -1184,22 +1111,7 @@ fn molt_call_inputs_release(callable: u64, pointer: u64, count: u64)  {
         release_words(words);
         return;
     }
-    assert!(pending(), "uncalled inputs retire only after boxing failure");
-    assert_eq!(EXTRACTS.load(SeqCst), 0, "failed boxing skips later raw extraction");
-    ABORTS.fetch_add(1, SeqCst);
-    let (expected_callable, expected): (u64, &[u64]) = match OWNED_CASE.load(SeqCst) {
-        0 | 4 | 8 => (0, &[EXISTING, EXISTING, OTHER]),
-        1 => (EXISTING, &[EXISTING, OTHER]),
-        5 | 6 => (0, &[BUILDER]),
-        7 => (0, &[NONE, NONE, NONE]),
-        other => panic!("unknown owned case {other}"),
-    };
-    assert_eq!(callable, expected_callable, "callable cleanup is separate and last");
-    assert_eq!(words, expected, "snapshot every adopted position before the first box");
-    let first_error = PENDING_ERROR.load(SeqCst);
-    release_words(words);
-    molt_dec_ref_obj(callable);
-    PENDING_ERROR.store(first_error, SeqCst);
+    panic!("only a failed box skipped a call after its inputs were adopted, and a box never fails");
 }
 #[allow(clippy::too_many_arguments, reason = "the body takes the intrinsic ABI's parameters one for one")]
 fn fam_owned_target(
@@ -1359,18 +1271,19 @@ fn molt_call_indirect_ic(_site: u64, callable: u64, builder: u64) -> u64 {
 }
 fn molt_call_bind_ic_owned(_site: u64, callable: u64, builder: u64) -> u64 {
     BINDS.fetch_add(1, SeqCst);
-    assert!(!pending(), "a failed callable box skips the owned builder consumer");
+    assert!(!pending(), "the owned builder consumer runs with no exception pending");
     assert_eq!((callable, builder), (0x7ffc000000000101, BUILDER));
     assert_eq!((FIRST.load(SeqCst), BUILDER_REFS.load(SeqCst)), (1, 1));
     molt_dec_ref_obj(builder);
     molt_dec_ref_obj(callable);
     owned_result()
 }
-unsafe fn molt_dict_from_pairs(keys: *const u64, values: *const u64, len: u64) -> u64 {
+unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u64 {
     assert_eq!(len, 2);
-    assert!(!pending(), "the constructor is skipped after a boxing failure");
+    // A dict literal is a fixed allocation over keys that hash without code:
+    // it never raises.
+    assert!(!pending(), "the constructor runs with no exception pending");
     assert_eq!(ATTEMPTS.load(SeqCst), 2, "full pairs are materialized before construction");
-    if DICT_FAIL.load(SeqCst) != 0 { return raise(); }
     assert_eq!(DICT_REFS.swap(1, SeqCst), 0);
     ENTRIES_LEN.store(0, SeqCst);
     for index in 0..len as usize {
@@ -1378,11 +1291,6 @@ unsafe fn molt_dict_from_pairs(keys: *const u64, values: *const u64, len: u64) -
         assert_eq!((key, value), [(0x7ffc000000000101, 0x7ffc000000000101), (0x7ffc000000000102, 0x7ffc000000000101)][index],
             "the two borrowed ranges preserve repeated value identity");
         INSERTS.fetch_add(1, SeqCst);
-        if INSERT_FAIL.load(SeqCst) == index as u64 + 1 {
-            let result = raise();
-            molt_dec_ref_obj(DICT);
-            return result;
-        }
         let len = ENTRIES_LEN.load(SeqCst) as usize;
         for (offset, word) in [key, value].into_iter().enumerate() {
             molt_inc_ref_obj(word);
@@ -1402,7 +1310,7 @@ fn molt_task_new(_poll: u64, size: u64, kind: u64) -> u64 {
     task_handle()
 }
 #[no_mangle]
-pub extern "C" fn fam_reset(failure: u64) {
+pub extern "C" fn fam_reset() {
     assert_eq!(fam_live(), 0);
     for counter in [
         &ATTEMPTS,
@@ -1411,28 +1319,22 @@ pub extern "C" fn fam_reset(failure: u64) {
         &GROWS,
         &INSERTS,
         &BUILDER_FAIL,
-        &DICT_FAIL,
-        &INSERT_FAIL,
         &ARGS_LEN,
         &ENTRIES_LEN,
         &EXPECTED_LEN,
         &PENDING_ERROR,
         &OWNED_CASE,
-        &ABORTS,
         &EXTRACTS,
         &POSTCALLS,
         &BINDS,
     ] {
         counter.store(0, SeqCst);
     }
-    FAIL.store(failure, SeqCst);
     unsafe { PENDING = 0; }
 }
 #[no_mangle]
-pub extern "C" fn fam_inject(builder: u64, dict: u64, insert: u64) {
+pub extern "C" fn fam_inject(builder: u64) {
     BUILDER_FAIL.store(builder, SeqCst);
-    DICT_FAIL.store(dict, SeqCst);
-    INSERT_FAIL.store(insert, SeqCst);
 }
 #[no_mangle]
 pub extern "C" fn fam_expect(len: u64, first: u64, second: u64, third: u64) {
@@ -1496,7 +1398,6 @@ pub extern "C" fn fam_seed_owned(case: u64) {
 #[no_mangle]
 pub extern "C" fn fam_pending_error() -> u64 { PENDING_ERROR.load(SeqCst) }
 #[no_mangle]
-pub extern "C" fn fam_aborts() -> u64 { ABORTS.load(SeqCst) }
 #[no_mangle]
 pub extern "C" fn fam_postcalls() -> u64 { POSTCALLS.load(SeqCst) }
 #[no_mangle]
@@ -1741,10 +1642,10 @@ pub extern "C" fn molt_call_bind_ic_owned_attached(context: u64, _site: u64, cal
     molt_call_bind_ic_owned(_site, callable, builder)
 }
 
-#[export_name = "molt_dict_from_pairs@EXECUTION_SUFFIX@"]
-pub unsafe extern "C" fn molt_dict_from_pairs_attached(context: u64, keys: *const u64, values: *const u64, len: u64) -> u64 {
-    assert_eq!(context, fixed_execution_context(), "molt_dict_from_pairs forwards its attached context");
-    unsafe { molt_dict_from_pairs(keys, values, len) }
+#[export_name = "molt_dict_literal@EXECUTION_SUFFIX@"]
+pub unsafe extern "C" fn molt_dict_literal_attached(context: u64, keys: *const u64, values: *const u64, len: u64) -> u64 {
+    assert_eq!(context, fixed_execution_context(), "molt_dict_literal forwards its attached context");
+    unsafe { molt_dict_literal(keys, values, len) }
 }
 
 // The poll's frame-size word, which a compiled poll's own object defines
@@ -1848,15 +1749,14 @@ extern "C" {
     fn fam_home_cell(context: u64, cell: u64);
     #[link_name = "fam_home_private_cell@EXECUTION_SUFFIX@"]
     fn fam_home_private_cell(context: u64, cell: u64);
-    fn fam_home_reset(failure: u64, reenter: u64);
-    fn fam_home_route_check(failure: u64);
+    fn fam_home_reset(reenter: u64);
+    fn fam_home_route_check();
     fn fam_seed_owned(case: u64);
     fn fam_pending_error() -> u64;
-    fn fam_aborts() -> u64;
     fn fam_postcalls() -> u64;
     fn fam_binds() -> u64;
-    fn fam_reset(failure: u64);
-    fn fam_inject(builder: u64, dict: u64, insert: u64);
+    fn fam_reset();
+    fn fam_inject(builder: u64);
     fn fam_expect(len: u64, first: u64, second: u64, third: u64);
     fn fam_live() -> u64;
     fn fam_first_refs() -> u64;
@@ -1885,7 +1785,7 @@ fn settle(case: &str, result: u64, success: bool) {
 
 fn main() {
     unsafe {
-        fam_reset(0);
+        fam_reset();
         assert_eq!(fam_isinstance(fixed_execution_context()), TRUE, "isinstance");
         assert_eq!(
             (fam_attempts(), fam_calls()),
@@ -1894,136 +1794,89 @@ fn main() {
         );
         settle("isinstance", TRUE, true);
 
-        for failure in [0, 1] {
-            let success = failure == 0;
-            let case = format!("abs {failure}");
-            fam_reset(failure);
-            let result = fam_abs(fixed_execution_context());
-            assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
-            assert_eq!(fam_calls(), u64::from(success), "{case}: a failed box skips the call");
-            assert_eq!(fam_live(), u64::from(success), "{case}: the box dies after the call");
-            settle(&case, result, success);
+        // Every full-range int box is a fixed allocation: its failure ends the
+        // process, so each consumer below runs once its operands are boxed.
+        fam_reset();
+        let result = fam_abs(fixed_execution_context());
+        assert_eq!(result, 0x7ffc000000000200, "abs");
+        assert_eq!(fam_calls(), 1, "abs");
+        assert_eq!(fam_live(), 1, "abs: the box dies after the call");
+        settle("abs", result, true);
+        fam_reset();
+        fam_abs_discard(fixed_execution_context());
+        assert_eq!(fam_calls(), 1, "discarded abs");
+        settle("discarded abs", NONE, true);
 
-            fam_reset(failure);
-            fam_abs_discard(fixed_execution_context());
-            assert_eq!(fam_calls(), u64::from(success), "discarded {case}");
-            settle(&format!("discarded {case}"), NONE, success);
-        }
-
-        for (failure, builder_failure) in [(0, 0), (1, 0), (2, 0), (0, 1)] {
-            let success = failure == 0 && builder_failure == 0;
-            let case = format!("dynamic call {failure}/{builder_failure}");
-            fam_reset(failure);
-            fam_inject(builder_failure, 0, 0);
+        for builder_failure in [0, 1] {
+            let success = builder_failure == 0;
+            let case = format!("dynamic call {builder_failure}");
+            fam_reset();
+            fam_inject(builder_failure);
             fam_expect(3, 0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102);
             let result = fam_dynamic_call(fixed_execution_context());
             assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
-            assert_eq!(
-                fam_attempts(),
-                if failure == 0 { 2 } else { failure },
-                "{case}: boxing stops at the first failure"
-            );
-            assert_eq!(fam_news(), u64::from(failure == 0), "{case}: no builder after a failed box");
+            assert_eq!(fam_attempts(), 2, "{case}: one box per distinct operand");
+            assert_eq!(fam_news(), 1, "{case}: the builder follows the boxes");
             assert_eq!(fam_grows(), 0, "{case}: every positional slot is reserved");
             assert_eq!(fam_calls(), u64::from(success), "{case}: no callee runs after a failure");
             settle(&case, result, success);
         }
 
-        for failure in [0, 1] {
-            let success = failure == 0;
-            let case = format!("call_bind {failure}");
-            fam_reset(failure);
-            fam_expect(1, 0x7ffc000000000101, 0, 0);
-            let result = fam_call_bind_pending(fixed_execution_context());
-            assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
-            assert_eq!(fam_news(), 1, "{case}");
-            assert_eq!(fam_calls(), u64::from(success), "{case}: an incomplete builder never binds");
-            settle(&case, result, success);
-        }
+        fam_reset();
+        fam_expect(1, 0x7ffc000000000101, 0, 0);
+        let result = fam_call_bind_pending(fixed_execution_context());
+        assert_eq!(result, 0x7ffc000000000200, "call_bind");
+        assert_eq!(fam_news(), 1, "call_bind");
+        assert_eq!(fam_calls(), 1, "call_bind");
+        settle("call_bind", result, true);
 
-        for (failure, dict_failure, insert_failure) in
-            [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 2)]
-        {
-            for discarded in [false, true] {
-                let success = failure == 0 && dict_failure == 0 && insert_failure == 0;
-                let case = format!("dict {failure}/{dict_failure}/{insert_failure} discard={discarded}");
-                fam_reset(failure);
-                fam_inject(0, dict_failure, insert_failure);
-                let result = if discarded { fam_dict_discard(fixed_execution_context()); NONE } else { fam_dict(fixed_execution_context()) };
-                assert_eq!(result, if success && !discarded { 0x7ffc000000000400 } else { NONE }, "{case}");
-                let attempts = if failure != 0 { failure } else { 2 };
-                assert_eq!(fam_attempts(), attempts,
-                    "{case}: all distinct operands precede the full-pairs constructor");
-                let inserts = if dict_failure != 0 || failure != 0 {
-                    0
-                } else if insert_failure != 0 {
-                    insert_failure
-                } else {
-                    2
-                };
-                assert_eq!(fam_inserts(), inserts, "{case}");
-                if discarded {
-                    assert_eq!(fam_live(), 0, "{case}: discarding the dict retires its owner and every retained entry");
-                } else if success {
-                    assert_eq!(
-                        fam_first_refs(),
-                        3,
-                        "{case}: only the dict still references the repeated value"
-                    );
-                }
-                settle(&case, result, success);
+        for discarded in [false, true] {
+            let case = format!("dict discard={discarded}");
+            fam_reset();
+            let result = if discarded { fam_dict_discard(fixed_execution_context()); NONE } else { fam_dict(fixed_execution_context()) };
+            assert_eq!(result, if discarded { NONE } else { 0x7ffc000000000400 }, "{case}");
+            assert_eq!(fam_attempts(), 2,
+                "{case}: all distinct operands precede the full-pairs constructor");
+            assert_eq!(fam_inserts(), 2, "{case}");
+            if discarded {
+                assert_eq!(fam_live(), 0, "{case}: discarding the dict retires its owner and every retained entry");
+            } else {
+                assert_eq!(
+                    fam_first_refs(),
+                    3,
+                    "{case}: only the dict still references the repeated value"
+                );
             }
+            settle(&case, result, true);
         }
 
-        for failure in [0, 1] {
-            let success = failure == 0;
-            let case = format!("borrowed alias {failure}");
-            fam_reset(failure);
-            let result = fam_alias(fixed_execution_context());
-            assert_eq!(result, if success { 0x7ffc000000000101 } else { NONE }, "{case}");
-            assert_eq!(
-                fam_first_refs(),
-                u64::from(success),
-                "{case}: the escaping alias owns the only reference"
-            );
-            settle(&case, result, success);
+        fam_reset();
+        let result = fam_alias(fixed_execution_context());
+        assert_eq!(result, 0x7ffc000000000101, "borrowed alias");
+        assert_eq!(fam_first_refs(), 1, "borrowed alias: the escaping alias owns the only reference");
+        settle("borrowed alias", result, true);
+        fam_reset();
+        fam_alias_discard(fixed_execution_context());
+        assert_eq!(fam_calls(), 1, "discarded borrowed alias");
+        settle("discarded borrowed alias", NONE, true);
 
-            fam_reset(failure);
-            fam_alias_discard(fixed_execution_context());
-            assert_eq!(fam_calls(), u64::from(success), "discarded {case}");
-            settle(&format!("discarded {case}"), NONE, success);
-        }
+        fam_reset();
+        let task = fam_task(fixed_execution_context());
+        assert_eq!(task, fam_task_handle(), "task payload");
+        assert_eq!(
+            (fam_task_slot(SLOT), fam_task_slot(SLOT + 1)),
+            (0x7ffc000000000101, 0x7ffc000000000101),
+            "task payload: one identity per payload value"
+        );
+        assert_eq!(fam_first_refs(), 2, "task payload: each payload slot owns one reference");
+        assert_eq!(fam_attempts(), 1, "task payload");
+        settle("task payload", task, true);
 
-        for failure in [0, 1] {
-            let success = failure == 0;
-            let case = format!("task payload {failure}");
-            fam_reset(failure);
-            let task = fam_task(fixed_execution_context());
-            assert_eq!(task, fam_task_handle(), "{case}");
-            let word = if success { 0x7ffc000000000101 } else { NONE };
-            assert_eq!(
-                (fam_task_slot(SLOT), fam_task_slot(SLOT + 1)),
-                (word, word),
-                "{case}: one identity per payload value"
-            );
-            assert_eq!(
-                fam_first_refs(),
-                if success { 2 } else { 0 },
-                "{case}: each payload slot owns one reference"
-            );
-            assert_eq!(fam_attempts(), 1, "{case}");
-            settle(&case, task, success);
-        }
-
-        for failure in [0, 1] {
-            let success = failure == 0;
-            let case = format!("direct call {failure}");
-            fam_reset(failure);
-            let result = fam_direct_call(fixed_execution_context());
-            assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
-            assert_eq!(fam_calls(), u64::from(success), "{case}: a failed argument box skips the callee");
-            settle(&case, result, success);
-        }
+        fam_reset();
+        let result = fam_direct_call(fixed_execution_context());
+        assert_eq!(result, 0x7ffc000000000200, "direct call");
+        assert_eq!(fam_calls(), 1, "direct call");
+        settle("direct call", result, true);
 
         type OwnedCase = (u64, &'static str, unsafe extern "C" fn(u64, u64, u64) -> u64, unsafe extern "C" fn(u64, u64, u64));
         let adopted: &[OwnedCase] = &[
@@ -2036,22 +1889,18 @@ fn main() {
             (4, "callable/argument alias", fam_adopt_callable_alias, fam_adopt_callable_alias_discard),
         ];
         for &(mode, label, invoke, discard) in adopted {
-            for failure in [0, 1, 2] {
-                for discarded in [false, true] {
-                    let success = failure == 0;
-                    let case = format!("adopted {label} failure={failure} discard={discarded}");
-                    fam_reset(failure);
-                    fam_seed_owned(mode);
-                    let result = if discarded { discard(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502); NONE } else { invoke(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502) };
-                    assert_eq!(result, if success && !discarded { 0x7ffc000000000200 } else { NONE }, "{case}");
-                    assert_eq!(fam_attempts(), if success { 2 } else { failure }, "{case}: stop before later boxing");
-                    assert_eq!(fam_calls(), u64::from(success), "{case}: no consumer after boxing failure");
-                    assert_eq!(fam_aborts(), u64::from(!success), "{case}: one cleanup of preexisting adopted inputs");
-                    assert_eq!(fam_postcalls(), u64::from(success && mode == 8), "{case}: raw-parameter owners retire after the call");
-                    assert_eq!(fam_pending_error(), if success { 0 } else { 0xb000 + failure }, "{case}: preserve the first error through finalizers");
-                    assert_eq!(fam_live(), u64::from(success && !discarded), "{case}: only a bound result may escape");
-                    settle(&case, result, success);
-                }
+            for discarded in [false, true] {
+                let case = format!("adopted {label} discard={discarded}");
+                fam_reset();
+                fam_seed_owned(mode);
+                let result = if discarded { discard(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502); NONE } else { invoke(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502) };
+                assert_eq!(result, if discarded { NONE } else { 0x7ffc000000000200 }, "{case}");
+                assert_eq!(fam_attempts(), 2, "{case}");
+                assert_eq!(fam_calls(), 1, "{case}");
+                assert_eq!(fam_postcalls(), u64::from(mode == 8), "{case}: raw-parameter owners retire after the call");
+                assert_eq!(fam_pending_error(), 0, "{case}");
+                assert_eq!(fam_live(), u64::from(!discarded), "{case}: only a bound result may escape");
+                settle(&case, result, true);
             }
         }
 
@@ -2062,34 +1911,24 @@ fn main() {
             (6, "adopted call_indirect", fam_adopt_builder_indirect),
         ];
         for &(mode, label, invoke) in builders {
-            for failure in [0, 1] {
-                let success = failure == 0;
-                let case = format!("{label} failure={failure}");
-                fam_reset(failure);
-                fam_seed_owned(mode);
-                let result = invoke(fixed_execution_context(), 0x7ffc000000000300, NONE);
-                assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
-                assert_eq!(fam_attempts(), 1, "{case}");
-                assert_eq!(fam_binds(), u64::from(success), "{case}: a failed callable box skips even the consuming entry");
-                assert_eq!(fam_aborts(), u64::from(!success), "{case}: an unconsumed builder is released once");
-                assert_eq!(fam_pending_error(), if success { 0 } else { 0xb001 }, "{case}");
-                settle(&case, result, success);
-            }
+            fam_reset();
+            fam_seed_owned(mode);
+            let result = invoke(fixed_execution_context(), 0x7ffc000000000300, NONE);
+            assert_eq!(result, 0x7ffc000000000200, "{label}");
+            assert_eq!(fam_attempts(), 1, "{label}");
+            assert_eq!(fam_binds(), 1, "{label}: the consuming entry takes the builder");
+            assert_eq!(fam_pending_error(), 0, "{label}");
+            settle(label, result, true);
         }
 
-        // Reenter the same generated operation in one activation. Its first
-        // iteration succeeds; failure 3/4 is its first/second box on iteration 2.
-        for failure in [0, 3, 4] {
-            let case = format!("adopted loop failure={failure}");
-            fam_reset(failure);
-            fam_seed_owned(7);
-            fam_adopt_loop(fixed_execution_context());
-            assert_eq!(fam_attempts(), if failure == 0 { 4 } else { failure }, "{case}");
-            assert_eq!(fam_calls(), if failure == 0 { 2 } else { 1 }, "{case}");
-            assert_eq!(fam_pending_error(), if failure == 0 { 0 } else { 0xb000 + failure }, "{case}");
-            assert_eq!(fam_aborts(), u64::from(failure != 0), "{case}");
-            settle(&case, NONE, failure == 0);
-        }
+        // Reenter the same generated operation in one activation.
+        fam_reset();
+        fam_seed_owned(7);
+        fam_adopt_loop(fixed_execution_context());
+        assert_eq!(fam_attempts(), 4, "adopted loop");
+        assert_eq!(fam_calls(), 2, "adopted loop");
+        assert_eq!(fam_pending_error(), 0, "adopted loop");
+        settle("adopted loop", NONE, true);
 
         for (case, invoke, attempts) in [
             ("persistent boxed home", fam_home_identity as unsafe extern "C" fn(u64), 2),
@@ -2097,26 +1936,24 @@ fn main() {
             ("lowerer-only raw operand ABI", fam_home_raw_view as unsafe extern "C" fn(u64), 1),
             ("inline boxed home", fam_home_inline as unsafe extern "C" fn(u64), 0),
         ] {
-            fam_home_reset(0, 0);
+            fam_home_reset(0);
             invoke(fixed_execution_context());
             assert_eq!(fam_attempts(), attempts, "{case}");
             settle(case, NONE, true);
         }
-        fam_home_reset(0, 0);
+        fam_home_reset(0);
         fam_home_numeric(fixed_execution_context());
         assert_eq!(fam_calls(), 1, "the exact wide sum reaches the numeric observation");
         assert_eq!(fam_attempts(), 0, "producer-qualified arithmetic stays allocation-free");
         settle("producer-qualified raw home arithmetic", NONE, true);
-        for failure in [0, 1] {
-            fam_home_reset(failure, 1);
-            fam_home_reentry(fixed_execution_context(), 0x7ffc000000000501);
-            fam_home_route_check(failure);
-            assert_eq!(fam_attempts(), 1, "store observation allocates at most once");
-            assert_eq!(fam_pending_error(), if failure == 0 { 0 } else { 0xb001 });
-            settle("home publication before old finalizer", NONE, failure == 0);
-        }
+        fam_home_reset(1);
+        fam_home_reentry(fixed_execution_context(), 0x7ffc000000000501);
+        fam_home_route_check();
+        assert_eq!(fam_attempts(), 1, "store observation allocates at most once");
+        assert_eq!(fam_pending_error(), 0);
+        settle("home publication before old finalizer", NONE, true);
         for invoke in [fam_home_cell as unsafe extern "C" fn(u64, u64), fam_home_private_cell] {
-            fam_home_reset(0, 2);
+            fam_home_reset(2);
             invoke(fixed_execution_context(), 0x7ffc000000000501);
             assert_eq!(fam_attempts(), 0);
             settle("cell home move and clear", NONE, true);
@@ -2774,7 +2611,7 @@ fn adopted_call_loop() -> TirFunction {
 }
 
 #[test]
-fn borrowed_operand_consumers_execute_custody_identity_and_failures() {
+fn borrowed_operand_consumers_execute_custody_and_identity() {
     let rustc = native_object_execution::rustc_path();
     let ctx = Context::create();
     let mut backend = make_backend(&ctx);

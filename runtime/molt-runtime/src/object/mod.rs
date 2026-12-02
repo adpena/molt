@@ -2504,6 +2504,96 @@ pub(crate) const fn gc_head_bytes_for_flags(flags: u32) -> usize {
     gc_head_bytes(flags & HEADER_FLAG_GC_HEAD != 0)
 }
 
+/// What a fixed-size allocation was for, as the fatal diagnostic names it
+/// (verified-subset contract, "Allocation failure"). A container's size is
+/// its item count; every other kind's is its payload in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AllocationKind {
+    Instance,
+    Tuple,
+    List,
+    Dict,
+    Slice,
+    Str,
+    Bytes,
+    Int,
+}
+
+impl AllocationKind {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Instance => "an instance",
+            Self::Tuple => "a tuple",
+            Self::List => "a list",
+            Self::Dict => "a dict",
+            Self::Slice => "a slice",
+            Self::Str => "a str",
+            Self::Bytes => "a bytes object",
+            Self::Int => "an int",
+        }
+    }
+
+    const fn unit(self) -> &'static str {
+        match self {
+            Self::Tuple | Self::List | Self::Dict | Self::Slice => "items",
+            Self::Instance | Self::Str | Self::Bytes | Self::Int => "bytes",
+        }
+    }
+}
+
+/// The one diagnostic a failed fixed-size allocation prints. Formatting it
+/// allocates nothing.
+pub(crate) struct FatalAllocation {
+    pub(crate) kind: AllocationKind,
+    pub(crate) size: usize,
+}
+
+impl std::fmt::Display for FatalAllocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "molt: fatal error: out of memory allocating {} of {} {}",
+            self.kind.noun(),
+            self.size,
+            self.kind.unit()
+        )
+    }
+}
+
+/// A fixed-size allocation failed: its size was known when the program was
+/// compiled, so the program has no exception edge for it. End the process
+/// with one diagnostic naming the kind and size (verified-subset contract,
+/// "Allocation failure"). It runs no Python code and unwinds nothing.
+#[cold]
+#[inline(never)]
+pub(crate) fn fatal_allocation_failure(kind: AllocationKind, size: usize) -> ! {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{}", FatalAllocation { kind, size });
+    std::process::abort()
+}
+
+#[cfg(test)]
+mod fatal_allocation_tests {
+    use super::{AllocationKind, FatalAllocation};
+
+    #[test]
+    fn the_diagnostic_names_the_kind_and_its_size_unit() {
+        let line = |kind, size| FatalAllocation { kind, size }.to_string();
+        assert_eq!(
+            line(AllocationKind::Tuple, 2),
+            "molt: fatal error: out of memory allocating a tuple of 2 items"
+        );
+        assert_eq!(
+            line(AllocationKind::Instance, 48),
+            "molt: fatal error: out of memory allocating an instance of 48 bytes"
+        );
+        assert_eq!(
+            line(AllocationKind::Str, 5),
+            "molt: fatal error: out of memory allocating a str of 5 bytes"
+        );
+    }
+}
+
 pub(crate) fn alloc_object_zeroed_with_aux(
     _py: &PyToken<'_>,
     total_size: usize,

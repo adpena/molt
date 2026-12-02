@@ -1362,9 +1362,7 @@ fn joined_home_callee(name: &str) -> TirFunction {
         ]
     }))
     .unwrap();
-    let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
-    crate::tir::passes::frame_home_placement::prove_home_writes_nothrow(&mut func);
-    func
+    crate::tir::lower_from_simple::lower_to_tir(&ir)
 }
 
 /// The join's phi exists only in the spliced copy: the clone of the join

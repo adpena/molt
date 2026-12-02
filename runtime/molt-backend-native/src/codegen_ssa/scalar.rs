@@ -954,9 +954,9 @@ pub(crate) mod tests {
     pub(crate) struct RuntimeModel {
         /// The raw integer the stand-in heap BigInt holds.
         heap_int: Option<i64>,
-        /// When set, every constructor fails as an allocation failure does:
-        /// `molt_int_from_i64` returns None and a byte-literal constructor a
-        /// nonzero status, each with MemoryError pending.
+        /// When set, every constructor whose allocation is sized fails as
+        /// an allocation failure does, with MemoryError pending. A fixed
+        /// allocation never fails this way: its failure ends the process.
         pub(crate) fail_allocation: bool,
         /// Whether an entry raised; a raising entry also sets the thread
         /// record's exception hint where the machine has one.
@@ -978,6 +978,9 @@ pub(crate) mod tests {
             args: &[u64],
             memory: &mut dyn Memory,
         ) -> Option<u64> {
+            let fail_allocation = self.fail_allocation
+                && function.allocation_failure()
+                    == molt_ir::tir::op_kinds_generated::AllocationFailure::Sized;
             Some(match function {
                 // Releases the adopted inputs; returns nothing.
                 RuntimeFn::CallInputsRelease => {
@@ -985,7 +988,7 @@ pub(crate) mod tests {
                     self.released.push(words.collect());
                     return None;
                 }
-                RuntimeFn::StringFromBytes | RuntimeFn::BytesFromBytes if self.fail_allocation => {
+                RuntimeFn::StringFromBytes | RuntimeFn::BytesFromBytes if fail_allocation => {
                     self.pending_exception = true;
                     1
                 }
@@ -1000,7 +1003,7 @@ pub(crate) mod tests {
                 }
                 // A construction that fails leaves the cell zero and answers
                 // None with the exception pending.
-                RuntimeFn::LiteralCellFill if self.fail_allocation => {
+                RuntimeFn::LiteralCellFill if fail_allocation => {
                     self.pending_exception = true;
                     NONE_WORD
                 }
@@ -1041,7 +1044,7 @@ pub(crate) mod tests {
                     self.origins.push(args[0]);
                     NONE_WORD
                 }
-                RuntimeFn::IntFromI64 if self.fail_allocation => {
+                RuntimeFn::IntFromI64 if fail_allocation => {
                     self.pending_exception = true;
                     NONE_WORD
                 }
@@ -1089,7 +1092,7 @@ pub(crate) mod tests {
                 RuntimeFn::ListFromValues | RuntimeFn::TupleFromValues => {
                     literal_word(function, &read_words(memory, args[0], args[1]))
                 }
-                RuntimeFn::DictFromPairs => {
+                RuntimeFn::DictLiteral => {
                     let mut key = read_words(memory, args[0], args[2]);
                     key.extend(read_words(memory, args[1], args[2]));
                     literal_word(function, &key)
@@ -1142,7 +1145,7 @@ pub(crate) mod tests {
                 RuntimeFn::FrameLocalsSet => NONE_WORD,
                 // A hash aggregate of a raw capacity, or None with
                 // MemoryError pending.
-                RuntimeFn::SetNew | RuntimeFn::FrozensetNew if self.fail_allocation => {
+                RuntimeFn::SetNew | RuntimeFn::FrozensetNew if fail_allocation => {
                     self.pending_exception = true;
                     NONE_WORD
                 }

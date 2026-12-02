@@ -6,6 +6,7 @@ use crate::object::layout::{
     code_publish_lexical_metadata, code_publish_policy, code_published_execution_kind,
     code_set_frame_slot_id, code_set_signature_bits,
 };
+use crate::object::ops::{DictAllocationFailure, dict_set_in_place_with_allocation};
 use crate::object::{ClassEdgeOwnership, MoltAuxWord, object_init_class_edge_unpublished};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
@@ -54,15 +55,15 @@ pub(crate) fn molt_alloc_class_attached_body(
 
 /// The allocator behind compiled inline allocation (call_anatomy.md 4.5,
 /// "Implementation (object lifecycle)"): `bytes` of storage aligned for a
-/// header, or 0 when the resource tracker refuses the charge or the allocator
-/// fails. Compiled code then takes the runtime allocation, which raises. A C
-/// program pays the same allocator call.
+/// header. A planned instance's size is fixed when it is compiled, so a
+/// refused charge or a failed allocation ends the process
+/// (`fatal_allocation_failure`). A C program pays the same allocator call.
 pub(crate) fn molt_heap_alloc_attached_body(_py: &crate::PyToken<'_>, bytes: u64) -> u64 {
     let Ok(bytes) = usize::try_from(bytes) else {
         return 0;
     };
     if crate::resource::charge_allocation(bytes).is_err() {
-        return 0;
+        super::fatal_allocation_failure(super::AllocationKind::Instance, bytes);
     }
     let Ok(layout) =
         std::alloc::Layout::from_size_align(bytes, molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES)
@@ -74,6 +75,7 @@ pub(crate) fn molt_heap_alloc_attached_body(_py: &crate::PyToken<'_>, bytes: u64
     let base = unsafe { std::alloc::alloc(layout) };
     if base.is_null() {
         crate::resource::release_allocation(bytes);
+        super::fatal_allocation_failure(super::AllocationKind::Instance, bytes);
     }
     base as u64
 }
@@ -346,8 +348,8 @@ enum TableSize {
     /// A capacity hint, bounded as CPython's `_PyDict_NewPresized` bounds it:
     /// up to five entries start with no table.
     Hint(usize),
-    /// Exactly this many string-keyed entries arrive at once (a literal), so
-    /// the table holds them all and the first insert never resizes.
+    /// The literal's actual pair count, subject to the same presize cap.
+    /// A nonempty literal starts with the table its first insert needs.
     Entries(usize),
 }
 
@@ -499,9 +501,7 @@ pub(crate) fn alloc_dict_from_items(
     // _PyDict_FromItems selects key layout from every already-evaluated key
     // before allocation/insertion. A later non-string must not shrink an empty
     // presized table or compact earlier literal entries.
-    let unicode = (0..items.len()).all(|index| unsafe {
-        crate::object::ops::exact_string_bytes(py, items.pair(index).0).is_some()
-    });
+    let unicode = dict_items_all_exact_str(py, &items);
     // A literal of string keys sizes its table for every entry; any other
     // key keeps CPython's presize law, whose small dicts start empty.
     let size = if unicode && capacity_hint <= items.len() {
@@ -513,6 +513,52 @@ pub(crate) fn alloc_dict_from_items(
     if ptr.is_null() {
         return ptr;
     }
+    unsafe { fill_fresh_dict(py, ptr, unicode, items, DictAllocationFailure::Fallible) }
+}
+
+/// Whether every key of `items` is an exact str.
+fn dict_items_all_exact_str(py: &PyToken<'_>, items: &DictItems<'_>) -> bool {
+    (0..items.len()).all(|index| unsafe {
+        crate::object::ops::exact_string_bytes(py, items.pair(index).0).is_some()
+    })
+}
+
+/// A compiled dict literal `{k: v, ...}`: its pair count is a compile-time
+/// count, so its allocations use the fixed-size policy and a failure ends the process
+/// (`fatal_allocation_failure`); inserting a key can still raise (a user
+/// `__hash__` or `__eq__`). The final table is the one CPython's
+/// `_PyDict_FromItems` reaches (`dict_literal_capacity`).
+pub(crate) fn alloc_dict_literal(py: &PyToken<'_>, items: DictItems<'_>) -> *mut u8 {
+    let unicode = dict_items_all_exact_str(py, &items);
+    let ptr = alloc_hash_aggregate_for_class_unpublished(
+        py,
+        TableSize::Entries(items.len()),
+        TYPE_ID_DICT,
+        None,
+    );
+    if ptr.is_null() {
+        super::fatal_allocation_failure(super::AllocationKind::Dict, items.len());
+    }
+    unsafe {
+        fill_fresh_dict(
+            py,
+            ptr,
+            unicode,
+            items,
+            DictAllocationFailure::FixedLiteral(items.len()),
+        )
+    }
+}
+
+/// Fill a fresh, unpublished dict with `items`, then publish it; releases it
+/// and returns null when an insert raises.
+unsafe fn fill_fresh_dict(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    unicode: bool,
+    items: DictItems<'_>,
+    allocation: DictAllocationFailure,
+) -> *mut u8 {
     unsafe {
         if !dict_table(ptr).is_empty() && !unicode {
             dict_storage(ptr).kind = DictKeyKind::General;
@@ -530,7 +576,7 @@ pub(crate) fn alloc_dict_from_items(
         }
         for index in 0..items.len() {
             let (key, value) = items.pair(index);
-            if !dict_set_in_place(py, ptr, key, value) {
+            if !dict_set_in_place_with_allocation(py, ptr, key, value, allocation) {
                 dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
                 return std::ptr::null_mut();
             }
@@ -869,15 +915,21 @@ unsafe fn sequence_from_values(
     let Some(values) = (unsafe { borrowed_constructor_values(py, address, len) }) else {
         return MoltObject::none().bits();
     };
-    let ptr = match kind {
+    let (ptr, allocation) = match kind {
         // The frontend also starts comprehensions and starred displays with
         // an empty list, then appends or extends it as inputs arrive.
-        FixedSequenceKind::List if values.is_empty() => alloc_list(py, values),
-        FixedSequenceKind::List => alloc_list_with_capacity(py, values, values.len()),
-        FixedSequenceKind::Tuple => alloc_tuple(py, values),
+        FixedSequenceKind::List if values.is_empty() => {
+            (alloc_list(py, values), super::AllocationKind::List)
+        }
+        FixedSequenceKind::List => (
+            alloc_list_with_capacity(py, values, values.len()),
+            super::AllocationKind::List,
+        ),
+        FixedSequenceKind::Tuple => (alloc_tuple(py, values), super::AllocationKind::Tuple),
     };
+    // A literal's item count is a compile-time count: a fixed allocation.
     if ptr.is_null() {
-        return MoltObject::none().bits();
+        super::fatal_allocation_failure(allocation, values.len());
     }
     MoltObject::from_ptr(ptr).bits()
 }
@@ -892,6 +944,37 @@ pub(crate) unsafe fn molt_tuple_from_values_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         unsafe { sequence_from_values(py, address, len, FixedSequenceKind::Tuple) }
+    })
+}
+
+/// Construct a compiled dict literal from two borrowed word ranges of `len`
+/// keys and values (`alloc_dict_literal`).
+/// # Safety
+/// Each address must encode `len` initialized, live NaN-boxed words, or be
+/// null for zero length.
+pub(crate) unsafe fn molt_dict_literal_attached_body(
+    _py: &crate::PyToken<'_>,
+    keys: *const u64,
+    values: *const u64,
+    len: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let len = usize::try_from(len).expect("a literal's pair count fits in usize");
+        let (keys, values): (&[u64], &[u64]) = if len == 0 {
+            (&[], &[])
+        } else {
+            unsafe {
+                (
+                    std::slice::from_raw_parts(keys, len),
+                    std::slice::from_raw_parts(values, len),
+                )
+            }
+        };
+        let ptr = alloc_dict_literal(py, DictItems::Split { keys, values });
+        if ptr.is_null() {
+            return MoltObject::none().bits();
+        }
+        MoltObject::from_ptr(ptr).bits()
     })
 }
 
@@ -1631,17 +1714,19 @@ pub(crate) unsafe fn molt_literal_cell_fill_attached_body(
                 std::slice::from_raw_parts(data, len)
             };
             let bits = match LiteralKind::from_bits(kind_bits) {
+                // A literal's size is a compile-time count: a fixed
+                // allocation, whose failure ends the process.
                 Some(LiteralKind::Str) => {
                     let ptr = alloc_string(_py, bytes);
                     if ptr.is_null() {
-                        return MoltObject::none().bits();
+                        super::fatal_allocation_failure(super::AllocationKind::Str, len);
                     }
                     MoltObject::from_ptr(ptr).bits()
                 }
                 Some(LiteralKind::Bytes) => {
                     let ptr = alloc_bytes(_py, bytes);
                     if ptr.is_null() {
-                        return MoltObject::none().bits();
+                        super::fatal_allocation_failure(super::AllocationKind::Bytes, len);
                     }
                     MoltObject::from_ptr(ptr).bits()
                 }
@@ -1657,7 +1742,13 @@ pub(crate) unsafe fn molt_literal_cell_fill_attached_body(
                     let parsed = crate::builtins::numbers::bigint_from_bytes(bytes, false, true);
                     match crate::builtins::numbers::bigint_to_inline(&parsed) {
                         Some(value) => MoltObject::from_int(value).bits(),
-                        None => crate::builtins::numbers::bigint_bits(_py, parsed),
+                        None => {
+                            let bits = crate::builtins::numbers::bigint_bits(_py, parsed);
+                            if obj_from_bits(bits).is_none() {
+                                super::fatal_allocation_failure(super::AllocationKind::Int, len);
+                            }
+                            bits
+                        }
                     }
                 }
                 None => {
@@ -3796,6 +3887,58 @@ mod sequence_builder_tests {
         });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dictionary_literal_growth_uses_the_fixed_allocation_policy() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        const CHILD: &str = "HF682_FIXED_DICT_GROWTH_CHILD";
+        let child = std::env::var_os(CHILD).is_some();
+        {
+            let _guard = crate::test_support::RuntimeTestTransaction::new();
+            crate::with_gil_entry_nopanic!(py, {
+                // An empty backing table reaches the same insertion reserve
+                // as a large literal that exhausted its capped presize.
+                let ptr = alloc_hash_aggregate_unpublished(py, 0, TYPE_ID_DICT);
+                assert!(!ptr.is_null());
+                unsafe { dict_storage(ptr).kind = DictKeyKind::General };
+                let pairs = [MoltObject::from_int(1).bits(), MoltObject::none().bits()];
+                let allocation = if child {
+                    DictAllocationFailure::FixedLiteral(1)
+                } else {
+                    DictAllocationFailure::Fallible
+                };
+                let budget = deny_allocations();
+                let result = unsafe {
+                    fill_fresh_dict(py, ptr, false, DictItems::Interleaved(&pairs), allocation)
+                };
+                assert!(!child, "a fixed allocation returned to its caller");
+                assert!(result.is_null());
+                crate::test_support::assert_and_clear_emergency_memory_error(py);
+                drop(budget);
+            });
+        }
+
+        let (_, module) = module_path!()
+            .split_once("::")
+            .expect("runtime test module");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::dictionary_literal_growth_uses_the_fixed_allocation_policy"),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{stderr}");
+        assert!(
+            stderr.contains("molt: fatal error: out of memory allocating a dict of 1 items"),
+            "{stderr}"
+        );
+    }
+
     #[test]
     fn direct_hash_aggregate_abort_releases_only_admitted_borrowed_edges() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
@@ -4078,7 +4221,7 @@ mod sequence_builder_tests {
     }
 
     #[test]
-    fn tuple_from_values_borrows_words_and_fails_without_retaining() {
+    fn tuple_from_values_borrows_words_and_refuses_without_retaining() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let item = bits_from_ptr(alloc_string(py, b"tuple-from-values-owner"));
@@ -4107,14 +4250,15 @@ mod sequence_builder_tests {
             assert_eq!(empty, bits_from_ptr(alloc_tuple(py, &[])));
             assert!(!exception_pending(py));
 
-            for failure in ["pending", "allocation", "null_range"] {
+            // A refused allocation ends the process (a literal's size is
+            // fixed: `fatal_allocation_failure`); the end-to-end test in
+            // tests/test_resource_enforcement_e2e.py covers it.
+            for failure in ["pending", "null_range"] {
                 if failure == "pending" {
                     crate::record_memory_error_without_allocation(py);
                 }
-                let budget = (failure == "allocation").then(deny_allocations);
                 let address = if failure == "null_range" { 0 } else { address };
                 let result = unsafe { molt_tuple_from_values_attached_body(py, address, len) };
-                drop(budget);
                 assert!(obj_from_bits(result).is_none(), "failure={failure}");
                 assert!(
                     exception_pending(py),
@@ -4177,15 +4321,14 @@ mod sequence_builder_tests {
             );
             dec_ref_bits(py, empty);
             dec_ref_bits(py, another);
-            for failure in ["pending", "allocation", "null_range"] {
+            // A refused allocation ends the process (fixed size).
+            for failure in ["pending", "null_range"] {
                 if failure == "pending" {
                     crate::record_memory_error_without_allocation(py);
                 }
-                let budget = (failure == "allocation").then(deny_allocations);
                 let pointer = if failure == "null_range" { 0 } else { address };
                 let result =
                     unsafe { molt_list_from_values_attached_body(py, pointer, words.len() as u64) };
-                drop(budget);
                 assert!(obj_from_bits(result).is_none(), "failure={failure}");
                 assert!(exception_pending(py), "failure={failure}");
                 assert_eq!(
