@@ -4942,17 +4942,25 @@ fn call_cext_context(
         };
         Some(operands)
     };
+    let name = || {
+        crate::string_obj_to_owned(MoltObject::from_bits(context.name))
+            .unwrap_or_else(|| "<C extension>".to_owned())
+    };
     let result_pyobj = unsafe {
-        entry.dispatch_kind.invoke(
-            entry.meth_target,
-            self_obj,
-            defining_class,
-            arguments,
-            || {
-                crate::string_obj_to_owned(MoltObject::from_bits(context.name))
-                    .unwrap_or_else(|| "<C extension>".to_owned())
-            },
-        )
+        if operands.is_none() {
+            entry.dispatch_kind.invoke_with_custody(
+                &ingress.custody,
+                entry.meth_target,
+                self_obj,
+                defining_class,
+                arguments,
+                name,
+            )
+        } else {
+            entry
+                .dispatch_kind
+                .invoke(entry.meth_target, self_obj, defining_class, arguments, name)
+        }
     };
 
     // A C function is a callable: the shared callable completion authority

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import signal
 import subprocess
 import tomllib
 from pathlib import Path
@@ -161,6 +163,7 @@ def test_parity_forwards_version_and_rejects_backend_divergence(
     target = _version(short)
     extension_targets: list[tuple[str, TargetPythonVersion]] = []
     wasm_toolchain_checks: list[None] = []
+    invalid_custody_runs: list[list[str]] = []
     actual = "wrong\n" if diverges else "oracle\n"
     monkeypatch.setattr(parity, "require_verified_subset_target", lambda _: target)
     monkeypatch.setattr(
@@ -190,6 +193,15 @@ def test_parity_forwards_version_and_rejects_backend_divergence(
         if "--output" in argv:
             assert argv[argv.index("--python-version") + 1] == short
             return subprocess.CompletedProcess(argv, 0, "build log", "compiler log")
+        if argv[-1] == "--invalid-custody":
+            invalid_custody_runs.append(argv)
+            return subprocess.CompletedProcess(
+                argv,
+                0xC0000409 if os.name == "nt" else -signal.SIGABRT,
+                "",
+                "fixed native call returned without restore\n"
+                "foreign callback returned with invalid execution custody\n",
+            )
         assert len(argv) == 1, "native comparison must execute the artifact"
         return subprocess.CompletedProcess(argv, 0, actual, "")
 
@@ -220,6 +232,9 @@ def test_parity_forwards_version_and_rejects_backend_divergence(
     # case requires the WASM toolchain.
     assert extension_targets == [(backend, target)]
     assert len(wasm_toolchain_checks) == (1 if backend == "wasm" else 0)
+    assert len(invalid_custody_runs) == (
+        1 if backend == "native" and not diverges else 0
+    )
 
 
 def _builder() -> ModuleType:

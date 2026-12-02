@@ -1,11 +1,20 @@
+import sys
+
 from pending_call_probe._native import (
     arm_thread_callback,
+    balanced_thread_custody,
     clear_saved,
+    error_with_result,
+    missing_thread_restore,
     retain_and_call,
     saved,
     thread_callback_count,
 )
 
+
+if sys.argv[-1] == "--invalid-custody":
+    missing_thread_restore()
+    raise AssertionError("invalid fixed native return escaped custody validation")
 
 assert thread_callback_count() == 0
 arm_thread_callback()
@@ -72,4 +81,15 @@ else:
     raise AssertionError("METH_O accepted a keyword operand")
 
 assert saved() is None
-print("reentrant mutation, retained operand, exception and arity verified")
+values = [11]
+assert balanced_thread_custody(values) is values
+
+try:
+    error_with_result(values)
+except SystemError as raised:
+    assert isinstance(raised.__cause__, ValueError)
+    assert str(raised.__cause__) == "native returned a value with an error"
+else:
+    raise AssertionError("native callback accepted a result with a pending error")
+assert values == [11, None]
+print("reentrant mutation, ownership, exceptions and arity verified")

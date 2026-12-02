@@ -10,6 +10,7 @@ use crate::abi_types::{
     METH_STATIC, METH_VARARGS, Py_ssize_t, PyCFunction, PyCFunctionFast,
     PyCFunctionFastWithKeywords, PyCFunctionWithKeywords, PyCMethod, PyObject, PyTypeObject,
 };
+use crate::hooks::ForeignExecutionGuard;
 use std::os::raw::c_int;
 use std::ptr;
 
@@ -139,7 +140,40 @@ impl CFunctionConvention {
         arguments: CFunctionArguments<'_>,
         name: impl Fn() -> String,
     ) -> *mut PyObject {
-        let _foreign = crate::hooks::ForeignExecutionGuard::capture();
+        let _foreign = ForeignExecutionGuard::capture();
+        unsafe { self.invoke_target(meth_target, self_obj, defining_class, arguments, name) }
+    }
+
+    /// Invoke using the ingress's execution custody, checking it before and after the call.
+    ///
+    /// # Safety
+    /// The requirements of `invoke` apply. The guard must be the current
+    /// ingress's capture and remain live through completion and cleanup.
+    #[doc(hidden)]
+    pub unsafe fn invoke_with_custody(
+        self,
+        custody: &ForeignExecutionGuard,
+        meth_target: *const (),
+        self_obj: *mut PyObject,
+        defining_class: *mut PyTypeObject,
+        arguments: CFunctionArguments<'_>,
+        name: impl Fn() -> String,
+    ) -> *mut PyObject {
+        custody.validate();
+        let result =
+            unsafe { self.invoke_target(meth_target, self_obj, defining_class, arguments, name) };
+        custody.validate();
+        result
+    }
+
+    unsafe fn invoke_target(
+        self,
+        meth_target: *const (),
+        self_obj: *mut PyObject,
+        defining_class: *mut PyTypeObject,
+        arguments: CFunctionArguments<'_>,
+        name: impl Fn() -> String,
+    ) -> *mut PyObject {
         if meth_target.is_null() || (self == Self::Method) == defining_class.is_null() {
             unsafe { crate::api::errors::PyErr_BadInternalCall() };
             return ptr::null_mut();
