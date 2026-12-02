@@ -58,6 +58,7 @@ def main() -> None:
                          "check_python_descriptor_read.py",
                          "check_python_attribute_retirement.py",
                          "check_python_metaclass_snapshot.py",
+                         "check_python_augmented_slice.py",
                          "check_field_receipt.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",

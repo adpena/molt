@@ -84,6 +84,7 @@ private def response (args : Json) : Except String Json := do
     | "object.descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= descriptorReadOutputs
     | "object.attribute_retirement" => args.getObjValAs? (List Json) "inputs" >>= attributeRetirementOutputs
     | "object.metaclass_snapshot" => args.getObjValAs? (List Json) "inputs" >>= metaclassSnapshotOutputs
+    | "syntax.augmented_slice" => args.getObjValAs? (List Json) "inputs" >>= augmentedSliceOutputs
     | "object.class_descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= classDescriptorReadOutputs
     | "object.descriptor_write" => args.getObjValAs? (List Json) "inputs" >>= descriptorWriteOutputs
     | "object.optional_attribute" => args.getObjValAs? (List Json) "inputs" >>= optionalAttributeOutputs

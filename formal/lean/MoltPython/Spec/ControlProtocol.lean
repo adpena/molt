@@ -156,3 +156,70 @@ def handledActivationOutputs (inputs : List (List Json)) : Except String (List J
     return toJson observations
 
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace AugmentedSlice
+
+inductive AbortAt where
+  | load | rhs | operator | store | normal
+  deriving DecidableEq
+
+/-- Does the observable setter receive the key object used by the getter?
+    An implicit-step literal moves to the shared path starting in 3.14;
+    the dynamic-bound implicit path continues to make two keys. -/
+def sameKey (minor : Nat) (explicitStep constantSlice : Bool) : Bool :=
+  explicitStep || (constantSlice && 14 ≤ minor)
+
+theorem explicit_step_retains_key (minor : Nat) (constantSlice : Bool) :
+    sameKey minor true constantSlice = true := rfl
+
+theorem implicit_step_literal_changes_after_313 :
+    sameKey 13 false true = false ∧ sameKey 14 false true = true := ⟨rfl, rfl⟩
+
+theorem implicit_step_dynamic_keeps_separate_keys (minor : Nat) :
+    sameKey minor false false = false := rfl
+
+private def error (events : List Json) : Json :=
+  .arr #[toJson events, .arr #[toJson "error", toJson true]]
+
+def observe (same constantSlice : Bool) (abort : AbortAt) : Json :=
+  let bounds := if constantSlice then [] else [toJson "stop"]
+  let load := [toJson "receiver"] ++ bounds ++
+    [.arr #[toJson "get", .null, toJson (5 : Nat), .null]]
+  if abort == .load then error load
+  else let rhs := load ++ [toJson "rhs"]
+       if abort == .rhs then error rhs
+       else let operated := rhs ++ [.arr #[toJson "iadd", toJson (2 : Nat)]]
+            if abort == .operator then error operated
+            else let store := operated ++
+                       [.arr #[toJson "set", .null, toJson (5 : Nat), .null, toJson same, toJson "new"]]
+                 if abort == .store then error store
+                 else .arr #[toJson store, toJson ["return"]]
+
+theorem load_failure_does_not_depend_on_store_key (first second constantSlice : Bool) :
+    observe first constantSlice .load = observe second constantSlice .load := rfl
+
+theorem operator_failure_does_not_depend_on_store_key (first second constantSlice : Bool) :
+    observe first constantSlice .operator = observe second constantSlice .operator := rfl
+
+private def probe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  unless 12 ≤ minor && minor ≤ 15 do throw "unsupported Python minor"
+  let explicit ← row.getObjValAs? Bool "explicit"
+  let constantSlice ← row.getObjValAs? Bool "constant"
+  let abort : AbortAt ← match ← row.getObjValAs? String "failure" with
+    | "load" => pure .load
+    | "rhs" => pure .rhs
+    | "operator" => pure .operator
+    | "store" => pure .store
+    | "normal" => pure .normal
+    | _ => throw "unknown augmented slice failure phase"
+  return observe (sameKey minor explicit constantSlice) constantSlice abort
+
+end AugmentedSlice
+
+def augmentedSliceOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM AugmentedSlice.probe
+end MoltPython.Spec

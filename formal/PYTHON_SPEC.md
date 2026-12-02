@@ -1535,3 +1535,13 @@ See [CPython 3.12's type lookup](https://github.com/python/cpython/blob/v3.12.16
 and [CPython 3.15's metaclass path](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6192-L6267).
 The non-string namespace key is used to expose the lookup protocol,
 not to make a new claim about Molt accepting arbitrary class creation.
+
+`syntax.augmented_slice` observes whether both subscript callbacks receive
+the same slice object within one augmented assignment. Explicit-step
+syntax retains one key. The implicit dynamic-bound path uses separate
+slice objects; a direct implicit literal uses a shared key on CPython
+3.14 and later. A read, RHS, or operator failure prevents store; store
+failure keeps the failing exception. The test checks actual CPython
+3.12–3.15 callbacks, not slice constant reuse across distinct executions.
+See [CPython 3.14's lowering](https://github.com/python/cpython/blob/v3.14.10/Python/codegen.c#L5346-L5427).
+The checker is not evidence of native or Wasm guest parity.
