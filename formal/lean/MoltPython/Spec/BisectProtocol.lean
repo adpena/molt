@@ -36,6 +36,41 @@ private theorem empty_search_does_not_call_items
     (closed : lo ≥ hi) : scan ticks lo hi left key trace = (trace, .ok lo) := by
   cases ticks <;> simp [scan, closed]
 
+private inductive SequenceShape where
+  | full | lengthOnly | itemOnly | mapping | proxy | pythonDict
+  | installsItem | removesItem | failingLength
+
+private def SequenceShape.parse : String → Except String SequenceShape
+  | "full" => pure .full
+  | "noindex" => pure .lengthOnly
+  | "item-only" => pure .itemOnly
+  | "mapping" => pure .mapping
+  | "proxy" => pure .proxy
+  | "python-dict" => pure .pythonDict
+  | "installs-item" => pure .installsItem
+  | "removes-item" => pure .removesItem
+  | "failing-length" => pure .failingLength
+  | _ => throw "unknown sequence shape"
+
+private def lengthThenSlot (shape : SequenceShape) (needsLength : Bool) :
+    List Lean.Json × Except String Unit :=
+  let len := [Lean.toJson ["len"]]
+  match shape, needsLength with
+  | .mapping, _ | .proxy, _ | .itemOnly, true => ([], .error "TypeError")
+  | .lengthOnly, true | .removesItem, true => (len, .error "TypeError")
+  | .lengthOnly, false | .installsItem, false => ([], .error "TypeError")
+  | .failingLength, true => (len, .error "Failure")
+  | _, true => (len, .ok ())
+  | _, false => ([], .ok ())
+
+private theorem slot_installation_can_follow_length :
+    (lengthThenSlot .installsItem false).2 = .error "TypeError" ∧
+    (lengthThenSlot .installsItem true).2 = .ok () := ⟨rfl, rfl⟩
+
+private theorem slot_removal_can_follow_length :
+    (lengthThenSlot .removesItem false).2 = .ok () ∧
+    (lengthThenSlot .removesItem true).2 = .error "TypeError" := ⟨rfl, rfl⟩
+
 private def probe (row : Lean.Json) : Except String Lean.Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported bisect version"
@@ -45,12 +80,11 @@ private def probe (row : Lean.Json) : Except String Lean.Json := do
   let lo ← row.getObjValAs? String "lo"
   let hi ← row.getObjValAs? String "hi"
   let key ← row.getObjValAs? String "key"
-  let seq ← row.getObjValAs? String "seq"
+  let seq ← row.getObjValAs? String "seq" >>= SequenceShape.parse
   if !["plain", "negative", "bad"].contains lo then throw "unknown lower bound"
   if !["default", "minus-one", "minus-two", "index", "overflow", "empty"].contains hi then
     throw "unknown upper bound"
   if !["none", "log", "fail"].contains key then throw "unknown key action"
-  if !["full", "noindex"].contains seq then throw "unknown sequence shape"
   let tracedLo := if lo == "plain" then [] else [Lean.toJson ["index", "lo"]]
   if lo == "bad" then return result tracedLo (raise "TypeError")
   if lo == "negative" && minor >= 15 then return result tracedLo (raise "ValueError")
@@ -62,8 +96,10 @@ private def probe (row : Lean.Json) : Except String Lean.Json := do
   if insert && key == "fail" then return result afterNeedle (raise "Failure" true)
   if lo == "negative" then return result afterNeedle (raise "ValueError")
   let useLength := hi == "default" || hi == "minus-one"
-  let afterLength := if useLength then afterNeedle ++ [Lean.toJson ["len"]] else afterNeedle
-  if seq == "noindex" then return result afterLength (raise "TypeError")
+  let (lengthEvents, slot) := lengthThenSlot seq useLength
+  let afterLength := afterNeedle ++ lengthEvents
+  if let .error kind := slot then
+    return result afterLength (raise kind (kind == "Failure"))
   let bound := if useLength then 5 else if hi == "index" then 4 else 0
   let (trace, answer) := scan (bound + 1) 0 bound (operation.endsWith "left") key afterLength
   match answer with

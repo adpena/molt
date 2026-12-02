@@ -976,12 +976,19 @@ for an insertion, after calling the needle's key. From 3.15 it is
 rejected in the lower-bound converter. The length default and the
 explicit `hi=-1` both ask for length. Sequence admission is still
 required when the search window is empty; a negative upper bound
-below `-1` does not ask for length. The oracle records actual
-index conversion, length, item, key, and insertion calls and
-whether a failure is the original callback exception. The model
+below `-1` does not ask for length. When length is requested, its
+callback can install or remove the indexing slot before admission.
+Item-only receivers can be searched with explicit bounds, an exact
+dict and a mapping proxy do not supply the sequence slot, and a
+Python dict subtype with an item method can supply it. The oracle
+records actual index conversion, length, item, key, and insertion
+calls and whether a failure is the original callback exception. The model
 does not cover arbitrary comparison hooks or every native-width
 bound, and no arbitrary-size binary-search proof is claimed.
 See [CPython's bisection implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/_bisectmodule.c).
+Molt's [current sequence-slot regression](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/tests/differential/stdlib/bisect_sequence_protocol.py)
+is on a newer main than the inventory snapshot. Its landing records
+native and LLVM results; this model does not supply Wasm results.
 
 ### Retained weak reference operations
 
