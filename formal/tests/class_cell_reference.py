@@ -10,7 +10,7 @@ class PhaseFailure(Exception):
 def cases():
     for cell_needed, prepare, action, body_fault in itertools.product(
         (False, True), ("ok", "raise", "invalid"),
-        ("keep", "drop", "invalid", "fresh", "mismatch"), (False, True)
+        ("keep", "drop", "invalid", "fresh", "mismatch", "non-type"), (False, True)
     ):
         yield dict(cell_needed=cell_needed, prepare=prepare, action=action, body_fault=body_fault)
 
@@ -18,6 +18,7 @@ def cases():
 def observe(row):
     events = []
     fault = PhaseFailure("phase")
+    marker = object()
 
     class Namespace(dict):
         def __setitem__(self, key, value):
@@ -53,6 +54,9 @@ def observe(row):
                     empty = False
             events.append(["new-start", cell is not None, relation, empty])
             action = row["action"]
+            if action == "non-type":
+                events.append(["new-end", "non-type"])
+                return marker
             if action == "drop":
                 ns.pop("__classcell__", None)
             elif action == "invalid":
@@ -97,6 +101,8 @@ def observe(row):
     except (TypeError, RuntimeError, PhaseFailure) as exc:
         result = ["raise", type(exc).__name__, exc is fault]
     else:
+        if row["action"] == "non-type":
+            return [events, ["return-object", Subject is marker]]
         answer = Subject().method()
         result = ["return", (answer is Subject) if row["cell_needed"] else answer == "no-cell",
                   "__classcell__" not in Subject.__dict__]

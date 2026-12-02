@@ -935,3 +935,10 @@ class namespace cells distinct from `__classcell__`, and general
 `super` dispatch are omitted.
 See [PEP 3135](https://peps.python.org/pep-3135/)
 and [CPython class construction](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L173-L228).
+
+The same class cell operation also covers an explicit metaclass
+return that is not a type. It binds that object as the class
+statement's result without requiring the original cell to be
+populated. A failure from returning a real type with an empty
+original cell remains distinct. This check describes the class
+body boundary, not the behavior of decorators taking that object.

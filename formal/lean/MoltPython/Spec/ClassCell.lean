@@ -43,7 +43,7 @@ private def cellProbe (input : Lean.Json) : Except String Lean.Json := do
   let action ← input.getObjValAs? String "action"
   let bodyFault ← input.getObjValAs? Bool "body_fault"
   if !["ok", "raise", "invalid"].contains prepare then throw "unknown namespace preparation"
-  if !["keep", "drop", "invalid", "fresh", "mismatch"].contains action then
+  if !["keep", "drop", "invalid", "fresh", "mismatch", "non-type"].contains action then
     throw "unknown class cell action"
   let prep := [Lean.Json.arr #[Lean.toJson "prepare", Lean.toJson true, Lean.toJson true]]
   if prepare == "raise" then return phaseFailure prep "PhaseFailure" true
@@ -54,6 +54,9 @@ private def cellProbe (input : Lean.Json) : Except String Lean.Json := do
   let creating := names ++ [Lean.Json.arr #[Lean.toJson "new-start",
     Lean.toJson needed, Lean.toJson needed, Lean.toJson needed]]
   if action == "invalid" then return phaseFailure creating "TypeError" false
+  if action == "non-type" then
+    return Lean.Json.arr #[Lean.toJson (creating ++ [Lean.toJson ["new-end", "non-type"]]),
+      Lean.Json.arr #[Lean.toJson "return-object", Lean.toJson true]]
   let result : CellResult :=
     if !needed then .missing
     else if action == "drop" || action == "fresh" then .empty
