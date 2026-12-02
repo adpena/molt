@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
     from molt.frontend.sema import SemaResult
+    from molt.source_callable_bodies import SourceCallableBody
 
 
 class _GeneratorProtocolAttrs(Protocol):
@@ -72,6 +73,8 @@ class _GeneratorProtocolAttrs(Protocol):
     _next_exact_class_token: int
     _op_by_result: dict[str, MoltOp]
     _sema: SemaResult | None
+    _source_callable_nodes: dict[ast.AST, SourceCallableBody]
+    _source_callable_temporary_names: set[str]
     _source_is_stdlib_module: Any
     _statement_site: tuple[int, int, int | None, int | None] | None
     active_exceptions: list[ActiveException]

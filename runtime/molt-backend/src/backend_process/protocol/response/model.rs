@@ -49,6 +49,8 @@ pub(crate) struct DaemonResponse {
     pub(crate) jobs: Vec<DaemonJobResponse>,
     pub(crate) error: Option<String>,
     pub(crate) health: Option<DaemonHealthResponse>,
+    pub(crate) source_body_records: Vec<super::super::schema_generated::StoredSourceBody>,
+    pub(crate) source_body_write_errors: usize,
     pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionResponse>,
     pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareResponse>,
     pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansResponse>,

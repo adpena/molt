@@ -139,6 +139,19 @@ impl DaemonResponse {
                 serde_json::to_value(facts).expect("generated protocol types serialize"),
             );
         }
+        if self.source_body_write_errors > 0 {
+            obj.insert(
+                "source_body_write_errors".into(),
+                JsonValue::from(self.source_body_write_errors),
+            );
+        }
+        if !self.source_body_records.is_empty() {
+            obj.insert(
+                "source_body_records".into(),
+                serde_json::to_value(&self.source_body_records)
+                    .expect("generated protocol types serialize"),
+            );
+        }
         if let Some(report) = &self.link_prepare {
             obj.insert(
                 "link_prepare".into(),

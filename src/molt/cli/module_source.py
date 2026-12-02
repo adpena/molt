@@ -22,6 +22,7 @@ from molt.file_hashing import _sha256_file as _unobserved_sha256_file
 
 
 if TYPE_CHECKING:
+    from molt.cli.source_body_publication import SourceBodyPublication
     from molt.cli.python_import_topology import PythonImportTopology
     from molt.compiler_analysis.python_namespace_graph import (
         PythonNamespacePremise,
@@ -312,6 +313,10 @@ class _ModuleSourceCatalog:
     # Each module's own namespace writes for the selection it lowers, from
     # its raw namespace summary (the Rust producer, HF-938 Q1).
     namespace_own_writes: Mapping[str, PythonOwnNamespaceWrites] = field(
+        default_factory=dict
+    )
+
+    source_body_publications: Mapping[str, SourceBodyPublication] = field(
         default_factory=dict
     )
 

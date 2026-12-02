@@ -66,6 +66,7 @@ from molt.frontend._types import (
     PythonIdentity,
     ScratchCell,
     SimpleIROp,
+    SourceCallableDecision,
     TryScope,
     TypeHint,
     TypeParameterBinding,
@@ -78,6 +79,7 @@ if TYPE_CHECKING:
     from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
     from molt.frontend.class_model import ClassModel
     from molt.frontend.class_model import ClassView
+    from collections import Counter
     from molt.frontend.lowering.function_lifecycle import FrameRestoreScope
     from molt.compiler_analysis.python_function_kind import FunctionKind
     from molt.frontend.class_model import Member
@@ -103,6 +105,7 @@ if TYPE_CHECKING:
     from molt.frontend.class_model import Resolved
     from molt.frontend.sema import SemaResult
     from molt.frontend.lowering.serialization_context import SerializationContext
+    from molt.source_callable_bodies import SourceCallableBodies
     from molt.frontend.sema.funcmeta import StatefulFunctionFramePlan
     from molt.frontend.sema.funcmeta import StatefulLocalsLayout
     from molt.compiler_analysis.static_truth import StaticTruthKwargs
@@ -191,6 +194,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     reserved_python_identifiers: set[str]
     return_unwind_depth: Any
     scope_assigned: set[str]
+    source_callable_bodies: SourceCallableBodies | None
+    source_callable_decisions: Counter[SourceCallableDecision]
     source_callable_symbols: dict[CallableId, str]
     source_path: Any
     stable_module_classes: set[str]
@@ -234,6 +239,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         native_callable_exports: dict[str, dict[str, Any]] | None = ...,
         native_python_exports: set[str] | None = ...,
         module_body_selection: ModuleBodySelection | None = ...,
+        source_callable_bodies: SourceCallableBodies | None = ...,
         target_python: tuple[int, int] | None = ...,
         target_sys_platform: str | None = ...,
         module_chunking: bool = ...,
@@ -243,6 +249,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _active_class_ns_scope(self, name: str) -> "_ClassNsScope | None": ...
 
     def _active_exception_value(self, exc: ActiveException) -> MoltValue: ...
+
+    def _adopt_source_callable(
+        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = ...
+    ) -> bool: ...
 
     def _advance_exact_class_token(self) -> int: ...
 
@@ -2462,6 +2472,14 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _snapshot_live_exact_bindings(self) -> dict[str, ExactClassFact]: ...
 
     def _source_callable_candidate(self, node: ast.expr) -> str | None: ...
+
+    def _source_callable_decision(
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        *,
+        generated: bool,
+        required: set[PythonSourceKey],
+    ) -> SourceCallableDecision: ...
 
     def _source_definition_symbol(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, kind: FunctionKind = ...

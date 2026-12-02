@@ -28,7 +28,10 @@ from molt.compiler_analysis.python_binding_flow import (
 )
 from molt.compiler_analysis.python_syntax import require_python_syntax_target
 from molt.compiler_analysis.python_lexical_scope import python_scope_syntax_error
-from molt.compiler_analysis.python_source_keys import python_ast_digest
+from molt.compiler_analysis.python_source_keys import (
+    python_ast_digest,
+    python_node_source_key,
+)
 from molt.compiler_analysis.python_namespace_graph import (
     python_namespace_binding_policy,
 )
@@ -227,15 +230,26 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         # first value. This keeps their origins disjoint for legal names such as
         # ``v0`` and ``v123``.
         identifiers: set[str] = set()
+        self._source_callable_nodes.clear()
+        receipts = self.source_callable_bodies
         for item in ast.walk(node):
             if isinstance(item, ast.Name):
                 identifiers.add(item.id)
             elif isinstance(item, ast.arg):
                 identifiers.add(item.arg)
             elif isinstance(
-                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
             ):
-                identifiers.add(item.name)
+                if not isinstance(item, ast.Lambda):
+                    identifiers.add(item.name)
+                # Only callable nodes from the selected source tree may use
+                # these receipts. Later, generated nodes have distinct identity.
+                if receipts is not None and isinstance(
+                    item, (ast.FunctionDef, ast.Lambda)
+                ):
+                    receipt = receipts.get(python_node_source_key(item))
+                    if receipt is not None:
+                        self._source_callable_nodes[item] = receipt
             elif isinstance(item, ast.alias):
                 identifiers.add(python_import_binding(item))
             elif isinstance(item, ast.ExceptHandler) and item.name is not None:
@@ -247,6 +261,12 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             elif isinstance(item, ast.MatchMapping) and item.rest is not None:
                 identifiers.add(item.rest)
         self.reserved_python_identifiers.update(identifiers)
+        if self._source_callable_nodes:
+            self._source_callable_temporary_names = {
+                name
+                for name in self.reserved_python_identifiers
+                if name.startswith("v") and name[1:].isdigit()
+            }
         prev_python_binding_index = self.python_binding_index
         prev_module_import_flow = self.module_import_flow
         self.python_binding_index = analyze_python_bindings(

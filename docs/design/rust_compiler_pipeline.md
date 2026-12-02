@@ -196,6 +196,67 @@ can publish `('x',)` in `co_freevars` and `('__class__', '__classdict__')` in
 `co_cellvars`. The source lexical owner and class frame must agree on these
 names before this part of class introspection can qualify.
 
+The Rust source-body producer reads synchronous callable bodies from the same
+canonical tree as resident discovery. It emits complete SimpleIR for admitted
+returns, branches, local assignments, comparisons and method calls. A source
+and target keyed receipt carries the lexical reads, frame layout, dynamic
+receiver slots, and the operations that capture a read across callbacks. The
+build's binding facts select the required captures. Python still selects
+declarations, lowers other bodies, and publishes frame locations. The
+source-body reader currently materializes Rust operations in Python there.
+
+The next publication step uses the existing `molt_ir::addressed_program`
+function records. The resident compiler must bind the symbol and operand
+captures, publish frame locations and update each owning declaration's location
+table before hashing the final function bytes. The normal backend request also
+needs the selected runtime and its target entry. The release LLVM compiler has
+consumed the three assembled witness functions independently on native and
+Wasm, and rejected all six one-bit digest mutations. The source build still
+assembled those inputs in Python. Count Python body visitor entries and Python
+operation-dictionary materializations separately at their respective boundaries.
+
+In the 181-module receiver replay, 465 offered bodies lacked an admitted
+receiver plan. Of these, 240 produced identical operations under temporary
+register renaming when the receiver guard alone was varied. Ordinary method
+loads accounted for 208 of these bodies and 1,173 Python visits. The same
+source shape in `typing.deprecated.__call__` reads a callable field through a
+guard and calls the result. Carry the resolved member, receiver and call
+binding facts at each use before enabling this family. Named calls additionally
+need the active frame's namespace, builtin identity and code-rebinding facts.
+An import origin alone cannot establish the callable value.
+
+On the public base `ef91ddf6808b`, a replay of 181 SQLGlot module contexts
+assigned 776 of 7,008 bodies to Rust across 85 modules. Those bodies emitted
+14,656 operations and bypassed 2,511 of 228,619 Python visitor calls. The
+candidate published 1,349,457 operations against the original 1,349,455.
+Its 776 publication calls decoded 13,825 operation dictionaries in Python,
+returning 12,981 after capture selection and before frame locations. Both
+versions of the edited SQLGlot entry used Python for all 140 visits and
+emitted 668 operations. Global name
+resolution and loops in that entry remain on the Python path.
+
+The native LLVM and linked Pure Wasm callback witness exercises lexical
+assignment, rich comparison, truth conversion and a raised exception. Five
+function bodies bypassed 34 Python visits. Both guests preserved operand and
+exception identity, callback order, finalization of an overwritten local,
+annotated containment with a foreign receiver, and the comparison's traceback
+span. The named local transport and origin exception check in
+`zipimporter.create_module` give the same function digest as Python. An
+ordinary `str` annotation on `difflib.IS_CHARACTER_JUNK` contributes a
+Python container hint; Rust emits the dynamic containment operation whose
+runtime dispatch observes the actual receiver. A separate textwrap application
+moved 38 library bodies and bypassed 101 Python visits on both targets.
+Changing width from 20 to 17
+relowered the entry in Python. Its output matched CPython at both widths.
+
+On the earlier public base `66ba18df54af`, the ready-tool textwrap cold build
+on a shared macOS arm64 machine took
+18.13 s on the control and 21.24 s with the source-body producer for native
+LLVM. The linked Wasm times were 47.75 s and 22.21 s. The corresponding native
+edit times were 4.49 s and 3.97 s, and the linked Wasm edit times were 8.23 s
+and 29.11 s. Each coordinate has one observation. These measurements support
+an ownership change and leave end-to-end latency open.
+
 `runtime/runtime_abi.toml` owns the declaration format. The ABI generator
 emits the typed Python producer and Rust reader from that schema. The
 development compiler includes the generated encoder in frontend cache

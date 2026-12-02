@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from collections import Counter
 from molt import compiled_symbols
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
@@ -213,6 +215,14 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
         context_digest=context,
     )
     assert loaded is not None
+    assert "source_lowering_counts" not in loaded
+    counts = result["source_lowering_counts"]
+    assert counts["python_bodies"] == len(document["functions"])
+    assert counts["python_ops"] == sum(
+        len(body["ops"]) for body in document["functions"]
+    )
+    assert counts["rust_bodies"] == counts["rust_ops"] == 0
+    totals: Counter[str] = Counter()
     assert loaded["functions"] == result["functions"]
     assert [seed.digest for seed in loaded["function_digest_seeds"]] == [
         seed.digest for seed in seeds
@@ -234,12 +244,43 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
         source_lease=lease,
         record_frontend_timing=None,
         integrate_module_frontend_result=partial(
-            frontend_integration._integrate_module_frontend_result_with_state, state
+            frontend_integration._integrate_module_frontend_result_with_state,
+            state,
+            source_lowering_totals=totals,
         ),
         fail=lambda *args, **kwargs: pytest.fail(f"seed consumption failed: {args!r}"),
         json_output=True,
     )
     assert issue is None
+    assert totals == counts
+    cached_totals: Counter[str] = Counter()
+    cached_state = _FrontendIntegrationState(functions=[], known_classes={})
+    from molt.cli.models import _FrontendModuleResultTimings
+
+    assert (
+        frontend_execution._consume_frontend_module_result(
+            "m",
+            path,
+            loaded,
+            source_lease=lease,
+            result_timings=_FrontendModuleResultTimings(0, 0, 0, cache_hit=True),
+            record_frontend_timing=None,
+            integrate_module_frontend_result=partial(
+                frontend_integration._integrate_module_frontend_result_with_state,
+                cached_state,
+                source_lowering_totals=cached_totals,
+            ),
+            fail=lambda *args, **kwargs: pytest.fail(
+                f"cache consumption failed: {args!r}"
+            ),
+            json_output=True,
+        )
+        is None
+    )
+    assert cached_totals == {
+        "cached_modules": 1,
+        "cached_bodies": counts["python_bodies"],
+    }
     assert state.module_lowering_inputs == {"m": context}
     assert all(
         integrated is seed and integrated.function is function

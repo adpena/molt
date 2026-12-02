@@ -17,6 +17,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Collection, Mapping, Sequence, cast
 
+from molt.source_callable_bodies import SourceCallableBodies
+from molt.cli.source_body_publication import (
+    SourceBodyPublication,
+    SourceBodyPublicationError,
+)
 from molt.compat import CompatibilityError
 from molt.frontend import SimpleTIRGenerator
 from molt.frontend.lowering.exception_lowering import MoltSyntaxError
@@ -170,7 +175,18 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
                 "finished_ns": worker_finished_ns,
             },
         }
+    publication = payload.get("source_body_publication")
+    source_callable_bodies = None
+    source_body_error = False
+    if isinstance(publication, SourceBodyPublication):
+        try:
+            source_callable_bodies = publication.read(
+                source_lease, target_python.feature_version[1]
+            )
+        except SourceBodyPublicationError:
+            source_body_error = True
     gen = SimpleTIRGenerator(
+        source_callable_bodies=source_callable_bodies,
         type_hint_policy=type_hint_policy,
         source_path=logical_source_path,
         module_name=module_name,
@@ -250,18 +266,16 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
     worker_finished_ns = time.time_ns()
     return {
         "ok": True,
-        "source_sha256": source_lease.source_sha256,
-        "body_selection": gen.module_body_selection.payload(),
-        "functions": ir["functions"],
-        "function_metadata": ir["function_metadata"],
-        "function_digest_seeds": (),
-        "func_code_ids": ir["code_slots"],
-        "local_classes": gen.local_class_models(),
-        "timings": {
-            "visit_s": visit_s,
-            "lower_s": lower_s,
-            "total_s": time.perf_counter() - module_frontend_start,
-        },
+        "source_body_error": source_body_error,
+        **_module_frontend_payload(
+            gen,
+            ir,
+            source_sha256=source_lease.source_sha256,
+            source_body_error=source_body_error,
+            visit_s=visit_s,
+            lower_s=lower_s,
+            total_s=time.perf_counter() - module_frontend_start,
+        ),
         "worker": {
             "pid": worker_pid,
             "started_ns": worker_started_ns,
@@ -275,12 +289,33 @@ def _module_frontend_payload(
     ir: dict[str, Any],
     *,
     source_sha256: str,
+    source_body_error: bool = False,
     visit_s: float,
     lower_s: float,
     total_s: float,
 ) -> dict[str, Any]:
+    counts = {
+        "cold_modules": 1,
+        "python_bodies": 0,
+        "python_ops": 0,
+        "rust_bodies": 0,
+        "rust_ops": 0,
+    }
+    if source_body_error:
+        counts["carrier/corrupt"] = 1
+    for body in ir["functions"]:
+        owner = gen.funcs_map.get(body["name"])
+        if owner is not None and "source_callable_body" in owner:
+            counts["rust_bodies"] += 1
+            counts["rust_ops"] += len(body["ops"])
+        else:
+            counts["python_bodies"] += 1
+            counts["python_ops"] += len(body["ops"])
+    for decision, number in gen.source_callable_decisions.items():
+        counts[f"decision/{decision.value}"] = number
     return {
         "source_sha256": source_sha256,
+        "source_lowering_counts": counts,
         "body_selection": gen.module_body_selection.payload(),
         "functions": ir["functions"],
         "function_metadata": ir["function_metadata"],
@@ -313,8 +348,10 @@ def _module_frontend_generator(
     scoped_known_classes: dict[ClassId, ClassModel],
     binding_namespace_view: PythonNamespacePremise | None = None,
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
+    source_callable_bodies: SourceCallableBodies | None = None,
 ) -> SimpleTIRGenerator:
     return SimpleTIRGenerator(
+        source_callable_bodies=source_callable_bodies,
         type_hint_policy=type_hint_policy,
         source_path=logical_source_path,
         type_facts=scoped_inputs.type_facts,
@@ -424,6 +461,11 @@ def _lower_module_serial_with_context(
     namespace_own_writes = lowering_context.module_source_catalog.own_namespace_writes(
         module_name
     )
+    publication = (
+        lowering_context.module_source_catalog.source_body_publications.get(module_name)
+        if lowering_context.frontend_phase_timeout is None
+        else None
+    )
     context_digest: _ModuleLoweringContext | None = None
     if lowering_context.project_root is not None:
         context_digest = _module_lowering_context_digest_for_module(
@@ -460,6 +502,9 @@ def _lower_module_serial_with_context(
             target_sys_platform=lowering_context.target_sys_platform,
             binding_namespace_view=binding_namespace_view,
             namespace_own_writes=namespace_own_writes,
+            source_body_producer=(
+                publication.producer_fingerprint if publication is not None else None
+            ),
         )
         if context_digest is not None:
             cached_payload = _read_persisted_module_lowering(
@@ -484,7 +529,17 @@ def _lower_module_serial_with_context(
         lowering_context=lowering_context,
         logical_source_path=logical_source_path,
     )
+    source_callable_bodies = None
+    source_body_error = False
+    if publication is not None:
+        try:
+            source_callable_bodies = publication.read(
+                source_lease, lowering_context.target_python.feature_version[1]
+            )
+        except SourceBodyPublicationError:
+            source_body_error = True
     gen = _module_frontend_generator(
+        source_callable_bodies=source_callable_bodies,
         module_name=module_name,
         logical_source_path=logical_source_path,
         module_execution_kind=module_execution_kind,
@@ -556,6 +611,7 @@ def _lower_module_serial_with_context(
         gen,
         ir,
         source_sha256=source_lease.source_sha256,
+        source_body_error=source_body_error,
         visit_s=visit_s,
         lower_s=lower_s,
         total_s=total_s,
@@ -563,7 +619,11 @@ def _lower_module_serial_with_context(
     issue = _module_lowering_payload_issue(module_name, payload["functions"])
     if issue is not None:
         raise _ModuleLowerError(f"Invalid lowered module {module_name}: {issue}")
-    if lowering_context.project_root is not None and context_digest is not None:
+    if (
+        lowering_context.project_root is not None
+        and context_digest is not None
+        and not source_body_error
+    ):
         with contextlib.suppress(OSError):
             payload["function_digest_seeds"] = _write_persisted_module_lowering(
                 module_path,
@@ -675,6 +735,14 @@ def _prepare_frontend_parallel_batch(
     for module_name in batch:
         module_path = module_graph[module_name]
         source_lease = module_source_catalog.lease_for(module_name, module_path)
+        publication = (
+            module_source_catalog.source_body_publications.get(module_name)
+            if frontend_phase_timeout is None
+            else None
+        )
+        source_body_producer = (
+            publication.producer_fingerprint if publication is not None else None
+        )
         execution_view = _module_lowering_execution_view(
             module_name,
             module_graph_metadata=module_graph_metadata,
@@ -741,6 +809,7 @@ def _prepare_frontend_parallel_batch(
                 target_sys_platform=target_sys_platform,
                 binding_namespace_view=binding_namespace_view,
                 namespace_own_writes=namespace_own_writes,
+                source_body_producer=source_body_producer,
             )
             if context_digest is not None:
                 context_digest_by_module[module_name] = context_digest
@@ -781,6 +850,7 @@ def _prepare_frontend_parallel_batch(
             target_sys_platform=target_sys_platform,
             binding_namespace_view=binding_namespace_view,
             namespace_own_writes=namespace_own_writes,
+            source_body_producer=source_body_producer,
         )
         if cached_result is not None:
             cached_result["source_sha256"] = source_lease.source_sha256
@@ -826,6 +896,8 @@ def _prepare_frontend_parallel_batch(
                 ),
             )
         )
+        if publication is not None:
+            worker_payloads[-1][1]["source_body_publication"] = publication
     return cached_results, worker_payloads, context_digest_by_module
 
 

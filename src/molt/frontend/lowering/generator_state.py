@@ -17,6 +17,7 @@ from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWri
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
+from collections import Counter
 from typing import TYPE_CHECKING, Any, Literal
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -40,6 +41,7 @@ from molt.frontend._types import (
     MoltValue,
     TypeHint,
     TypeParameterBinding,
+    SourceCallableDecision,
 )
 from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
 from molt.logical_source_paths import is_stdlib_logical_path
@@ -53,6 +55,7 @@ from molt.native_callable_exports import (
 )
 
 if TYPE_CHECKING:
+    from molt.source_callable_bodies import SourceCallableBodies, SourceCallableBody
     from molt.compiler_analysis.python_imports import (
         ModuleExecutionKind,
         ModuleSourceRole,
@@ -330,6 +333,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         native_callable_exports: dict[str, dict[str, Any]] | None = None,
         native_python_exports: set[str] | None = None,
         module_body_selection: ModuleBodySelection | None = None,
+        source_callable_bodies: SourceCallableBodies | None = None,
         target_python: tuple[int, int] | None = None,
         target_sys_platform: str | None = None,
         module_chunking: bool = False,
@@ -361,6 +365,12 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.code_slots_emitted = False
         self.var_count: int = 0
         self.reserved_python_identifiers: set[str] = set()
+        self.source_callable_bodies: SourceCallableBodies | None = (
+            source_callable_bodies
+        )
+        self.source_callable_decisions: Counter[SourceCallableDecision] = Counter()
+        self._source_callable_nodes: dict[ast.AST, SourceCallableBody] = {}
+        self._source_callable_temporary_names: set[str] = set()
         self.state_count: int = 0
         # Other modules' sealed class models; this module's classes join as
         # drafts while their statements lower and as models once sealed.

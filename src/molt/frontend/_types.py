@@ -49,6 +49,7 @@ _LOADED_METHOD_SELF_NAME_KINDS_1: frozenset[FrontendOpKind] = frozenset(
 
 
 if TYPE_CHECKING:
+    from molt.source_callable_bodies import SourceCallableBody
     from molt.frontend.class_model import ClassDraft, ClassView
     from molt.compiler_analysis.python_binding_facts import PythonBindingFacts
     from molt.compiler_analysis.python_signature import SignatureWire
@@ -847,6 +848,19 @@ def layout_definition_symbol(class_id: ClassId, view: ClassView) -> str | None:
     return class_id.definition_symbol if view.layout.static else None
 
 
+class SourceCallableDecision(StrEnum):
+    ACCEPTED = "accepted"
+    SOURCE_UNSUPPORTED = "source_unsupported"
+    GENERATED = "generated"
+    FRAME_LAYOUT = "frame_layout"
+    FRAME_WRITER = "frame_writer"
+    BINDING = "binding"
+    CAPTURE = "capture"
+    DISPATCH = "dispatch"
+    CALL_FORM = "call_form"
+    TEMPORARY_NAMES = "temporary_names"
+
+
 class FuncInfo(TypedDict):
     params: list[str]
     param_types: list[str]  # type hints from annotations ("int", "float", "Any", ...)
@@ -858,6 +872,7 @@ class FuncInfo(TypedDict):
     stateful_locals_layout: NotRequired[StatefulLocalsLayout]
     source_module_publication: NotRequired[SourceModulePublication]
     gpu_body_origin: NotRequired[dict[str, Any]]
+    source_callable_body: NotRequired[SourceCallableBody]
 
 
 __all__ = [

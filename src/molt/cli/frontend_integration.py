@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -433,6 +434,8 @@ def _integrate_module_frontend_result_with_state(
     local_classes: dict[ClassId, ClassModel],
     function_digest_seeds: Sequence[FunctionDigestSeed] = (),
     lowering_inputs: _ModuleLoweringContext | None = None,
+    source_lowering_counts: Mapping[str, int] | None = None,
+    source_lowering_totals: Counter[str] | None = None,
 ) -> str | None:
     class_definitions = _module_class_definitions(local_classes)
     for symbol in sorted(class_definitions):
@@ -515,4 +518,6 @@ def _integrate_module_frontend_result_with_state(
     # ClassIds are program-wide identities: one module's classes never
     # replace another module's same-named classes.
     integration_state.known_classes.update(local_classes)
+    if source_lowering_totals is not None and source_lowering_counts is not None:
+        source_lowering_totals.update(source_lowering_counts)
     return None

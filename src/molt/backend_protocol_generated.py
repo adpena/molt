@@ -640,3 +640,13 @@ class LinkReleaseRequest(
     """Discard a held program after a failed or already satisfied build."""
 
     generation: int
+
+
+class StoredSourceBody(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A content-addressed binary callable companion to an admitted syntax record."""
+
+    source_key: str
+    size: int
+    digest: str

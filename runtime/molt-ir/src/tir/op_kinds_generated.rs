@@ -16698,6 +16698,33 @@ pub fn simpleir_runtime_symbol_requirements_table(symbol: &str) -> SimpleIrRunti
     }
 }
 
+/// Required capabilities for acquisition through a dynamic Python attribute.
+#[inline]
+pub fn simpleir_runtime_attribute_requirements(name: &str) -> SimpleIrRuntimeRequirements {
+    match name {
+        "__dict__" => SimpleIrRuntimeRequirements(81920),
+        "__getattr__" => SimpleIrRuntimeRequirements(81920),
+        "__getattribute__" => SimpleIrRuntimeRequirements(81920),
+        "__import__" => SimpleIrRuntimeRequirements(65536),
+        "_getframe" => SimpleIrRuntimeRequirements(16384),
+        "attrgetter" => SimpleIrRuntimeRequirements(81920),
+        "currentframe" => SimpleIrRuntimeRequirements(16384),
+        "getattr" => SimpleIrRuntimeRequirements(81920),
+        "getattr_static" => SimpleIrRuntimeRequirements(81920),
+        "getprofile" => SimpleIrRuntimeRequirements(16384),
+        "gettrace" => SimpleIrRuntimeRequirements(16384),
+        "import_module" => SimpleIrRuntimeRequirements(65536),
+        "methodcaller" => SimpleIrRuntimeRequirements(81920),
+        "reload" => SimpleIrRuntimeRequirements(65536),
+        "run_module" => SimpleIrRuntimeRequirements(65536),
+        "run_path" => SimpleIrRuntimeRequirements(65536),
+        "setprofile" => SimpleIrRuntimeRequirements(16384),
+        "settrace" => SimpleIrRuntimeRequirements(16384),
+        "vars" => SimpleIrRuntimeRequirements(81920),
+        _ => SimpleIrRuntimeRequirements::NONE,
+    }
+}
+
 /// Canonical runtime symbol for a statically resolved Python module callable.
 #[inline]
 pub fn simpleir_qualified_callable_runtime_symbol(qualified: &str) -> Option<&'static str> {

@@ -8,6 +8,9 @@ async, module, and control-flow visitors.
 
 from __future__ import annotations
 
+from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
+from molt.compiler_analysis.python_call_arguments import STACK_USE_GUIDELINE
+from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 from molt.frontend.lowering.op_kinds_generated import (
@@ -30,6 +33,7 @@ from molt.frontend._types import (
     FuncInfo,
     MoltOp,
     MoltValue,
+    SourceCallableDecision,
 )
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
@@ -57,6 +61,94 @@ class FrameRestoreScope:
 
 
 class FunctionLifecycleMixin(GeneratorMixinBase):
+    def _adopt_source_callable(
+        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = False
+    ) -> bool:
+        """Publish a complete source body only under its actual entry and read facts."""
+        if self.source_callable_bodies is None:
+            return False
+        required: set[PythonSourceKey] = set()
+        decision = self._source_callable_decision(
+            node, generated=generated, required=required
+        )
+        self.source_callable_decisions[decision] += 1
+        if decision != SourceCallableDecision.ACCEPTED:
+            return False
+        data = self.funcs_map[self.current_func_name]
+        data["source_callable_body"] = self._source_callable_nodes[node].bind_captures(
+            required
+        )
+        self.current_ops.clear()
+        return True
+
+    def _source_callable_decision(
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        *,
+        generated: bool,
+        required: set[PythonSourceKey],
+    ) -> SourceCallableDecision:
+        if generated:
+            return SourceCallableDecision.GENERATED
+        body = self._source_callable_nodes.get(node)
+        if body is None:
+            return SourceCallableDecision.SOURCE_UNSUPPORTED
+        data = self.funcs_map[self.current_func_name]
+        slots = self.frame_code_slots
+        if (
+            slots is None
+            or slots.parameters != body.parameters
+            or slots.varnames != body.parameters + body.locals
+            or slots.cellvars
+            or slots.freevars
+            or tuple(data["params"]) != body.parameters
+            or self.frame_home_slots is None
+            or self.function_exception_label != 1
+            or data.get("frame_entry_failure_label") != 2
+            or len(self.current_ops) != 2
+            or self.current_ops[0].kind != FrontendKinds.TRACE_ENTER_SLOT
+            or self.current_ops[1].kind != FrontendKinds.CHECK_EXCEPTION
+            or self.current_ops[0].args
+            != [self.current_func_name, slots.frame_entry_value(self.target_python)]
+            or self.current_ops[1].args != [2]
+        ):
+            return SourceCallableDecision.FRAME_LAYOUT
+        if not self._source_callable_temporary_names.issubset(body.parameters):
+            return SourceCallableDecision.TEMPORARY_NAMES
+        if body.max_call_stack > STACK_USE_GUIDELINE:
+            return SourceCallableDecision.CALL_FORM
+        for read in body.reads:
+            fact = (
+                self.python_binding_index.expression_fact_at(read)
+                if self.python_binding_index is not None
+                else None
+            )
+            if (
+                fact is None
+                or fact.name_lookup != "lexical"
+                or not fact.binding_is_bound
+            ):
+                return SourceCallableDecision.BINDING
+            # A possible writer only changes the emitted load after a callback
+            # invalidates this read. An early read still sees its entry view.
+            if fact.binding_invalidated and frame_locals_exposed(
+                self.target_python, self._frame_locals_writer()
+            ):
+                return SourceCallableDecision.FRAME_WRITER
+            if fact.binding_capture_required:
+                required.add(read)
+        if required and not required.issubset(site.read for site in body.captures):
+            return SourceCallableDecision.CAPTURE
+        for index in body.dynamic_receivers:
+            name = body.parameters[index]
+            value = self.locals[name]
+            if (
+                value.type_hint not in ("Unknown", "Any")
+                or self._exact_fact_for_value(value, name, fields=True) is not None
+            ):
+                return SourceCallableDecision.DISPATCH
+        return SourceCallableDecision.ACCEPTED
+
     def _publish_python_frame_context(
         self,
         *,
@@ -339,6 +431,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         # A body origin belongs to this exact source generation. Methods and
         # ordinary functions share this publication boundary; restarting a
         # synthetic body must not inherit an earlier source attestation.
+        self.funcs_map[name].pop("source_callable_body", None)
         self.funcs_map[name].pop("gpu_body_origin", None)
         if source_node is not None:
             if origin := self._gpu_body_origin_candidates.get(id(source_node)):
@@ -716,7 +809,10 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         )
 
     def resume_function(self, name: str) -> None:
-        if self.current_func_name != name:
+        if (
+            self.current_func_name != name
+            and "source_callable_body" not in self.funcs_map[self.current_func_name]
+        ):
             self._emit_function_exception_handler()
         self.current_func_name = name
         self.current_ops = self.funcs_map[name]["ops"]

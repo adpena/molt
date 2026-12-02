@@ -5465,6 +5465,7 @@
       "family": "python_unit",
       "id": "python.unit.binding-authority",
       "pytest": [
+        "tests/test_source_callable_body_admission.py",
         "tests/test_python_binding_flow.py",
         "tests/test_gen_python_identity_catalog.py",
         "tests/test_python_namespace_writes.py",
@@ -5527,6 +5528,7 @@
       "family": "python_unit",
       "id": "python.unit.binding-authority.macos",
       "pytest": [
+        "tests/test_source_callable_body_admission.py",
         "tests/test_python_binding_flow.py",
         "tests/test_gen_python_identity_catalog.py",
         "tests/test_python_namespace_writes.py",

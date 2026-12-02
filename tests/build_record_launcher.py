@@ -2,8 +2,8 @@
 
 The launcher's check (`molt_launcher::record::check`) is the one reader of a
 build record. Tests write records through the real Python writer and judge
-them through `molt-launcher-record-check`, built once per test process with
-the checkout's own Cargo target.
+them through `molt-launcher-record-check`, built in the active checkout's
+Cargo target and reused while its product exists.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parents[1]
 _BINARY = "molt-launcher-record-check"
+_LAUNCHER_BINARIES: dict[tuple[Path, str], Path] = {}
 # The launcher's miss kinds, spelled as the deleted Python reader reported
 # them, so fixtures keep their established miss assertions.
 _MESSAGES = {
@@ -56,17 +57,18 @@ class LauncherHit:
     use_stamp: Path | None
 
 
-@functools.cache
 def _launcher_binary(name: str) -> Path:
     """Build one launcher target with the checkout's Cargo target."""
     if os.name == "nt":
         pytest.skip("the launcher record reader currently requires POSIX (HF-1040)")
     from molt.dx import project_cargo_target_dir
 
-    environment = {
-        **os.environ,
-        "CARGO_TARGET_DIR": os.fspath(project_cargo_target_dir(ROOT, os.environ)),
-    }
+    target = project_cargo_target_dir(ROOT, os.environ)
+    key = (target, name)
+    previous = _LAUNCHER_BINARIES.get(key)
+    if previous is not None and previous.is_file():
+        return previous
+    environment = {**os.environ, "CARGO_TARGET_DIR": os.fspath(target)}
     completed = run_guarded_test_process(
         [
             "cargo",
@@ -89,7 +91,9 @@ def _launcher_binary(name: str) -> Path:
             and message.get("target", {}).get("name") == name
             and message.get("executable")
         ):
-            return Path(message["executable"])
+            binary = Path(message["executable"])
+            _LAUNCHER_BINARIES[key] = binary
+            return binary
     raise AssertionError(f"cargo built no {name}")
 
 

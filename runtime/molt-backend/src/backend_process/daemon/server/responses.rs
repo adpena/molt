@@ -14,6 +14,8 @@ pub(crate) fn daemon_error_response(
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
     }
 }
@@ -29,6 +31,8 @@ pub(crate) fn daemon_ping_response(health: DaemonHealthResponse) -> DaemonRespon
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
     }
 }
@@ -45,6 +49,8 @@ pub(crate) fn daemon_retire_response(health: DaemonHealthResponse) -> DaemonResp
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
     }
 }
@@ -64,6 +70,8 @@ pub(crate) fn daemon_jobs_response(
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
     }
 }

@@ -605,3 +605,12 @@ doc = "Discard a held program after a failed or already satisfied build."
 fields = [
   { name = "generation", type = "u64" },
 ]
+
+[[struct]]
+name = "StoredSourceBody"
+doc = "A content-addressed binary callable companion to an admitted syntax record."
+fields = [
+  { name = "source_key", type = "str" },
+  { name = "size", type = "u64" },
+  { name = "digest", type = "str" },
+]

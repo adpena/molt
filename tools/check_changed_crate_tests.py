@@ -133,7 +133,7 @@ _RUNNING_INTEGRATION = re.compile(
 # 0-test total fails every other declared member: it means the cell compiled
 # the tests out. An entry that runs tests fails too, so the list only shrinks
 # to the truth.
-LIBS_WITHOUT_TESTS: frozenset[str] = frozenset({"molt-backend"})
+LIBS_WITHOUT_TESTS: frozenset[str] = frozenset()
 _SUMMARY = re.compile(
     r"test result: (?P<status>ok|FAILED)\. (?P<passed>\d+) passed; "
     r"(?P<failed>\d+) failed; (?P<ignored>\d+) ignored; "

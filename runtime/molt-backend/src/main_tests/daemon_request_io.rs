@@ -82,6 +82,8 @@ fn daemon_response_payload_omits_false_optional_fields() {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        source_body_records: Vec::new(),
+        source_body_write_errors: 0,
         link_prepare: None,
         held_link: false,
     })

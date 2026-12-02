@@ -706,3 +706,46 @@ def test_serial_module_error_uses_captured_payload_without_source_read(
     expression = tree.body[0].exc
     assert expression.exception_name == "IndentationError"
     assert tuple(ast.literal_eval(arg) for arg in expression.args) == caught.value.args
+
+
+def test_source_callable_receipt_binds_exact_worker_input(tmp_path: Path) -> None:
+    import msgspec
+
+    from molt.backend_protocol_generated import StoredSourceBody
+    from molt.cli.source_body_publication import (
+        SourceBodyPublication,
+        SourceBodyPublicationError,
+    )
+
+    source = _ModuleSourceLease.inline(tmp_path / "app.py", "def f(x): return x\n")
+    owner = (1, 0, 1, 18, "FunctionDef")
+    ops = [{"kind": "trace_enter_slot", "value": 1}, {"kind": "trace_exit"}]
+    encoded = msgspec.msgpack.encode(
+        (source.source_sha256, 15, [(owner, ["x"], [], [], 0, ops)])
+    )
+    digest = hashlib.sha256(encoded).hexdigest()
+    path = tmp_path / "callable-bodies" / digest[:2] / f"{digest}.msgpack"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(encoded)
+    receipt = SourceBodyPublication(
+        store=tmp_path,
+        producer_fingerprint="test",
+        record=StoredSourceBody(
+            source_key=source.source_sha256, size=len(encoded), digest=digest
+        ),
+        source_sha256=source.source_sha256,
+        source_path=source.path,
+    )
+    worker_receipt = pickle.loads(pickle.dumps(receipt))
+    bodies = worker_receipt.read(source, 15)
+    assert bodies[owner].materialize_ops("py.app.f")[0]["s_value"] == "py.app.f"
+    assert bodies[owner].materialize_ops("py.app.f2")[0]["s_value"] == "py.app.f2"
+    with pytest.raises(SourceBodyPublicationError, match="another generation"):
+        worker_receipt.read(source, 14)
+    path.write_bytes(b"\0" + encoded[1:])
+    with pytest.raises(SourceBodyPublicationError, match="advertised digest"):
+        worker_receipt.read(source, 15)
+    path.unlink()
+    assert path.with_suffix(".repair").is_file()
+    with pytest.raises(SourceBodyPublicationError):
+        worker_receipt.read(source, 15)
