@@ -49,7 +49,8 @@ def main() -> None:
                          "check_python_async_context.py",
                          "check_python_async_context_cancel.py",
                          "check_python_cancelled_observers.py",
-                         "check_python_async_context_task_cancel.py"):
+                         "check_python_async_context_task_cancel.py",
+                         "check_python_context_token.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):

@@ -1,0 +1,91 @@
+import Lean.Data.Json
+
+/-! PEP 567: a token captures the identity of its context and variable, not
+just a map entry or its previous value. This model does not model allocation. -/
+set_option autoImplicit false
+
+namespace MoltPython.Spec
+
+private structure ContextToken where
+  context : Nat
+  varId : Nat
+  old : Option Nat
+  used : Bool := false
+
+private structure ContextTokenState where
+  binding : Nat → Nat → Option Nat := fun _ _ => none
+  tokens : Array ContextToken := #[]
+
+private def ContextTokenState.write (state : ContextTokenState)
+    (context varId : Nat) (value : Option Nat) : ContextTokenState :=
+  { state with binding := fun c v =>
+    if c == context && v == varId then value else state.binding c v }
+
+private def resetError (token : ContextToken) (context varId : Nat) : Option String :=
+  if token.used then some "RuntimeError"
+  else if token.varId != varId then some "variable"
+  else if token.context != context then some "context"
+  else none
+
+private def reset (state : ContextTokenState) (index : Nat) (token : ContextToken)
+    (context varId : Nat) : Lean.Json × ContextTokenState :=
+  match resetError token context varId with
+  | some reason => (Lean.toJson ["raise", reason], state)
+  | none =>
+    let consumed := { state with tokens := state.tokens.set! index { token with used := true } }
+    if token.old.isNone && (state.binding context varId).isNone then
+      (Lean.toJson ["raise", "LookupError"], consumed)
+    else
+      (Lean.toJson ["reset"], consumed.write context varId token.old)
+
+private theorem rejected_reset_preserves_state (state : ContextTokenState) (index : Nat)
+    (token : ContextToken) (context varId : Nat) (reason : String)
+    (rejected : resetError token context varId = some reason) :
+    (reset state index token context varId).2 = state := by
+  simp [reset, rejected]
+
+private theorem consumed_precedes_identity_checks (token : ContextToken)
+    (context varId : Nat) (used : token.used = true) :
+    resetError token context varId = some "RuntimeError" := by
+  simp [resetError, used]
+
+private theorem write_preserves_other_context (state : ContextTokenState)
+    (context varId other v : Nat) (value : Option Nat) (distinct : other ≠ context) :
+    (state.write context varId value).binding other v = state.binding other v := by
+  simp [ContextTokenState.write, distinct]
+
+private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
+    Except String (Lean.Json × ContextTokenState) := do
+  let fields ← row.getArr?
+  if fields.size != 4 then throw "invalid context token step"
+  let op ← fields[0]!.getStr?
+  let c ← fields[1]!.getNat?
+  let v ← fields[2]!.getNat?
+  let n ← fields[3]!.getNat?
+  if c >= 2 || v >= 2 then throw "context token identity out of range"
+  match op with
+  | "set" =>
+    let old := state.binding c v
+    let result := Lean.Json.arr #[Lean.toJson "set", Lean.toJson state.tokens.size,
+      Lean.toJson true, Lean.toJson old]
+    let next := (state.write c v (some n))
+    return (result, { next with tokens := next.tokens.push ⟨c, v, old, false⟩ })
+  | "reset" =>
+    match state.tokens[n]? with
+    | some token => return reset state n token c v
+    | none => throw "unknown context token"
+  | _ => throw "unmodeled context token operation"
+
+private def contextTokenProbe (rows : List Lean.Json) : Except String Lean.Json := do
+  let (_, outputs) ← rows.foldlM (fun (state, outputs) row => do
+    let (observation, next) ← tokenStep state row
+    let snapshot := Lean.toJson (([0, 1] : List Nat).map
+      (fun c => ([0, 1] : List Nat).map (next.binding c)))
+    return (next, outputs.push (Lean.Json.arr #[observation, snapshot])))
+    (({} : ContextTokenState), (#[] : Array Lean.Json))
+  return Lean.Json.arr outputs
+
+def contextTokenOutputs (inputs : List (List Lean.Json)) : Except String (List Lean.Json) :=
+  inputs.mapM contextTokenProbe
+
+end MoltPython.Spec

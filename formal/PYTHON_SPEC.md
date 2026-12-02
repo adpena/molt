@@ -774,3 +774,17 @@ body cancellation can finish normally but still records one request;
 only an escaping cancellation marks this task cancelled. This models
 one accepted request around these gates, not arbitrary event-loop
 scheduling, repeated requests, or uncancel.
+
+`state.context_token` models exact `ContextVar.set` and `reset` with two
+distinct context and variable identities. A token records the previous
+binding (including its absence); resetting it restores that binding
+rather than unwinding a stack. A rejected ownership check neither
+consumes the token nor mutates its context. The used check takes
+precedence over both ownership checks. The oracle observes the old
+value, exact variable identity, each attempted reset, and the mappings
+after every operation. Lean proves rejection is inert and a successful
+write leaves all other contexts unchanged. Context copying, iterator
+snapshots, scheduler leases and the Python 3.14 Token context-manager
+API require separate observations.
+See [PEP 567](https://peps.python.org/pep-0567/#contextvars-token) and
+[CPython's reset implementation](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L390-L423).
