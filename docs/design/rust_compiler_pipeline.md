@@ -178,6 +178,24 @@ timings. A source count measures maintenance and a producer count measures
 live migration; file moves or a downstream IR rewrite alone cannot establish
 that a Python producer was retired.
 
+The first whole-callable comparison used source checkpoint `669d37704b` and
+an admitted release compiler. Both fresh generators produced identical module
+headers and 7,139 canonical function records across 181 captured sources.
+Semantic admission selected 764 Rust bodies in 84 modules, covering 16,219 of
+1,867,915 published operations. The comparison recovered the recorded binding
+and selection premises. Eight of the 764 accepted records differed from their
+historical captures in both fresh generators. The checkout still contained
+39,561 hand-maintained frontend lines, 144 more than the baseline.
+
+On a separate two-file application, the ordinary CLI compiled, linked and ran
+both native LLVM and linked Wasm through cold, unchanged, edited and unchanged
+builds. Both targets matched CPython in all four states. A source edit lowered
+four callable bodies in Rust and two supporting bodies in Python. Three
+unchanged modules reused 17 bodies. The next build reused all 23 selected
+bodies. The CLI reports these counts in `frontend_parallel.source_lowering`
+of its build diagnostics. The operation counts describe the published bodies,
+including their compiler-generated frame-location instructions.
+
 ## Order
 
 By measured share of user compile latency; each query states its before and after numbers. The
