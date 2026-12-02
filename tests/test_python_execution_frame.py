@@ -108,6 +108,33 @@ def test_multiline_frame_reads_publish_the_expression_position():
     assert (2, 5, 4, 5) in published, "a pure return still publishes its terminal range"
 
 
+def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
+    import dis
+    from types import CodeType
+
+    source = "def example(receiver, value):\n    return receiver.pick(\n        value\n    )\n"
+    code = next(
+        item
+        for item in compile(source, "<oracle>", "exec").co_consts
+        if isinstance(item, CodeType)
+    )
+    instructions = list(dis.get_instructions(code))
+    lookup = next(item.positions for item in instructions if item.argval == "pick")
+    call = next(item.positions for item in instructions if item.opname == "CALL")
+    gen = SimpleTIRGenerator(module_name="position")
+    gen.visit(ast.parse(source))
+    symbol = "py.position.example"
+    ops = gen.map_ops_to_json(gen.funcs_map[symbol]["ops"], function_name=symbol)
+    for kind, expected in (("load_method", lookup), ("call_loaded_method", call)):
+        op = next(row for row in ops if row["kind"] == kind)
+        assert (
+            op["source_line"],
+            op["source_end_line"],
+            op["col_offset"],
+            op["end_col_offset"],
+        ) == expected
+
+
 def test_location_tables_do_not_replace_shared_none_metadata():
     _, ir = compile_source(
         "def sample(value: int) -> tuple:\n    return (value,)\n", (3, 12)
@@ -321,8 +348,10 @@ def synchronous_entry(ops: list[MoltOp]) -> int:
         (index, op) for index, op in enumerate(ops) if op.kind == "TRACE_ENTER_SLOT"
     ]
     assert len(entry.args) == 2 and entry.args[1] >= 0
-    slots = {op.metadata["slot"] for op in ops if op.kind.startswith("FRAME_HOME_")}
-    assert all(slot < entry.args[1] & 0xFFFF_FFFF for slot in slots)
+    for op in ops:
+        if op.kind.startswith("FRAME_HOME_"):
+            assert op.metadata is not None
+            assert op.metadata["slot"] < entry.args[1] & 0xFFFF_FFFF
     return index
 
 
@@ -404,8 +433,10 @@ def storage_owner(ops: list[MoltOp], value: MoltValue) -> tuple[object, ...]:
     if producer.kind in {"BINDING_ALIAS", "IDENTITY_ALIAS"}:
         return storage_owner(ops, producer.args[0])
     if producer.kind == "LOAD_VAR":
+        assert producer.metadata is not None
         return ("local", producer.metadata["var"])
     if producer.kind in {"FRAME_HOME_STORE", "FRAME_HOME_LOAD"}:
+        assert producer.metadata is not None
         return ("frame-home", producer.metadata["slot"])
     if producer.kind == "LOAD_CLOSURE":
         return ("task", producer.args[0], producer.args[1])
@@ -425,6 +456,7 @@ def storage_owner(ops: list[MoltOp], value: MoltValue) -> tuple[object, ...]:
 )
 def test_argzero_is_source_positional_not_transport_or_keyword(signature, expected):
     node = ast.parse(f"def function({signature}): pass").body[0]
+    assert isinstance(node, ast.FunctionDef)
     assert FunctionLifecycleMixin._python_first_positional_arg(node.args) == expected
     source = f"def function({signature}): return super()\n"
     generator, _ = compile_source(source)
@@ -864,8 +896,15 @@ def annotation_evaluator_tree(kind, *, in_class):
         source = "class Owner:\n    " + source
     tree = ast.parse(source)
     if kind == "default":
-        owner = tree.body[0].body[0] if in_class else tree.body[0]
-        owner.type_params[0].default_value = ast.parse("super()", mode="eval").body
+        owner = tree.body[0]
+        if in_class:
+            assert isinstance(owner, ast.ClassDef)
+            owner = owner.body[0]
+        assert isinstance(owner, ast.FunctionDef)
+        parameter = owner.type_params[0]
+        assert isinstance(parameter, ast.TypeVar)
+        # The host's 3.12 AST has no declared default_value field.
+        setattr(parameter, "default_value", ast.parse("super()", mode="eval").body)
     return tree
 
 
