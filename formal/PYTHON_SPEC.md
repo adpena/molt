@@ -904,3 +904,19 @@ snapshot fold stops at its first failing callback. Custom metaclass
 construction and arbitrary namespace mappings are separate.
 See [PEP 487](https://peps.python.org/pep-0487/) and
 [CPython's name hook traversal](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11609-L11642).
+
+`object.class_bases` observes PEP 560 base replacement before class
+namespace preparation. Actual types do not call an entries hook.
+Non-type bases look up the hook on the object, including an instance
+binding, and each hook sees the same original tuple. Empty tuples omit
+a base, and a non-tuple result or a raising hook prevents later hooks,
+namespace preparation, and the body. The selected metaclass sees the
+resolved tuple; when it differs from the original, the original
+tuple is made available at namespace publication. Lean proves
+that failure stops later replacement work and that an actual type
+adds no hook effects. The oracle checks the identity of both tuples
+at their observation boundaries. Metaclass conflicts, a non-type
+without an entries hook, and non-type results within a tuple are
+not modeled.
+See [PEP 560](https://peps.python.org/pep-0560/#mro-entries)
+and [CPython class building](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L25-L233).

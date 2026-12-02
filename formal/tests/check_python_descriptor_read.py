@@ -9,6 +9,7 @@ import tempfile
 from conformance_evidence import compare_rows, read_reply, require_equal
 from descriptor_reference import cases, class_cases, observe, observe_class
 from class_hook_reference import cases as class_hook_cases, observe as observe_class_hooks
+from class_bases_reference import cases as class_base_cases, observe as observe_class_bases
 from descriptor_write_reference import observe_write, write_cases
 
 
@@ -44,6 +45,8 @@ def main():
           (("nearest", "invalid"), ("present", 0), ("action", "unknown"), ("operation", "read")))
     check(checker, "object.class_hooks", list(class_hook_cases()), observe_class_hooks,
           (("mutation", "unknown"), ("failure", "late"), ("decorate", 0)))
+    check(checker, "object.class_bases", list(class_base_cases()), observe_class_bases,
+          (("left", "other"), ("right", False)))
 
 
 if __name__ == "__main__":

@@ -90,6 +90,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ContextRun,
              `MoltPython.Spec.DescriptorRead,
              `MoltPython.Spec.ClassHooks,
+             `MoltPython.Spec.ClassBases,
              `MoltPython.Spec.FieldReceipt,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 

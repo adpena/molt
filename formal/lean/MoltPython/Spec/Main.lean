@@ -20,6 +20,7 @@ import MoltPython.Spec.ContextToken
 import MoltPython.Spec.ContextRun
 import MoltPython.Spec.DescriptorRead
 import MoltPython.Spec.ClassHooks
+import MoltPython.Spec.ClassBases
 import MoltPython.Spec.FieldReceipt
 
 open Lean
@@ -69,6 +70,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= classDescriptorReadOutputs
     | "object.descriptor_write" => args.getObjValAs? (List Json) "inputs" >>= descriptorWriteOutputs
     | "object.class_hooks" => args.getObjValAs? (List Json) "inputs" >>= classHookOutputs
+    | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs

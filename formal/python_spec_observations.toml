@@ -369,3 +369,19 @@ description = "Call descriptor name hooks in namespace order before the parent i
 model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Compare exact compiled behavior; special class construction and metaclass namespace preparation are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/class_mro_entries_init_subclass.py"
+sha256 = "174ebceaa978e75d65684fb36f2cc3cfc344b3cd898aeb3a4dba084b5fe86cd7"
+
+[[fixtures.observations]]
+id = "object.class-base-replacement"
+description = "Resolve non-type bases before class body execution and retain the original bases at class publication."
+model = "formal/lean/MoltPython/Spec/ClassBases.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Compare the exact compiled base substitutions and check inherited lifecycle effects separately."
+
+[[fixtures.observations]]
+id = "object.class-subclass-kwargs-and-descriptor-composition"
+description = "Tie base replacement to inherited initializer keyword routing and class descriptor behavior."
+next = "Compose class base and hook models with dynamic method resolution; do not count the existing separate traces as composition."
