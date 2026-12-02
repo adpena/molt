@@ -924,3 +924,15 @@ model = "formal/lean/MoltPython/Spec/ReverseSequence.lean"
 checker = "formal/tests/check_python_reverse_sequence.py"
 reference_operation = "builtin.reverse_sequence"
 next = "Run existing hook observations in both guests and add separate sequence fallback, hint and sticky error witnesses."
+
+[[fixtures]]
+path = "tests/differential/basic/fstring_eval_order.py"
+sha256 = "3d50dcec93cab21c694b80a17b46819432783014c23cd3e479b68abbc8fa9c34"
+
+[[fixtures.observations]]
+id = "fstring.field-expression-order"
+description = "Evaluate fields left to right; the separate reference checks versioned conversion and nested specification order including errors."
+model = "formal/lean/MoltPython/Spec/FormattedField.lean"
+checker = "formal/tests/check_python_formatted_field.py"
+reference_operation = "expression.formatted_field"
+next = "Run compiled native and Wasm fixtures plus nested spec and competing failures on all supported versions. Existing left-to-right fixture alone does not cover these."

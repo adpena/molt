@@ -1849,3 +1849,21 @@ report. Lines are places to read, not evidence of the called object,
 runtime behavior, applicable versions, or full coverage. For example a
 name spelled `list` can resolve to a user binding. Curate a named
 observation and compare actual runs before changing the evidence ledger.
+
+### Formatted field evaluation and conversion
+
+`expression.formatted_field` models effects within one replacement field and
+whether a later field starts. The outer value is evaluated first. CPython
+3.12 evaluates the nested specification before an explicit `!s`, `!r`, or
+`!a` conversion; 3.13–3.15 perform conversion first. Both schedule final
+formatting after those steps and stop on the first error. The Lean theorems
+prove the order of the observable stages and that a failed stage cannot run
+its remaining stages. Independent CPython probes execute real f-strings with
+failing value, specification, conversion, and formatting hooks.
+
+The reference uses an empty result from the nested specification and exact
+strings from successful conversions. It does not model the format mini
+language, string subclasses, arbitrary replacement nesting, template strings,
+or `str.format`. It is separate from compiled product evidence.
+See [PEP 498](https://peps.python.org/pep-0498/), the [3.12 bytecodes](https://github.com/python/cpython/blob/v3.12.16/Python/bytecodes.c),
+and [3.13 code generation](https://github.com/python/cpython/blob/v3.13.18/Python/codegen.c).
