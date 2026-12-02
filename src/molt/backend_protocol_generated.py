@@ -607,3 +607,36 @@ class ProgramRevisionResponse(
     projection_hits: tuple[ProgramProjectionHit, ...]
     layout_hits: tuple[ProgramLayoutHit, ...]
     splices: tuple[ProgramSplice, ...]
+
+
+class LinkPrepareRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Admit the finalized program for pre-link policy and hold it for compilation."""
+
+    ir_path: str
+    target_triple: str | None
+    compiled_symbol_prefixes: tuple[str, ...]
+    entry_module: str
+    stdlib_modules: tuple[str, ...]
+    stdlib_roots: tuple[str, ...]
+
+
+class LinkPrepareResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A connection-owned program generation or the missing positions it needs."""
+
+    generation: int | None
+    missing_functions: tuple[int, ...]
+    runtime_symbols: tuple[str, ...]
+    compiled_call_issue: str | None
+    stdlib_body_positions: tuple[int, ...]
+
+
+class LinkReleaseRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Discard a held program after a failed or already satisfied build."""
+
+    generation: int

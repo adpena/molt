@@ -1,13 +1,39 @@
 mod document;
 mod output;
-mod response;
-mod target;
 
 use super::cache::{DaemonCache, Flight, try_write_cached_daemon_job_output};
+use crate::backend_process::job_response as response;
+use crate::backend_process::native_job::ResolvedJobTarget;
+use crate::backend_process::prepared_link::{PreparedLink, PreparedLinkSession};
+use crate::backend_process::protocol::schema_generated::{LinkPrepareRequest, LinkPrepareResponse};
 use crate::backend_process::protocol::{
     DaemonArtifactCacheKeys, DaemonIrSource, DaemonJobRequest, DaemonJobResponse,
 };
-use target::ResolvedJobTarget;
+
+/// Use the same bounded, content-addressed reader as a direct daemon compile.
+pub(crate) fn prepare_daemon_link(
+    prepared: &mut PreparedLinkSession,
+    request: &LinkPrepareRequest,
+    cache: &DaemonCache,
+) -> Result<LinkPrepareResponse, String> {
+    let source = DaemonIrSource::Lease(request.ir_path.clone());
+    match document::read_daemon_job_document(&source, cache)? {
+        document::DaemonJobDocument::Ready(document, input) => {
+            prepared.prepare(request, document, input)
+        }
+        document::DaemonJobDocument::MissingFunctions(positions) => Ok(LinkPrepareResponse {
+            generation: None,
+            missing_functions: positions
+                .into_iter()
+                .map(u32::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(|error| error.to_string())?,
+            runtime_symbols: Vec::new(),
+            compiled_call_issue: None,
+            stdlib_body_positions: Vec::new(),
+        }),
+    }
+}
 
 /// Compiles one job for a connection. A panicking compile is a compiler bug:
 /// it fails this job with the panic message instead of dropping the
@@ -17,9 +43,19 @@ pub(crate) fn compile_contained_job<Slot>(
     job: DaemonJobRequest,
     cache: &DaemonCache,
     compile_slot: impl FnOnce() -> Slot,
+    prepared: &mut PreparedLinkSession,
 ) -> DaemonJobResponse {
     let id = job.id.clone();
-    contain_panic(id, || compile_job(job, cache, compile_slot))
+    contain_panic(id, || {
+        let held = match job.ir_source {
+            DaemonIrSource::Prepared(generation) => match prepared.take(generation, &job.target) {
+                Ok(held) => Some(held),
+                Err(error) => return response::daemon_job_error_response(job.id, error),
+            },
+            _ => None,
+        };
+        compile_job(job, cache, compile_slot, held)
+    })
 }
 
 /// Runs `compile`, turning a panic into this job's error response. The cache
@@ -39,13 +75,14 @@ fn contain_panic(id: String, compile: impl FnOnce() -> DaemonJobResponse) -> Dae
 /// Compiles one job without a compile-slot limit.
 #[cfg(test)]
 pub(crate) fn compile_single_job(job: DaemonJobRequest, cache: &DaemonCache) -> DaemonJobResponse {
-    compile_job(job, cache, || ())
+    compile_job(job, cache, || (), None)
 }
 
 fn compile_job<Slot>(
     mut job: DaemonJobRequest,
     cache: &DaemonCache,
     compile_slot: impl FnOnce() -> Slot,
+    held: Option<PreparedLink>,
 ) -> DaemonJobResponse {
     let target = match ResolvedJobTarget::resolve(&job) {
         Ok(target) => target,
@@ -104,15 +141,19 @@ fn compile_job<Slot>(
     };
     let _slot = compile_slot();
 
-    let (document, input) = match document::read_daemon_job_document(&job.ir_source, cache) {
-        Ok(document::DaemonJobDocument::Ready(document, input)) => (*document, input),
-        Ok(document::DaemonJobDocument::MissingFunctions(positions)) => {
-            return response::daemon_job_needs_functions_response(job.id, positions);
+    let (document, input) = if let Some(held) = held {
+        (*held.document, held.input)
+    } else {
+        match document::read_daemon_job_document(&job.ir_source, cache) {
+            Ok(document::DaemonJobDocument::Ready(document, input)) => (*document, input),
+            Ok(document::DaemonJobDocument::MissingFunctions(positions)) => {
+                return response::daemon_job_needs_functions_response(job.id, positions);
+            }
+            Err(err) => return response::daemon_job_error_response(job.id, err),
         }
-        Err(err) => return response::daemon_job_error_response(job.id, err),
     };
 
-    let compiled_output = match target.compile(document) {
+    let compiled_output = match target.compile(document, "MOLT_BACKEND(daemon)") {
         Ok(output) => output,
         Err(err) => return response::daemon_job_error_response(job.id, err),
     };

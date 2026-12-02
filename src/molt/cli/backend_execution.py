@@ -1027,6 +1027,7 @@ def _backend_daemon_compile_request_bytes(
     *,
     ir_path: Path | None,
     probe_function_digests: str | None = None,
+    prepared_generation: int | None = None,
     backend_output: Path,
     artifact_contract: BackendArtifactContract,
     cache_key: str | None,
@@ -1080,14 +1081,19 @@ def _backend_daemon_compile_request_bytes(
     }
     if artifact_contract.native_job_kind is not None:
         job["native_output_kind"] = artifact_contract.native_job_kind.value
-    # A probe names the program's function digests; a compile's lease does.
-    if (ir_path is None) == (probe_function_digests is None):
-        return None, "a backend daemon job is either a digest probe or a lease"
-    if ir_path is None:
-        job["probe_cache_only"] = True
-        job["function_digests"] = probe_function_digests
+    # A held generation already owns the admitted program on this connection.
+    if prepared_generation is not None:
+        if ir_path is not None or probe_function_digests is not None:
+            return None, "a prepared generation cannot carry a second IR source"
+        job["prepared_generation"] = prepared_generation
     else:
-        job["ir_path"] = str(ir_path)
+        if (ir_path is None) == (probe_function_digests is None):
+            return None, "a backend daemon job is either a digest probe or a lease"
+        if ir_path is None:
+            job["probe_cache_only"] = True
+            job["function_digests"] = probe_function_digests
+        else:
+            job["ir_path"] = str(ir_path)
     jobs: list[dict[str, Any]] = [job]
     payload: dict[str, Any] = {
         "version": BACKEND_DAEMON_PROTOCOL_VERSION,

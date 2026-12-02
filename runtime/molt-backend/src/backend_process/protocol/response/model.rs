@@ -45,10 +45,12 @@ pub(crate) struct DaemonHealthResponse {
 pub(crate) struct DaemonResponse {
     pub(crate) ok: bool,
     pub(crate) pong: bool,
+    pub(crate) held_link: bool,
     pub(crate) jobs: Vec<DaemonJobResponse>,
     pub(crate) error: Option<String>,
     pub(crate) health: Option<DaemonHealthResponse>,
     pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionResponse>,
+    pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareResponse>,
     pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansResponse>,
     pub(crate) syntax_facts: Option<super::super::schema_generated::SyntaxFactsResponse>,
 }

@@ -111,6 +111,7 @@ class _PreparedBackendIR:
     function_digest_seeds: tuple[FunctionDigestSeed, ...] = ()
     reference_index: FunctionReferenceIndex | None = None
     required_link_features: frozenset[str] = frozenset()
+    link_policy_deferred: bool = False
     # Import bedrock registry (molt.cli.module_registry.ModuleRegistry) on the
     # native lane; None on lanes that keep the legacy isolate dispatch.
     module_registry: Any | None = None
@@ -2321,6 +2322,7 @@ def materialize_tir_closure(
     fail: Callable[..., _CliFailure],
     json_output: bool,
     mode: BodyMaterializationMode = "eager",
+    defer_link_policy: bool = False,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     """Lower and integrate the source closure under a single sealed plan."""
     state = frontend.materialization
@@ -2333,6 +2335,7 @@ def materialize_tir_closure(
         pgo_profile_summary,
         runtime_feedback_summary,
         json_output,
+        defer_link_policy,
     )
     with state.lock:
         producer = state.request is None
@@ -2357,6 +2360,7 @@ def materialize_tir_closure(
                 fail=fail,
                 json_output=json_output,
                 mode=mode,
+                defer_link_policy=defer_link_policy,
             )
         except BaseException as exc:
             state.outcome.set_exception(exc)
@@ -2378,6 +2382,7 @@ def _run_tir_materialization(
     fail: Callable[..., _CliFailure],
     json_output: bool,
     mode: BodyMaterializationMode,
+    defer_link_policy: bool,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     from time import perf_counter
 
@@ -2423,6 +2428,7 @@ def _run_tir_materialization(
         target=target,
         facts_target=frontend.output_layout.facts_target,
         native_artifact_plan=frontend.native_artifact_plan,
+        defer_link_policy=defer_link_policy,
     )
     stages["prepare_backend_ir"] = round((perf_counter() - started) * 1000.0, 6)
     return (replace(prepared, plan_seal=seal) if prepared is not None else None), issue
@@ -2454,6 +2460,7 @@ def _prepare_backend_ir(
     native_artifact_plan: _ExternalPackageNativeArtifactPlan = (
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
+    defer_link_policy: bool = False,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     catalog_lane = _module_registry_target_enabled(target)
     module_table_lane = catalog_lane
@@ -2809,21 +2816,26 @@ def _prepare_backend_ir(
     # ceiling omits one. This is the only requirement fact; stdlib source scans
     # are classifiers/audits, never link-feature authority. The closure runs
     # once; the refusal and the link features both read its symbols.
-    reference_index = FunctionReferenceIndex.from_ir(ir)
-    reached_symbols = reference_index.closure(
-        extra_roots=runtime_feature_roots
-    ).runtime_symbols
-    feature_refusal = _reachability_feature_refusal(
-        reached_symbols,
-        stdlib_profile=stdlib_profile,
-        facts_target=facts_target,
-    )
-    if feature_refusal is not None:
-        return None, fail(feature_refusal, json_output, command="build")
-    module_call_issue = reference_index.compiled_call_closure_issue()
-    if module_call_issue is not None:
-        return None, fail(module_call_issue, json_output, command="build")
-    required_link_features = _required_features.required_link_features(reached_symbols)
+    reference_index = None
+    required_link_features = frozenset()
+    if not defer_link_policy:
+        reference_index = FunctionReferenceIndex.from_ir(ir)
+        reached_symbols = reference_index.closure(
+            extra_roots=runtime_feature_roots
+        ).runtime_symbols
+        feature_refusal = _reachability_feature_refusal(
+            reached_symbols,
+            stdlib_profile=stdlib_profile,
+            facts_target=facts_target,
+        )
+        if feature_refusal is not None:
+            return None, fail(feature_refusal, json_output, command="build")
+        module_call_issue = reference_index.compiled_call_closure_issue()
+        if module_call_issue is not None:
+            return None, fail(module_call_issue, json_output, command="build")
+        required_link_features = _required_features.required_link_features(
+            reached_symbols
+        )
     emit_ir_error = _write_emitted_ir(emit_ir_path, ir, validate_inputs=validate_inputs)
     if emit_ir_error is not None:
         return None, fail(emit_ir_error, json_output, command="build")
@@ -2854,6 +2866,7 @@ def _prepare_backend_ir(
             if "app_callable_bindings" in row
         },
         required_link_features=required_link_features,
+        link_policy_deferred=defer_link_policy,
         module_registry=module_registry,
         binding_diagnostics=tuple(binding_diagnostics),
         static_cell_diagnostics=static_cells.diagnostics(),

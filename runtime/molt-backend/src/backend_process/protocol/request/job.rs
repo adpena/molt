@@ -56,26 +56,41 @@ impl DaemonJobRequest {
         let ir_path = optional_string(obj, "ir_path", ctx)?;
         let probe = optional_bool(obj, "probe_cache_only", ctx)?.unwrap_or(false);
         let function_digests = optional_string(obj, "function_digests", ctx)?;
-        let ir_source = match (probe, ir_path, function_digests) {
-            (true, None, Some(digests)) if !obj.contains_key("ir_path") => DaemonIrSource::Probe(
-                molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(&digests)
-                    .map_err(|error| format!("{ctx}.function_digests: {error}"))?,
-            ),
-            (false, Some(path), None)
-                if !path.is_empty() && !obj.contains_key("function_digests") =>
-            {
-                DaemonIrSource::Lease(path)
-            }
-            (true, None, None) => {
-                return Err(format!("{ctx} cache probe requires function_digests"));
-            }
-            (true, _, _) => return Err(format!("{ctx} cache probe must not contain ir_path")),
-            (false, Some(_), Some(_)) => {
+        let ir_source = if let Some(generation) = obj.get("prepared_generation") {
+            if probe || obj.contains_key("ir_path") || obj.contains_key("function_digests") {
                 return Err(format!(
-                    "{ctx} compile names its functions in the ir_path lease, not function_digests"
+                    "{ctx} prepared generation cannot carry another IR source"
                 ));
             }
-            (false, _, _) => return Err(format!("{ctx} compile requires a nonempty ir_path")),
+            DaemonIrSource::Prepared(generation.as_u64().ok_or_else(|| {
+                format!("{ctx}.prepared_generation must be a non-negative integer")
+            })?)
+        } else {
+            match (probe, ir_path, function_digests) {
+                (true, None, Some(digests)) if !obj.contains_key("ir_path") => {
+                    DaemonIrSource::Probe(
+                        molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(
+                            &digests,
+                        )
+                        .map_err(|error| format!("{ctx}.function_digests: {error}"))?,
+                    )
+                }
+                (false, Some(path), None)
+                    if !path.is_empty() && !obj.contains_key("function_digests") =>
+                {
+                    DaemonIrSource::Lease(path)
+                }
+                (true, None, None) => {
+                    return Err(format!("{ctx} cache probe requires function_digests"));
+                }
+                (true, _, _) => return Err(format!("{ctx} cache probe must not contain ir_path")),
+                (false, Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{ctx} compile names its functions in the ir_path lease, not function_digests"
+                    ));
+                }
+                (false, _, _) => return Err(format!("{ctx} compile requires a nonempty ir_path")),
+            }
         };
         Ok(Self {
             id: required_string(obj, "id", ctx)?,

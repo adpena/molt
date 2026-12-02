@@ -21,6 +21,7 @@ from molt.cli.backend_cache import (
     _SHARED_STDLIB_CACHE_SCHEMA_VERSION,
     _SHARED_STDLIB_MANIFEST_SCHEMA_VERSION,
     _shared_stdlib_cache_key,
+    _shared_stdlib_cache_key_for_projection,
     _shared_stdlib_cache_validation_token,
     _shared_stdlib_manifest,
     _stdlib_modules,
@@ -144,6 +145,7 @@ def _cached_stdlib_cache_key_material(
     fingerprints: ObjectCacheFingerprints,
     function_digests: FunctionDigests,
     reference_index: FunctionReferenceIndex | None = None,
+    stdlib_body_digests: tuple[bytes, ...] | None = None,
 ) -> _StdlibCacheKeyMaterial:
     authority_hash = _stdlib_cache_key_material_authority_hash(
         module_cache_payload_digest=module_cache_payload_digest,
@@ -167,16 +169,26 @@ def _cached_stdlib_cache_key_material(
             cache_key = stored_key
     cache_hit = cache_key is not None
     if cache_key is None:
-        cache_key = _shared_stdlib_cache_key(
-            ir,
-            entry_module=entry_module,
-            stdlib_modules=stdlib_modules,
-            target_triple=target_triple,
-            cache_variant=cache_variant,
-            fingerprints=fingerprints,
-            function_digests=function_digests,
-            reference_index=reference_index,
-        )
+        if stdlib_body_digests is not None:
+            cache_key = _shared_stdlib_cache_key_for_projection(
+                ir,
+                stdlib_modules=stdlib_modules,
+                target_triple=target_triple,
+                cache_variant=cache_variant,
+                fingerprints=fingerprints,
+                body_digests=stdlib_body_digests,
+            )
+        else:
+            cache_key = _shared_stdlib_cache_key(
+                ir,
+                entry_module=entry_module,
+                stdlib_modules=stdlib_modules,
+                target_triple=target_triple,
+                cache_variant=cache_variant,
+                fingerprints=fingerprints,
+                function_digests=function_digests,
+                reference_index=reference_index,
+            )
         try:
             _write_cached_json_object(
                 cache_path,
@@ -327,6 +339,7 @@ def _prepare_backend_cache_setup(
     ir: Mapping[str, Any],
     function_digests: FunctionDigests,
     reference_index: FunctionReferenceIndex | None = None,
+    stdlib_body_digests: tuple[bytes, ...] | None = None,
     target: Target,
     artifact_contract: BackendArtifactContract,
     profile: str,
@@ -543,6 +556,7 @@ def _prepare_backend_cache_setup(
                 fingerprints=fingerprints,
                 function_digests=function_digests,
                 reference_index=reference_index,
+                stdlib_body_digests=stdlib_body_digests,
             )
             _nocache_stdlib_key = stdlib_key_material.cache_key
             _nocache_stdlib_manifest = stdlib_key_material.manifest
@@ -660,6 +674,7 @@ def _prepare_backend_cache_setup(
             fingerprints=fingerprints,
             function_digests=function_digests,
             reference_index=reference_index,
+            stdlib_body_digests=stdlib_body_digests,
         )
         stdlib_object_cache_key = stdlib_key_material.cache_key
         stdlib_object_manifest = stdlib_key_material.manifest
