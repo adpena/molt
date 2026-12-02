@@ -8,14 +8,12 @@ use std::path::Path;
 use crate::backend_process::{NativeTargetOptions, shared_stdlib_archive_path_from_env};
 
 #[cfg(feature = "native-backend")]
-use super::super::super::native_batch::compile_native_application_artifact_to_path;
+use super::native_batch::compile_native_application_artifact_to_path;
+use super::protocol::{DaemonJobRequest, DaemonJobTarget};
 #[cfg(feature = "native-backend")]
-use super::super::super::shared_stdlib_cache::{
-    NativeStdlibCachePrepare, prepare_native_application_artifact, shared_stdlib_cache_matches,
-};
-use super::super::{DaemonJobRequest, DaemonJobTarget};
+use super::shared_stdlib_cache::{NativeStdlibCachePrepare, prepare_native_application_artifact};
 
-pub(crate) enum DaemonCompiledOutput {
+pub(crate) enum CompiledJobOutput {
     #[cfg(feature = "native-backend")]
     WrittenToPath {
         codegen: crate::backend_process::origin::CodegenOrigin,
@@ -26,7 +24,7 @@ pub(crate) enum DaemonCompiledOutput {
 /// A job's target with the environment it compiles under resolved. A native
 /// job may link a shared stdlib archive, which its output kind must admit,
 /// and writes its artifact itself; the daemon writes WASM bytes for its job.
-pub(super) enum ResolvedJobTarget {
+pub(crate) enum ResolvedJobTarget {
     #[cfg(feature = "native-backend")]
     Native {
         options: NativeTargetOptions,
@@ -36,7 +34,7 @@ pub(super) enum ResolvedJobTarget {
 }
 
 impl ResolvedJobTarget {
-    pub(super) fn resolve(job: &DaemonJobRequest) -> Result<Self, String> {
+    pub(crate) fn resolve(job: &DaemonJobRequest) -> Result<Self, String> {
         match &job.target {
             #[cfg(feature = "native-backend")]
             DaemonJobTarget::Native(options) => {
@@ -58,7 +56,8 @@ impl ResolvedJobTarget {
     /// Whether the in-memory artifact cache may serve and keep this job's
     /// output. Requested compilation diagnostics must run the compiler, and a
     /// shared stdlib archive must still match the cache key it was built for.
-    pub(super) fn memory_cache_allowed(&self) -> bool {
+    #[cfg(molt_backend_daemon)]
+    pub(crate) fn memory_cache_allowed(&self) -> bool {
         if molt_ir::backend_environment::compilation_diagnostics_requested() {
             return false;
         }
@@ -67,7 +66,7 @@ impl ResolvedJobTarget {
             Self::Native {
                 stdlib_archive_path: Some(stdlib_archive_path),
                 ..
-            } => shared_stdlib_cache_matches(
+            } => super::shared_stdlib_cache::shared_stdlib_cache_matches(
                 Path::new(stdlib_archive_path),
                 backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY)
                     .ok()
@@ -85,10 +84,11 @@ impl ResolvedJobTarget {
         }
     }
 
-    pub(super) fn compile(
+    pub(crate) fn compile(
         self,
         document: molt_backend::BackendIrDocument,
-    ) -> Result<DaemonCompiledOutput, String> {
+        log_prefix: &str,
+    ) -> Result<CompiledJobOutput, String> {
         let molt_backend::BackendIrDocument {
             ir,
             module_registry,
@@ -121,7 +121,7 @@ impl ResolvedJobTarget {
                         have_entry_module,
                         entry_module: &entry_module,
                         explicit_stdlib_modules: explicit_stdlib_modules.as_ref(),
-                        log_prefix: "MOLT_BACKEND(daemon)",
+                        log_prefix,
                         module_registry,
                         code_slots,
                     },
@@ -134,7 +134,7 @@ impl ResolvedJobTarget {
                     compile_options,
                 )
                 .map_err(|err| format!("failed to compile native application artifact: {err}"))?;
-                Ok(DaemonCompiledOutput::WrittenToPath {
+                Ok(CompiledJobOutput::WrittenToPath {
                     codegen: emitted.codegen,
                     output: emitted.output,
                 })

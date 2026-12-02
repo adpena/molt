@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
+
 from molt.compilation_target import Target
+from molt.backend_environment import compilation_diagnostics_requested
 
 from molt.cli.build_diagnostics import (
     _emit_build_diagnostics_for_result,
@@ -13,6 +16,7 @@ from molt.cli import backend_pipeline as _backend_pipeline
 from molt.cli import frontend_pipeline as _frontend_pipeline
 from molt.cli import jit_pipeline as _jit_pipeline
 from molt.cli import progress as _progress
+from molt.cli.backend_daemon_config import _backend_daemon_enabled
 from molt.cli.build_request import FactGraphRequest
 from molt.backend_daemon_paths import (
     _unix_socket_path_exceeds_limit as _unix_socket_path_exceeds_limit,
@@ -123,6 +127,20 @@ def _run_build_pipeline(
                 command="factgraph",
             )
         )
+    defer_link_policy = (
+        not _backend_daemon_enabled()
+        and prepared_build_config.backend_timeout is None
+        and not verbose
+        and not compilation_diagnostics_requested()
+        and not capture_link_inputs
+        and fact_graph_request is None
+        and not output_layout.is_mlir_emit
+        and output_layout.emit_mode in {"bin", "wasm"}
+        and output_layout.emit_ir_path is None
+        and (not output_layout.is_wasm or output_layout.linked)
+        and prepared_frontend_pipeline_bundle.syntax_facts is not None
+        and not prepared_frontend_pipeline_bundle.native_artifact_plan.artifacts
+    )
     _progress.phase("frontend")
     prepared_backend_ir, closure_error = _backend_ir.materialize_tir_closure(
         prepared_frontend_pipeline_bundle,
@@ -134,6 +152,7 @@ def _run_build_pipeline(
         target_python=prepared_build_config.target_python,
         stdlib_profile=stdlib_profile,
         target=target,
+        defer_link_policy=defer_link_policy,
         mode=(
             "demanded"
             if profile == "dev"
@@ -217,29 +236,31 @@ def _run_build_pipeline(
             validate_inputs=prepared_frontend_pipeline_bundle.module_source_catalog.validate,
         )
 
-    return _backend_pipeline._run_backend_pipeline(
-        prepared_build_preamble=prepared_build_preamble,
-        prepared_build_roots=prepared_build_roots,
-        prepared_build_config=prepared_build_config,
-        resolved_build_entry=resolved_build_entry,
-        prepared_frontend_pipeline_bundle=prepared_frontend_pipeline_bundle,
-        prepared_backend_ir=prepared_backend_ir,
-        profile=profile,
-        json_output=json_output,
-        target=target,
-        cache_dir=cache_dir,
-        cache=cache,
-        cache_report=cache_report,
-        deterministic=deterministic,
-        trusted=trusted,
-        verbose=verbose,
-        require_linked=require_linked,
-        capture_link_inputs=capture_link_inputs,
-        wasm_opt_level=wasm_opt_level,
-        precompile=precompile,
-        snapshot=snapshot,
-        stdlib_profile=stdlib_profile,
-        bolt_requested=bolt_requested,
-        bolt_training_cmd=bolt_training_cmd,
-        fact_graph_request=fact_graph_request,
-    )
+    with ExitStack() as link_scope:
+        return _backend_pipeline._run_backend_pipeline(
+            prepared_build_preamble=prepared_build_preamble,
+            link_scope=link_scope,
+            prepared_build_roots=prepared_build_roots,
+            prepared_build_config=prepared_build_config,
+            resolved_build_entry=resolved_build_entry,
+            prepared_frontend_pipeline_bundle=prepared_frontend_pipeline_bundle,
+            prepared_backend_ir=prepared_backend_ir,
+            profile=profile,
+            json_output=json_output,
+            target=target,
+            cache_dir=cache_dir,
+            cache=cache,
+            cache_report=cache_report,
+            deterministic=deterministic,
+            trusted=trusted,
+            verbose=verbose,
+            require_linked=require_linked,
+            capture_link_inputs=capture_link_inputs,
+            wasm_opt_level=wasm_opt_level,
+            precompile=precompile,
+            snapshot=snapshot,
+            stdlib_profile=stdlib_profile,
+            bolt_requested=bolt_requested,
+            bolt_training_cmd=bolt_training_cmd,
+            fact_graph_request=fact_graph_request,
+        )

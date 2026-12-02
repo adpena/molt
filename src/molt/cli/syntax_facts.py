@@ -46,6 +46,9 @@ from molt.backend_protocol_generated import (
     ProgramProjectionGroup,
     ProgramSourceLayout,
     ProgramProjections,
+    LinkPrepareRequest,
+    LinkPrepareResponse,
+    LinkReleaseRequest,
     ProgramSplice,
     ProgramSpliceInput,
     ProgramSpliceInputs,
@@ -88,11 +91,13 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
 
     ok: bool
     pong: bool
+    held_link: bool = False
     jobs: tuple[object, ...] = ()
     error: str | None = None
     syntax_facts: SyntaxFactsResponse | None = None
     owner_scans: OwnerScansResponse | None = None
     program_revision: ProgramRevisionResponse | None = None
+    link_prepare: LinkPrepareResponse | None = None
 
 
 _ENCODER = msgspec.json.Encoder()
@@ -108,6 +113,7 @@ class _StdioHost:
         # A file, not a pipe: the child's diagnostics can never fill a buffer
         # this process is not reading.
         self.program_head: tuple[int, int] | None = None
+        self._held_link_supported: bool | None = None
         self._stderr = tempfile.TemporaryFile()
         self._process = subprocess.Popen(
             [str(binary), "--stdio"],
@@ -142,18 +148,61 @@ class _StdioHost:
         self.program_head = request.operation, request.revision
         return response.program_revision, sent, received
 
+    def supports_held_link(self) -> bool:
+        if self._held_link_supported is None:
+            line = (
+                _ENCODER.encode(
+                    {"version": BACKEND_DAEMON_PROTOCOL_VERSION, "ping": True}
+                )
+                + b"\n"
+            )
+            response, _ = self._exchange_line(line)
+            self._held_link_supported = response.pong and response.held_link
+        return self._held_link_supported
+
+    def prepare_link(self, request: LinkPrepareRequest) -> LinkPrepareResponse:
+        response, _, _ = self._exchange("link_prepare", request)
+        if response.link_prepare is None:
+            raise SyntaxFactsError("the compiler omitted the prepared link report")
+        return response.link_prepare
+
+    def release_link(self, generation: int) -> None:
+        self._exchange("link_release", LinkReleaseRequest(generation=generation))
+
+    def compile_link(self, request_line: bytes) -> _Response:
+        response, _ = self._exchange_line(request_line)
+        return response
+
     def _exchange(
         self,
         operation: str,
-        request: SyntaxFactsRequest | OwnerScansRequest | ProgramRevisionRequest,
+        request: SyntaxFactsRequest
+        | OwnerScansRequest
+        | ProgramRevisionRequest
+        | LinkPrepareRequest
+        | LinkReleaseRequest,
     ) -> tuple[_Response, int, int]:
+        line = (
+            _ENCODER.encode(
+                {"version": BACKEND_DAEMON_PROTOCOL_VERSION, operation: request}
+            )
+            + b"\n"
+        )
+        response, received = self._exchange_line(line)
+        if (
+            self.program_head is not None
+            and not isinstance(request, (LinkPrepareRequest, LinkReleaseRequest))
+            and request.operation is not None
+            and request.operation != self.program_head[0]
+        ):
+            self.program_head = None
+        return response, len(line), received
+
+    def _exchange_line(self, line: bytes) -> tuple[_Response, int]:
         process = self._process
         assert process.stdin is not None and process.stdout is not None
-        line = _ENCODER.encode(
-            {"version": BACKEND_DAEMON_PROTOCOL_VERSION, operation: request}
-        )
         try:
-            process.stdin.write(line + b"\n")
+            process.stdin.write(line)
             process.stdin.flush()
             raw = process.stdout.readline()
         except OSError as exc:
@@ -171,13 +220,7 @@ class _StdioHost:
             raise SyntaxFactsError(
                 f"the syntax facts producer refused the wave: {response.error}"
             )
-        if (
-            self.program_head is not None
-            and request.operation is not None
-            and request.operation != self.program_head[0]
-        ):
-            self.program_head = None
-        return response, len(line) + 1, len(raw)
+        return response, len(raw)
 
     def close(self) -> None:
         process = self._process
@@ -207,6 +250,9 @@ class _HostSlot:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.available = threading.Condition(self.lock)
+        self.pinned: _StdioHost | None = None
+        self.close_when_unpinned = False
         self.key: tuple[Path, Path | None] | None = None
         self.host: _StdioHost | None = None
 
@@ -214,29 +260,103 @@ class _HostSlot:
 _HOST_SLOT = _HostSlot()
 
 
+def _locked_host(slot: _HostSlot, producer: SyntaxFactsProducer) -> _StdioHost:
+    key = (producer.binary, producer.store)
+    while slot.pinned is not None and slot.key != key:
+        slot.available.wait()
+    if slot.host is None or slot.key != key:
+        if slot.host is not None:
+            slot.host.close()
+        slot.key, slot.host = key, None
+        slot.host = _StdioHost(producer.binary)
+    return slot.host
+
+
 @contextmanager
 def _producer_host(producer: SyntaxFactsProducer) -> Generator[_StdioHost]:
     """Hold the slot until the caller finishes using its child."""
     slot = _HOST_SLOT
-    key = (producer.binary, producer.store)
     with slot.lock:
-        if slot.host is None or slot.key != key:
-            if slot.host is not None:
-                slot.host.close()
-            slot.key, slot.host = key, None
-            slot.host = _StdioHost(producer.binary)
-        yield slot.host
+        yield _locked_host(slot, producer)
 
 
-def close_producer_host() -> None:
-    """Close the process's producer child now, if it has one; the next wave
-    starts a fresh one."""
+class _PinnedLinkHost:
+    """Hold a generation across phases without holding the source query lock."""
+
+    def __init__(self, slot: _HostSlot, host: _StdioHost) -> None:
+        self._slot = slot
+        self._host = host
+        self._generation: int | None = None
+
+    def supports_held_link(self) -> bool:
+        with self._slot.lock:
+            self._verify_pin()
+            return self._host.supports_held_link()
+
+    def prepare(self, request: LinkPrepareRequest) -> LinkPrepareResponse:
+        with self._slot.lock:
+            self._verify_pin()
+            if self._generation is not None:
+                raise SyntaxFactsError("the link host already holds a program")
+            report = self._host.prepare_link(request)
+            self._generation = report.generation
+            return report
+
+    def compile(self, request_line: bytes) -> _Response:
+        with self._slot.lock:
+            self._verify_pin()
+            if self._generation is None:
+                raise SyntaxFactsError("the link host has no prepared program")
+            return self._host.compile_link(request_line)
+
+    def _verify_pin(self) -> None:
+        if self._slot.pinned is not self._host:
+            raise SyntaxFactsError("the prepared compiler host was closed")
+
+
+@contextmanager
+def _pinned_link_host(producer: SyntaxFactsProducer) -> Generator[_PinnedLinkHost]:
     slot = _HOST_SLOT
-    with slot.lock:
-        host = slot.host
-        slot.key, slot.host = None, None
+    with slot.available:
+        while slot.pinned is not None:
+            slot.available.wait()
+        host = _locked_host(slot, producer)
+        slot.pinned = host
+    session = _PinnedLinkHost(slot, host)
+    try:
+        yield session
+    finally:
+        with slot.available:
+            try:
+                if slot.pinned is host and session._generation is not None:
+                    host.release_link(session._generation)
+            finally:
+                if slot.pinned is host:
+                    slot.pinned = None
+                    if slot.close_when_unpinned:
+                        _close_locked_host(slot)
+                slot.available.notify_all()
+
+
+def _close_locked_host(slot: _HostSlot) -> None:
+    host = slot.host
+    slot.key, slot.host, slot.pinned = None, None, None
+    slot.close_when_unpinned = False
+    try:
         if host is not None:
             host.close()
+    finally:
+        slot.available.notify_all()
+
+
+def close_producer_host(*, force: bool = False) -> None:
+    """Close an idle producer without interrupting another build's held link."""
+    slot = _HOST_SLOT
+    with slot.available:
+        if slot.pinned is not None and not force:
+            slot.close_when_unpinned = True
+            return
+        _close_locked_host(slot)
 
 
 def _after_fork_in_child() -> None:
@@ -246,7 +366,9 @@ def _after_fork_in_child() -> None:
         if slot.host is not None:
             slot.host.close_inherited_streams()
     finally:
-        slot.key, slot.host = None, None
+        slot.key, slot.host, slot.pinned = None, None, None
+        slot.available = threading.Condition(slot.lock)
+        slot.close_when_unpinned = False
         slot.lock.release()
 
 
@@ -256,7 +378,7 @@ if hasattr(os, "register_at_fork"):
         after_in_parent=_HOST_SLOT.lock.release,
         after_in_child=_after_fork_in_child,
     )
-atexit.register(close_producer_host)
+atexit.register(close_producer_host, force=True)
 
 
 def text_key(text: str) -> str:
@@ -385,6 +507,7 @@ class SyntaxFactsProducer:
 
     binary: Path
     store: Path | None
+    cache_compiler_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -822,6 +945,18 @@ class SyntaxFactsTable:
         self.stats.projection_installs += sum(len(g.digests) for g in groups)
         return hits, layouts
 
+    def compiler_cache_fingerprint(self) -> str | None:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        return self._resolved.cache_compiler_fingerprint
+
+    @contextmanager
+    def pinned_link_host(self) -> Generator[_PinnedLinkHost]:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        with _pinned_link_host(self._resolved) as session:
+            yield session
+
     def start(self) -> None:
         """Resolve the producer and start (or share) its child now.
 
@@ -929,7 +1064,11 @@ def build_syntax_facts_table(
         )
         if not result or result.binary is None:
             raise SyntaxFactsError(result.message)
-        return SyntaxFactsProducer(result.binary, syntax_facts_store_root(cache_root))
+        return SyntaxFactsProducer(
+            result.binary,
+            syntax_facts_store_root(cache_root),
+            result.cache_compiler_fingerprint,
+        )
 
     return SyntaxFactsTable(producer)
 

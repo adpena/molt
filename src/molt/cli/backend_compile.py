@@ -28,6 +28,8 @@ from molt.cli import backend_binary as _backend_binary
 from molt.cli import backend_cache_setup as _backend_cache_setup
 from molt.cli import factgraph as _factgraph
 from molt.cli.function_references import FunctionReferenceIndex
+from molt.cli.link_preparation import HeldBackendProgram
+from molt.cli.syntax_facts import SyntaxFactsError
 from molt.cli.backend_artifact_contract import (
     resolve_backend_artifact_contract,
 )
@@ -59,6 +61,7 @@ from molt.cli.backend_execution import (
     _backend_daemon_retryable_error,
     _backend_daemon_socket_path,
     _backend_features_for_target,
+    _backend_daemon_compile_request_bytes,
     _compile_with_backend_daemon,
     _read_backend_daemon_identity,
     _start_backend_daemon,
@@ -290,6 +293,7 @@ def _prepare_backend_setup(
     ir: Mapping[str, Any],
     function_digests: FunctionDigests,
     reference_index: FunctionReferenceIndex | None = None,
+    stdlib_body_digests: tuple[bytes, ...] | None = None,
     entry_module: str,
     module_graph_metadata: _ModuleGraphMetadata,
     target_python: TargetPythonVersion,
@@ -517,6 +521,7 @@ def _prepare_backend_setup(
             ir=ir,
             function_digests=function_digests,
             reference_index=reference_index,
+            stdlib_body_digests=stdlib_body_digests,
             target=target,
             artifact_contract=artifact_contract,
             profile=profile,
@@ -897,6 +902,7 @@ def _execute_backend_compile(
     molt_root: Path,
     backend_cargo_profile: str,
     _ensure_backend_ir_lease: Callable[[], BackendIrLease],
+    held_program: HeldBackendProgram | None = None,
     cache_hit: bool,
     backend_daemon_cached: bool | None,
     backend_daemon_cache_tier: str | None,
@@ -971,7 +977,45 @@ def _execute_backend_compile(
         skip_module_output_if_synced = False
         skip_function_output_if_synced = False
         synced_output = None
-        if daemon_ready and daemon_socket is not None:
+        if held_program is not None:
+            if diagnostics_enabled:
+                phase_starts["backend_held_compile"] = time.perf_counter()
+            if (archive := cache_setup.stdlib_object_path) is not None:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+            backend_output.parent.mkdir(parents=True, exist_ok=True)
+            backend_env.setdefault("RAYON_NUM_THREADS", str(host_capacity.cpu_count()))
+            request, error = _backend_daemon_compile_request_bytes(
+                ir_path=None,
+                prepared_generation=held_program.generation,
+                backend_output=backend_output,
+                artifact_contract=cache_setup.artifact_contract,
+                cache_key=cache_key,
+                function_cache_key=function_cache_key,
+                config_digest=backend_daemon_config_digest,
+                skip_module_output_if_synced=False,
+                skip_function_output_if_synced=False,
+                entry_module=entry_module,
+                stdlib_object_path=cache_setup.stdlib_object_path,
+                stdlib_object_cache_key=cache_setup.stdlib_object_cache_key,
+                stdlib_object_manifest=cache_setup.stdlib_object_manifest,
+                stdlib_modules_json=cache_setup.stdlib_modules_json,
+                native_runtime_codegen_binding=native_runtime_codegen_binding,
+                request_environment=backend_env,
+            )
+            try:
+                if request is None:
+                    raise SyntaxFactsError(
+                        error or "no request for the prepared compiler"
+                    )
+                backend_emission_origin = held_program.compile(request, backend_output)
+            except (OSError, ValueError, SyntaxFactsError) as exc:
+                return None, _fail(
+                    f"Prepared backend compile failed: {exc}",
+                    json_output,
+                    command="build",
+                )
+            backend_compiled = True
+        elif daemon_ready and daemon_socket is not None:
             output_sync_state_path = _artifact_sync_state_path(
                 project_root, output_artifact
             )
@@ -1380,6 +1424,7 @@ def _prepare_backend_compile(
     artifacts_root: Path,
     program: BackendIrProgram,
     _ensure_backend_ir_lease: Callable[[], BackendIrLease],
+    held_program: HeldBackendProgram | None = None,
     backend_daemon_cached: bool | None,
     backend_daemon_cache_tier: str | None,
     backend_daemon_health: dict[str, Any] | None,
@@ -1531,6 +1576,7 @@ def _prepare_backend_compile(
                     molt_root=molt_root,
                     backend_cargo_profile=backend_cargo_profile,
                     _ensure_backend_ir_lease=_ensure_backend_ir_lease,
+                    held_program=held_program,
                     cache_hit=cache_hit,
                     backend_daemon_cached=backend_daemon_cached,
                     backend_daemon_cache_tier=backend_daemon_cache_tier,

@@ -41,6 +41,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-gpu-runtime/src/attached_exports_generated/tensor_runtime/contiguous.rs" merge=binary
 "/runtime/molt-gpu-runtime/src/attached_exports_generated/tensor_runtime/tensor_methods.rs" merge=binary
 "/runtime/molt-host-process/src/host_process_environment_generated.rs" merge=binary
+"/runtime/molt-ir/src/intrinsic_names_generated.rs" merge=binary
 "/runtime/molt-ir/src/ir/op_fields_generated.rs" merge=binary
 "/runtime/molt-ir/src/native_callable_abi.rs" merge=binary
 "/runtime/molt-ir/src/python_builtin_callables_generated.rs" merge=binary

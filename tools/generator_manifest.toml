@@ -796,6 +796,7 @@ outputs = [
   "runtime/molt-runtime/src/intrinsics/public_objects_generated.rs",
   "runtime/molt-runtime-itertools/src/public_types_generated.rs",
   "runtime/molt-runtime/src/builtins/functools/public_types_generated.rs",
+  "runtime/molt-ir/src/intrinsic_names_generated.rs",
   "src/molt/_intrinsic_symbols.py",
   "src/molt/_intrinsics.pyi",
   "src/molt/_runtime_feature_gates.py",

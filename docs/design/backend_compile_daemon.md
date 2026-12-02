@@ -329,6 +329,25 @@ is the single combined revision; neither incompatible protocol-3 proposal is
 admitted. See [original emission origin](../spec/areas/tooling/0001-toolchains.md#original-emission-and-retained-cache-generations)
 for the partial-lease/ordered-assembly observation and its admission limits.
 
+#### Held link preparation
+
+A compatible native compiler advertises `held_link` on ping. The CLI can then
+submit one finalized addressed lease for runtime-symbol and shared-stdlib
+projection. The receiver keeps the validated document with its exact input
+identity and target until that connection commits or releases the generation.
+The commit uses the existing native artifact emitter and does not reopen the IR
+lease. Stdio and the daemon share the generation owner. Existing jobs and source
+queries retain their existing wire shapes.
+
+The daemon-disabled native and linked-Wasm CLI paths use the held compiler for
+ordinary builds. The projection memo covers the admitted compiler, program
+header and ordered body hashes, exact target, and every semantic prepare field.
+A matching memo uses the ordinary artifact fast path without loading bodies in
+the receiver. Explicit compile deadlines, verbose or backend tracing, IR and
+factgraph requests, JIT, and origin-capture builds retain their existing
+dispatch. Source discovery can close its idle child without interrupting another
+build's held generation.
+
 #### Content-addressed function transport (protocol 5)
 
 On 2026-10-23 (macOS arm64, development backend, load average 4-8) a one-line

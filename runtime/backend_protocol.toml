@@ -575,3 +575,33 @@ fields = [
   { name = "layout_hits", type = "[ProgramLayoutHit]" },
   { name = "splices", type = "[ProgramSplice]" },
 ]
+
+[[struct]]
+name = "LinkPrepareRequest"
+doc = "Admit the finalized program for pre-link policy and hold it for compilation."
+fields = [
+  { name = "ir_path", type = "str" },
+  { name = "target_triple", type = "str?" },
+  { name = "compiled_symbol_prefixes", type = "[str]" },
+  { name = "entry_module", type = "str" },
+  { name = "stdlib_modules", type = "[str]" },
+  { name = "stdlib_roots", type = "[str]" },
+]
+
+[[struct]]
+name = "LinkPrepareResponse"
+doc = "A connection-owned program generation or the missing positions it needs."
+fields = [
+  { name = "generation", type = "u64?" },
+  { name = "missing_functions", type = "[u32]" },
+  { name = "runtime_symbols", type = "[str]" },
+  { name = "compiled_call_issue", type = "str?" },
+  { name = "stdlib_body_positions", type = "[u32]" },
+]
+
+[[struct]]
+name = "LinkReleaseRequest"
+doc = "Discard a held program after a failed or already satisfied build."
+fields = [
+  { name = "generation", type = "u64" },
+]

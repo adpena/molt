@@ -3,12 +3,13 @@ use std::sync::Arc;
 use molt_backend::backend_environment;
 
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
-use super::super::compile::compile_contained_job;
+use super::super::compile::{compile_contained_job, prepare_daemon_link};
 use super::super::{DaemonRequest, DaemonResponse};
 use super::context::{DaemonState, RequestActivity, RetireCause};
 use super::responses::{
     daemon_error_response, daemon_jobs_response, daemon_ping_response, daemon_retire_response,
 };
+use crate::backend_process::prepared_link::PreparedLinkSession;
 
 /// Answers one request and says whether it was work, which alone keeps the
 /// daemon from retiring idle.
@@ -16,6 +17,7 @@ pub(crate) fn handle_daemon_request_bytes(
     raw_bytes: &[u8],
     state: &DaemonState,
     owners: &mut crate::backend_process::owner_scans::OwnerSession,
+    prepared: &mut PreparedLinkSession,
 ) -> (DaemonResponse, RequestActivity) {
     if raw_bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
         return (
@@ -62,7 +64,7 @@ pub(crate) fn handle_daemon_request_bytes(
             RequestActivity::Probe,
         );
     }
-    handle_versioned_request(req, state, owners)
+    handle_versioned_request(req, state, owners, prepared)
 }
 
 /// Serves syntax facts or compile jobs. Only a request the daemon admits is
@@ -71,6 +73,7 @@ fn handle_versioned_request(
     req: DaemonRequest,
     state: &DaemonState,
     owners: &mut crate::backend_process::owner_scans::OwnerSession,
+    prepared: &mut PreparedLinkSession,
 ) -> (DaemonResponse, RequestActivity) {
     let include_health = req.include_health.unwrap_or(false);
     let refuse = |message: String| {
@@ -80,6 +83,45 @@ fn handle_versioned_request(
         )
     };
 
+    if let Some(request) = &req.link_release {
+        if req.jobs.is_some()
+            || req.link_prepare.is_some()
+            || req.program_revision.is_some()
+            || req.owner_scans.is_some()
+            || req.syntax_facts.is_some()
+        {
+            return refuse("link release requires a separate request".into());
+        }
+        return match prepared.release(request.generation) {
+            Ok(()) => (
+                daemon_jobs_response(Vec::new(), include_health.then(|| state.health())),
+                RequestActivity::Work,
+            ),
+            Err(error) => refuse(error),
+        };
+    }
+
+    if let Some(request) = &req.link_prepare {
+        if req.jobs.is_some()
+            || req.program_revision.is_some()
+            || req.owner_scans.is_some()
+            || req.syntax_facts.is_some()
+        {
+            return refuse("link preparation requires a separate request".into());
+        }
+        let _slot = state.compile_slot();
+        let _scope = backend_environment::enter(Arc::clone(&req.environment));
+        let report = prepare_daemon_link(prepared, request, &state.cache);
+        return match report {
+            Ok(report) => {
+                let mut response =
+                    daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
+                response.link_prepare = Some(report);
+                (response, RequestActivity::Work)
+            }
+            Err(error) => refuse(error),
+        };
+    }
     if let Some(batch) = &req.program_revision {
         return match owners.settle_program(batch) {
             Ok(answer) => {
@@ -139,7 +181,7 @@ fn handle_versioned_request(
         job.config_namespace = config_digest.clone();
         let result = {
             let _scope = backend_environment::enter(Arc::clone(&environment));
-            compile_contained_job(job, &state.cache, || state.compile_slot())
+            compile_contained_job(job, &state.cache, || state.compile_slot(), prepared)
         };
         let mut stats = state.stats();
         if result.ok && result.cached {

@@ -7,6 +7,7 @@
 
 mod app_callable_manifest;
 mod dead_functions;
+mod link_projection;
 mod megafunction_split;
 mod profile_order;
 mod rc_coalescing;
@@ -38,3 +39,5 @@ use self::megafunction_split::{
 };
 #[cfg(test)]
 use self::runtime_roots::is_protected_runtime_entrypoint;
+
+pub use self::link_projection::{LinkProjection, StdlibProjectionRoots, project_link_requirements};

@@ -370,7 +370,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `backend-environment-contract` | 20 | 0 |
 | `stdlib-intrinsic-contracts` | 7 | 1 |
 | `host-capability-authority` | 10 | 0 |
-| `backend-protocol-schema-authority` | 10 | 1 |
+| `backend-protocol-schema-authority` | 13 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
