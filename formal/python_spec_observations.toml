@@ -255,3 +255,14 @@ description = "A raised exit callback propagates its replacement with the origin
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_protocol.py"
 next = "Verify the exact product fixture. The bounded model covers this named observation, not the entire fixture or all context-manager lowering."
+
+[[fixtures]]
+path = "tests/differential/basic/with_multi_target_order.py"
+sha256 = "08dfa43368badea912cf53da878029fc39a1aace1c8e3c7f1aa78f158dc70280"
+
+[[fixtures.observations]]
+id = "context.manager-stack-callback-order"
+description = "Enter outer then inner, and unwind their exit callbacks in reverse order."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_context_nesting.py"
+next = "Run the exact product fixture. The model covers callback order, not all context expressions and lowering."

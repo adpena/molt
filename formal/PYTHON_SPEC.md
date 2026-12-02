@@ -716,3 +716,14 @@ that normal exit never consults a throwing truth conversion. It leaves
 multi-manager unwind, async enter/exit, break/continue, and generalized
 descriptor semantics to separate observations. These reference traces do
 not claim native or Wasm conformance.
+
+`context.manager_stack` composes the same exit disposition with a stack of
+two synchronous managers. Acquire outer first, admit the manager only after
+successful entry, and bind its target inside protection. Unwind inner first
+and pass the actual pending value to each outer exit. Suppressing an inner
+failure leaves no pending exception for the outer callback; replacing it
+passes the new identity and keeps its context chain. The checker observes
+callback order, triples, active state and two-level context identity. The
+model proves a failing entry never adds the failed manager to the unwind
+stack. Independent manager expression evaluation and asynchronous cleanup
+are not modeled here.
