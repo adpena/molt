@@ -980,3 +980,15 @@ model = "formal/lean/MoltPython/Spec/RoundDispatch.lean"
 checker = "formal/tests/check_python_round_dispatch.py"
 reference_operation = "builtin.round_dispatch"
 next = "Verify compiled native and Wasm dispatch and arity; model general numeric domains and error text separately."
+
+[[fixtures]]
+path = "tests/differential/basic/hash_eq_interplay.py"
+sha256 = "d79f06b5698a3a91fa0ccef36d7244022ef1ca8fb90e43f2e301d632b3b6a8c3"
+
+[[fixtures.observations]]
+id = "hash.user-slot-result-and-word-admission"
+description = "Call the declared hash hook, preserve admitted hash words, reduce wide integers and never return the reserved error sentinel."
+model = "formal/lean/MoltPython/Spec/HashDispatch.lean"
+checker = "formal/tests/check_python_hash_dispatch.py"
+reference_operation = "builtin.hash_dispatch"
+next = "Check direct hash and truthful container use in guest native and Wasm. Width models are 32/64; real pinned CPython observations here were only 64-bit."

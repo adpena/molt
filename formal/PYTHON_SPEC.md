@@ -1924,3 +1924,20 @@ index conversion. The fixed integer 125 is only an effect witness, not
 a specification of general numeric rounding or its floating endpoints.
 See [Python's builtins implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c)
 and [PEP 3141](https://peps.python.org/pep-3141/).
+
+### User hash results and hash-word admission
+
+`builtin.hash_dispatch` separates the integer hashing function from a
+user hook's result: a signed word already in range is preserved except for
+the reserved `-1` error value; an oversized integer uses the declaring
+integer hash. A non-integer result is rejected without calling its
+`__index__`, and integer-subclass results do not redispatch their own
+`__hash__`. This covers class-level lookup and suppression by an
+explicitly disabled slot or an equality-only class. A failing descriptor
+still binds once: 3.12 and 3.13 report TypeError, while 3.14 and 3.15
+preserve the binding exception. Exception context is separate. It does not model
+hash randomization, identity hashes, or full container behavior.
+The model represents 32- and 64-bit cases; this differential run exercises
+the actual 64-bit CPython environment only. See
+[CPython's hash slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11004)
+and [integer hash accumulation](https://github.com/python/cpython/blob/v3.15.2/Objects/longobject.c#L3674).
