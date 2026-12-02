@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from typing import Literal
+
+
+FieldKind = Literal[
+    "u32", "execution_kind", "flags", "string", "optional_string", "names"
+]
 
 
 @dataclass(frozen=True)
 class Field:
     name: str
-    kind: str
+    kind: FieldKind
     bits: tuple[tuple[str, int], ...] = ()
 
 

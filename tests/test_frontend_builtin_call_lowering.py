@@ -12,7 +12,7 @@ from textwrap import indent
 
 import pytest
 
-from tests.compiled_declaration_support import compiled_declaration
+from tests.compiled_declaration_support import Declaration, compiled_declaration
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 from tests.process_guard_common import run_guarded_test_process
@@ -42,6 +42,7 @@ from molt.frontend._types import (
     BuiltinClass,
     ClassId,
     CodeSlotDeclaration,
+    SimpleIROp,
     TypeHint,
     _builtin_func_abi_arity,
 )
@@ -3035,7 +3036,7 @@ def test_closure_tuple_and_code_metadata_share_one_name_order(
         and op.get("s_value", "").endswith("inner")
     )
 
-    def declaration_for(ops, definition):
+    def declaration_for(ops: list[SimpleIROp], definition: SimpleIROp) -> Declaration:
         producers = {op["out"]: op for op in ops if "out" in op}
         metadata = next(
             op
