@@ -222,3 +222,36 @@ description = "A matching except-star clause wraps an originally ungrouped excep
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_except_star_naked.py"
 next = "Verify the exact compiled fixture. The model covers the naked wrapper observation, not all custom group behavior in this fixture."
+
+[[fixtures]]
+path = "tests/differential/basic/with_target_store_recovery.py"
+sha256 = "b3809f8a7844fc4ce403b87a0c050fb6db8f3c2c8e1de551540af6554e3d4fed"
+
+[[fixtures.observations]]
+id = "context.target-failure-protected"
+description = "An exception while binding the as-target reaches the exit callback without entering the body."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_context_protocol.py"
+next = "Verify the exact product fixture. The bounded model covers this named observation, not the entire fixture or all context-manager lowering."
+
+[[fixtures]]
+path = "tests/differential/basic/with_exit_suppression.py"
+sha256 = "40dec080e0d9c747a1c6a7621712092ec2fa8cc0edeca7aab1cbb6360b0aa632"
+
+[[fixtures.observations]]
+id = "context.exception-exit-suppression"
+description = "Truthy exit suppresses a body exception; entry failure does not enter the body."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_context_protocol.py"
+next = "Verify the exact product fixture. The bounded model covers this named observation, not the entire fixture or all context-manager lowering."
+
+[[fixtures]]
+path = "tests/differential/basic/with_exception_chaining.py"
+sha256 = "259e4bd9057d0b66917fb87cdb9ad6179ea56cb979bfbf03481a4715dece01bb"
+
+[[fixtures.observations]]
+id = "context.exit-failure-context"
+description = "A raised exit callback propagates its replacement with the original body exception as context."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_context_protocol.py"
+next = "Verify the exact product fixture. The bounded model covers this named observation, not the entire fixture or all context-manager lowering."

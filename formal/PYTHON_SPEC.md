@@ -694,3 +694,25 @@ context. The model reuses the shared partition operation and does not
 specify arbitrary dynamic matcher code or asynchronous frame switching.
 The checker records observable selector/handler order, active and raised
 identity, and residual leaf labels. See [CPython's CHECK_EG_MATCH](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c#L3137-L3159).
+
+### Synchronous context-manager lifecycle
+
+`context.manager_lifecycle` models a single synchronous `with` with an
+attribute target. Both type-bound special-method lookups happen before
+calling enter: pinned CPython 3.12 and 3.13 look up enter first; 3.14 and
+3.15 look up exit first. A failed lookup or enter call does not call exit.
+Once entered, failures in target binding and the body reach the saved exit
+with the same exception, type, traceback and active-exception identity.
+Rebinding the exit method during entry does not replace the saved callback.
+Normal and return exits receive three Nones and do not test the truth of
+the result. Exceptional exits test truth only after a successful exit
+call; replacement errors from either call keep the original as context.
+See [PEP 343](https://peps.python.org/pep-0343/) for the underlying
+protected-region and cleanup rules; the executable checker pins the
+version-specific observable lookup order.
+
+The model proves that an already-failing first lookup stops lookup and
+that normal exit never consults a throwing truth conversion. It leaves
+multi-manager unwind, async enter/exit, break/continue, and generalized
+descriptor semantics to separate observations. These reference traces do
+not claim native or Wasm conformance.

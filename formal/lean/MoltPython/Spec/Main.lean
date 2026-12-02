@@ -14,6 +14,7 @@ import MoltPython.Spec.GeneratorProtocol
 import MoltPython.Spec.Delegation
 import MoltPython.Spec.AsyncGenerator
 import MoltPython.Spec.ExceptionGroup
+import MoltPython.Spec.ContextProtocol
 
 open Lean
 open MoltPython.Spec
@@ -50,6 +51,7 @@ private def response (args : Json) : Except String Json := do
     | "exception.group_naked" => args.getObjValAs? (List Json) "inputs" >>= nakedExceptionOutputs
     | "exception.group_split_dispatch" => args.getObjValAs? (List Json) "inputs" >>= splitDispatchOutputs
     | "exception.group_selector_custody" => args.getObjValAs? (List Json) "inputs" >>= selectorCustodyOutputs
+    | "context.manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= contextProtocolOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
