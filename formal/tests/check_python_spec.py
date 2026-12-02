@@ -57,6 +57,7 @@ def main() -> None:
                          "check_field_receipt.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",
+                         "check_python_collection_marker.py",
                          "check_python_weakref_observation.py",
                          "check_python_weakref_proxy.py",
                          "check_python_import_from_metadata.py",

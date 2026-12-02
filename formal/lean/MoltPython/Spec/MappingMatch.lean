@@ -60,4 +60,78 @@ private def mappingProbe (r : Lean.Json) : Except String Lean.Json := do
 def mappingMatchOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM mappingProbe
 
+/-! Marked pattern collections have a single inherited flag, independent of
+the possibly overlapping virtual ABC relationships. A bounded chain suffices
+to witness recursion stopping at a descendent that already has the flag. -/
+
+private inductive Marker where
+  | neither | mapping | sequence
+  deriving DecidableEq
+
+private def Marker.label : Marker → String
+  | .neither => "neither"
+  | .mapping => "mapping"
+  | .sequence => "sequence"
+
+private structure CollectionNode where
+  marker : Marker
+  virtualABC : List Marker
+
+private def propagate (marker : Marker) : List CollectionNode → List CollectionNode
+  | [] => []
+  | x :: rest =>
+    if x.marker == marker then x :: rest
+    else { x with marker } :: propagate marker rest
+
+private theorem same_flag_stops_recursion (node : CollectionNode) (rest : List CollectionNode) :
+    propagate node.marker (node :: rest) = node :: rest := by
+  simp [propagate]
+
+private def memberships (nodes : List CollectionNode) (i : Nat) : List Marker :=
+  (nodes.take (i + 1)).flatMap (·.virtualABC)
+
+private def register (nodes : List CollectionNode) (i : Nat) (marker : Marker) :
+    List CollectionNode :=
+  if (memberships nodes i).contains marker then nodes
+  else
+    let flagged := propagate marker (nodes.drop i)
+    match flagged with
+    | [] => nodes
+    | x :: rest => nodes.take i ++ ({ x with virtualABC := marker :: x.virtualABC } :: rest)
+
+private theorem duplicate_registration_preserves_markers (nodes : List CollectionNode)
+    (i : Nat) (marker : Marker) (already : (memberships nodes i).contains marker = true) :
+    register nodes i marker = nodes := by unfold register; rw [already]; rfl
+
+private def readRegistration (raw : String) : Except String (Nat × Marker) :=
+  match raw with
+  | "root-map" => pure (0, .mapping)
+  | "root-seq" => pure (0, .sequence)
+  | "child-map" => pure (1, .mapping)
+  | "child-seq" => pure (1, .sequence)
+  | "deep-map" => pure (2, .mapping)
+  | "deep-seq" => pure (2, .sequence)
+  | _ => throw "invalid registration"
+
+private def readNodes (nodes : List CollectionNode) : Lean.Json :=
+  Lean.toJson (nodes.zipIdx.map fun (node, i) =>
+    let m := memberships nodes i
+    Lean.Json.arr #[Lean.toJson node.marker.label, Lean.toJson (m.contains .mapping),
+      Lean.toJson (m.contains .sequence)])
+
+private def probeMarkers (r : Lean.Json) : Except String Lean.Json := do
+  let actions ← r.getObjValAs? (List String) "actions"
+  if actions.length != 3 then throw "expected three registrations"
+  let actions ← actions.mapM readRegistration
+  let initial := List.replicate 3 (CollectionNode.mk .neither [])
+  let (final, trace) := actions.foldl (fun (state, trace) (i, want) =>
+    let next := register state i want
+    (next, trace ++ [readNodes next])) (initial, [readNodes initial])
+  -- A new child of the old deepest class inherits its marker and ABC lineage.
+  let fresh : CollectionNode := ⟨(final.getLast?.map (·.marker)).getD .neither, []⟩
+  return Lean.toJson (trace ++ [readNodes (final ++ [fresh])])
+
+def collectionMarkerOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeMarkers
+
 end MoltPython.Spec

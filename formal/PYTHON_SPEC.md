@@ -1337,3 +1337,21 @@ The [Molt frontend](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc
 currently admits dictionaries and emits storage-level gets interleaved
 with subpatterns. Actual frontend IR confirms this path on all four target
 minors. Native and Wasm execution of the new cases is not yet recorded.
+
+`pattern.collection_marker` is the shared admission model for mapping and
+sequence patterns. Ordinary ABC relationships are separate from the
+mutually exclusive pattern marker: a receiver can satisfy both ABCs and
+still match only one pattern family. New virtual registrations can replace
+the marker on an existing hierarchy, while duplicate registrations do
+not. A descendant already carrying the requested marker stops that
+branch of propagation; newly created children inherit their parent's
+marker. The model checks one bounded lineage rather than arbitrary
+multiple inheritance or concurrent mutation.
+See [CPython ABC registration](https://github.com/python/cpython/blob/v3.15.2/Modules/_abc.c#L552-L608)
+and [recursive flag publication](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6532-L6572).
+
+Molt's [current ABC registration](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/runtime/molt-runtime/src/builtins/abc.rs#L1072-L1105)
+records the virtual relationship but does not publish these pattern flags.
+Its current frontend also uses separate builtin type checks for mapping
+and sequence patterns. These are source observations, separate from
+end-to-end match execution.
