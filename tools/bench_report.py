@@ -572,7 +572,13 @@ def _render_report_markdown(
     lines.append(
         f"- Median wasm/native ratio: {_format_ratio(_median(wasm_native_ratios))}."
     )
-    lines.append(f"- Native regressions (< 1.0x): {len(regressions)}.")
+    if native_speedups:
+        lines.append(
+            f"- {len(regressions)} of {len(native_speedups)} comparable native benchmarks "
+            "ran slower than CPython."
+        )
+    else:
+        lines.append("- No native benchmarks qualified for comparison with CPython.")
     lines.append(
         "- Comparator coverage: "
         + ", ".join(
