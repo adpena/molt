@@ -104,9 +104,11 @@ class or callable, and recovery after a rejected revision.
 On public Molt `7d2a890ad6`, a native build of the SQLGlot 30.24.0
 TPC-H application took 645.34 s wall on an Apple M5 Max with 128 GiB of
 memory running macOS 26.4 arm64. The application cache started empty. The
-release LLVM compiler and dev-fast runtime were already admitted. The guest
-build used the dev profile. Discovery took 258.07 s, IR lowering 104.64 s,
-and backend compilation took 186.46 s. The executable reproduced all
+release compiler executable selected by `--backend llvm` and the dev-fast
+runtime were already admitted. The guest build used the dev profile. Discovery
+took 258.07 s and IR lowering took 104.64 s. The emission receipt identifies
+`native-workers`, which used Cranelift for the application code. The backend
+stage took 186.46 s. The executable reproduced all
 58,114 bytes from independent CPython 3.15.2 execution. A **1,000×
 cold-build improvement** requires the entire build invocation to finish in
 **0.645 s** under these conditions. Guest execution and edits have separate
@@ -223,9 +225,9 @@ and selection premises. Eight of the 764 accepted records differed from their
 historical captures in both fresh generators. The checkout still contained
 39,561 hand-maintained frontend lines, 144 more than the baseline.
 
-On a separate two-file application, the experimental CLI compiled, linked and ran
-both native LLVM and linked Wasm through cold, unchanged, edited and unchanged
-builds. Both targets matched CPython in all four states. A source edit lowered
+On a separate two-file application, the experimental CLI built and ran native
+and linked Wasm products with `--backend llvm` through cold, unchanged, edited
+and unchanged builds. Both targets matched CPython in all four states. A source edit lowered
 four callable bodies in Rust and two supporting bodies in Python. Three
 unchanged modules reused 17 bodies. The next build reused all 23 selected
 bodies. Only the experimental compiler reported these counts in
