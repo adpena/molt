@@ -59,7 +59,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `llvm` | pre-push, pr, main, scheduled | yes | `github-job` | 77 min | 4200 s | 120 s | 300 s | `compiler-build-resource` | none | `llvm-backend` needs `classify-changes` | 45 |
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
-| `formal` | pr, main, scheduled | yes | `github-workflow` | 45 min | n/a | n/a | n/a | `formal-tools` | none | `formal-verification` needs `classify-changes` | 7 |
+| `formal` | pr, main, scheduled | yes | `github-workflow` | 45 min | n/a | n/a | n/a | `formal-tools` | none | `formal-verification` needs `classify-changes` | 12 |
 | `platform_portability` | pr, main | yes | `github-matrix` | 182 min | 10800 s per cell | 120 s | 0 s | `python-tests` | none | `platform-portability` needs `classify-changes` | 156 |
 
 ## Scheduled families
@@ -344,6 +344,7 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `security.rust.audit` | `rust_security` | `linux-x86_64-rust-audit` | `explicit` | 450 s | `network-audit` | 1 |
 | `formal.lean.build` | `formal` | `linux-x86_64-formal-verification` | `explicit` | 900 s | `formal-tools` | 0 |
 | `formal.lean.sorry-baseline` | `formal` | `linux-x86_64-formal-verification` | `explicit` | 300 s | `formal-tools` | 1 |
+| `formal.lean.boxed-words` | `formal` | `linux-x86_64-formal-verification` | `explicit` | 300 s | `formal-tools` | 1 |
 | `formal.quint.models` | `formal` | `linux-x86_64-formal-verification` | `explicit` | 1200 s | `formal-tools` | 0 |
 | `formal.correspondence` | `formal` | `linux-x86_64-formal-verification` | `explicit` | 300 s | `formal-tools` | 0 |
 | `performance.instructions` | `instruction_signal` | `linux-x86_64-py312-native-release-output` | `cold` | 1200 s | `compiler-build-resource` | 0 |

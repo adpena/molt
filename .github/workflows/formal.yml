@@ -29,6 +29,7 @@ jobs:
         with:
           cache-uv: "false"
           cache-lean: "true"
+          rust-toolchain: pinned
 
       - name: Setup exact Lean toolchain
         uses: ./.github/actions/setup-lean
@@ -42,8 +43,8 @@ jobs:
       - name: Let Lean fork its SAT solver
         run: sudo sysctl -w vm.overcommit_memory=1
 
-      - name: Build proofs and check Lean sorry baseline
-        run: python3 tools/proof_plan.py --run-command formal.lean.sorry-baseline --receipt proof-receipts/formal-lean.json
+      - name: Check Lean proofs and production word generators
+        run: python3 tools/proof_plan.py --run-command formal.lean.boxed-words --receipt proof-receipts/formal-lean.json
 
       - name: Upload common proof diagnostics
         id: build-control

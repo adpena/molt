@@ -4477,7 +4477,7 @@ def test_hosted_workflow_heavy_commands_enter_memory_guard() -> None:
     assert "uses: ./.github/workflows/security_hardening.yml" not in nightly_text
 
     assert "--run-command formal.lean.build --receipt" not in formal_text
-    assert "--run-command formal.lean.sorry-baseline --receipt" in formal_text
+    assert "--run-command formal.lean.boxed-words --receipt" in formal_text
     assert "--run-command formal.quint.models --receipt" in formal_text
     assert "--run-command formal.correspondence --receipt" in formal_text
     assert "run: lake build" not in formal_text
