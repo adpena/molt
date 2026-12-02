@@ -192,6 +192,7 @@ def terminal_build(
         runtime_feedback_summary=None,
         target_python=_SUPPORTED_TARGET_PYTHON_BY_SHORT["3.12"],
         cargo_timeout=None,
+        backend_timeout=None,
         link_timeout=None,
         codegen=CodegenSelection(),
     )
@@ -748,6 +749,7 @@ def test_earlier_pipeline_failure_flushes_without_repeating_error_json(
         artifacts_root=case.args["artifacts_root"],
         # The build checks native-artifact custody before the frontend runs.
         native_artifact_plan=_ExternalPackageNativeArtifactPlan(),
+        syntax_facts=None,
     )
     args = {
         key: case.args[key]

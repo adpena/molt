@@ -90,6 +90,7 @@ def _capture_pipeline(
         prepared_build_roots=None,
         prepared_build_config=SimpleNamespace(
             codegen=SimpleNamespace(backend=backend),
+            backend_timeout=None,
             target_python=_SUPPORTED_TARGET_PYTHON_BY_SHORT["3.12"],
             pgo_profile_summary=None,
             runtime_feedback_summary=None,
@@ -99,6 +100,7 @@ def _capture_pipeline(
             output_layout=layout,
             prepared_frontend_run_ticket=None,
             native_artifact_plan=None,
+            syntax_facts=None,
             build_diagnostics_payload=None,
         ),
         profile="dev",
