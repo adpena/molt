@@ -316,4 +316,91 @@ end KeyedExtremum
 def keyedExtremumOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM KeyedExtremum.probe
 
+
+namespace ParallelZip
+
+private abbrev Source := Nat × Nat
+private abbrev Position := Nat × Nat
+
+inductive Pull where | exhausted | value (value : Position) | failure
+  deriving DecidableEq
+
+private def pull (source : Source) (step : Nat) (fault : Position) : Pull :=
+  if (source.1, step) == fault then .failure
+  else if source.2 == step then .exhausted
+  else .value (source.1, step)
+
+private inductive Round where
+  | stop | fault | mismatch | row (items : List Position)
+
+private def probeTail (step : Nat) (fault : Position) :
+    List Source → List Position × Round
+  | [] => ([], .stop)
+  | source :: tail =>
+    let position := (source.1, step)
+    match pull source step fault with
+    | .exhausted =>
+      let (later, state) := probeTail step fault tail
+      (position :: later, state)
+    | .failure => ([position], .fault)
+    | .value _ => ([position], .mismatch)
+
+private def round (strict atStart : Bool) (step : Nat) (fault : Position) :
+    List Source → List Position × Round
+  | [] => ([], .row [])
+  | source :: tail =>
+    let position := (source.1, step)
+    match pull source step fault with
+    | .failure => ([position], .fault)
+    | .exhausted =>
+      if !strict then ([position], .stop)
+      else if atStart then
+        let (probes, state) := probeTail step fault tail
+        (position :: probes, state)
+      else ([position], .mismatch)
+    | .value item =>
+      let (later, state) := round strict false step fault tail
+      (position :: later, match state with
+        | .row values => .row (item :: values)
+        | _ => state)
+
+private theorem nonstrict_exhaustion_skips_tail (source : Source) (tail : List Source)
+    (atStart : Bool) (step : Nat) (fault : Position)
+    (stopped : pull source step fault = .exhausted) :
+    (round false atStart step fault (source :: tail)).1 = [(source.1, step)] := by
+  simp [round, stopped]
+
+private def rounds (strict : Bool) (sources : List Source) (fault : Position) :
+    Nat → Nat → List Position × List (List Position) × Round
+  | 0, _ => ([], [], .stop)
+  | fuel + 1, step =>
+    let (calls, state) := round strict true step fault sources
+    match state with
+    | .row values =>
+      let (laterCalls, laterRows, terminal) := rounds strict sources fault fuel (step + 1)
+      (calls ++ laterCalls, values :: laterRows, terminal)
+    | _ => (calls, [], state)
+
+def probe (row : Json) : Except String Json := do
+  let lengths ← row.getObjValAs? (List Nat) "lengths"
+  let bad ← row.getObjValAs? Nat "fault"
+  let when ← row.getObjValAs? Nat "when"
+  let strict ← row.getObjValAs? Bool "strict"
+  if lengths.length != 3 || lengths.any (· > 2) || bad > 3 || when > 3 then
+    throw "unsupported zip observation"
+  let sources := lengths.zipIdx.map fun (n, i) => (i, n)
+  let (positions, outputs, state) := rounds strict sources (bad, when) 3 0
+  let acquires := sources.map fun (i, _) => Json.arr #[toJson "iter", toJson i]
+  let pulls := positions.map fun (i, n) => Json.arr #[toJson "next", toJson i, toJson n]
+  let outcome : Json := match state with
+    | .fault => .arr #[toJson "raise", toJson "LookupError", toJson true, toJson true]
+    | .mismatch => .arr #[toJson "raise", toJson "ValueError", toJson false, toJson true]
+    | _ => toJson ["stop"]
+  return .arr #[toJson (acquires ++ pulls), toJson outputs, outcome, toJson true]
+
+end ParallelZip
+
+def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.probe
+
 end MoltPython.Spec

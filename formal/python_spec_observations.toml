@@ -752,3 +752,15 @@ model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
 checker = "formal/tests/check_python_keyed_extremum.py"
 reference_operation = "builtin.keyed_extremum"
 next = "Run native and Wasm witnesses and separately cover unkeyed fast-path representation changes."
+
+[[fixtures]]
+path = "tests/differential/basic/parallel_zip_custody.py"
+sha256 = "33c01db56d77fc95a751404ba914be2cbb4e3ae8fa9e9fd1e829d995e673aba4"
+
+[[fixtures.observations]]
+id = "builtin.parallel-zip"
+description = "Read each stream in order, distinguish strict tail probes, and preserve iterator callback errors."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_parallel_zip.py"
+reference_operation = "builtin.parallel_zip"
+next = "Verify native and Wasm guests, and separately cover attempts to resume after errors."

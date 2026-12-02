@@ -1672,3 +1672,13 @@ returns the supplied default unchanged or raises, and a variadic default
 is rejected before callbacks. Unkeyed typed fast paths and lifetime effects
 are outside this bounded observation. See
 [CPython's builtins implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).
+
+`builtin.parallel_zip` checks lockstep consumption, including strict
+length validation, through the first stop or error. Non-strict exhaustion
+leaves the rest of the round unread. Strict exhaustion at a later
+iterator raises without probing its suffix. Strict exhaustion at the
+first iterator probes later ones left to right, stopping at the first
+extra value or original callback error. This does not declare a zip
+object permanently exhausted after an exception. See
+[PEP 618](https://peps.python.org/pep-0618/) and
+[CPython's zip implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).

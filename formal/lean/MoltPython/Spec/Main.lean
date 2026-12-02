@@ -50,6 +50,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.bool_flow" => args.getObjValAs? (List Json) "inputs" >>= booleanFlowOutputs
     | "expression.rich_compare" => args.getObjValAs? (List Json) "inputs" >>= richComparisonOutputs
     | "builtin.keyed_extremum" => args.getObjValAs? (List Json) "inputs" >>= keyedExtremumOutputs
+    | "builtin.parallel_zip" => args.getObjValAs? (List Json) "inputs" >>= parallelZipOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
