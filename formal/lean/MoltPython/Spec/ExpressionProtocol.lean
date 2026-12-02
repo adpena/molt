@@ -445,6 +445,44 @@ def mapProbe (row : Json) : Except String Json := do
   return .arr #[toJson (acquires ++ [toJson ["ready"]] ++ events), toJson results, outcome,
     toJson true]
 
+/-- Failed truth conversion does not install a new map policy. -/
+private def restorePolicy (current : Bool) (truth : Option Bool) : Bool :=
+  truth.getD current
+
+private theorem restore_failure_keeps_policy (current : Bool) :
+    restorePolicy current none = current := rfl
+
+/-- Observe reduced cursor identity and the remaining rounds after a state update. -/
+def mapStateProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let initial ← row.getObjValAs? Bool "initial"
+  let state ← row.getObjValAs? String "state"
+  let shape ← row.getObjValAs? String "shape"
+  let stop ← row.getObjValAs? Bool "callStop"
+  if minor < 12 || minor > 15 || !["skip", "false", "true", "error"].contains state ||
+      !["first-short", "late-short", "equal"].contains shape then
+    throw "unsupported map state observation"
+  let startStrict := minor >= 14 && initial
+  let converted := if state == "true" then some true
+    else if state == "false" then some false else none
+  let strict := if minor >= 14 then restorePolicy startStrict converted else false
+  let reduction (flag : Bool) : Json :=
+    .arr #[toJson (if flag then (3 : Nat) else 2), toJson true, toJson true, toJson flag]
+  let (events, outcome) :=
+    if state == "skip" then ([], "skipped")
+    else if minor < 14 then ([], "missing")
+    else ([toJson ["state-bool"]], if state == "error" then "same-error" else "none")
+  let lengths := if shape == "first-short" then [1, 2, 2]
+    else if shape == "late-short" then [2, 1, 2] else [2, 2, 2]
+  let sources := lengths.zipIdx.map fun (n, i) => (i, n)
+  let (rest, results, terminal, callback) :=
+    mappedRounds strict sources (3, 3) (if stop then "call-stop" else "equal") 2 1
+  let endState := match terminal with
+    | .mismatch => "mismatch"
+    | _ => if callback then "same-stop" else "stop"
+  return .arr #[reduction startStrict, toJson outcome, reduction strict,
+    toJson (events ++ rest), toJson results, toJson endState]
+
 end ParallelZip
 
 def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
@@ -452,5 +490,8 @@ def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
 
 def parallelMapOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.mapProbe
+
+def parallelMapStateOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.mapStateProbe
 
 end MoltPython.Spec

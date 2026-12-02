@@ -1693,3 +1693,13 @@ This is CPython reference evidence, not a claim of Molt support: on main
 no strict mode. Keep `strict` admission and guest conformance open. See
 [map version changes](https://docs.python.org/3/library/functions.html#map)
 and [CPython's builtins](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).
+
+`builtin.parallel_map_state` observes the reduction protocol after one
+successful row. Reduction returns the same callable and input iterators;
+strict maps append the state `True`. Python 3.14 and later truth-test
+`__setstate__` once, preserving the previous strict flag when conversion
+fails. Changing the flag does not rewind the inputs. The continuation
+uses the same full-row and tail-probe rule as `builtin.parallel_map`.
+This is a bounded CPython reference check, not general pickle support,
+a native or Wasm receipt, or a verified Molt runtime implementation. See
+[CPython's map reduction and state implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L1662-L1698).
