@@ -4901,34 +4901,46 @@ fn call_cext_context(
             },
         )
     };
-    // Capture direct callback operands before native code can remove a value
-    // from kwargs. CExtIngress owns ABI views; CallbackOperands owns publication
-    // through the same authority as physical CFunction calls, on both outcomes.
-    let operands = match &arguments {
-        molt_cpython_abi::api::cfunction::CFunctionArguments::Mapping {
-            positional,
-            keywords,
-        } => unsafe {
-            molt_cpython_abi::api::callback::CallbackOperands::from_tuple_dict(
-                [self_obj, defining_class.cast(), *positional, *keywords],
-                *positional,
-                *keywords,
-            )
-        },
-        molt_cpython_abi::api::cfunction::CFunctionArguments::Vector(vector) => unsafe {
-            molt_cpython_abi::api::callback::CallbackOperands::from_vector(
-                [
-                    self_obj,
-                    defining_class.cast(),
-                    vector.kwnames,
-                    ptr::null_mut(),
-                ],
-                vector.values,
-            )
-        },
-    };
-    let Some(operands) = operands else {
-        return cext_ingress_failure(py, "failed to retain native callback operands");
+    // The fixed positional vector is retained independently of any C object
+    // the callback may mutate. Container calls still snapshot direct entries
+    // before reentry, as they can lose their owners during the callback.
+    let ingress_owns_operands = matches!(
+        &arguments,
+        molt_cpython_abi::api::cfunction::CFunctionArguments::Vector(vector)
+            if vector.kwnames.is_null()
+                && CFunctionConvention::from_fixed_positional_count(vector.positional_count as u64)
+                    == Some(entry.dispatch_kind)
+    );
+    let operands = if ingress_owns_operands {
+        None
+    } else {
+        let operands = match &arguments {
+            molt_cpython_abi::api::cfunction::CFunctionArguments::Mapping {
+                positional,
+                keywords,
+            } => unsafe {
+                molt_cpython_abi::api::callback::CallbackOperands::from_tuple_dict(
+                    [self_obj, defining_class.cast(), *positional, *keywords],
+                    *positional,
+                    *keywords,
+                )
+            },
+            molt_cpython_abi::api::cfunction::CFunctionArguments::Vector(vector) => unsafe {
+                molt_cpython_abi::api::callback::CallbackOperands::from_vector(
+                    [
+                        self_obj,
+                        defining_class.cast(),
+                        vector.kwnames,
+                        ptr::null_mut(),
+                    ],
+                    vector.values,
+                )
+            },
+        };
+        let Some(operands) = operands else {
+            return cext_ingress_failure(py, "failed to retain native callback operands");
+        };
+        Some(operands)
     };
     let result_pyobj = unsafe {
         entry.dispatch_kind.invoke(
@@ -4948,9 +4960,19 @@ fn call_cext_context(
     // method-descriptor and slot-wrapper calls. NULL always carries an
     // exception, and a result returned with an exception set becomes a
     // SystemError whose cause and context are that exception.
-    let result_pyobj =
-        unsafe { operands.complete_callable_result(result_pyobj, "C extension function") };
-    drop(operands);
+    let result_pyobj = unsafe {
+        match operands {
+            Some(operands) => {
+                operands.complete_callable_result(result_pyobj, "C extension function")
+            }
+            None => molt_cpython_abi::api::callback::complete_owned_vector_callable_result(
+                &ingress.custody,
+                ingress.arguments(0),
+                result_pyobj,
+                "C extension function",
+            ),
+        }
+    };
 
     let pending = take_native_pending_snapshot();
     debug_assert_eq!(result_pyobj.is_null(), pending.has_error());
