@@ -63,6 +63,7 @@ private def response (args : Json) : Except String Json := do
     | "exception.group_naked" => args.getObjValAs? (List Json) "inputs" >>= nakedExceptionOutputs
     | "exception.group_split_dispatch" => args.getObjValAs? (List Json) "inputs" >>= splitDispatchOutputs
     | "exception.group_selector_custody" => args.getObjValAs? (List Json) "inputs" >>= selectorCustodyOutputs
+    | "context.special_lookup" => args.getObjValAs? (List Json) "inputs" >>= contextSpecialLookupOutputs
     | "context.manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= contextProtocolOutputs
     | "context.async_manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= asyncContextOutputs
     | "context.async_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextCancelOutputs

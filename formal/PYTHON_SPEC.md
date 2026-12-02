@@ -1069,3 +1069,21 @@ absent entry. The checker covers string, absent, nonstring, and failing
 `__name__` probes and observes that 3.12 clears a non-attribute name error
 that later versions propagate. It does not model import search or arbitrary
 `sys.modules` replacement as a supported Molt operation.
+
+### Context manager special-method acquisition
+
+`context.special_lookup` uses the existing context lifecycle model's
+versioned lookup order. It adds the distinction between an absent method and
+a descriptor that raises `AttributeError` (the original exception escapes),
+a different descriptor exception, and a descriptor that returns a
+noncallable. Both acquisitions finish before entry is called; a noncallable
+exit is not attempted until after a successful body. A failing enter never
+calls the retained exit. A class change in enter does not replace the exit
+that was already bound. The oracle sets instance shadows and a metaclass
+interceptor and confirms neither participates in this lookup.
+
+The exact current main `with_special_lookup_order.py` fixture also observes
+the order and missing-method messages. It is not on this formal branch at
+the source pin, so this model does not claim a formal-to-fixture association
+or a compiled target result. Exceptional body and nested unwind remain in
+the existing lifecycle operations.
