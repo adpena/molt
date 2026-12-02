@@ -81,6 +81,7 @@ def main() -> None:
                          "check_python_sum_compensated.py",
                          "check_python_round_dispatch.py",
                          "check_python_hash_dispatch.py",
+                         "check_python_tuple_hash_custody.py",
                          "check_python_range_protocol.py",
                          "check_python_range_slice.py",
                          "check_python_range_index.py",

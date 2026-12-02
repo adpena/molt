@@ -74,7 +74,7 @@ lean_lib MoltPython where
              `MoltPython.Semantics.EvalExpr, `MoltPython.Semantics.Determinism,
              `MoltPython.Semantics.FuelMono,
              `MoltPython.Properties.TypeSafety, `MoltPython.Spec.IntDivMod, `MoltPython.Spec.ExpressionProtocol, `MoltPython.Spec.RangeProtocol,
-             `MoltPython.Spec.CallableIterator, `MoltPython.Spec.IntConversion, `MoltPython.Spec.EnumerateProtocol, `MoltPython.Spec.ReverseSequence, `MoltPython.Spec.FormattedField, `MoltPython.Spec.FormatDispatch, `MoltPython.Spec.SumLifecycle, `MoltPython.Spec.SumCompensated, `MoltPython.Spec.RoundDispatch, `MoltPython.Spec.HashDispatch,
+             `MoltPython.Spec.CallableIterator, `MoltPython.Spec.IntConversion, `MoltPython.Spec.EnumerateProtocol, `MoltPython.Spec.ReverseSequence, `MoltPython.Spec.FormattedField, `MoltPython.Spec.FormatDispatch, `MoltPython.Spec.SumLifecycle, `MoltPython.Spec.SumCompensated, `MoltPython.Spec.RoundDispatch, `MoltPython.Spec.HashDispatch, `MoltPython.Spec.TupleHashCustody,
              `MoltPython.Spec.StatementExit, `MoltPython.Spec.ControlProtocol,
              `MoltPython.Spec.ListStore, `MoltPython.Spec.ListProtocol,
              `MoltPython.Spec.CellStore, `MoltPython.Spec.CellProtocol,

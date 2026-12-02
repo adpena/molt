@@ -1941,3 +1941,18 @@ The model represents 32- and 64-bit cases; this differential run exercises
 the actual 64-bit CPython environment only. See
 [CPython's hash slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11004)
 and [integer hash accumulation](https://github.com/python/cpython/blob/v3.15.2/Objects/longobject.c#L3674).
+
+### Tuple hash publication
+
+[TupleHashCustody.lean](lean/MoltPython/Spec/TupleHashCustody.lean) models successful
+hash publication by tuple identity, not the hash-mixing algorithm. CPython
+[3.12](https://github.com/python/cpython/blob/v3.12.16/Objects/tupleobject.c#L316-L346)
+and [3.13](https://github.com/python/cpython/blob/v3.13.18/Objects/tupleobject.c#L318-L348)
+revisit elements while [3.14](https://github.com/python/cpython/blob/v3.14.10/Objects/tupleobject.c#L323-L363)
+and [3.15](https://github.com/python/cpython/blob/v3.15.2/Objects/tupleobject.c#L372-L412)
+reuse a successful hash for the same tuple. A failed attempt does not undo
+a successful nested attempt; a successful outer attempt can replace it.
+The [shared witness](../tests/differential/basic/tuple_hash_custody.py) compares
+callback counts, observed values, error identity, aliases, distinct tuples,
+and an enclosing tuple. The reference harness reuses that exact Python source.
+Successful reference observations are not evidence of compiled guest parity.
