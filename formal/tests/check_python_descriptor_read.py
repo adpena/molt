@@ -7,15 +7,10 @@ import sys
 import tempfile
 
 from conformance_evidence import compare_rows, read_reply, require_equal
-from descriptor_reference import cases, observe
+from descriptor_reference import cases, class_cases, observe, observe_class
 
 
-def main():
-    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
-        raise SystemExit("usage (CPython): check_python_descriptor_read.py /path/to/python_spec")
-    checker = Path(sys.argv[1]).resolve(strict=True)
-    op = "object.descriptor_read"
-    rows = list(cases())
+def check(checker, op, rows, oracle, malformed):
     with tempfile.TemporaryDirectory(prefix="molt-descriptor-read-") as d:
         request = Path(d) / "request.json"
 
@@ -25,14 +20,24 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        compare_rows(checker, op, rows, [observe(row) for row in rows], reply)
-        for key, value in (("nearest", "invalid"), ("instance", 0),
-                           ("action", "unknown"), ("mutation", "drop-set")):
+        compare_rows(checker, op, rows, [oracle(row) for row in rows], reply)
+        for key, value in malformed:
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
-    print(f"{len(rows)} descriptor read traces matched CPython {sys.version.split()[0]}; "
-          "4 invalid requests rejected")
+    print(f"{len(rows)} {op} traces matched CPython {sys.version.split()[0]}; "
+          f"{len(malformed)} invalid requests rejected")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
+        raise SystemExit("usage (CPython): check_python_descriptor_read.py /path/to/python_spec")
+    checker = Path(sys.argv[1]).resolve(strict=True)
+    check(checker, "object.descriptor_read", list(cases()), observe,
+          (("nearest", "invalid"), ("instance", 0),
+           ("action", "unknown"), ("mutation", "drop-set")))
+    check(checker, "object.class_descriptor_read", list(class_cases()), observe_class,
+          (("meta", "invalid"), ("fallback", 1), ("action", "unknown")))
 
 
 if __name__ == "__main__":

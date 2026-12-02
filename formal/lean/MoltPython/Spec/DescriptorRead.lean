@@ -79,6 +79,21 @@ private def observedRead (plan : Selection) (fallback : Bool) (action : String) 
         else (seen, ret ("descriptor-" ++ label))
   Lean.Json.arr #[Lean.Json.arr events, result]
 
+private def classSelect (metaKind localClass : DescriptorKind) (label : String) : Selection :=
+  if metaKind.isReadData then .invoke "meta" metaKind
+  else if localClass != .absent then select localClass label false
+  else select metaKind "meta" false
+
+private theorem metaclass_data_preempts_class (metaKind localClass : DescriptorKind)
+    (label : String) (isData : metaKind.isReadData = true) :
+    classSelect metaKind localClass label = .invoke "meta" metaKind := by
+  simp [classSelect, isData]
+
+private theorem class_definition_preempts_nondata_metaclass (metaKind localClass : DescriptorKind)
+    (label : String) (notData : metaKind.isReadData = false) (present : localClass ≠ .absent) :
+    classSelect metaKind localClass label = select localClass label false := by
+  simp [classSelect, notData, present]
+
 private def probe (row : Lean.Json) : Except String Lean.Json := do
   let nearest ← row.getObjValAs? String "nearest" >>= DescriptorKind.parse
   let inherited ← row.getObjValAs? String "inherited" >>= DescriptorKind.parse
@@ -100,5 +115,18 @@ private def probe (row : Lean.Json) : Except String Lean.Json := do
 
 def descriptorReadOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probe
+
+private def classProbe (row : Lean.Json) : Except String Lean.Json := do
+  let metaKind ← row.getObjValAs? String "meta" >>= DescriptorKind.parse
+  let nearest ← row.getObjValAs? String "nearest" >>= DescriptorKind.parse
+  let inherited ← row.getObjValAs? String "inherited" >>= DescriptorKind.parse
+  let fallback ← row.getObjValAs? Bool "fallback"
+  let action ← row.getObjValAs? String "action"
+  if !["return", "missing", "fail"].contains action then throw "unknown getter result"
+  let (kind, label) := theDefinition nearest inherited
+  return observedRead (classSelect metaKind kind label) fallback action
+
+def classDescriptorReadOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM classProbe
 
 end MoltPython.Spec

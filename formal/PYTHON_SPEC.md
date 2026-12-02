@@ -863,3 +863,16 @@ epoch was removed. A runtime implementation would need cheap
 mutation-side dependency maintenance; reproducing the MRO walks
 on each hit would defeat the purpose.
 See [Molt's inferred field cache](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-runtime/src/builtins/attributes/field_sites.rs).
+
+`object.class_descriptor_read` extends the same descriptor decision
+and fallback model to reads on a class. A metaclass data descriptor
+takes priority over the class hierarchy. Otherwise the nearest
+definition in the class hierarchy takes priority over the metaclass.
+A getter found in the class hierarchy receives `None` and the actual
+requested class, even when it was inherited. A metaclass getter
+receives the requested class and its metaclass. Lean proves both
+precedence rules; the oracle checks actual receiver and owner identity
+and distinguishes missing attributes from descriptor failures.
+This does not model writes, explicit metaclass getattribute
+overrides, `super`, or namespace lookups during class creation.
+See [CPython class attribute reads](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6184-L6283).

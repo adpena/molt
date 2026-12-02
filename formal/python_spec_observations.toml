@@ -340,3 +340,14 @@ next = "Compare the existing compiled case and diagnose any target-specific cach
 id = "object.property-write-and-class-mutation"
 description = "Reject setting a property without a setter and respect a later replacement of a class attribute."
 next = "Model writes and replacement of the selected class definition, separate from a descriptor-type slot mutation."
+
+[[fixtures]]
+path = "tests/differential/basic/metaclass_descriptor_precedence.py"
+sha256 = "02d476e1793b4067126440be3de3536a5911ba2594221a131931992f6ca1eaf8"
+
+[[fixtures.observations]]
+id = "object.metaclass-descriptor-read-precedence"
+description = "Prefer a class attribute to a metaclass nondata descriptor; observe the separate stronger metaclass data descriptor rule."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Verify compiled runtime and native guards without merging this with instance-field semantics."
