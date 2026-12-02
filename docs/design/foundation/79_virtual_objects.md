@@ -92,10 +92,22 @@ function can reach a set of SSA values, allocated only where something can obser
    scalar that hashes without code. An owned alias (`binding_alias`, an inlined callee's parameter
    binding) is another name of the object. Before placement, an `UnpackSequence` of a fresh tuple
    whose count matches reads its items (`deforestation::tuple_scalarize`), whatever else uses the
-   tuple, so the unpack is no reader. Still refused (V4d, next): an object that reaches a return, a
-   call or a store into another object. Those uses will become materialization points once the
-   publication state carries the published object itself, as this part describes, in place of
-   the `bool` V3 built.
+   tuple, so the unpack is no reader.
+   As built (V4d, 2026-11-30), every other use is an escape: a call, a return, a store into
+   another object, an identity test, an edge to a parameter outside the web. The escape
+   materializes the object once on its path and reads it. The state is `Virtual`, `Real` or
+   `Mixed`, with whether the home slot holds the object (`Holds`, `Stale`, `Mixed`); a write
+   of a `Real` object the slot holds is dropped, one the slot may not hold writes it again. A
+   web whose sites read the object (an escape, or a write the slot may not hold) carries the
+   object, or `None` where it is still virtual, through each merge; any other web carries the
+   `bool` flag V3 built, which costs no reference count in a loop. A web parameter that some
+   edge passes `None` (a binding before its loop's first iteration) carries a presence flag, so
+   `d = None; for ...: d = {...}; return d` builds the dict once after the loop, or returns
+   `None` when the loop never ran. A guarded site (a `Mixed` or presence test) splits its block
+   into a guard chain, the materialization and a join; one block holds at most one. A lifetime
+   boundary (`DelBoundary`, an inlined callee's scope exit) of a quiet object is no escape:
+   its release time is unobservable (fact 1). The pass never takes its own materializations
+   as candidates again.
 
 The existing `escape_analysis` and `sroa` passes become the all-paths special case of part 4 and
 are replaced by it, with the name-keyed SimpleIR escape pass and its switch deleted (HF-682).
