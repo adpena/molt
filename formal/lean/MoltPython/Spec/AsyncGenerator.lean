@@ -138,4 +138,57 @@ def asyncGeneratorCancellationOutputs (inputs : List Lean.Json) :
     Except String (List Lean.Json) :=
   inputs.mapM probeAsyncCancellation
 
+/-! Async generator hook custody is captured before the firstiter callback,
+including when that callback raises. This projection compares a finalizer
+that drives aclose immediately, not event-loop distribution of callbacks. -/
+
+private inductive FinalizationStage where
+  | unstarted | started | closed | exhausted
+  deriving DecidableEq
+
+private def FinalizationStage.parse : String → Except String FinalizationStage
+  | "unstarted" => pure .unstarted
+  | "started" => pure .started
+  | "closed" => pure .closed
+  | "exhausted" => pure .exhausted
+  | _ => throw "unmodeled async finalization stage"
+
+private def FinalizationStage.terminal : FinalizationStage → Bool
+  | .closed | .exhausted => true
+  | _ => false
+
+private def finalizationEvents (capturedFinalizer : Bool) (stage : FinalizationStage) :
+    List String :=
+  if stage.terminal then [] else
+    (if capturedFinalizer then ["finalizer:A"] else []) ++
+    (if stage == .started then ["finally"] else [])
+
+private theorem terminal_async_generator_has_no_drop_effect
+    (captured : Bool) (stage : FinalizationStage) (h : stage.terminal = true) :
+    finalizationEvents captured stage = [] := by
+  simp [finalizationEvents, h]
+
+private def probeAsyncFinalization (row : Lean.Json) : Except String Lean.Json := do
+  let method ← row.getObjValAs? String "method"
+  if !["never", "anext", "asend", "athrow", "aclose"].contains method then
+    throw "unmodeled first async generator method"
+  let stage ← row.getObjValAs? String "stage" >>= FinalizationStage.parse
+  let firstRaises ← row.getObjValAs? Bool "first_raises"
+  let finalizer ← row.getObjValAs? Bool "has_finalizer"
+  let touched := method != "never"
+  if !touched && (stage != .unstarted || firstRaises) then
+    throw "untouched async generator cannot be started or raise in firstiter"
+  let initEvents : List String :=
+    if touched then ["firstiter:A"] ++ (if firstRaises then ["same:firstiter_error"] else [])
+    else []
+  let bodyEvents : List String :=
+    if stage == .unstarted then [] else ["enter"] ++ (if stage.terminal then ["finally"] else [])
+  return Lean.Json.mkObj [
+    ("before_drop", Lean.toJson (initEvents ++ bodyEvents)),
+    ("after_drop", Lean.toJson (finalizationEvents (touched && finalizer) stage))]
+
+def asyncGeneratorFinalizationOutputs (inputs : List Lean.Json) :
+    Except String (List Lean.Json) :=
+  inputs.mapM probeAsyncFinalization
+
 end MoltPython.Spec

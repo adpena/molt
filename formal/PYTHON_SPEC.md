@@ -608,3 +608,19 @@ the order of cleanup. The theorem checks that the projected generator
 cleanup runs once across delivery and explicit close. This projection
 does not model concurrent cancellation, shielding, event-loop
 scheduling choices or shutdown hooks.
+
+`generator.async_finalization` distinguishes creating an awaitable
+from running the generator body. All four constructors initialize
+the hooks once, retain the original finalizer (including an absent
+finalizer), and propagate the original exception if the firstiter
+callback raises. Replacing thread hooks later does not change the
+captured finalizer. Explicitly closed or exhausted generators do not
+invoke it at destruction. The checker compares fresh and suspended
+destruction, synchronous cleanup by the test finalizer or by default,
+and the original receiver identity. The Lean theorem excludes drop
+effects after either terminal outcome within this projection.
+
+Authorities: [PEP 525](https://peps.python.org/pep-0525/) and
+[CPython's generator implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/genobject.c).
+This does not specify unawaited-method warnings, interpreter shutdown,
+resurrection, event-loop finalizer scheduling, or collection of cycles.

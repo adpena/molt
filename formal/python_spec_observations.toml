@@ -178,3 +178,14 @@ description = "A completed async generator awaitable rejects reuse; other awaita
 model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
 checker = "formal/tests/check_python_async_generator.py"
 next = "Run exact native and Wasm fixture. Its class metadata, concurrent scheduler and internal await suspension are not justified by this model."
+
+[[fixtures]]
+path = "tests/differential/basic/async_generator_finalization.py"
+sha256 = "10baffe899d626518cac5573ff6e4a2ab34e21c324c77e14fa8158308bda11fd"
+
+[[fixtures.observations]]
+id = "generator.async-explicit-close-cleanup"
+description = "Explicitly closing a suspended async generator runs its finally suite to completion."
+model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
+checker = "formal/tests/check_python_async_finalization.py"
+next = "Run the compiled fixture and separate hook capture/drop witnesses. This fixture does not observe custom hook capture."
