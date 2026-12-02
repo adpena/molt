@@ -1642,3 +1642,14 @@ with the import result. It does not assert package loading or rollback
 of entries in `sys.modules`. See
 [CPython's import bytecodes](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c)
 and the [import statement reference](https://docs.python.org/3/reference/simple_stmts.html#the-import-statement).
+
+`import.body_rollback` specifies one resolved module loading for the first
+time under the ordinary filesystem loader. A failing body clears its own
+cache entry and does not attach the failed module to the parent package.
+A successfully loaded dependency and its observable effects survive. The
+original error escapes with its ambient context, a retry gets a fresh
+namespace, and subsequent cache hits do not execute the body again. Lean
+proves eviction preserves any distinct cache slot. Custom loaders, reload
+and concurrent initialization are separate. See
+[the Python import reference](https://docs.python.org/3/reference/import.html#loading)
+and [CPython's importlib bootstrap](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py).

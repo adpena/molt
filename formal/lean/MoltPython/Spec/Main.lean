@@ -115,6 +115,7 @@ private def response (args : Json) : Except String Json := do
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_bindings" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bindingOutputs
+    | "import.body_rollback" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bodyRollbackOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs

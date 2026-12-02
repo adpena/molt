@@ -716,3 +716,15 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_from_bindings.py"
 reference_operation = "import.from_bindings"
 next = "Run native and Wasm guests; separately check package acquisition and module-table rollback."
+
+[[fixtures]]
+path = "tests/differential/basic/import_body_rollback.py"
+sha256 = "291426958ce143f9a89418c3afbdf5591cdabec2b7786f6d96b1315866b61a10"
+
+[[fixtures.observations]]
+id = "import.body-rollback"
+description = "Remove the failing module without rolling back its successful dependency or observable effects."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_body_rollback.py"
+reference_operation = "import.body_rollback"
+next = "Verify default cold retry and the isolated variants with compiled native and Wasm guests; custom loaders and reload remain separate."

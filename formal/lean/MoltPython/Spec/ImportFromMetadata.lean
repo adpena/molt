@@ -175,4 +175,60 @@ end Binding
 def bindingOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM Binding.probe
 
+
+namespace BodyRollback
+
+private abbrev Cache := CellStore Nat
+
+/-- Imports own a resolved cache slot while running the module body. Only
+that slot is cleared on failure; completed nested imports are not undone. -/
+def rollback (cache : Cache) (slot : Nat) : Option Cache :=
+  cache.publish slot none
+
+theorem rollback_preserves_dependency (cache : Cache) (failed dependency : Nat)
+    (old : Option Nat) (existsAt : cache.read failed = some old)
+    (distinct : failed ≠ dependency) :
+    (rollback cache failed).bind (·.read dependency) = cache.read dependency :=
+  CellStore.write_preserves_distinct_cell cache failed dependency old none existsAt distinct
+
+private def get (cache : Cache) (slot : Nat) := (cache.read slot).join
+
+private def observe (preloaded retry : Bool) : Json := Id.run do
+  let initial : Cache := [none, if preloaded then some 1 else none]
+  let cold := get initial 1 |>.isNone
+  let dependency := (initial.publish 1 (some 1)).getD initial
+  let parent : Cache := [none, some 1]
+  let running := (dependency.publish 0 (some 2)).getD dependency
+  let failed := (rollback running 0).getD running
+  let previous : ExceptionLinks String := ⟨"ambient", none, none, false⟩
+  let propagated := ExceptionLinks.fresh "body" (some previous) .implicit
+  let handlers : RunningHandlers String := ⟨none, ["ambient"]⟩
+  let restored := (handlers.enter "body").leave.bind RunningHandlers.observe
+  let counter : Nat := if preloaded then 2 else 1
+  let stillOwned := get failed 1 == some 1
+  let initialTrace : List Json := [
+    .arr #[toJson "initially-cold", toJson (get initial 0 |>.isNone), toJson cold],
+    .arr #[toJson "failure", toJson (propagated.identity == "body"),
+           toJson (propagated.context == some "ambient"), toJson (get failed 0 |>.isNone),
+           toJson (get parent 0 |>.isNone)],
+    .arr #[toJson "survives", toJson stillOwned, toJson (get parent 1 == some 1), toJson counter],
+    .arr #[toJson "ambient", toJson (restored == some "ambient")]]
+  if !retry then return toJson initialTrace
+  let committed := (failed.publish 0 (some 3)).getD failed
+  let attached := (parent.publish 0 (some 3)).getD parent
+  let published := get committed 0 == some 3
+  let fresh := get committed 0 != get running 0
+  return toJson (initialTrace ++ [
+    .arr #[toJson "retry", toJson published, toJson (get attached 0 == some 3), toJson fresh,
+           toJson fresh, toJson (get committed 1 == some 1), toJson (counter + 1)],
+    .arr #[toJson "cache-hit", toJson published, toJson (counter + 1)]])
+
+def probe (row : Json) : Except String Json := do
+  return observe (← row.getObjValAs? Bool "preloaded") (← row.getObjValAs? Bool "retry")
+
+end BodyRollback
+
+def bodyRollbackOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM BodyRollback.probe
+
 end MoltPython.Spec.ImportFromMetadata
