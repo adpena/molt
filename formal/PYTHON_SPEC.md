@@ -642,3 +642,15 @@ groups. See [PEP 654](https://peps.python.org/pep-0654/) and the
 
 This does not cover custom `derive` methods, selectors that throw or
 mutate state, traceback construction, or `except*` reintegration.
+
+`exception.group_reintegration` reuses the same tree partitioner for
+two ordered `except*` clauses. A naked reraise and an unhandled leaf
+are projected back into their original tree positions. An explicit
+raise of the matched subgroup is a separate branch, as is a new
+exception raised by a handler. New branches are in handler order
+before the original residual. The checker observes subgroup identity
+for explicit raises, original leaf identity, and a new exception's
+context. This bounded model does not specify arbitrary changes to
+traceback, cause or context, custom group subclasses, or naked inputs
+that were not originally exception groups. See
+[PEP 654, raising and reraising](https://peps.python.org/pep-0654/#raising-and-reraising-exceptions-in-an-except-block).

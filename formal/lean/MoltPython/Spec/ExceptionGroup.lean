@@ -47,6 +47,7 @@ private def groupType (fuel : Nat) (value : ExceptionTree) : String :=
 private inductive Matcher where
   | kind (key : String)
   | predicate (key : String)
+  | leafSet (keys : List String)
 
 private def validClasses : List String :=
   ["ValueError", "TypeError", "KeyboardInterrupt", "GeneratorExit", "Exception",
@@ -55,6 +56,9 @@ private def validClasses : List String :=
 private def matchesTree (fuel : Nat) (matcher : Matcher) (value : ExceptionTree) : Bool :=
   match matcher with
   | .predicate key => value.label == key
+  | .leafSet keys => match value with
+    | .leaf id => keys.contains id
+    | .group .. => false
   | .kind "Exception" => ordinary fuel value
   | .kind "BaseException" => true
   | .kind key =>
@@ -65,7 +69,7 @@ private def matchesTree (fuel : Nat) (matcher : Matcher) (value : ExceptionTree)
 private def matchedObservation (matcher : Matcher) (value : ExceptionTree) : List String :=
   match matcher with
   | .predicate _ => [value.label]
-  | .kind _ => []
+  | .kind _ | .leafSet _ => []
 
 private def deriveTree (name : String) : List ExceptionTree → Option ExceptionTree
   | [] => none
@@ -125,5 +129,86 @@ private def probeExceptionGroup (row : Lean.Json) : Except String Lean.Json := d
 
 def exceptionGroupOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeExceptionGroup
+
+/-! Bounded ordered except-star custody. Naked reraises and the residual
+project back into the original tree. Explicit subgroup raises are new
+branches because raising adds traceback; they are not projected back. -/
+
+private inductive HandlerOutcome where
+  | handled | naked | explicit | new
+  deriving DecidableEq
+
+private def HandlerOutcome.parse : String → Except String HandlerOutcome
+  | "handle" => pure .handled
+  | "bare" => pure .naked
+  | "explicit" => pure .explicit
+  | "new" => pure .new
+  | _ => throw "unmodeled except-star outcome"
+
+private def partitionMaybe (key : String) : Option ExceptionTree → Option ExceptionTree × Option ExceptionTree
+  | none => (none, none)
+  | some t =>
+    let (hit, rest, _) := partitionTree 16 (.kind key) t
+    (hit, rest)
+
+private abbrev RaisedBranch := ExceptionTree × List Nat
+
+private def newRaisedBranch (index : Nat) (outcome : HandlerOutcome) (subset : ExceptionTree) :
+    Option RaisedBranch :=
+  match outcome with
+  | .handled | .naked => none
+  | .explicit => some (subset, [index])
+  | .new => some (.leaf ("new" ++ toString index), [])
+
+private theorem naked_reraise_does_not_create_new_branch (index : Nat) (t : ExceptionTree) :
+    newRaisedBranch index .naked t = none := rfl
+
+private def originalLabels (outcome : HandlerOutcome) (subset : ExceptionTree) : List String :=
+  if outcome == .naked then labels 16 subset else []
+
+private def reintegrationShape : Nat → ExceptionTree → List Nat → Lean.Json
+  | 0, _, _ => Lean.Json.null
+  | _ + 1, .leaf id, _ => Lean.toJson id
+  | fuel + 1, value@(.group name _ members), explicit =>
+    let fields := [("name", Lean.toJson name), ("kind", Lean.toJson (groupType (fuel + 1) value)),
+      ("items", Lean.toJson (members.map (fun x => reintegrationShape fuel x [])))]
+    Lean.Json.mkObj (if name == "root" then fields ++ [("explicit", Lean.toJson explicit)] else fields)
+
+private def finalRaisedShape : List RaisedBranch → Lean.Json
+  | [] => Lean.Json.null
+  | [(branch, explicit)] => reintegrationShape 16 branch explicit
+  | branches =>
+    let wrapper := ExceptionTree.group "" false (branches.map Prod.fst)
+    Lean.Json.mkObj [("name", Lean.toJson ""), ("kind", Lean.toJson (groupType 17 wrapper)),
+      ("items", Lean.toJson (branches.map (fun (branch, index) => reintegrationShape 16 branch index)))]
+
+private def probeExceptionReintegration (row : Lean.Json) : Except String Lean.Json := do
+  let order ← row.getObjValAs? String "order"
+  let keys ← match order with
+    | "vt" => pure ("ValueError", "TypeError")
+    | "tv" => pure ("TypeError", "ValueError")
+    | _ => throw "unmodeled handler class order"
+  let nested ← row.getObjValAs? Bool "nested"
+  let unmatched ← row.getObjValAs? Bool "unmatched"
+  let choices ← row.getObjValAs? (List String) "actions" >>= List.mapM HandlerOutcome.parse
+  let [a, b] := choices | throw "expected two handler outcomes"
+  let members : List ExceptionTree :=
+    if nested then [.leaf "v0", .group "inner" true [.leaf "t0", .leaf "v1"]]
+    else [.leaf "v0", .leaf "t0", .leaf "v1"]
+  let root := ExceptionTree.group "root" true (members ++ if unmatched then [.leaf "k0"] else [])
+  let (hit0, rest0) := partitionMaybe keys.1 (some root)
+  let (hit1, rest1) := partitionMaybe keys.2 rest0
+  let some hit0 := hit0 | throw "expected first subset"
+  let some hit1 := hit1 | throw "expected second subset"
+  let kept := originalLabels a hit0 ++ originalLabels b hit1 ++ (rest1.map (labels 16)).getD []
+  let (residual, _, _) := partitionTree 16 (.leafSet kept) root
+  let result := (newRaisedBranch 0 a hit0).toList ++ (newRaisedBranch 1 b hit1).toList ++
+    (residual.map (fun t => (t, []))).toList
+  return Lean.Json.mkObj [
+    ("handlers", Lean.toJson [reintegrationShape 16 hit0 [], reintegrationShape 16 hit1 []]),
+    ("final", finalRaisedShape result)]
+
+def exceptionReintegrationOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeExceptionReintegration
 
 end MoltPython.Spec

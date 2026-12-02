@@ -200,3 +200,14 @@ description = "Derived built-in split and subgroup results copy notes without al
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_exception_group.py"
 next = "Verify the exact compiled fixture. Its custom derive and failing notes callbacks are outside this exact-type model."
+
+[[fixtures]]
+path = "tests/differential/basic/exceptiongroup_rethrow_ordering.py"
+sha256 = "198abc3ae74fe788017c047412c8136f731045ee409765bf23246f0258410dbe"
+
+[[fixtures.observations]]
+id = "exception.group-reintegration-reraise-order"
+description = "After multiple except-star handlers, naked reraises retain the original exception tree order."
+model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
+checker = "formal/tests/check_python_exception_reintegration.py"
+next = "Run the exact compiled fixture and nested witness. The modeled two-handler matrix does not establish arbitrary mutation of exception metadata."
