@@ -1155,3 +1155,13 @@ insert a different value, or propagate the same exception. The four-version
 CPython checker also distinguishes a noncallable descriptor and confirms that
 `get`, `pop`, `setdefault`, and membership do not consult the hook. Lean proves
 the dispatch guard; descriptor code and compiled Molt parity are separate.
+
+`dict.reentrant` checks a controlled collision whose equality callback can
+update the resident value, remove an unrelated or compared key, clear the
+mapping, or install a different colliding key. A successful comparison of a
+removed key is discarded without re-hashing the query. If the callback raises,
+its original exception and completed mutations survive, with no outer write.
+The probes do not establish behavior for arbitrary nested callbacks, resizing
+or destruction. The authoritative CPython lookup checks the key storage and
+compared key after rich comparison before accepting its result
+(`Objects/dictobject.c`, including `compare_generic` in v3.15.2).

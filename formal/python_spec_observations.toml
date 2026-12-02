@@ -485,3 +485,20 @@ model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_missing.py"
 reference_operation = "dict.missing"
 next = "Verify the exact compiled fixture separately; it does not cover descriptor errors, callback mutation, or direct dictionary methods."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_exact_string_reads.py"
+sha256 = "17f8a2de4ab838c0d7211218745999125976c3b00a21bb115a77af49c9467340"
+
+[[fixtures.observations]]
+id = "dict.revalidate-after-equality-replaces-key"
+description = "Discard the pre-callback lookup decision after the compared key is replaced and observe the current mapping."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_reentrant.py"
+reference_operation = "dict.reentrant"
+next = "Verify the actual compiled fixture; this association covers only the replacement/restart obligation, not string hash specialization or attribute caches."
+
+[[fixtures.observations]]
+id = "dict.exact-string-and-attribute-fast-paths"
+description = "Keep subclass hash/equality and attribute descriptor precedence on exact-string fast routes."
+next = "Separate proof and product evidence for each fast path; do not infer it from generic collision handling."

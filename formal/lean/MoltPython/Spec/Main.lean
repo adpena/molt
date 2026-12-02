@@ -83,6 +83,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_annotations" => args.getObjValAs? (List Json) "inputs" >>= classAnnotationOutputs
     | "dict.key_identity" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.outputs
     | "dict.missing" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.missingOutputs
+    | "dict.reentrant" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.reentrantOutputs
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs

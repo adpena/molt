@@ -136,4 +136,85 @@ private def probeMissing (row : Json) : Except String Json := do
 def missingOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM probeMissing
 
+private inductive KeyMutation where
+  | none | clear | changeValue | replaceKey | deleteKey | deleteOther
+
+private def decodeMutation (mutation : String) : Except String KeyMutation :=
+  match mutation with
+  | "none" => .ok .none
+  | "clear" => .ok .clear
+  | "keep-key-change-value" => .ok .changeValue
+  | "replace-key" => .ok .replaceKey
+  | "delete-key" => .ok .deleteKey
+  | "delete-other" => .ok .deleteOther
+  | _ => .error "unknown dictionary comparison mutation"
+
+private def keepComparison : KeyMutation → Bool
+  | .none | .changeValue | .deleteOther => true
+  | .clear | .replaceKey | .deleteKey => false
+
+private def resolveMatch (mutation : KeyMutation) (equal : Bool) : Option String :=
+  if keepComparison mutation then
+    if equal then some "resident" else none
+  else
+    match mutation with
+    | .replaceKey => some "replacement"
+    | _ => none
+
+private theorem invalidated_comparison_discards_result
+    (mutation : KeyMutation) (guard : keepComparison mutation = false) :
+    resolveMatch mutation true = resolveMatch mutation false := by
+  simp [resolveMatch, guard]
+
+private def reentrantProbe (row : Json) : Except String Json := do
+  let op ← row.getObjValAs? String "operation"
+  let mutation ← decodeMutation (← row.getObjValAs? String "mutation")
+  let outcome ← row.getObjValAs? String "outcome"
+  if !["getitem", "get", "contains", "setdefault", "assign", "pop"].contains op then
+    throw "unknown dictionary reentrant operation"
+  if !["false", "true", "raises"].contains outcome then
+    throw "unknown dictionary reentrant outcome"
+  let hash (name : String) := toJson ["hash", name]
+  let equality (left : String) := toJson ["eq", left, "query"]
+  let ordinary : Entry := ⟨"ordinary", 22⟩
+  let original : Entry := ⟨"resident", 11⟩
+  let (callback, entries) :=
+    match mutation with
+    | .none => ([], [original, ordinary])
+    | .clear => ([], [])
+    | .changeValue => ([hash "resident"], [overwrite "resident" 33 original, ordinary])
+    | .replaceKey => ([hash "replacement"], [⟨"replacement", 44⟩])
+    | .deleteKey => ([hash "resident"], [ordinary])
+    | .deleteOther => ([], [original])
+  let trace := [hash "query", equality "resident"] ++ callback
+  -- The mutation is already visible when the callback raises, but no outer
+  -- write or comparison retry can occur after the exception.
+  if outcome == "raises" then
+    return answer trace (methodError "RuntimeError" true) entries
+  let trace := trace ++ (match mutation with
+    | .replaceKey => [equality "replacement"]
+    | _ => [])
+  let found := (resolveMatch mutation (outcome == "true")).bind fun name =>
+    entries.find? fun entry => entry.key == name
+  let fallback := toJson "fallback"
+  let value := found.map (fun entry => toJson entry.value)
+  let appended := entries ++ [⟨"query", 66⟩]
+  let missingKey := methodError "KeyError"
+  let (result, next) := match op with
+    | "getitem" => ((value.map returnValue).getD missingKey, entries)
+    | "get" => (returnValue (value.getD fallback), entries)
+    | "contains" => (returnValue (toJson found.isSome), entries)
+    | "setdefault" => (returnValue (value.getD (toJson (66 : Nat))),
+        if found.isSome then entries else appended)
+    | "assign" => (returnValue .null, match found with
+        | some entry => entries.map (overwrite entry.key 66)
+        | none => appended)
+    | _ => ((value.map returnValue).getD missingKey, match found with
+        | some entry => entries.filter (fun e => e.key != entry.key)
+        | none => entries)
+  return answer trace result next
+
+def reentrantOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM reentrantProbe
+
 end MoltPython.Spec.DictKeyIdentity
