@@ -112,3 +112,23 @@ tool qualification, compliance, or certification.
   semantic preservation claim and precisely marking its boundary, not a reason
   to port the existing proofs to Rocq. Use TLA+/TLC when publication, crash
   recovery, or concurrent cache readers need interleaving or liveness checks.
+
+## Daemon resident archive custody
+
+The [finite Quint model](quint/molt_resident_archive.qnt) covers the
+separate in-memory archive index, not the content-addressed disk
+cache or Python semantics. One atomic publication can install a module
+and a function key for the same archive: a cache hit promotes the
+generation, replacing a key detaches only that alias, eviction removes
+all its remaining aliases, and a retained reader still returns the
+generation it started with. When joint admission exceeds the bound,
+the individually eligible function key takes precedence (identical
+keys are deduplicated); a wholly oversized replacement retires its
+keys without evicting unrelated work.
+
+The model checks a small, equal-cost key space and synthetic ownership
+charges, not exact Rust allocation bytes or process RSS. It does not
+include function body entries that share the Rust resident budget,
+multiple threads, source-admission identity, or persistence. Rust
+counterparts: [archive index transitions](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-backend/src/backend_process/daemon/cache/state.rs)
+and [shared resident owner](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-passes/src/resident_cache.rs).

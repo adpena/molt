@@ -103,6 +103,7 @@ EXPECTED_LEAN_FILES = [
 
 # Quint models, their invariants, and max steps for CI simulation.
 QUINT_MODELS: list[tuple[str, str, int]] = [
+    ("molt_resident_archive.qnt", "Inv", 26),
     ("molt_async_generator_custody.qnt", "Inv", 20),
     ("molt_build_determinism.qnt", "Inv", 12),
     ("molt_cache_coherence.qnt", "Inv", 15),
@@ -122,7 +123,11 @@ QUINT_MODELS: list[tuple[str, str, int]] = [
 ]
 
 EXPECTED_QUINT_FILES = [model for model, _invariant, _max_steps in QUINT_MODELS]
-QUINT_REGRESSION_MODELS = {"molt_discovery_premises.qnt", "molt_discovery_replay.qnt"}
+QUINT_REGRESSION_MODELS = {
+    "molt_discovery_premises.qnt",
+    "molt_discovery_replay.qnt",
+    "molt_resident_archive.qnt",
+}
 
 # Deterministic simulation seeds. The last two are regression seeds that exposed
 # previously unmodeled refcount ownership edges; keep them in the gate.
