@@ -1580,3 +1580,12 @@ iterator. The fixed and starred cases share the same checked leaf
 publication rule. This checker is separate from the existing extended
 iterator acquisition and length hint checker. See
 [the recursive assignment rules](https://docs.python.org/3/reference/simple_stmts.html#assignment-statements).
+
+`syntax.nested_delete` exercises recursive target lists with attributes,
+scalar keys and slice keys. It shares the ordered target runner with
+nested assignment. Each target evaluates its own receiver and key before
+calling the delete hook. A failure stops later targets but cannot undo
+previous deletions or changes already made by the failing hook. The
+bounded oracle retains the original exception and records which targets
+remain live. See [Python's del statement](https://docs.python.org/3/reference/simple_stmts.html#the-del-statement).
+This is reference and frontend-order evidence, not a guest execution claim.

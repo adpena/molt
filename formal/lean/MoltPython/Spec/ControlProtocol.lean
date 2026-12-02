@@ -386,6 +386,22 @@ end MoltPython.Spec
 namespace MoltPython.Spec
 open Lean
 
+/-- An observer failure stops the recursive target list without undoing
+    effects that the failing or earlier target already committed. -/
+def runTargetLeaves {Target State : Type}
+    (attempt : Target → State → Bool × State) : List Target → State → Bool × State
+  | [], state => (true, state)
+  | target :: more, state =>
+    let (keepGoing, next) := attempt target state
+    if keepGoing then runTargetLeaves attempt more next else (false, next)
+
+theorem failed_target_retains_its_effects {Target State : Type}
+    (attempt : Target → State → Bool × State) (name : Target)
+    (targets : List Target) (before after : State)
+    (failed : attempt name before = (false, after)) :
+    runTargetLeaves attempt (name :: targets) before = (false, after) := by
+  simp [runTargetLeaves, failed]
+
 namespace NestedAssignment
 
 abbrev Publication := String × Json
@@ -396,19 +412,17 @@ structure State where
 
 /-- The setter attempt is visible. Failure stops before publication of this
     leaf, preserving any prior leaves and their effects. -/
-def assignLeaves (fail : String) : List Publication → State → Bool × State
-  | [], state => (true, state)
-  | (name, value) :: rest, state =>
+def assignLeaves (fail : String) : List Publication → State → Bool × State :=
+  runTargetLeaves fun (name, value) state =>
     let witnessed := { state with events := state.events ++
       [.arr #[toJson "store", toJson name, value]] }
     if name == fail then (false, witnessed)
-    else assignLeaves fail rest
-          { witnessed with published := state.published ++ [(name, value)] }
+    else (true, {witnessed with published := state.published ++ [(name, value)]})
 
 theorem denied_leaf_keeps_publication (name : String) (value : Json)
     (rest : List Publication) (state : State) :
     (assignLeaves name ((name, value) :: rest) state).2.published = state.published := by
-  simp [assignLeaves]
+  simp [assignLeaves, runTargetLeaves]
 
 theorem empty_group_publishes_nothing (fail : String) (state : State) :
     (assignLeaves fail [] state).2.published = state.published := rfl
@@ -467,4 +481,53 @@ end NestedAssignment
 
 def nestedAssignmentOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM NestedAssignment.probe
+end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace NestedDelete
+
+structure State where
+  events : List Json
+  live : List String
+
+def attempt (slice : Bool) (failure leaf : String) (state : State) : Bool × State := Id.run do
+  let entered := {state with events := state.events ++ [toJson ["receiver", leaf]]}
+  if failure == "recv-" ++ leaf then return (false, entered)
+  let item := leaf == "item"
+  let keyed := if item then
+    {entered with events := entered.events ++ [toJson ["key", if slice then "slice" else "scalar"]]}
+    else entered
+  if item && failure == "key" then return (false, keyed)
+  let index : Json := if slice then .arr #[.null, toJson (7 : Nat), .null] else toJson (7 : Nat)
+  let event : Json := if item then
+    .arr #[toJson "subscript", toJson leaf, index]
+    else .arr #[toJson "attr", toJson leaf, .null]
+  let attempted := {keyed with events := keyed.events ++ [event]}
+  if failure == leaf ++ "-before" then return (false, attempted)
+  let removed := {attempted with live := attempted.live.filter (· != leaf)}
+  return (failure != leaf ++ "-after", removed)
+
+theorem a_delete_that_mutates_then_raises_keeps_the_mutation
+    (slice : Bool) (state : State) :
+    (attempt slice "head-after" "head" state).2.live =
+      state.live.filter (· != "head") := rfl
+
+private def probe (row : Json) : Except String Json := do
+  let access ← row.getObjValAs? String "access"
+  unless ["slice", "scalar"].contains access do throw "unknown deletion kind"
+  let failure ← row.getObjValAs? String "failure"
+  let targets := ["head", "item", "tail", "final"]
+  let phases := targets.flatMap fun name => ["recv-" ++ name, name ++ "-before", name ++ "-after"]
+  unless (["none", "key"] ++ phases).contains failure do throw "unknown deletion failure"
+  let (success, state) := runTargetLeaves (attempt (access == "slice") failure) targets ⟨[], targets⟩
+  let result : Json := if success then toJson ["return"]
+    else .arr #[toJson "error", toJson true]
+  return .arr #[toJson state.events, toJson state.live, result]
+
+end NestedDelete
+
+def nestedDeleteOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM NestedDelete.probe
 end MoltPython.Spec
