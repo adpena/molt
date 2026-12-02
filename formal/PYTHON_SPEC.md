@@ -540,3 +540,21 @@ from a handler is the public close result starting in Python 3.13; Python
 The Molt runtime already branches by target version for that return result.
 This source observation and reference replay do not establish compiled
 parity. Delegation, async control, reentry and finalizer lifetime are separate.
+
+### Delegation to generic iterators
+
+`generator.delegation` projects a bounded synchronous `yield from` over a
+non-generator iterator. It observes one iterator acquisition, `next` versus
+`send(None)` versus `send(value)`, optional `send`, `throw` and `close`
+methods, yielded and returned values, forwarding of the original exception,
+and finally order. Exhaustion resumes the outer generator with the payload
+from the delegate's `StopIteration`. An absent `send` raises AttributeError;
+an absent `throw` propagates the original injected exception. A delegate's
+`close` return is discarded; its error is not. The theorem constrains the
+projection after delegation ends, not arbitrary iterator or compiler code.
+
+Authoritative references: [PEP 380](https://peps.python.org/pep-0380/) and
+[CPython delegation tests](https://github.com/python/cpython/blob/v3.15.2/Lib/test/test_yield_from.py).
+This does not yet model custom method-lookup effects, chained delegates or
+subgenerator finalization. Run `check_python_delegation.py` with each
+supported CPython minor to reproduce the reference checks.

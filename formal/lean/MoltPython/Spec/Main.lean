@@ -11,6 +11,7 @@ import MoltPython.Spec.MixedExpansion
 import MoltPython.Spec.ProcessExit
 import MoltPython.Spec.Comprehension
 import MoltPython.Spec.GeneratorProtocol
+import MoltPython.Spec.Delegation
 
 open Lean
 open MoltPython.Spec
@@ -38,6 +39,7 @@ private def response (args : Json) : Except String Json := do
     | "comprehension.generator" => args.getObjValAs? (List Json) "inputs" >>= generatorExpressionOutputs
     | "comprehension.chain" => args.getObjValAs? (List Json) "inputs" >>= comprehensionChainOutputs
     | "generator.control" => args.getObjValAs? (List Json) "inputs" >>= generatorControlOutputs
+    | "generator.delegation" => args.getObjValAs? (List Json) "inputs" >>= generatorDelegationOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs

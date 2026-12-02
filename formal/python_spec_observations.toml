@@ -156,3 +156,14 @@ description = "The public close method raises RuntimeError if a synchronous gene
 model = "formal/lean/MoltPython/Spec/GeneratorProtocol.lean"
 checker = "formal/tests/check_python_generator_control.py"
 next = "Verify native and Wasm against the exact fixture. Multiple yields in a finally suite or destruction after an ignored close are not modeled by this projection."
+
+[[fixtures]]
+path = "tests/differential/basic/yield_from_delegation.py"
+sha256 = "b1e74f6fbe2625082ed67afe33cb37d2ca7d15a3cc1a516d0025d42d52817e53"
+
+[[fixtures.observations]]
+id = "generator.delegation-generic-close"
+description = "Close a live generic delegate before executing the outer finally suite."
+model = "formal/lean/MoltPython/Spec/Delegation.lean"
+checker = "formal/tests/check_python_delegation.py"
+next = "Verify the exact compiled fixture. The model also checks generic optional-method behavior; the fixture's actual subgenerators and gi_yieldfrom inspection are separate."
