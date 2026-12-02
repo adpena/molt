@@ -619,3 +619,15 @@ next = "Verify native and Wasm guests separately; multiple eligible finalizers, 
 id = "list.slice-general-heap-custody"
 description = "Account for multiple removed owners, cyclic finalizers, and possible resurrection."
 next = "Separate implementation-sensitive release order from portable side effects before generalizing the bounded checker."
+
+[[fixtures]]
+path = "tests/differential/basic/super_argument_zero_by_argcount.py"
+sha256 = "ae9f9a87631320aae3fc189f339e623d26b2ff4ec6c6b7ed4fe46e86c92b8df3"
+
+[[fixtures.observations]]
+id = "object.super-live-positional-slot"
+description = "Check positional arity and the live argument slot before consulting the lexical class cell."
+model = "formal/lean/MoltPython/Spec/ClassCell.lean"
+checker = "formal/tests/check_python_super_frame.py"
+reference_operation = "object.super_frame"
+next = "Run compiled fixture on native and Wasm; executing frame selection remains separate."

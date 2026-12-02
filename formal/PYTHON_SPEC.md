@@ -1489,3 +1489,14 @@ traces. The oracle uses ordinary CPython 3.12–3.15 builds and
 [the list implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L916-L993).
 No claim is made about cyclic GC, resurrection, multiple finalizers, other
 threading modes, or the compiled Molt targets.
+
+`object.super_frame` models zero-argument `super()` after the evaluator has
+selected the executing frame. Positional arity is checked before argument
+zero, which in turn is checked before the lexical `__class__` cell. The
+same live binding rule applies whether the argument is in a direct slot
+or a cell. A bound `None` is not a deleted argument. The reference checker
+distinguishes missing, empty, and non-type cells and versioned wrong-receiver
+diagnostics using real CPython executions. See
+[PEP 3135](https://peps.python.org/pep-3135/) and [CPython’s binding code](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L12113-L12189).
+The checker does not yet model frame selection after comprehension inlining
+or generator suspension, proxy `__class__` callbacks, or MRO dispatch.
