@@ -447,6 +447,7 @@ def test_failed_native_stale_values_do_not_feed_report_ratios(
     report = module._render_report_markdown(native_path, wasm_path, native, wasm)
 
     assert "Median native speedup vs CPython: -." in report
+    assert "No native benchmarks qualified for comparison with CPython." in report
     assert "| failed | no | 1.000000 | - |" in report
     assert "| - | - | - | no |" in report
     assert "100.00x" not in report
