@@ -428,3 +428,55 @@ def classAdmissionOutputs (inputs : List Lean.Json) : Except String (List Lean.J
   inputs.mapM classAdmissionProbe
 
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace AttributeRetirement
+
+inductive Change where
+  | delete | replace
+  deriving DecidableEq
+
+private def nextFallback (change : Change) (fallbackChanged : Bool) : Option FallbackHook :=
+  if change == .replace then none
+  else some (editedHook .old (if fallbackChanged then .install else .keep))
+
+private theorem deletion_and_rebinding_visible_on_next_access :
+    nextFallback .delete true = some .fresh ∧ nextFallback .replace true = none :=
+  ⟨rfl, rfl⟩
+
+private def hookOutcome (hook : FallbackHook) : String × String :=
+  if hook == .fresh then ("new-result", "new-fallback")
+  else ("fallback-result", "fallback")
+
+private def value (result : String) : Json := toJson ["value", result]
+
+private def probe (row : Json) : Except String Json := do
+  let change : Change ← match ← row.getObjValAs? String "change" with
+    | "delete" => pure .delete
+    | "replace" => pure .replace
+    | _ => throw "unknown getattribute change"
+  let result ← row.getObjValAs? String "result"
+  unless ["success", "missing", "error"].contains result do
+    throw "unknown getattribute outcome"
+  let fallbackChanged ← row.getObjValAs? Bool "fallback_change"
+  let captured := selectFallback .old result
+  let trace := ["bind", "call", "retire"]
+  let (first, events) :=
+    if captured == .absent then
+      (if result == "success" then value "first-result"
+       else .arr #[toJson "error", toJson "LookupError", toJson true], trace)
+    else
+      let (valueStr, event) := hookOutcome captured
+      (value valueStr, trace ++ [event])
+  let (next, event) := match nextFallback change fallbackChanged with
+    | none => ("replacement-result", "replacement")
+    | some hook => hookOutcome hook
+  return .arr #[first, toJson events, value next, toJson [event]]
+
+end AttributeRetirement
+
+def attributeRetirementOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM AttributeRetirement.probe
+end MoltPython.Spec

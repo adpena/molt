@@ -1510,3 +1510,14 @@ early exception identity. It compares actual CPython 3.12–3.15 with
 [the shared slot implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L10643-L10716).
 It does not model native numeric slots, sequence fallback, reentrant class
 mutation, or assignment and power variants; it is not product parity evidence.
+
+`object.attribute_retirement` reuses the existing captured fallback rule
+for the distinct lifetime case where descriptor binding deletes or replaces
+the only class reference to its own `__getattribute__` descriptor. The old
+descriptor survives binding and the call. Its finalizer runs before any
+fallback. If the call edited `__getattr__`, this access still uses the
+retained hook and the next sees the edit or replacement override. The
+bounded checker matches CPython 3.12–3.15, including non-attribute
+exception identity. [CPython's slot code](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160)
+is the reference. Metaclass reentry, arbitrary resurrection, and compiled
+guest parity are separate.

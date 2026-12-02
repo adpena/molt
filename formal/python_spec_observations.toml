@@ -648,3 +648,20 @@ next = "Verify actual descriptor and rich comparison behavior in the Rust runtim
 id = "object.reflected-native-slot-boundary"
 description = "Distinguish user-defined numeric slot arbitration from native numeric and sequence slot fallback."
 next = "Attach separate CPython and Rust tests for mixed built-in/custom slots before modeling their transitions."
+
+[[fixtures]]
+path = "tests/differential/basic/attribute_lookup_transactions.py"
+sha256 = "e4aabac237245e71ff02294e154f7a3ab3a240dc449a81654f70b59f5e61d4d3"
+
+[[fixtures.observations]]
+id = "object.getattribute-retirement-before-fallback"
+description = "Retire a self-removed getattribute descriptor after its call and before invoking the captured fallback."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_attribute_retirement.py"
+reference_operation = "object.attribute_retirement"
+next = "Run the compiled native and Wasm programs; the host C ABI fixture is separate."
+
+[[fixtures.observations]]
+id = "object.metaclass-read-descriptor-snapshot"
+description = "Retain the selected metaclass descriptor when a later namespace comparison replaces it."
+next = "Attach a separate metaclass-namespace trace; the getattribute retirement rule is not evidence for it."
