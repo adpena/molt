@@ -960,3 +960,11 @@ model = "formal/lean/MoltPython/Spec/SumLifecycle.lean"
 checker = "formal/tests/check_python_sum_lifecycle.py"
 reference_operation = "builtin.sum_lifecycle"
 next = "Verify direct and fused compiled native and Wasm paths; floating and complex accumulation and iterator release observability are separate."
+
+[[fixtures.observations]]
+id = "sum.compensated-numeric-phases"
+description = "Observe binary64 summation and signed zero through the separate real and complex accumulation modes."
+model = "formal/lean/MoltPython/Spec/SumCompensated.lean"
+checker = "formal/tests/check_python_sum_compensated.py"
+reference_operation = "builtin.sum_compensated"
+next = "Check native and Wasm phase decisions for exact floating starts, integer-to-floating entry, wide or subclass inputs, and generic callback exits."

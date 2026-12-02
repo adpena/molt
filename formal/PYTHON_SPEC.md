@@ -1897,3 +1897,18 @@ the model checks the reduction's handoff boundary only. Compensated float
 and complex modes, prefetch, version-specific error messages, destructor
 timing and compiled guest parity are separate obligations. See
 [CPython's 3.15.2 builtins source](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L2878).
+
+### Sum floating and complex phases
+
+`builtin.sum_compensated` covers exact floating or complex starts with
+exact floating/complex values and integers portable to a 32-bit C long.
+It compares binary64 results, including signed zeros and infinities;
+NaN is classified without comparing payload or sign. The real phase
+compensates floating inputs in all four versions, and starts compensating
+integers in 3.14. The 3.14 complex phase compensates components separately
+and adds real values only to the real component. The Lean theorems
+cover the identified transition properties, not general numerical error
+bounds. Wide integer conversion, subclass overrides and compiled guest
+behavior remain open. See
+[3.12 real accumulation](https://github.com/python/cpython/blob/v3.12.16/Python/bltinmodule.c#L2609)
+and [3.15 real and complex accumulation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L2974).
