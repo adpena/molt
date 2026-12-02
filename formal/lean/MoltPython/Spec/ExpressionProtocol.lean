@@ -243,4 +243,77 @@ def booleanFlowOutputs (inputs : List Json) : Except String (List Json) := do
           Json.mkObj [("selected", toJson probe.label), ("return", j)]
     return traceResult outcome effects
 
+
+namespace KeyedExtremum
+
+private abbrev Item := String × Nat
+
+/-- Strict comparison replaces the incumbent; a false result preserves its
+identity, including a tied key. Payload and key are separate in the runtime. -/
+def select {Item : Type} (strict : Bool) (current candidate : Item) : Item :=
+  if strict then candidate else current
+
+theorem false_comparison_preserves_incumbent {Item : Type} (current candidate : Item) :
+    select false current candidate = current := rfl
+
+private def fold (minMode : Bool) (mode : String)
+    (left : List Item) (best : Option Item) :
+    List String × Except String (Option Item) :=
+  match left with
+  | [] => (["next:stop"], .ok best)
+  | item :: rest =>
+    let name := item.1
+    if name == "B" && mode == "next-fails" then
+      (["next:failure"], .error "LookupError")
+    else
+      let staged := ["next:" ++ name, "key:" ++ name]
+      if name == "B" && mode == "key-fails" then
+        (staged, .error "LookupError")
+      else match best with
+      | none =>
+        let (log, result) := fold minMode mode rest (some item)
+        (staged ++ log, result)
+      | some current =>
+        let op := if minMode then "lt:" else "gt:"
+        let compared := staged ++ [op ++ name ++ ":" ++ current.1]
+        if mode == "compare-fails" then (compared, .error "LookupError")
+        else
+          let tested := compared ++ ["truth:" ++ name]
+          if mode == "truth-fails" then (tested, .error "LookupError")
+          else
+            let strict := if minMode then item.2 < current.2 else current.2 < item.2
+            let (log, result) := fold minMode mode rest (some (select strict current item))
+            (tested ++ log, result)
+
+private def observe (minMode : Bool) (mode : String) : Json :=
+  let failure (name : String) :=
+    Json.arr #[toJson "raise", toJson name, toJson (name == "LookupError"), toJson true]
+  let result (name : String) := Json.arr #[toJson "return", toJson name, toJson true]
+  let finish (events : List String) (outcome : Json) := Json.arr #[toJson events, outcome, toJson true]
+  if mode == "variadic-default" then finish [] (failure "TypeError")
+  else if mode == "iter-fails" then finish ["iter"] (failure "LookupError")
+  else
+    let items := if mode == "empty" || mode == "default" then []
+      else [("A",2),("B",2),("C",1),("D",3)]
+    let (events, folded) := fold minMode mode items none
+    let outcome := match folded with
+      | .error kind => failure kind
+      | .ok (some winner) => result winner.1
+      | .ok none => if mode == "default" then result "default" else failure "ValueError"
+    finish ("iter" :: events) outcome
+
+def probe (row : Json) : Except String Json := do
+  let kind ← row.getObjValAs? String "kind"
+  let mode ← row.getObjValAs? String "mode"
+  if !["min", "max"].contains kind then throw "unknown extremum"
+  if !["normal", "empty", "default", "iter-fails", "next-fails", "key-fails",
+      "compare-fails", "truth-fails", "variadic-default"].contains mode then
+    throw "unknown extremum observation mode"
+  return observe (kind == "min") mode
+
+end KeyedExtremum
+
+def keyedExtremumOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM KeyedExtremum.probe
+
 end MoltPython.Spec

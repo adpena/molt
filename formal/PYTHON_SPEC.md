@@ -1662,3 +1662,13 @@ for an omitted message or exactly one argument with the message's identity.
 This bounded model excludes optimized-away assertions. See
 [the Python assert statement](https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement)
 and [CPython code generation](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c).
+
+`builtin.keyed_extremum` covers the observable keyed reduction in `min` and
+`max`. One iterator is acquired, each fetched item is keyed once, and the
+incoming key is strictly compared with the current winner's key. A false
+result preserves the first tied item. Any callback failure cuts off the
+remaining iteration and preserves the original exception. Empty input
+returns the supplied default unchanged or raises, and a variadic default
+is rejected before callbacks. Unkeyed typed fast paths and lifetime effects
+are outside this bounded observation. See
+[CPython's builtins implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c).

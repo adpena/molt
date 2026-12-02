@@ -740,3 +740,15 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_assertion.py"
 reference_operation = "control.assertion"
 next = "Run native and Wasm witnesses. Enabled assertion behavior is separate from compiled assertion removal."
+
+[[fixtures]]
+path = "tests/differential/basic/keyed_extremum_custody.py"
+sha256 = "1fd82e6daf6de2936d4dae39f4e654e70c0523ea715610f6a6f538004570181a"
+
+[[fixtures.observations]]
+id = "builtin.keyed-extremum"
+description = "Retain the first tied winner and stop on first iterator, key, comparison or truth failure."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_keyed_extremum.py"
+reference_operation = "builtin.keyed_extremum"
+next = "Run native and Wasm witnesses and separately cover unkeyed fast-path representation changes."
