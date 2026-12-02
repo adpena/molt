@@ -324,3 +324,19 @@ description = "Reject reentry before invoking a callback, restore the predecesso
 model = "formal/lean/MoltPython/Spec/ContextRun.lean"
 checker = "formal/tests/check_python_context_run.py"
 next = "Run the exact compiled guest fixture; runtime scheduling and independent thread entry remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/descriptor_precedence.py"
+sha256 = "45c46266955bc922a08bf5b3c848809c49e42948b84143084eb071cd0bf67aa6"
+
+[[fixtures.observations]]
+id = "object.instance-descriptor-read-precedence"
+description = "Prefer a data descriptor to an instance binding, and an instance binding to a nondata descriptor."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Compare the existing compiled case and diagnose any target-specific cache or property dispatch divergence."
+
+[[fixtures.observations]]
+id = "object.property-write-and-class-mutation"
+description = "Reject setting a property without a setter and respect a later replacement of a class attribute."
+next = "Model writes and replacement of the selected class definition, separate from a descriptor-type slot mutation."

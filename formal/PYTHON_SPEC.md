@@ -832,3 +832,17 @@ caller-handled exception. It does not model concurrent entry,
 allocation failure, callback binding errors, or scheduler leases.
 See [PEP 567](https://peps.python.org/pep-0567/#contextvars-context)
 and [CPython's Context.run](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L737-L761).
+
+`object.descriptor_read` models generic instance reads, not arbitrary
+`__getattribute__` overrides or reads on the class object. The nearest
+class definition is selected before looking at descriptor slots. A
+definition with a getter and a set or delete slot precedes the
+instance dictionary; a descriptor without read power cannot preempt
+that dictionary. A failing getter can reach `__getattr__` only for an
+`AttributeError`. The oracle checks actual receiver and owner identity
+and changes the descriptor type's set slot between reads, so a stale
+classification fails observably. Lean proves first-definition
+selection and the two precedence rules. This is not a claim that
+every dynamic mutation is admitted by Molt, or a proof of its caches.
+See [CPython generic lookup](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c)
+and [CPython attribute fallback](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c).
