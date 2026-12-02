@@ -1631,3 +1631,14 @@ is preserved. The model reuses ordinary call binding and covers two hook
 orders with known keyword inputs, not arbitrary MRO construction. See
 [PEP 487](https://peps.python.org/pep-0487/) and
 [CPython type construction](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c).
+
+`import.from_bindings` specifies the store boundary after a receiver has
+already been acquired by a function-local `from ... import` statement.
+Each successful lookup publishes its alias immediately. A failed lookup
+does not change its destination or attempt later destinations, even if the
+failed destination repeats an alias already written by the same statement.
+The model composes the existing target-effect sequencing and cell store
+with the import result. It does not assert package loading or rollback
+of entries in `sys.modules`. See
+[CPython's import bytecodes](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c)
+and the [import statement reference](https://docs.python.org/3/reference/simple_stmts.html#the-import-statement).

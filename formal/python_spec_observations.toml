@@ -704,3 +704,15 @@ model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
 checker = "formal/tests/check_python_class_keywords.py"
 reference_operation = "object.class_keywords"
 next = "Run the shared standalone fixture against compiled native and Wasm guests; inspect class construction and super binding if traces diverge."
+
+[[fixtures]]
+path = "tests/differential/basic/import_from_sequential_bindings.py"
+sha256 = "db38f0998b83c542f8ad28f340c3735a8da41c2da2826a6c39ed6e5173892d79"
+
+[[fixtures.observations]]
+id = "import.from-sequential-bindings"
+description = "Commit successful explicit aliases before a later import name raises, including repeated destinations."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_from_bindings.py"
+reference_operation = "import.from_bindings"
+next = "Run native and Wasm guests; separately check package acquisition and module-table rollback."

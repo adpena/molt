@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.ControlProtocol
 
 /-! Missing-name IMPORT_FROM diagnostics after module selection. -/
 set_option autoImplicit false
@@ -132,5 +133,46 @@ private def resolution (row : Json) : Except String Json := do
 
 def resolutionOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM resolution
+
+
+namespace Binding
+
+private abbrev Export := Nat × Option String
+
+/-- The receiver has already been acquired. A failed export load is not a
+store, but preceding successful aliases stay committed. -/
+def attempt (entry : Export) (locals : CellStore String) : Bool × CellStore String :=
+  match entry.2 with
+  | none => (false, locals)
+  | some value =>
+    match locals.publish entry.1 (some value) with
+    | none => (false, locals)
+    | some updated => (true, updated)
+
+theorem failed_export_performs_no_store (slot : Nat) (rest : List Export)
+    (locals : CellStore String) :
+    runTargetLeaves attempt ((slot, none) :: rest) locals = (false, locals) := by
+  exact failed_target_retains_its_effects attempt (slot, none) rest locals locals rfl
+
+private def observe (failureAt : Nat) (repeatAlias : Bool) : Json :=
+  let slots := [0, if repeatAlias then 0 else 1, 2]
+  let values := ["flags", "version_info", "implementation"].zipIdx
+  let exports := slots.zip (values.map (fun (value, idx) =>
+    if failureAt == idx then none else some value))
+  let initial : CellStore String := [some "old-first", some "old-second", some "old-third"]
+  let (done, locals) := runTargetLeaves attempt exports initial
+  let error := if done then Json.null
+    else .arr #[toJson "ImportError", toJson "sys", toJson true]
+  .arr #[error, toJson locals]
+
+def probe (row : Json) : Except String Json := do
+  let failureAt ← row.getObjValAs? Nat "failure_at"
+  if failureAt > 3 then throw "unknown import export failure position"
+  return observe failureAt (← row.getObjValAs? Bool "repeat_alias")
+
+end Binding
+
+def bindingOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM Binding.probe
 
 end MoltPython.Spec.ImportFromMetadata
