@@ -1738,3 +1738,11 @@ does not. A host Rust reproduction confirmed this narrowing defect in the
 existing route; the local correction was not part of the formal branch
 and compiled guest behavior remains unverified. See
 [CPython scalar indexing](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c).
+
+`builtin.bytes_membership` observes integer index conversion before buffer
+acquisition. A successful index is checked against the byte range even
+if a buffer is available; a failed conversion is discarded before
+`PyBUF_SIMPLE` acquisition. The model checks release once after acquisition,
+separate index and buffer errors, and complete/empty contiguous needle
+matches. It does not model mutation or concurrent exporter effects.
+See [the shared CPython byte membership operation](https://github.com/python/cpython/blob/v3.15.2/Objects/bytes_methods.c).

@@ -107,6 +107,7 @@ def main() -> None:
                          "check_python_buffer_hooks.py",
                          "check_python_buffer_release_origin.py",
                          "check_python_buffer_acquire.py",
+                         "check_python_bytes_membership.py",
                          "check_python_buffer_strided_write.py",
                          "check_python_optional_attribute.py",
                          "check_python_attribute_fallback_capture.py",

@@ -832,3 +832,15 @@ model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_range_index.py"
 reference_operation = "builtin.range_index"
 next = "Run the ordinary compiled fixture and a separate huge-range failing-index witness."
+
+[[fixtures]]
+path = "tests/differential/basic/compare_ops.py"
+sha256 = "38b3d4576e58c30f9d7383948cfa21dfdc77e4d1401f3109e16a5d349ddfa605"
+
+[[fixtures.observations]]
+id = "bytes.membership-integer-needle"
+description = "Search for a validated single byte by integer index in both storage families."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_bytes_membership.py"
+reference_operation = "builtin.bytes_membership"
+next = "Run compiled integer witness and add separately routed unusual buffer exporter and fallback probes."

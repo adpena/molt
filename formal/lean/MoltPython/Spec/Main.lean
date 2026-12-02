@@ -57,6 +57,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs
+    | "builtin.bytes_membership" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.membershipOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs

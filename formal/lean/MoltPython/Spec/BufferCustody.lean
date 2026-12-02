@@ -174,12 +174,12 @@ private inductive Acquisition where
   | admitted
   | rejected (name : String) (original : Bool)
 
-private def acquisitionEvents : Acquisition → List Json
-  | .admitted => [.arr #[toJson "release", toJson sourceData]]
+private def acquisitionEvents (data : List Nat) : Acquisition → List Json
+  | .admitted => [.arr #[toJson "release", toJson data]]
   | .rejected .. => []
 
 private theorem failed_acquisition_cannot_notify_release (name : String) (original : Bool) :
-    acquisitionEvents (.rejected name original) = [] := rfl
+    acquisitionEvents sourceData (.rejected name original) = [] := rfl
 
 private def acquiredResult : Acquisition → Json
   | .admitted => ok (toJson sourceData)
@@ -203,8 +203,48 @@ private def acquireProbe (row : Json) : Except String Json := do
         | "released-view" => .rejected "ValueError" false
         | "bytes" => .rejected "TypeError" false
         | _ => .rejected "OSError" true)
-  return .arr #[toJson (trace ++ acquisitionEvents decision), acquiredResult decision]
+  return .arr #[toJson (trace ++ acquisitionEvents sourceData decision), acquiredResult decision]
 
 def acquireOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM acquireProbe
+
+private def subsequencePresent (needle : List Nat) : List Nat → Bool
+  | [] => needle.isEmpty
+  | x :: tail => (x :: tail).take needle.length == needle || subsequencePresent needle tail
+
+private def membershipProbe (row : Json) : Except String Json := do
+  let hay ← row.getObjValAs? (List Nat) "hay"
+  let data ← row.getObjValAs? (List Nat) "data"
+  let mode ← row.getObjValAs? String "index_mode"
+  let exporter ← row.getObjValAs? String "buffer_mode"
+  let flavor ← row.getObjValAs? String "hay_kind"
+  let value ← row.getObjValAs? Int "value"
+  if hay.length > 16 || data.length > 16 || (hay ++ data).any (· > 255) ||
+      !["absent", "int", "ok", "error", "bad"].contains mode ||
+      !["absent", "view", "noncontiguous", "hook", "raises", "bad-return"].contains exporter ||
+      !["bytes", "bytearray"].contains flavor ||
+      (mode == "int" && exporter != "absent") ||
+      (["view", "noncontiguous"].contains exporter && mode != "absent") then
+    throw "unsupported bytes membership observation"
+  let trace := if ["ok", "error", "bad"].contains mode then [toJson ["index"]] else []
+  let result (events : List Json) (ok : Bool) :=
+    Json.arr #[toJson events, .arr #[toJson "return", toJson ok, toJson true]]
+  let fail (events : List Json) (kind : String) (same : Bool := false) :=
+    Json.arr #[toJson events, .arr #[toJson "raise", toJson kind, toJson same, toJson true]]
+  if mode == "int" || mode == "ok" then
+    if value < 0 || value > 255 then return fail trace "ValueError"
+    return result trace (hay.contains value.toNat)
+  -- Index conversion failures are discarded before requesting a simple buffer.
+  let hook := ["hook", "raises", "bad-return"].contains exporter
+  let trace := if hook then trace ++ [.arr #[toJson "acquire", toJson (0 : Nat)]] else trace
+  let admitted (release : Acquisition) :=
+    result (trace ++ if hook then acquisitionEvents data release else []) (subsequencePresent data hay)
+  match exporter with
+  | "view" | "hook" => return admitted .admitted
+  | "noncontiguous" => return fail trace "BufferError"
+  | "raises" => return fail trace "OSError" true
+  | _ => return fail trace "TypeError"
+
+def membershipOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM membershipProbe
 
 end MoltPython.Spec.BufferCustody
