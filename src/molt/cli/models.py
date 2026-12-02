@@ -472,6 +472,7 @@ class ImportScanObservation:
     query: ImportScanQuery
     result: _CompleteImportScan
     admissions: frozenset[ImportScanAdmission]
+    source_record_digest: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

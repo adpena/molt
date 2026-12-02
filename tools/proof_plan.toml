@@ -12,6 +12,7 @@ authority_inputs = [
   "src/molt/cli/module_source.py",
   "src/molt/cli/project_roots.py",
   "src/molt/cli/syntax_facts.py",
+  "src/molt/cli/owner_scans.py",
   "src/molt/typed_cache.py",
   "src/molt/cli/python_import_resolution.py",
   "src/molt/cli/python_import_topology.py",
@@ -31,6 +32,7 @@ authority_inputs = [
   "src/molt/compiler_analysis/python_function_kind.py",
   "src/molt/compiler_analysis/python_identity_catalog_generated.py",
   "src/molt/compiler_analysis/python_import_redirects.py",
+  "src/molt/compiler_analysis/python_import_scan.py",
   "src/molt/compiler_analysis/python_string_facts.py",
   "src/molt/compiler_analysis/python_imports.py",
   "src/molt/compiler_analysis/python_lexical_scope.py",
@@ -159,6 +161,20 @@ authority_inputs = [
   "tools/perf_scoreboard.py",
   "tools/perf_instructions.py",
   "tools/perf_primitives.py",
+  "bench/native_abi/abi_probe/__init__.py",
+  "bench/native_abi/bench_c_api.py",
+  "bench/native_abi/bench_c_callback.py",
+  "bench/native_abi/bench_ctypes_call.py",
+  "bench/native_abi/bootstrap.py",
+  "bench/native_abi/pyproject.toml",
+  "bench/native_abi/src/callback_kernel.c",
+  "bench/native_abi/src/callback_reference.c",
+  "bench/native_abi/src/embedding.c",
+  "bench/native_abi/src/embedding_identity.c",
+  "bench/native_abi/src/extension.c",
+  "bench/native_abi/src/kernel.c",
+  "bench/native_abi/src/reference.c",
+  "tools/benchmark_native_abi.py",
   "tools/perf_scoreboard_build_profiles.py",
   "tools/perf_scoreboard_cli.py",
   "tools/perf_scoreboard_measure.py",
@@ -2793,7 +2809,7 @@ cache_domain = "pytest"
 dependencies = []
 argv = ["uv", "run", "python3", "-m", "pytest", "-q", "-n", "auto", "-p", "tools.pytest_profile", "--molt-profile=proof-receipts/evidence/repository-docs-tests/pytest-profile.json"]
 evidence_outputs = ["proof-receipts/evidence/repository-docs-tests"]
-pytest = ["tests/test_update_status_blocks.py", "tests/test_bench_report.py", "tests/test_check_docs_architecture.py", "tests/test_dependabot_config.py", "tests/tools/test_check_test_ownership.py", "tests/test_compatibility_contract_docs.py", "tests/test_ecosystem_compat.py", "tests/test_check_suite_honesty.py", "tests/test_gen_op_kinds.py", "tests/test_gen_op_fields.py", "tests/test_gen_runtime_names.py", "tests/test_gen_heap_kinds.py", "tests/test_gen_python_effects.py", "tests/test_gen_python_identity_catalog.py", "tests/test_gen_builtin_binding_guards.py", "tests/tools/test_gen_python_numeric_errors.py", "tests/test_gen_wasm_abi.py", "tests/test_gen_intrinsics.py", "tests/test_generator_manifest.py", "tests/test_committed_gate_policy.py", "tests/test_checkout_provisioning.py", "tests/test_uv_environment.py", "tests/test_resource_pressure.py", "tests/test_structural_audit.py", "tests/tools/test_structural_audit_records.py", "tests/test_call_fact_coverage.py", "tests/tools/test_ci_resource_env.py", "tests/tools/test_gen_cpython_coverage.py", "tests/tools/test_gen_cpython_type_slots.py", "tests/tools/test_perf_authority.py", "tests/tools/test_perf_instructions.py", "tests/tools/test_perf_methodology.py", "tests/tools/test_perf_profile_selection.py", "tests/tools/test_perf_scoreboard.py", "tests/tools/test_opt_explorer.py", "tests/tools/test_sample_profile.py", "tests/tools/test_perf_schema.py", "tests/tools/test_check_perf_gate_wiring.py", "tests/tools/test_analysis_capsule.py", "tests/tools/test_binary_size_analysis.py", "tests/tools/test_runtime_bridge_test_stubs.py", "tests/tools/test_runtime_app_bootstrap_authority.py", "tests/tools/test_cargo_test_truth.py", "tests/tools/test_import_symbol_gate.py", "tests/tools/test_phase_exit_manifest.py", "tests/tools/test_legacy_inventory.py", "tests/tools/test_public_contract_gate.py", "tests/tools/test_runtime_descendant_receipts.py", "tests/tools/test_runtime_test_gate.py", "tests/test_environment_registry.py", "tests/tools/test_check_environment_registry.py", "tests/tools/test_setup_project_inputs.py", "tests/tools/test_rust_toolchain_contract.py", "tests/test_gen_cpython_abi_layout.py", "tests/tools/test_perf_release_integrity.py"]
+pytest = ["tests/test_update_status_blocks.py", "tests/test_bench_report.py", "tests/test_check_docs_architecture.py", "tests/test_dependabot_config.py", "tests/tools/test_check_test_ownership.py", "tests/test_compatibility_contract_docs.py", "tests/test_ecosystem_compat.py", "tests/test_check_suite_honesty.py", "tests/test_gen_op_kinds.py", "tests/test_gen_op_fields.py", "tests/test_gen_runtime_names.py", "tests/test_gen_heap_kinds.py", "tests/test_gen_python_effects.py", "tests/test_gen_python_identity_catalog.py", "tests/test_gen_builtin_binding_guards.py", "tests/tools/test_gen_python_numeric_errors.py", "tests/test_gen_wasm_abi.py", "tests/test_gen_intrinsics.py", "tests/test_generator_manifest.py", "tests/test_committed_gate_policy.py", "tests/test_checkout_provisioning.py", "tests/test_uv_environment.py", "tests/test_resource_pressure.py", "tests/test_structural_audit.py", "tests/tools/test_structural_audit_records.py", "tests/test_call_fact_coverage.py", "tests/tools/test_ci_resource_env.py", "tests/tools/test_gen_cpython_coverage.py", "tests/tools/test_gen_cpython_type_slots.py", "tests/tools/test_perf_authority.py", "tests/tools/test_perf_instructions.py", "tests/tools/test_benchmark_native_abi.py", "tests/tools/test_perf_methodology.py", "tests/tools/test_perf_profile_selection.py", "tests/tools/test_perf_scoreboard.py", "tests/tools/test_opt_explorer.py", "tests/tools/test_sample_profile.py", "tests/tools/test_perf_schema.py", "tests/tools/test_check_perf_gate_wiring.py", "tests/tools/test_analysis_capsule.py", "tests/tools/test_binary_size_analysis.py", "tests/tools/test_runtime_bridge_test_stubs.py", "tests/tools/test_runtime_app_bootstrap_authority.py", "tests/tools/test_cargo_test_truth.py", "tests/tools/test_import_symbol_gate.py", "tests/tools/test_phase_exit_manifest.py", "tests/tools/test_legacy_inventory.py", "tests/tools/test_public_contract_gate.py", "tests/tools/test_runtime_descendant_receipts.py", "tests/tools/test_runtime_test_gate.py", "tests/test_environment_registry.py", "tests/tools/test_check_environment_registry.py", "tests/tools/test_setup_project_inputs.py", "tests/tools/test_rust_toolchain_contract.py", "tests/test_gen_cpython_abi_layout.py", "tests/tools/test_perf_release_integrity.py"]
 pytest_worker_memory_gb = 1.75
 toolchains = ["python", "uv", "rustc", "rustfmt"]
 
@@ -5882,7 +5898,8 @@ globs = [
   "tests/tools/test_perf_profile_selection.py", "tests/tools/test_perf_release_integrity.py",
   "tests/tools/test_perf_scoreboard.py", "tests/tools/test_perf_methodology.py",
   "tools/perf_instructions.py", "tools/perf_primitives.py", "tools/instruction_signal.py",
-  "tests/tools/test_perf_instructions.py",
+  "tests/tools/test_perf_instructions.py", "tools/benchmark_native_abi.py",
+  "tests/tools/test_benchmark_native_abi.py", "bench/native_abi/**",
 ]
 # The methodology lock check is an `always` gate.
 gates = []
@@ -5903,7 +5920,7 @@ pytest_select = [
     "tests/tools/test_perf_methodology.py",
     "tests/tools/test_perf_schema.py",
     "tests/tools/test_perf_authority.py",
-    "tests/tools/test_perf_instructions.py",
+    "tests/tools/test_perf_instructions.py", "tests/tools/test_benchmark_native_abi.py",
   ] },
 ]
 

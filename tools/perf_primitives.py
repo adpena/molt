@@ -291,6 +291,153 @@ CBAR_PRIMITIVES = (
 PRIMITIVES = PRIMITIVES + CBAR_PRIMITIVES
 
 
+# Nightly library workloads. Each reports a data-dependent checksum for both
+# N=0 and N>0, so the counter can separate process startup from work per call.
+STDLIB_PRIMITIVES = (
+    Primitive(
+        "stdlib_bisect",
+        iterations=200_000,
+        setup="from bisect import bisect_left\n",
+        body="""keys = list(range(0, 2048, 2))
+total = 0
+for i in range(n):
+    total += bisect_left(keys, (i * 73) % 2048)
+return total""",
+        c_loop="""long keys[1024];
+for (long i = 0; i < 1024; ++i) keys[i] = i * 2;
+long total = 0;
+for (long i = 0; i < n; ++i) {
+    long key = (i * 73) % 2048, lo = 0, hi = 1024;
+    while (lo < hi) {
+        long mid = lo + (hi - lo) / 2;
+        if (keys[mid] < key) lo = mid + 1; else hi = mid;
+    }
+    total += lo;
+}
+return total;""",
+    ),
+    Primitive(
+        "stdlib_heapq",
+        iterations=200_000,
+        setup="from heapq import heapreplace\n",
+        body="""heap = list(range(64))
+total = 0
+for i in range(n):
+    total += heapreplace(heap, (i * 73) % 2048)
+return total""",
+    ),
+    Primitive(
+        "stdlib_deque",
+        iterations=200_000,
+        setup="from collections import deque\n",
+        body="""values = deque(range(64))
+total = 0
+for i in range(n):
+    total += values.popleft()
+    values.append(i & 255)
+return total""",
+        c_loop="""long ring[64];
+for (long i = 0; i < 64; ++i) ring[i] = i;
+long total = 0;
+for (long i = 0; i < n; ++i) {
+    long pos = i & 63;
+    total += ring[pos];
+    ring[pos] = i & 255;
+}
+return total;""",
+    ),
+    Primitive(
+        "stdlib_struct_buffer",
+        iterations=100_000,
+        setup="from struct import Struct\n",
+        body="""record = Struct(">Ih")
+buffer = bytearray(record.size)
+total = 0
+for i in range(n):
+    record.pack_into(buffer, 0, i, -(i & 255))
+    a, b = record.unpack_from(buffer)
+    total += a + buffer[3] - b
+return total""",
+    ),
+    Primitive(
+        "stdlib_regex_groups",
+        iterations=50_000,
+        setup="import re\n",
+        body="""pattern = re.compile(r"([a-z]+)=([0-9]+)")
+rows = ("value=107", "key=25", "invalid", "name=32")
+total = 0
+for i in range(n):
+    match = pattern.fullmatch(rows[i & 3])
+    if match is not None:
+        total += len(match.group(1)) + int(match.group(2))
+return total""",
+    ),
+    Primitive(
+        "stdlib_crc32_stream",
+        iterations=50_000,
+        setup="from zlib import crc32\n",
+        body="""chunks = (bytes(range(256)), b"Molt" * 64)
+checksum = 0
+for i in range(n):
+    checksum = crc32(chunks[i & 1], checksum)
+return checksum""",
+    ),
+    Primitive(
+        "stdlib_sha256_stream",
+        iterations=50_000,
+        setup="from hashlib import sha256\n",
+        body="""chunks = (bytes(range(256)), b"Molt" * 64)
+state = sha256()
+for i in range(n):
+    state.update(chunks[i & 1])
+return state.hexdigest()""",
+    ),
+    Primitive(
+        "stdlib_unicode_normalize",
+        iterations=50_000,
+        setup="from unicodedata import normalize\n",
+        body="""words = ("café", "cafe\u0301", "Ångström", "각")
+total = 0
+for i in range(n):
+    word = normalize("NFD", words[i & 3])
+    total += len(word) + ord(word[-1])
+return total""",
+    ),
+    Primitive(
+        "stdlib_date_ordinal",
+        iterations=100_000,
+        setup="from datetime import date\n",
+        body="""total = 0
+for i in range(n):
+    day = date.fromordinal(730120 + i % 146097)
+    total += day.year + day.month + day.day
+return total""",
+    ),
+    Primitive(
+        "stdlib_decimal_quantize",
+        iterations=40_000,
+        setup="from decimal import Decimal, ROUND_HALF_EVEN\n",
+        body="""unit = Decimal("0.01")
+prices = (Decimal("1.005"), Decimal("127.795"), Decimal("-2.675"))
+total = Decimal(0)
+for i in range(n):
+    total += prices[i % 3].quantize(unit, rounding=ROUND_HALF_EVEN)
+return total""",
+    ),
+    Primitive(
+        "stdlib_base64",
+        iterations=40_000,
+        setup="from base64 import b64encode, b64decode\n",
+        body="""chunks = (bytes(range(64)), bytes(range(65)))
+total = 0
+for i in range(n):
+    data = b64decode(b64encode(chunks[i & 1]), validate=True)
+    total += len(data) + data[-1]
+return total""",
+    ),
+)
+
+
 def per_op_axes() -> tuple[str, ...]:
     """Every per-operation axis; each names one primitive's cost (HF-459)."""
-    return tuple(f"{p.name}/per_op" for p in PRIMITIVES)
+    return tuple(f"{p.name}/per_op" for p in (*PRIMITIVES, *STDLIB_PRIMITIVES))

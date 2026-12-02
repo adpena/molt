@@ -743,6 +743,36 @@ def _collect_entries(
     ):
         if not _is_direct_directory(store):
             continue
+        # A source may have independent immutable location and normalized
+        # result segments. Ignore stages, symlinks and unrecognized layouts.
+        projections = store / "source-projections"
+        if _is_direct_directory(projections):
+            for shard in _children(projections):
+                if not (_is_direct_directory(shard) and _HEX2.fullmatch(shard.name)):
+                    continue
+                for source in _children(shard):
+                    if not (
+                        _is_direct_directory(source)
+                        and _HEX64.fullmatch(source.name)
+                        and source.name.startswith(shard.name)
+                    ):
+                        continue
+                    for shape in _children(source):
+                        if not (
+                            _is_direct_directory(shape)
+                            and (
+                                shape.name in {"locations", "physical"}
+                                or _HEX64.fullmatch(shape.name)
+                            )
+                        ):
+                            continue
+                        for segment in _children(shape):
+                            if (
+                                _HEX64.fullmatch(segment.name)
+                                and segment.is_file()
+                                and not segment.is_symlink()
+                            ):
+                                append(segment)
         for producer in _children(store):
             if not (_is_direct_directory(producer) and _HEX64.fullmatch(producer.name)):
                 continue

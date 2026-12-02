@@ -67,12 +67,22 @@ impl DaemonCache {
         self.max_bytes
     }
 
-    pub(crate) fn get_entry(&self, key: &Arc<DaemonCacheKey>) -> Option<Arc<DaemonCacheEntry>> {
+    pub(crate) fn get_entry(&self, key: &DaemonCacheKey) -> Option<Arc<DaemonCacheEntry>> {
         lock(&self.lru).get_entry(key)
     }
 
+    pub(crate) fn insert_artifact(
+        &self,
+        module: Option<&Arc<DaemonCacheKey>>,
+        function: Option<&Arc<DaemonCacheKey>>,
+        value: Arc<DaemonCacheEntry>,
+    ) {
+        lock(&self.lru).insert_artifact(module, function, value);
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert(&self, key: Arc<DaemonCacheKey>, value: Arc<DaemonCacheEntry>) {
-        lock(&self.lru).insert(key, value);
+        self.insert_artifact(Some(&key), None, value);
     }
 
     /// Program positions whose bodies are not resident. One lock covers the
@@ -119,20 +129,20 @@ impl DaemonCache {
 
     /// Entry count and charged retained ownership bytes, for health reports.
     /// Includes keys/context/output storage; this is not process RSS.
+    pub(crate) fn health_usage(&self) -> (usize, usize, usize) {
+        lock(&self.lru).health_usage()
+    }
+
+    #[cfg(test)]
     pub(crate) fn usage(&self) -> (usize, usize) {
-        lock(&self.lru).usage()
+        let (entries, bytes, _) = self.health_usage();
+        (entries, bytes)
     }
 
-    /// Resident function bodies, counted by a linear scan.
-    pub(crate) fn function_entries(&self) -> usize {
-        lock(&self.lru).function_entries()
-    }
-
-    /// Resident compiled artifacts, counted by a linear scan.
+    /// Resident artifact lookup keys.
     #[cfg(test)]
     pub(crate) fn artifact_entries(&self) -> usize {
-        let lru = lock(&self.lru);
-        lru.usage().0 - lru.function_entries()
+        lock(&self.lru).artifact_entries()
     }
 
     /// Join `key`'s single flight.

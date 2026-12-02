@@ -28,6 +28,11 @@ Rules:
   explicitly in the artifact note rather than implying parity with optimized
   native targets.
 
+The instruction suite compares Molt, CPython and Imre on shared core and stdlib
+workloads. Cells with an equivalent C program also report the native reference. See the [Imre comparison instructions](../tools/PERF_AUTHORITY.md).
+
+Use `tools/perf_scoreboard.py instructions native-abi --help` for source-built C extension, callback, embedding and outbound ctypes benchmarks. The [native boundary fixtures](../bench/native_abi/README.md) describe the calls, reference programs and failure controls.
+
 ## Split Runtime Contract
 
 For `--target wasm --split-runtime`, the packaging contract is:

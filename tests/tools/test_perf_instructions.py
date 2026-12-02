@@ -125,10 +125,17 @@ def test_registry_partitions_every_program_into_one_tier() -> None:
     hourly, nightly = pi.workloads(pi.Tier.HOURLY), pi.workloads(pi.Tier.NIGHTLY)
     # Decision 4: the primitives fit an hourly cold run; benchmarks run nightly.
     assert {w.name for w in hourly} == {"empty", *(p.name for p in pi.PRIMITIVES)}
-    assert [w.bench for w in nightly] == list(BENCHMARKS)
+    assert [w.bench for w in nightly if w.bench] == list(BENCHMARKS)
+    assert [w.primitive for w in nightly if w.primitive] == list(pi.STDLIB_PRIMITIVES)
     names = [w.name for w in (*hourly, *nightly)]
-    assert len(names) == len(set(names)) == 1 + len(pi.PRIMITIVES) + len(BENCHMARKS)
-    assert per_op_axes() == tuple(f"{p.name}/per_op" for p in pi.PRIMITIVES)
+    assert (
+        len(names)
+        == len(set(names))
+        == 1 + len(pi.PRIMITIVES) + len(pi.STDLIB_PRIMITIVES) + len(BENCHMARKS)
+    )
+    assert per_op_axes() == tuple(
+        f"{p.name}/per_op" for p in (*pi.PRIMITIVES, *pi.STDLIB_PRIMITIVES)
+    )
     empty = next(w for w in hourly if w.name == "empty")
     assert (empty.phases(), empty.arguments()) == ((pi.Phase.STARTUP,), (0,))
 
@@ -197,6 +204,8 @@ def test_the_instrument_is_exactly_the_imported_measurement_path() -> None:
         {path for path in pi.INSTRUMENT if path.startswith("tools/")}
         - {"tools/perf_instructions.py", "tools/dx_build_timer.py"}
     ) | {
+        # The native ABI subcommand publishes a separate instrument and record.
+        "tools/benchmark_native_abi.py",
         "tools/molt_dev_queue.py",
         # The store path and verdict headline; the signal's trigger and
         # worker live there and never count.
@@ -264,13 +273,25 @@ def test_declared_primitive_programs_have_independent_cpython_oracles(
         "descriptor_property": "100",
         "exception_heavy": "4950",
         "struct_point": "100",
+        "stdlib_bisect": "48604",
+        "stdlib_heapq": "14283",
+        "stdlib_deque": "2646",
+        "stdlib_struct_buffer": "14850",
+        "stdlib_regex_groups": "4400",
+        "stdlib_crc32_stream": "567710502",
+        "stdlib_sha256_stream": "1d163d4d1b4a274a2b279e2698fcdff78c77743a1c12d244cb24edfb2d277aef",
+        "stdlib_unicode_normalize": "154750",
+        "stdlib_date_ordinal": "201690",
+        "stdlib_decimal_quantize": "4162.96",
+        "stdlib_base64": "12800",
     }
-    assert {p.name for p in pi.PRIMITIVES} == set(expected)
+    primitives = (*pi.PRIMITIVES, *pi.STDLIB_PRIMITIVES)
+    assert {p.name for p in primitives} == set(expected)
     # A program is its own project: its file name must not shadow a stdlib
     # module the compiler imports (a `struct.py` broke every build).
-    assert not {p.name for p in pi.PRIMITIVES} & sys.stdlib_module_names
+    assert not {p.name for p in primitives} & sys.stdlib_module_names
     monkeypatch.setattr("sys.argv", ["primitive.py", "100"])
-    for primitive in pi.PRIMITIVES:
+    for primitive in primitives:
         exec(
             compile(primitive.program(), "primitive.py", "exec"),
             {"__name__": "__main__"},
@@ -787,9 +808,59 @@ def test_axis_ids_parse_once_and_refuse_old_two_part_names() -> None:
             pi.AxisId.parse(bad)
 
 
+def test_reference_records_bind_the_selected_programs_and_toolchain(
+    tmp_path: Path,
+) -> None:
+    compiler = tmp_path / "imre"
+    runtime = tmp_path / "libimre_runtime.a"
+    compiler.write_bytes(b"compiler")
+    runtime.write_bytes(b"runtime")
+    toolchain = pi.ImreToolchain(compiler, runtime)
+
+    def key(*names: str) -> str:
+        return pi.identity_digest(
+            pi.run_identity(
+                pi.Counter.MACOS, pi.Tier.HOURLY, imre=toolchain, programs=names
+            )
+        )
+
+    first = key("loop", "exception_heavy")
+    assert first == key("exception_heavy", "loop")
+    assert first != key("loop")
+    runtime.write_bytes(b"another runtime")
+    assert first != key("loop", "exception_heavy")
+
+
+def test_incorrect_output_on_a_later_launch_invalidates_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = pi.LocalRunner(pi.Counter.MACOS, tmp_path, {})
+    monkeypatch.setattr(
+        pi.LocalRunner,
+        "count",
+        lambda *a, **kw: [
+            pi.Measured(pi.Observation(100, 0.01, stdout, ""))
+            for stdout in ("yes", "no")
+        ],
+    )
+    result = pi._count_subject(
+        runner,
+        pi.Workload("sample", pi.Tier.NIGHTLY),
+        {None: ["sample"]},
+        reference=lambda n: pi.Outputs("yes", "", 0),
+        repeats=2,
+        timeout=10,
+        cwd=tmp_path,
+    )
+    assert isinstance(result, pi.CountFailure)
+    assert result.reason is pi.Unmeasured.OUTPUT_DIFFERS and "launch 2" in result.detail
+
+
 def test_reference_axes_are_never_classified() -> None:
     base = [_axis("x/c/whole", (1000,) * 5), _axis("x/cpython/whole", (1000,) * 5)]
     head = [_axis("x/c/whole", (5000,) * 5), _axis("x/cpython/whole", (5000,) * 5)]
+    base.append(_axis("x/imre/whole", (300,) * 5))
+    head.append(_axis("x/imre/whole", (9000,) * 5))
     verdicts = _verdicts(base, head)
     assert all(rows == [] for rows in verdicts.values())
 
@@ -854,12 +925,12 @@ def test_c_reference_programs_print_what_cpython_prints(tmp_path: Path) -> None:
     the managed CPython running the Python body)."""
     import shutil
 
-    from tools.perf_primitives import PRIMITIVES
+    from tools.perf_primitives import PRIMITIVES, STDLIB_PRIMITIVES
 
     clang = shutil.which("clang")
     if clang is None:
         pytest.skip("clang is not installed")
-    cells = [p for p in PRIMITIVES if p.c_loop is not None]
+    cells = [p for p in (*PRIMITIVES, *STDLIB_PRIMITIVES) if p.c_loop is not None]
     assert {p.name for p in cells} >= {
         "loop",
         "generator_chain",
@@ -899,6 +970,7 @@ def test_cbar_view_projects_per_iteration_ratios_from_the_record() -> None:
             _axis("loop/cpython/per_op", (90.0,) * 5),
             _axis("struct/cranelift/per_op", (380.0,) * 5),
             _axis("struct/c/per_op", (4.0,) * 5),
+            _axis("struct/imre/per_op", (15.0,) * 5),
             _axis("struct/cpython/per_op", (2000.0,) * 5),
             _axis("struct/cranelift/startup", (75e6,) * 5),
             _axis("id/cranelift/per_op", (50.0,) * 5),
@@ -917,6 +989,7 @@ def test_cbar_view_projects_per_iteration_ratios_from_the_record() -> None:
     rows = {row["cell"]: row for row in table["rows"]}
     # Only cells with a C reference appear; id has none.
     assert set(rows) == {"loop", "struct"}
+    assert rows["struct"]["imre"] == 15.0 and rows["loop"]["imre"] is None
     assert rows["struct"]["cranelift_ratio"] == 95.0
     assert rows["struct"]["llvm"] == "not measured on macmini"
     assert rows["loop"]["cranelift_ratio"] is None  # clang folds the loop

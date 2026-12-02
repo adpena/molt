@@ -1,5 +1,6 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
+mod program;
 mod transfer;
 
 use std::sync::Arc;
@@ -105,6 +106,7 @@ struct SourceRevision {
 #[derive(Default)]
 pub(super) struct OwnerSession {
     operation: Option<u64>,
+    program: program::ProgramState,
     evaluation: OwnerEvaluationCache,
     revisions: HashMap<(SourceSlot, TargetMinor), SourceRevision>,
 }
@@ -113,6 +115,7 @@ impl OwnerSession {
     pub(super) fn begin(&mut self, operation: u64) {
         if self.operation != Some(operation) {
             self.revisions.clear();
+            self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();
             self.operation = Some(operation);
         }

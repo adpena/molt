@@ -1,0 +1,13 @@
+[project]
+name = "molt-native-abi-probe"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.molt.extension]
+module = "abi_probe._native"
+sources = ["src/extension.c", "src/kernel.c"]
+abi_tier = "cpython-abi"
+capabilities = []
+effects = []
+determinism = "deterministic"
+python_exports = ["abi_probe._native.step", "abi_probe._native.call_step"]
