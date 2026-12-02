@@ -631,3 +631,20 @@ model = "formal/lean/MoltPython/Spec/ClassCell.lean"
 checker = "formal/tests/check_python_super_frame.py"
 reference_operation = "object.super_frame"
 next = "Run compiled fixture on native and Wasm; executing frame selection remains separate."
+
+[[fixtures]]
+path = "tests/differential/basic/arith_reflected_subclass_priority.py"
+sha256 = "a0db5dc23f4ac9b605f30b1c6e16776fc25c9b34badcb99583784892601bb7de"
+
+[[fixtures.observations]]
+id = "object.reflected-subclass-dispatch"
+description = "For user-defined addition slots, choose subtype priority using class-visible reflected methods and preserve observable callbacks."
+model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
+checker = "formal/tests/check_python_reflected_dispatch.py"
+reference_operation = "object.reflected_dispatch"
+next = "Verify actual descriptor and rich comparison behavior in the Rust runtime and native/Wasm guests."
+
+[[fixtures.observations]]
+id = "object.reflected-native-slot-boundary"
+description = "Distinguish user-defined numeric slot arbitration from native numeric and sequence slot fallback."
+next = "Attach separate CPython and Rust tests for mixed built-in/custom slots before modeling their transitions."

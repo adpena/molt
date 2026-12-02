@@ -1500,3 +1500,13 @@ diagnostics using real CPython executions. See
 [PEP 3135](https://peps.python.org/pep-3135/) and [CPython’s binding code](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L12113-L12189).
 The checker does not yet model frame selection after comprehension inlining
 or generator suspension, proxy `__class__` callbacks, or MRO dispatch.
+
+`object.reflected_dispatch` covers infix addition where user-defined classes
+supply the numeric slots. CPython may need observable class descriptor
+lookups and rich inequality before choosing reflected subtype priority.
+The checker records right-before-left class lookup, same-value identity,
+comparison and truth callbacks, at-most-once reflected dispatch, and
+early exception identity. It compares actual CPython 3.12–3.15 with
+[the shared slot implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L10643-L10716).
+It does not model native numeric slots, sequence fallback, reentrant class
+mutation, or assignment and power variants; it is not product parity evidence.

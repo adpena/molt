@@ -22,6 +22,7 @@ import MoltPython.Spec.DescriptorRead
 import MoltPython.Spec.ClassHooks
 import MoltPython.Spec.ClassBases
 import MoltPython.Spec.ClassCell
+import MoltPython.Spec.NumericDispatch
 import MoltPython.Spec.ClassAnnotations
 import MoltPython.Spec.BisectProtocol
 import MoltPython.Spec.MappingMatch
@@ -89,6 +90,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs
     | "object.super_frame" => args.getObjValAs? (List Json) "inputs" >>= superFrameOutputs
+    | "object.reflected_dispatch" => args.getObjValAs? (List Json) "inputs" >>= reflectedDispatchOutputs
     | "object.class_annotations" => args.getObjValAs? (List Json) "inputs" >>= classAnnotationOutputs
     | "dict.key_identity" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.outputs
     | "dict.missing" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.missingOutputs
