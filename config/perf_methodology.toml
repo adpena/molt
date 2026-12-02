@@ -114,7 +114,7 @@ schema = "molt-perf-methodology-v1"
 # v188: Empty effect-owner lookups skip iterator construction during binding.
 # v189: Deferred source scans can reuse resident Rust binding and compact import records.
 version = 190
-content_sha256 = "2a1bdced925e015deff78a2e5663ec1d38767367ed61dfb217352454c62f4875"
+content_sha256 = "d2952fa7555b58b3cbb060581465b931cba1f4f27755c893657072a27aa761fc"
 
 [[methodology]]
 path = "tools/safe_run.py"

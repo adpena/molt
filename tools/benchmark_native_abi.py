@@ -15,18 +15,26 @@ import statistics
 import sys
 from typing import Any, Literal, TypedDict
 
-from molt.cli.native_link_manifest import (
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.import_file import bind_repository_imports  # noqa: E402
+
+bind_repository_imports(__file__)
+ROOT = _REPO_ROOT
+
+from molt.cli.native_link_manifest import (  # noqa: E402
     native_link_flags_from_manifest,
     read_native_link_dependency_manifest,
 )
-from molt.cli.native_toolchain import _append_darwin_runtime_frameworks
-from molt.file_publication import atomic_write_bytes
-from molt.native_target import resolve_native_target_spec
-from molt.python_interpreter import benchmark_python_metadata
-from molt.toolchain_identity import stable_regular_file_identity
-from tools import bench, harness_memory_guard, perf_instructions as perf
+from molt.cli.native_toolchain import _append_darwin_runtime_frameworks  # noqa: E402
+from molt.file_publication import atomic_write_bytes  # noqa: E402
+from molt.native_target import resolve_native_target_spec  # noqa: E402
+from molt.python_interpreter import benchmark_python_metadata  # noqa: E402
+from molt.toolchain_identity import stable_regular_file_identity  # noqa: E402
+from tools import bench, harness_memory_guard, perf_instructions as perf  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "bench" / "native_abi"
 TARGET_PYTHON = "3.12"
 ITERATIONS = 1_000_000
