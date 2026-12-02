@@ -900,3 +900,15 @@ model = "formal/lean/MoltPython/Spec/IntConversion.lean"
 checker = "formal/tests/check_python_int_conversion.py"
 reference_operation = "builtin.int_conversion"
 next = "Run native and Wasm on each supported version, including warning-before-callback and malformed-result controls beyond this fixture."
+
+[[fixtures]]
+path = "tests/differential/basic/enumerate_basic.py"
+sha256 = "6f46f01b6124d4bec3989219a7a8a787f68cf7252943178f213bb3184b3d084c"
+
+[[fixtures.observations]]
+id = "enumerate.counter-and-iterator"
+description = "Convert the start before iterator creation and preserve exact counter and source outcomes across next calls."
+model = "formal/lean/MoltPython/Spec/EnumerateProtocol.lean"
+checker = "formal/tests/check_python_enumerate_protocol.py"
+reference_operation = "builtin.enumerate_protocol"
+next = "Run ordinary and explicit public class constructors, callback failure precedence, repeated next, and fused wide cursor witnesses in compiled native and Wasm."

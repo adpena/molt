@@ -73,6 +73,7 @@ def main() -> None:
                          "check_python_parallel_map_state.py",
                          "check_python_callable_iterator.py",
                          "check_python_int_conversion.py",
+                         "check_python_enumerate_protocol.py",
                          "check_python_range_protocol.py",
                          "check_python_range_slice.py",
                          "check_python_range_index.py",

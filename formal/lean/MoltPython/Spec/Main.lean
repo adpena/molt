@@ -4,6 +4,7 @@ import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.RangeProtocol
 import MoltPython.Spec.CallableIterator
 import MoltPython.Spec.IntConversion
+import MoltPython.Spec.EnumerateProtocol
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
@@ -58,6 +59,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
+    | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs

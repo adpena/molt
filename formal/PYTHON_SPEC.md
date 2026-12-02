@@ -1811,3 +1811,15 @@ calls. Native and Wasm witnesses remain separate.
 Authority: CPython `Objects/abstract.c`, `PyNumber_Long`,
 `_PyNumber_Index` and `PyNumber_Index`; Molt's corresponding runtime
 entry is `int_from_number_protocol`.
+
+### Enumerate construction and advancement
+
+`builtin.enumerate_protocol` models effects the existing pure TIR
+length projection does not represent: `start.__index__` before
+`source.__iter__`, and one exact increment for each successful item.
+A source exception or StopIteration retains the current index; a
+subsequent successful pull starts there. StopIteration payloads are
+observable through direct `next`. The reference probe also checks held
+result tuples keep their values, without modeling heap reuse or
+proving the fused product path equivalent. CPython authority is
+`Objects/enumobject.c` (`enum_new_impl`, `enum_next`).
