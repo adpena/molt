@@ -32,6 +32,19 @@ private def MethodResult.parse (s : String) : Except String MethodResult :=
   | "fail" => pure .fails
   | _ => throw "unmodeled delegation method result"
 
+private inductive SendLookup where
+  | ordinary | binds | stops | fails | noncallable | missing
+
+private def SendLookup.parse (s : String) : Except String SendLookup :=
+  match s with
+  | "ordinary" => pure .ordinary
+  | "binds" => pure .binds
+  | "stops" => pure .stops
+  | "fails" => pure .fails
+  | "noncallable" => pure .noncallable
+  | "missing" => pure .missing
+  | _ => throw "unmodeled delegate send lookup"
+
 private inductive DelegateClose where
   | absent | returns | fails
 
@@ -61,7 +74,19 @@ private def onMethod (result : MethodResult) (effect : String) (absent : String)
   | .stops => finishDelegate [effect] "17"
   | .fails => finishOuter [effect] "same:ValueError"
 
-private def delegationTransition (sendMethod throwMethod : MethodResult) (closeMethod : DelegateClose)
+private def onSend (lookup : SendLookup) (method : MethodResult) : Projection :=
+  match lookup with
+  | .ordinary => onMethod method "send:7" "raise:AttributeError"
+  | .binds =>
+    let called := onMethod method "send:7" "raise:AttributeError"
+    { called with events := "lookup:send" :: called.events }
+  | .stops => finishDelegate ["lookup:send"] "29"
+  | .fails => finishOuter ["lookup:send"] "same:ValueError"
+  | .noncallable => finishOuter ["lookup:send"] "raise:TypeError"
+  | .missing => finishOuter ["lookup:send"] "raise:AttributeError"
+
+private def delegationTransition (sendLookup : SendLookup) (sendMethod throwMethod : MethodResult)
+    (closeMethod : DelegateClose)
     (stage : DelegationStage) (action : DelegationAction) : Projection :=
   match stage, action with
   | .fresh, .sendValue => ⟨.fresh, [], "raise:TypeError"⟩
@@ -73,7 +98,7 @@ private def delegationTransition (sendMethod throwMethod : MethodResult) (closeM
   | .afterDelegate, .close => finishOuter [] "close:none"
   | .afterDelegate, _ => finishOuter [] "stop:23"
   | .active, .next | .active, .sendNone => finishDelegate ["next"] "19"
-  | .active, .sendValue => onMethod sendMethod "send:7" "raise:AttributeError"
+  | .active, .sendValue => onSend sendLookup sendMethod
   | .active, .throwError => onMethod throwMethod "throw:same" "same:LookupError"
   | .active, .close =>
     match closeMethod with
@@ -82,12 +107,24 @@ private def delegationTransition (sendMethod throwMethod : MethodResult) (closeM
     | .fails => finishOuter ["close"] "same:ValueError"
 
 private theorem never_reenters_exhausted_delegate
-    (sendMethod throwMethod : MethodResult) (closeMethod : DelegateClose) (action : DelegationAction) :
-    (delegationTransition sendMethod throwMethod closeMethod .afterDelegate action).events =
+    (lookup : SendLookup) (sendMethod throwMethod : MethodResult) (closeMethod : DelegateClose)
+    (action : DelegationAction) :
+    (delegationTransition lookup sendMethod throwMethod closeMethod .afterDelegate action).events =
       ["outer_finally"] := by cases action <;> rfl
+
+private theorem none_resumes_next_without_resolving_send
+    (lookup : SendLookup) (sendMethod throwMethod : MethodResult) (closeMethod : DelegateClose) :
+    delegationTransition lookup sendMethod throwMethod closeMethod .active .sendNone =
+      finishDelegate ["next"] "19" := rfl
 
 private def probeDelegation (row : Lean.Json) : Except String Lean.Json := do
   let sendMethod ← row.getObjValAs? String "send" >>= MethodResult.parse
+  let sendLookup ← match row.getObjVal? "send_lookup" with
+    | .ok raw => Lean.fromJson? raw >>= SendLookup.parse
+    | .error _ => pure SendLookup.ordinary
+  match sendLookup, sendMethod with
+  | .binds, .absent => throw "descriptor must bind a modeled callable"
+  | _, _ => pure ()
   let throwMethod ← row.getObjValAs? String "throw" >>= MethodResult.parse
   let closeMethod ← row.getObjValAs? String "close" >>= DelegateClose.parse
   let keys ← row.getObjValAs? (List String) "actions"
@@ -95,7 +132,7 @@ private def probeDelegation (row : Lean.Json) : Except String Lean.Json := do
   let actions ← keys.mapM DelegationAction.parse
   let (_, observations) := (actions ++ (List.replicate 4 DelegationAction.next)).foldl
     (fun (stage, out) action =>
-      let step := delegationTransition sendMethod throwMethod closeMethod stage action
+      let step := delegationTransition sendLookup sendMethod throwMethod closeMethod stage action
       (step.stage, out ++ [Lean.Json.mkObj [
         ("events", Lean.toJson step.events), ("result", Lean.toJson step.result)]]))
     (DelegationStage.fresh, [])

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "generator.delegation"
 
@@ -53,7 +53,22 @@ def observe(case):
             raise inner_error
         return 41  # The delegate's close result does not become the outer result.
 
-    if case["send"] != "absent":
+    lookup = case.get("send_lookup", "ordinary")
+    if lookup != "ordinary":
+        def lookup_send(self):
+            events.append("lookup:send")
+            if lookup == "binds":
+                return send.__get__(self, Delegate)
+            if lookup == "stops":
+                raise StopIteration(29)
+            if lookup == "fails":
+                raise inner_error
+            if lookup == "noncallable":
+                return 17
+            raise AttributeError("send")
+
+        Delegate.send = property(lookup_send)
+    elif case["send"] != "absent":
         Delegate.send = send
     if case["throw"] != "absent":
         Delegate.throw = throw
@@ -104,6 +119,11 @@ def main():
     inputs = [dict(send=s, throw=t, close=c, actions=seq)
               for s, t, c, seq in product(methods, methods, ("absent", "return", "fail"),
                                        product(actions, repeat=3))]
+    inputs += [dict(send=s, send_lookup=lookup, throw="absent", close="absent", actions=seq)
+               for lookup, s in (("binds", "yield"), ("binds", "stop"), ("binds", "fail"),
+                                 ("stops", "absent"), ("fails", "absent"),
+                                 ("noncallable", "absent"), ("missing", "absent"))
+               for seq in product(actions, repeat=3)]
     with tempfile.TemporaryDirectory(prefix="molt-generator-delegation-") as temp:
         request = Path(temp) / "request.json"
 
@@ -113,14 +133,23 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         actual = read_reply(checker, OP, run(inputs), len(inputs))
-        compare_rows(checker, OP, inputs, [observe(case) for case in inputs], actual)
+        expected = [observe(case) for case in inputs]
+        compare_rows(checker, OP, inputs, expected, actual)
         for changes in ({"send": "other"}, {"throw": "other"}, {"close": "yield"},
-                        {"actions": []}, {"actions": ["next", "next", "reenter"]}):
+                        {"actions": []}, {"actions": ["next", "next", "reenter"]},
+                        {"send_lookup": "other"}, {"send_lookup": 0},
+                        {"send_lookup": "binds", "send": "absent"}):
             invalid = dict(inputs[0], **changes)
             require_equal(checker, OP, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, OP, inputs, expected, actual, [
+        script, script.with_name("conformance_evidence.py"), spec / "Main.lean",
+        spec / "Delegation.lean",
+    ])
     print(f"{len(inputs)} delegation traces matched CPython {sys.version.split()[0]}; "
-          "5 invalid requests rejected")
+          "8 invalid requests rejected")
 
 
 if __name__ == "__main__":

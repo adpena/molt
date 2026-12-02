@@ -555,9 +555,19 @@ projection after delegation ends, not arbitrary iterator or compiler code.
 
 Authoritative references: [PEP 380](https://peps.python.org/pep-0380/) and
 [CPython delegation tests](https://github.com/python/cpython/blob/v3.15.2/Lib/test/test_yield_from.py).
-This does not yet model custom method-lookup effects, chained delegates or
-subgenerator finalization. Run `check_python_delegation.py` with each
-supported CPython minor to reproduce the reference checks.
+A non-None send to a generic iterator first resolves its ordinary `send`
+attribute. A descriptor can bind the method, finish delegation by raising
+`StopIteration(value)`, or supply a failure before any call. A noncallable
+result is a TypeError. `send(None)` instead uses `next` without resolving
+`send`, and a completed delegate is not reentered. The executable checker
+projects these effects in the existing delegation machine. Chained
+delegates and subgenerator finalization remain separate.
+
+The [current frontend](https://github.com/adpena/molt/blob/e328f6519751ad15dd76b046d282c0d9b2fa4259/src/molt/frontend/visitors/async_gen.py#L690-L712)
+still emits a TypeError for every non-None send to a non-generator in this
+lowering. This is a source and emitted-IR finding, not an end-to-end guest
+result. Run `check_python_delegation.py` with each supported CPython minor
+to reproduce the reference checks.
 
 ### Async generator awaitable ownership
 
