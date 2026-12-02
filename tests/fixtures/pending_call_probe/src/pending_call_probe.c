@@ -71,6 +71,51 @@ static PyObject *thread_callback_count(PyObject *self, PyObject *args) {
     (void)args;
     return PyLong_FromLong(thread_callback_hits);
 }
+
+static PyObject *retained;
+
+static PyObject *retain_and_call(PyObject *self, PyObject *value) {
+    (void)self;
+    PyObject *borrowed_callback = PyList_GetItem(value, 0);
+    if (borrowed_callback == NULL) {
+        return NULL;
+    }
+    PyObject *callback = Py_NewRef(borrowed_callback);
+    PyObject *previous = retained;
+    retained = Py_NewRef(value);
+    Py_XDECREF(previous);
+
+    PyObject *marker = PyLong_FromLong(17);
+    if (marker == NULL) {
+        Py_DECREF(callback);
+        return NULL;
+    }
+    int appended = PyList_Append(value, marker);
+    Py_DECREF(marker);
+    if (appended < 0) {
+        Py_DECREF(callback);
+        return NULL;
+    }
+    PyObject *result = PyObject_CallOneArg(callback, value);
+    Py_DECREF(callback);
+    return result;
+}
+
+static PyObject *saved(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    if (retained == NULL) {
+        Py_RETURN_NONE;
+    }
+    return Py_NewRef(retained);
+}
+
+static PyObject *clear_saved(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    Py_CLEAR(retained);
+    Py_RETURN_NONE;
+}
 #endif
 
 static int pending_runtime_error(void *unused) {
@@ -98,6 +143,9 @@ static PyMethodDef pending_call_probe_methods[] = {
 #if !defined(__wasi__)
     {"arm_thread_callback", arm_thread_callback, METH_NOARGS, NULL},
     {"thread_callback_count", thread_callback_count, METH_NOARGS, NULL},
+    {"retain_and_call", retain_and_call, METH_O, "Retain, mutate and reenter."},
+    {"saved", saved, METH_NOARGS, "Read the retained operand."},
+    {"clear_saved", clear_saved, METH_NOARGS, "Release the retained operand."},
 #endif
     {NULL, NULL, 0, NULL},
 };

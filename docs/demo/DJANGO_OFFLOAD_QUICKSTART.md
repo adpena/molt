@@ -1,32 +1,42 @@
 # Django Offload Quickstart
 
-1. Install deps:
-```
-uv sync --group demo --python 3.12
-uv sync --group dev --python 3.12  # optional: tests/lint
+This source-checkout demo exercises Django’s client, IPC, and the Rust worker
+handlers. The [v0.1 acceptance program](../spec/PUBLIC_CLAIM_V0_1.md#the-claim)
+also requires an endpoint whose worker entrypoint Molt compiled from Python.
+
+Run these commands from the repository root in a POSIX shell.
+
+1. Install the locked demo dependencies.
+
+```bash
+uv sync --locked --group demo
 ```
 
-2. Build/run worker (compiled exports):
-```
-cargo run -p molt-worker -- --stdio --exports demo/molt_worker_app/molt_exports.json --compiled-exports demo/molt_worker_app/molt_exports.json
-export MOLT_WORKER_CMD="target/debug/molt-worker --stdio --exports demo/molt_worker_app/molt_exports.json --compiled-exports demo/molt_worker_app/molt_exports.json"
-```
-If you want async Postgres-backed `db_query`, set:
-```
-export MOLT_WORKER_RUNTIME=async
-export MOLT_DB_POSTGRES_DSN="postgres://user:pass@localhost:5432/dbname"
+2. Build the worker and let Django start it on demand. Run the server from the
+   repository root so the two manifest paths resolve in the worker process.
+
+```bash
+cargo build -p molt-worker --target-dir "${CARGO_TARGET_DIR:-target}"
+export PATH="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd):$PATH"
+export MOLT_WORKER_CMD="molt-worker --stdio --exports demo/molt_worker_app/molt_exports.json --compiled-exports demo/molt_worker_app/molt_exports.json"
 ```
 
-3. Seed the demo SQLite DB:
-```
-cd demo/django_app
-uv run python3 -m demoapp.db_seed --path db.sqlite3
+For async Postgres-backed `db_query`, select the async runtime and set
+`MOLT_DB_POSTGRES_DSN` to your connection string.
+
+3. Seed the demo database and point the worker and Django at the same file.
+
+```bash
+export MOLT_DEMO_DB_PATH="$PWD/demo/django_app/db.sqlite3"
+export MOLT_DB_SQLITE_PATH="$MOLT_DEMO_DB_PATH"
+uv run --locked --directory demo/django_app python -m demoapp.db_seed --path "$MOLT_DEMO_DB_PATH"
 ```
 
-4. Start Django:
-```
-cd demo/django_app
-uv run python3 manage.py runserver
+4. Start Django. In a second terminal, request `/health/` and check for HTTP
+   200 and a JSON object with `ok` set to `true`.
+
+```bash
+uv run --locked python demo/django_app/manage.py runserver
 ```
 
 5. Hit endpoints:

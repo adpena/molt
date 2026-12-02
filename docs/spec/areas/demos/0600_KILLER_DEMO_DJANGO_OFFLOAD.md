@@ -96,7 +96,7 @@ Return summary + optionally a reduced Arrow table.
 
 ### 4.2 Operational simplicity
 - `molt_worker` is a single executable.
-- `pip install molt_accel` (or uv) installs the client.
+- From a source checkout, `uv sync --locked --extra accel` installs the client dependencies.
 - Django config change is minimal (decorator or middleware).
 
 ### 4.3 Reliability

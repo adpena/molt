@@ -431,3 +431,148 @@ pub(crate) struct OwnerScansResponse {
     pub(crate) foreign_slots: Vec<String>,
     pub(crate) answers: Vec<OwnerScanAnswer>,
 }
+
+/// One source and binding policy admitted by the current resolver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSourceInput {
+    pub(crate) name: String,
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) context_name: Option<String>,
+    pub(crate) is_package: bool,
+    pub(crate) canonical_imports: bool,
+    pub(crate) namespace_reflected: bool,
+    pub(crate) native_class_preparation: bool,
+    pub(crate) premise: OwnerScanPremise,
+}
+
+/// The caller's last installed result for this entry, or null for a complete answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramEntryRequest {
+    pub(crate) name: String,
+    pub(crate) since: Option<u64>,
+}
+
+/// The parser's source identity and compressed line/column slots for one immutable source and target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSourceLayout {
+    pub(crate) digest: String,
+    pub(crate) shape: String,
+    pub(crate) packed: String,
+}
+
+/// A retained parser layout for the corresponding admitted source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLayoutHit {
+    pub(crate) group: u32,
+    pub(crate) locations: ProgramSourceLayout,
+}
+
+/// Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProjectionGroup {
+    pub(crate) source: String,
+    pub(crate) layout: Option<String>,
+    pub(crate) locations: Option<ProgramSourceLayout>,
+    pub(crate) records: Vec<String>,
+    pub(crate) digests: Vec<String>,
+}
+
+/// One publication's exact source record generations, qualified by the source encoder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProjections {
+    pub(crate) producer: String,
+    pub(crate) store: Option<String>,
+    pub(crate) groups: Vec<ProgramProjectionGroup>,
+}
+
+/// A retained canonical source projection for the corresponding group and row of this request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProjectionHit {
+    pub(crate) group: u32,
+    pub(crate) row: u32,
+    pub(crate) digest: String,
+}
+
+/// A live path and the immutable source generations on either side of a possible source-line insertion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSpliceInput {
+    pub(crate) path: String,
+    pub(crate) source: String,
+    pub(crate) prior: String,
+    pub(crate) prior_size: u64,
+}
+
+/// All changed source generations considered by this replay operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSpliceInputs {
+    pub(crate) files: Vec<ProgramSpliceInput>,
+}
+
+/// The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSplice {
+    pub(crate) source: String,
+    pub(crate) prior: String,
+    pub(crate) prior_suffix: u32,
+    pub(crate) current_suffix: u32,
+    pub(crate) release_sites: Vec<SourceKey>,
+}
+
+/// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramRevisionRequest {
+    pub(crate) operation: u64,
+    pub(crate) revision: u64,
+    pub(crate) previous: Option<u64>,
+    pub(crate) target_minor: u8,
+    pub(crate) target_sys_platform: Option<String>,
+    pub(crate) changed: Vec<ProgramSourceInput>,
+    pub(crate) withdrawn: Vec<String>,
+    pub(crate) entries: Vec<ProgramEntryRequest>,
+    pub(crate) projections: Option<ProgramProjections>,
+    pub(crate) splices: Option<ProgramSpliceInputs>,
+}
+
+/// The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramModuleResult {
+    pub(crate) name: String,
+    pub(crate) source_key: String,
+    pub(crate) bodies: Vec<DeferredOwnerQuery>,
+    pub(crate) reads: Vec<SourceKey>,
+    pub(crate) requires_resolver: Vec<String>,
+}
+
+/// Changed source results and removed modules for one entry relative to its prior result on this connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramEntryResult {
+    pub(crate) entry: String,
+    pub(crate) reset: bool,
+    pub(crate) changed: Vec<ProgramModuleResult>,
+    pub(crate) withdrawn: Vec<String>,
+    pub(crate) open_demands: u64,
+}
+
+/// The resident program holds complete source coordinates and unresolved observations for each reported entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramRevisionResponse {
+    pub(crate) revision: u64,
+    pub(crate) entries: Vec<ProgramEntryResult>,
+    pub(crate) projection_hits: Vec<ProgramProjectionHit>,
+    pub(crate) layout_hits: Vec<ProgramLayoutHit>,
+    pub(crate) splices: Vec<ProgramSplice>,
+}

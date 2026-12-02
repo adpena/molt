@@ -15,6 +15,15 @@ use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInpu
 use crate::tree::{NodeId, SourceKey, Tree};
 use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
 
+mod call_sites;
+mod demand;
+mod demand_flow;
+mod revision;
+mod settled;
+pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand};
+pub use revision::{SourceCorrespondence, match_module_statements};
+pub use settled::{SettledProgram, SettledSource};
+
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
 pub use owners::{OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind};
@@ -35,6 +44,7 @@ pub struct ProgramSource {
     tree: Tree,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
+    call_sites: OnceLock<call_sites::CallSites>,
 }
 
 /// Source admission distinguishes the parser and symbol table failures
@@ -80,6 +90,7 @@ impl ProgramSyntax {
                 tree: self.tree,
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
+                call_sites: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((self.tree, error))),
         }
@@ -138,6 +149,7 @@ pub enum ProgramInputError {
         source: TargetMinor,
         policy_minor: u8,
     },
+    MixedTargets(ModuleId),
     UnknownRoot(ModuleId),
 }
 
@@ -194,6 +206,8 @@ pub struct ModuleDiscovery {
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
     /// From-import bindings used as possible callees during initialization.
     pub imported_functions: Vec<ImportedFunctionPublication>,
+    /// Bodies reached by a program demand outside their initializer.
+    pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +302,8 @@ struct CachedLocalScans {
 #[derive(Default)]
 pub struct ProgramScanCache {
     modules: HashMap<Box<str>, CachedLocalScans>,
+    demands: demand::DemandScanCache,
+    settled: settled::SettledOutputs,
     #[cfg(test)]
     evaluations: usize,
 }
@@ -361,91 +377,158 @@ fn discover_with<'source>(
     roots: &[ModuleId],
     mut evaluate: impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    let mut names = HashMap::with_capacity(modules.len());
-    for (index, module) in modules.iter().enumerate() {
-        let id = ModuleId(index);
-        if module.name.is_empty() {
-            return Err(ProgramInputError::EmptyModuleName(id));
-        }
-        if let Some(first) = names.insert(module.name, id) {
-            return Err(ProgramInputError::DuplicateModuleName { first, second: id });
-        }
-        if !module.policy.activation_arguments.is_empty() {
-            return Err(ProgramInputError::ContextualModulePolicy(id));
-        }
-        if module.source.target.minor() != module.policy.target_minor {
-            return Err(ProgramInputError::TargetMismatch {
-                module: id,
-                source: module.source.target,
-                policy_minor: module.policy.target_minor,
-            });
-        }
-    }
+    let catalog = ProgramCatalog::new(modules)?;
+    let mut program = ReachedProgram::new(&catalog, roots)?;
+    program.initialize(modules, &mut evaluate);
+    program.project(modules);
+    Ok(program.discovered)
+}
 
-    let mut scheduled = vec![false; modules.len()];
-    let mut queue = VecDeque::new();
-    for &root in roots {
-        let Some(seen) = scheduled.get_mut(root.0) else {
-            return Err(ProgramInputError::UnknownRoot(root));
-        };
-        if !std::mem::replace(seen, true) {
-            queue.push_back(root);
-        }
-    }
+/// Source name admission belongs to the rooted operation. Both the initializer
+/// closure and the demand worklist insert import edges through this catalog.
+struct ReachedProgram<'catalog, 'source> {
+    names: &'catalog HashMap<&'source str, ModuleId>,
+    scheduled: Vec<bool>,
+    queue: VecDeque<ModuleId>,
+    discovered: BTreeMap<ModuleId, ModuleDiscovery>,
+    publications: Vec<Option<Arc<publication::InitializerPublication>>>,
+}
 
-    let mut discovered = BTreeMap::new();
-    let mut publications = Vec::with_capacity(modules.len());
-    publications.resize_with(modules.len(), || None);
-    while let Some(id) = queue.pop_front() {
-        let module = &modules[id.0];
-        let LocalScans {
-            initializer,
-            publication,
-            activations,
-        } = evaluate(module);
-        let mut admit = |scan: Arc<UnitScan>| {
-            let admissions = scan
-                .imports
-                .iter()
-                .map(|candidate| {
-                    let Some(&target) = names.get(candidate.as_str()) else {
-                        return SourceAdmission::RequiresResolver;
-                    };
-                    if !std::mem::replace(&mut scheduled[target.0], true) {
-                        queue.push_back(target);
-                    }
-                    SourceAdmission::Admitted(target)
-                })
-                .collect();
-            UnitDiscovery { scan, admissions }
-        };
-        let initializer = admit(initializer);
-        publications[id.0] = Some(publication);
-        let mut owners = BTreeMap::new();
-        let mut contextual_calls = BTreeMap::new();
-        for (activation, scan) in activations {
-            let unit = admit(scan);
-            match activation {
-                ActivationScan::Owner(definition) => {
-                    owners.insert(definition, unit);
-                }
-                ActivationScan::Contextual { site, definition } => {
-                    contextual_calls.insert(site, ContextualCallDiscovery { definition, unit });
-                }
+/// The immutable sources and name admission of one revision. Multiple entry
+/// roots can use this catalog with independent reachable demand sets.
+pub struct ProgramCatalog<'modules, 'source, 'policy> {
+    revision: Arc<()>,
+    modules: &'modules [ProgramModule<'source, 'policy>],
+    names: HashMap<&'source str, ModuleId>,
+}
+impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
+    pub fn new(
+        modules: &'modules [ProgramModule<'source, 'policy>],
+    ) -> Result<Self, ProgramInputError> {
+        let mut names = HashMap::with_capacity(modules.len());
+        for (index, module) in modules.iter().enumerate() {
+            let id = ModuleId(index);
+            if module.name.is_empty() {
+                return Err(ProgramInputError::EmptyModuleName(id));
+            }
+            if let Some(first) = names.insert(module.name, id) {
+                return Err(ProgramInputError::DuplicateModuleName { first, second: id });
+            }
+            if !module.policy.activation_arguments.is_empty() {
+                return Err(ProgramInputError::ContextualModulePolicy(id));
+            }
+            if module.source.target.minor() != module.policy.target_minor {
+                return Err(ProgramInputError::TargetMismatch {
+                    module: id,
+                    source: module.source.target,
+                    policy_minor: module.policy.target_minor,
+                });
+            }
+            if module.source.target != modules[0].source.target
+                || module.policy.target_sys_platform != modules[0].policy.target_sys_platform
+            {
+                return Err(ProgramInputError::MixedTargets(id));
             }
         }
-        discovered.insert(
-            id,
-            ModuleDiscovery {
+
+        Ok(Self {
+            modules,
+            names,
+            revision: Arc::new(()),
+        })
+    }
+}
+impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
+    fn new(
+        catalog: &'catalog ProgramCatalog<'_, 'source, '_>,
+        roots: &[ModuleId],
+    ) -> Result<Self, ProgramInputError> {
+        let modules = catalog.modules;
+        let names = &catalog.names;
+        let mut scheduled = vec![false; modules.len()];
+        let mut queue = VecDeque::new();
+        for &root in roots {
+            let Some(seen) = scheduled.get_mut(root.0) else {
+                return Err(ProgramInputError::UnknownRoot(root));
+            };
+            if !std::mem::replace(seen, true) {
+                queue.push_back(root);
+            }
+        }
+
+        Ok(Self {
+            names,
+            scheduled,
+            queue,
+            discovered: BTreeMap::new(),
+            publications: vec![None; modules.len()],
+        })
+    }
+
+    fn admit(&mut self, scan: Arc<UnitScan>) -> UnitDiscovery {
+        let admissions = scan
+            .imports
+            .iter()
+            .map(|candidate| {
+                let Some(&target) = self.names.get(candidate.as_str()) else {
+                    return SourceAdmission::RequiresResolver;
+                };
+                if !std::mem::replace(&mut self.scheduled[target.0], true) {
+                    self.queue.push_back(target);
+                }
+                SourceAdmission::Admitted(target)
+            })
+            .collect();
+        UnitDiscovery { scan, admissions }
+    }
+
+    fn initialize(
+        &mut self,
+        modules: &[ProgramModule<'source, '_>],
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) {
+        while let Some(id) = self.queue.pop_front() {
+            let module = &modules[id.0];
+            let LocalScans {
                 initializer,
-                owners,
-                contextual_calls,
-                imported_functions: Vec::new(),
-            },
+                publication,
+                activations,
+            } = evaluate(module);
+            let initializer = self.admit(initializer);
+            self.publications[id.0] = Some(publication);
+            let mut owners = BTreeMap::new();
+            let mut contextual_calls = BTreeMap::new();
+            for (activation, scan) in activations {
+                let unit = self.admit(scan);
+                match activation {
+                    ActivationScan::Owner(definition) => {
+                        owners.insert(definition, unit);
+                    }
+                    ActivationScan::Contextual { site, definition } => {
+                        contextual_calls.insert(site, ContextualCallDiscovery { definition, unit });
+                    }
+                }
+            }
+            self.discovered.insert(
+                id,
+                ModuleDiscovery {
+                    initializer,
+                    owners,
+                    contextual_calls,
+                    imported_functions: Vec::new(),
+                    demanded: BTreeMap::new(),
+                },
+            );
+        }
+    }
+    fn project(&mut self, modules: &[ProgramModule<'_, '_>]) {
+        publication::project_calls(
+            modules,
+            self.names,
+            &self.publications,
+            &mut self.discovered,
         );
     }
-    publication::project_calls(modules, &names, &publications, &mut discovered);
-    Ok(discovered)
 }
 
 #[cfg(test)]
@@ -478,6 +561,289 @@ mod tests {
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
         }
+    }
+
+    #[test]
+    fn program_demand_executes_reexported_string_calls_under_current_roots() {
+        let target = TargetMinor::from_minor(12).unwrap();
+        let definitions = [
+            "from bridge import select\nselect('first')\n",
+            "from bridge import select\nselect('second')\n",
+            "from provider import select\n",
+            "def select(name):\n    return __import__(name)\n",
+            "",
+            "",
+            "from bridge import select\n",
+        ];
+        let sources = definitions.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let mut cache = ProgramScanCache::default();
+        for (entry, roots, expected, new_scans) in [
+            (0, vec![ModuleId(0)], Some(ModuleId(4)), 2),
+            (0, vec![ModuleId(0)], Some(ModuleId(4)), 0),
+            (0, vec![ModuleId(1)], Some(ModuleId(5)), 1),
+            (6, vec![ModuleId(0)], None, 0),
+            (0, vec![ModuleId(0)], Some(ModuleId(4)), 0),
+        ] {
+            let modules = [
+                ("app", entry),
+                ("other", 1),
+                ("bridge", 2),
+                ("provider", 3),
+                ("first", 4),
+                ("second", 5),
+            ]
+            .map(|(name, source)| ProgramModule {
+                name,
+                source: &sources[source],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let before = cache.demands.evaluations;
+            let result = cache.discover_demands(&modules, &roots).unwrap();
+            assert_eq!(cache.demands.evaluations - before, new_scans);
+            assert_eq!(
+                result,
+                ProgramScanCache::default()
+                    .discover_demands(&modules, &roots)
+                    .unwrap()
+            );
+            for leaf in [ModuleId(4), ModuleId(5)] {
+                assert_eq!(
+                    result.modules.contains_key(&leaf),
+                    expected == Some(leaf),
+                    "{:?}",
+                    result.modules[&ModuleId(3)].demanded
+                );
+            }
+            if let Some(leaf) = expected {
+                assert!(
+                    result.modules[&roots[0]]
+                        .imported_functions
+                        .iter()
+                        .any(|r| !r.unresolved.is_empty()
+                            && r.functions.iter().any(|f| f.module == ModuleId(3)))
+                );
+                assert!(
+                    result.modules[&ModuleId(3)]
+                        .demanded
+                        .keys()
+                        .any(|k| k.arguments
+                            == [(
+                                0,
+                                Box::from(if leaf == ModuleId(4) {
+                                    "first"
+                                } else {
+                                    "second"
+                                })
+                            )])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_revision_propagates_an_import_sink_through_its_callers() {
+        let texts = [
+            ("entry", "from forwarding import run\nrun('first')\n"),
+            (
+                "sibling",
+                "from forwarding import run\nrun(text='second')\n",
+            ),
+            (
+                "forwarding",
+                "from provider import load\ndef run(text):\n    return load(text)\n",
+            ),
+            ("provider", "def load(name):\n    return __import__(name)\n"),
+            ("first", ""),
+            ("second", ""),
+        ];
+        let revisions = texts
+            .map(|(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let modules = std::array::from_fn::<_, 6, _>(|i| ProgramModule {
+            name: texts[i].0,
+            source: &revisions[i],
+            context: ModuleContext {
+                module_name: Some(texts[i].0),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let catalog = ProgramCatalog::new(&modules).unwrap();
+        let mut cache = ProgramScanCache::default();
+        for (root, expected, evaluations) in [(0, 4, 4), (0, 4, 0), (1, 5, 2), (0, 4, 0)] {
+            let old = cache.demands.evaluations;
+            let solved = cache
+                .discover_catalog_demands(&catalog, &[ModuleId(root)])
+                .unwrap();
+            assert_eq!(cache.demands.evaluations - old, evaluations);
+            assert!(solved.modules.contains_key(&ModuleId(expected)));
+            assert!(
+                !solved
+                    .modules
+                    .contains_key(&ModuleId(if expected == 4 { 5 } else { 4 }))
+            );
+            for module in [ModuleId(2), ModuleId(3)] {
+                assert!(
+                    solved.modules[&module]
+                        .demanded
+                        .keys()
+                        .any(|owner| owner.arguments == [(0, texts[expected].0.into())])
+                );
+            }
+            assert_eq!(
+                solved,
+                ProgramScanCache::default()
+                    .discover_catalog_demands(&catalog, &[ModuleId(root)])
+                    .unwrap()
+            );
+        }
+        let mut alternate_scope = premise_policy(&callback);
+        alternate_scope.target_sys_platform = Some("win32");
+        let mut mixed = modules;
+        mixed[1].policy = &alternate_scope;
+        assert_eq!(
+            ProgramCatalog::new(&mixed).err(),
+            Some(ProgramInputError::MixedTargets(ModuleId(1)))
+        );
+    }
+
+    #[test]
+    fn native_actual_to_formal_only_enters_the_callback_of_the_current_entry() {
+        let texts = [
+            (
+                "entry",
+                "from wrapper import invoke\ndef choose():\n    import first\ninvoke(choose)\n",
+            ),
+            (
+                "sibling",
+                "from wrapper import invoke\ndef choose():\n    import second\ninvoke(choose)\n",
+            ),
+            ("wrapper", "def invoke(action):\n    action()\n"),
+            ("first", ""),
+            ("second", ""),
+        ];
+        let sources = texts
+            .map(|(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let modules = std::array::from_fn::<_, 5, _>(|i| ProgramModule {
+            name: texts[i].0,
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(texts[i].0),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let catalog = ProgramCatalog::new(&modules).unwrap();
+        let mut cache = ProgramScanCache::default();
+        for (root, leaf, absent) in [(0, 3, 4), (1, 4, 3), (0, 3, 4)] {
+            let graph = cache
+                .discover_catalog_demands(&catalog, &[ModuleId(root)])
+                .unwrap();
+            assert!(graph.modules.contains_key(&ModuleId(leaf)));
+            assert!(!graph.modules.contains_key(&ModuleId(absent)));
+            assert!(
+                graph.modules[&ModuleId(root)]
+                    .demanded
+                    .keys()
+                    .any(|body| body.source.line == 2)
+            );
+            assert_eq!(
+                graph,
+                ProgramScanCache::default()
+                    .discover_catalog_demands(&catalog, &[ModuleId(root)])
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn settled_binary_outputs_share_only_current_source_and_catalog_observations() {
+        let a = Arc::new(ProgramSource::parse("import optional\n", TargetMinor::Py312).unwrap());
+        let unchanged = Arc::new(ProgramSource::parse("x = 1\n", TargetMinor::Py312).unwrap());
+        let changed = Arc::new(ProgramSource::parse("x = 2\n", TargetMinor::Py312).unwrap());
+        let cb = closed_callback();
+        let policy = premise_policy(&cb);
+        let input = |name: &'static str, source| ProgramModule {
+            name,
+            source,
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        };
+        let mut session = ProgramScanCache::default();
+        let one = [input("a", &a), input("b", &unchanged)];
+        let revision = ProgramCatalog::new(&one).unwrap();
+        let a1 = session.settle(&revision, &[ModuleId(0)]).unwrap();
+        let b1 = session.settle(&revision, &[ModuleId(1)]).unwrap();
+        assert!(Arc::ptr_eq(
+            &a1,
+            &session
+                .settle(&revision, &[ModuleId(0), ModuleId(0)])
+                .unwrap()
+        ));
+        assert_eq!(a1.source(ModuleId(0)).unwrap().name(), "a");
+        assert!(std::ptr::eq(
+            a1.source(ModuleId(0)).unwrap().source(),
+            Arc::as_ptr(&a)
+        ));
+        assert_eq!(
+            a1.demand().modules[&ModuleId(0)]
+                .initializer
+                .candidates()
+                .next(),
+            Some(("optional", SourceAdmission::RequiresResolver))
+        );
+        let edit = [input("a", &a), input("b", &changed)];
+        let revision = ProgramCatalog::new(&edit).unwrap();
+        assert!(Arc::ptr_eq(
+            &a1,
+            &session.settle(&revision, &[ModuleId(0)]).unwrap()
+        ));
+        assert!(!Arc::ptr_eq(
+            &b1,
+            &session.settle(&revision, &[ModuleId(1)]).unwrap()
+        ));
+        let three = [
+            input("a", &a),
+            input("b", &changed),
+            input("optional", &unchanged),
+        ];
+        let revision = ProgramCatalog::new(&three).unwrap();
+        let a2 = session.settle(&revision, &[ModuleId(0)]).unwrap();
+        assert!(!Arc::ptr_eq(&a1, &a2));
+        assert_eq!(
+            a2.demand().modules[&ModuleId(0)]
+                .initializer
+                .candidates()
+                .next(),
+            Some(("optional", SourceAdmission::Admitted(ModuleId(2))))
+        );
+        let revision = ProgramCatalog::new(&one).unwrap();
+        let restored = session.settle(&revision, &[ModuleId(0)]).unwrap();
+        assert_eq!(a1.demand(), restored.demand());
+        assert_eq!(
+            restored.demand(),
+            &ProgramScanCache::default()
+                .discover_catalog_demands(&revision, &[ModuleId(0)])
+                .unwrap()
+        );
+        assert_eq!(a2.source(ModuleId(2)).unwrap().name(), "optional");
+        assert!(restored.source(ModuleId(2)).is_none());
     }
 
     #[test]

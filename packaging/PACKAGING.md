@@ -9,7 +9,7 @@ or a source different from the workflow's signed GitHub identity.
 
 Artifact reproducibility and the native/WASM installation smoke tests are necessary,
 not sufficient, for semantic release acceptance. The
-[initial-release contract](../ROADMAP.md#first-release-milestone) requires
+[stable v1.0 milestone](../ROADMAP.md#first-release-milestone) requires
 current-revision end-to-end evidence for the declared verified subset on LLVM,
 native and WASM, including Python API, C-API/ABI and ecosystem consumers across
 every advertised version/OS/architecture/backend/profile cell. Missing, skipped or
@@ -30,7 +30,7 @@ defines the corresponding release claims.
 The current verified-subset
 coordinates and scientific witness also do not establish complete public/C-API
 coverage, browser execution, or determinism across every advertised profile.
-These remain release blockers, not implicit passes from packaging success.
+The [v0.1 claim](../docs/spec/PUBLIC_CLAIM_V0_1.md) identifies the surfaces required for the preview.
 
 Candidate wiring must run both independent native generations and both runtime
 inventories, and pass their four roots to the assembler. The two invocations

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,7 +68,7 @@ from tools.perf_scoreboard_build_profiles import (  # noqa: E402
     profile_selection_for_backend,
 )
 from tools.perf_scoreboard_measure import _cpython_run_env  # noqa: E402
-from tools.perf_primitives import EMPTY, PRIMITIVES, Primitive  # noqa: E402
+from tools.perf_primitives import EMPTY, PRIMITIVES, STDLIB_PRIMITIVES, Primitive  # noqa: E402
 from tools.instruction_signal import store_of, verdict_headline  # noqa: E402
 from tools.resource_pressure import plan_resource_pressure  # noqa: E402
 from tools.shard_partition import lpt_shards  # noqa: E402
@@ -228,13 +228,38 @@ class Subject(StrEnum):
 
     CRANELIFT = "cranelift"
     LLVM = "llvm"
+    IMRE = "imre"
     C = "c"  # clang -O2, the C-bar
     CPYTHON = "cpython"  # the managed CPython the host runs
 
     @property
     def reference(self) -> bool:
         """Reference axes are recorded and projected, never RED (invariant 8)."""
-        return self in (Subject.C, Subject.CPYTHON)
+        return self in (Subject.C, Subject.CPYTHON, Subject.IMRE)
+
+
+@dataclass(frozen=True)
+class ImreToolchain:
+    compiler: Path
+    runtime: Path
+
+    @classmethod
+    def from_paths(cls, paths: Sequence[Path] | None) -> ImreToolchain | None:
+        if paths is None:
+            return None
+        compiler, runtime = paths
+        return cls(
+            compiler.expanduser().resolve(strict=True),
+            runtime.expanduser().resolve(strict=True),
+        )
+
+    def identity(self) -> dict[str, str]:
+        from molt.toolchain_identity import stable_file_sha256
+
+        return {
+            "compiler_sha256": stable_file_sha256(self.compiler, label="Imre compiler"),
+            "runtime_sha256": stable_file_sha256(self.runtime, label="Imre runtime"),
+        }
 
 
 @dataclass(frozen=True)
@@ -291,6 +316,7 @@ class Workload:
 def workloads(tier: Tier) -> tuple[Workload, ...]:
     """The one registry (design invariant 1)."""
     rows = [Workload(p.name, Tier.HOURLY, primitive=p) for p in (EMPTY, *PRIMITIVES)]
+    rows.extend(Workload(p.name, Tier.NIGHTLY, primitive=p) for p in STDLIB_PRIMITIVES)
     rows.extend(
         Workload(Path(script).stem, Tier.NIGHTLY, bench=script) for script in BENCHMARKS
     )
@@ -690,6 +716,8 @@ def run_identity(
     *,
     host: str | None = None,
     backends: Sequence[Backend] = DEFAULT_BACKENDS,
+    imre: ImreToolchain | None = None,
+    programs: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """What makes two records comparable (design section 3.3).
 
@@ -725,6 +753,8 @@ def run_identity(
         ],
         "tier": tier.value,
         "reference": _reference_protocol(),
+        **({"imre": imre.identity()} if imre is not None else {}),
+        **({"programs": sorted(set(programs))} if programs else {}),
     }
 
 
@@ -1308,37 +1338,53 @@ def _phase_values(
     return values
 
 
+@dataclass(frozen=True)
+class CountFailure:
+    reason: Unmeasured
+    detail: str
+
+
 def _count_subject(
     runner: Runner,
     workload: Workload,
     argv: Mapping[int | None, Argv],
     *,
+    reference: Callable[[int | None], Outputs],
     repeats: int,
     timeout: float,
     cwd: Path | None,
     env: Mapping[str, str] | None = None,
-) -> tuple[dict[int | None, list[int]], dict[int | None, Observation]] | str:
-    """Count each N's argv `repeats` times; a failed batch reruns once.
-
-    Returns the samples and the first observation of each N, or the failure
-    detail of a program that failed twice (RUN_FAILED).
-    """
+) -> dict[int | None, list[int]] | CountFailure:
+    """Count successful launches whose stdout and stderr match the oracle."""
     samples: dict[int | None, list[int]] = {}
-    first: dict[int | None, Observation] = {}
     for n in workload.arguments():
         for attempt in range(2):
             outcomes = runner.count(
                 argv[n], launches=repeats, timeout=timeout, cwd=cwd, env=env
             )
-            failed = [o for o in outcomes if isinstance(o, ProgramFailed)]
-            if not failed:
+            failed = next((o for o in outcomes if isinstance(o, ProgramFailed)), None)
+            if failed is None:
                 break
             if attempt:
-                return failed[0].detail
-        measured = [o.observation for o in outcomes if isinstance(o, Measured)]
-        samples[n] = [o.instructions for o in measured]
-        first[n] = measured[0]
-    return samples, first
+                return CountFailure(Unmeasured.RUN_FAILED, failed.detail)
+        expected = reference(n)
+        samples[n] = []
+        for index, result in enumerate(outcomes, start=1):
+            assert isinstance(result, Measured)
+            observation = result.observation
+            check = compare_outputs(
+                expected,
+                Outputs(observation.stdout, observation.stderr, 0),
+                mode=ComparisonMode.EXACT,
+                stderr_mode="exact",
+                exit_law=ExitLaw.EXACT,
+            )
+            if not check.equal:
+                return CountFailure(
+                    Unmeasured.OUTPUT_DIFFERS, f"N={n}, launch {index}: {check.detail}"
+                )
+            samples[n].append(observation.instructions)
+    return samples
 
 
 def _compile_c(primitive: Primitive, out: Path, triple: str | None) -> Path:
@@ -1432,19 +1478,6 @@ def _measure(
                 for n in workload.arguments()
             }
 
-        def parity(observed: Mapping[int | None, Observation]) -> str | None:
-            for n in workload.arguments():
-                check = compare_outputs(
-                    reference(n),
-                    Outputs(observed[n].stdout, observed[n].stderr, 0),
-                    mode=ComparisonMode.EXACT,
-                    stderr_mode="exact",
-                    exit_law=ExitLaw.EXACT,
-                )
-                if not check.equal:
-                    return f"N={n}: {check.detail}"
-            return None
-
         for backend in backends:
             subject = Subject(backend)
             lane = profile_selection_for_backend(
@@ -1472,6 +1505,9 @@ def _measure(
                 ],
                 env=build_env,
                 build_profile="release",
+                build_timeout_s=ctx.get(
+                    "build_timeout", bench.DEFAULT_BATCH_BUILD_TIMEOUT_S
+                ),
                 build_target="native" if triple is None else bench.CrossTarget(triple),
                 source_cwd=admitted.source_cwd,
             )
@@ -1508,57 +1544,121 @@ def _measure(
                 runner,
                 workload,
                 argv_of([Staged(staged)]),
+                reference=reference,
                 repeats=repeats,
                 timeout=timeout,
                 cwd=local_cwd,
                 env=env,
             )
             entry["run_s"] += round(time.monotonic() - started, 3)
-            if isinstance(counted, str):
-                unmeasured(subject, Unmeasured.RUN_FAILED, counted)
+            if isinstance(counted, CountFailure):
+                unmeasured(subject, counted.reason, counted.detail)
                 continue
-            samples, first = counted
-            differs = parity(first)
-            if differs is not None:
-                unmeasured(subject, Unmeasured.OUTPUT_DIFFERS, differs)
-                continue
-            axes(subject, _phase_values(workload, samples))
+            axes(subject, _phase_values(workload, counted))
 
         primitive = workload.primitive
-        if primitive is None or primitive.c_loop is None:
+        has_c = primitive is not None and primitive.c_loop is not None
+        imre: ImreToolchain | None = ctx.get("imre")
+        if not has_c and (
+            imre is None
+            or not benchmark_reference_contract(str(script)).external_baselines
+        ):
             return entry
-        # Reference subjects: C (clang -O2) and the counting host's CPython,
-        # counted the same way; their outputs must equal the oracle's.
-        program = programs / f"{workload.name}.py"
-        c_binary = _compile_c(primitive, scratch, triple)
-        runner.stage([c_binary, program])
-        for subject, argv in (
-            (Subject.C, [Staged(c_binary)]),
+
+        program = admitted.execution_script
+        subjects: list[tuple[Subject, Argv]] = []
+        if primitive is not None and primitive.c_loop is not None:
+            c_binary = _compile_c(primitive, scratch, triple)
+            runner.stage([c_binary])
+            subjects.append((Subject.C, [Staged(c_binary)]))
+        if host is not None:
+            runner.stage([program])
+        subjects.append(
             (
                 Subject.CPYTHON,
                 [ctx["counting_python"], *BENCHMARK_PYTHON_ARGUMENTS, Staged(program)],
-            ),
-        ):
+            )
+        )
+        if imre is not None:
+            binary = scratch / f"{workload.name}-imre"
+            command = [
+                str(imre.compiler),
+                "build",
+                str(program),
+                "--runtime",
+                str(imre.runtime),
+                "--opt-level",
+                "3",
+                "--no-cache",
+                "-o",
+                str(binary),
+            ]
+            if triple is not None:
+                command.extend(["--target", triple])
+            build_env = dict(os.environ)
+            for name in ("IMREFLAGS", "IMRE_ENCODED_FLAGS"):
+                build_env.pop(name, None)
+            started = time.monotonic()
+            built = harness_memory_guard.guarded_completed_process(
+                command,
+                prefix="MOLT_BENCH",
+                cwd=scratch,
+                env=build_env,
+                timeout=ctx.get("build_timeout", bench.DEFAULT_BATCH_BUILD_TIMEOUT_S),
+                text=False,
+                errors="surrogateescape",
+            )
+            entry["build_s"] += round(time.monotonic() - started, 3)
+            outcome = observed_run_outcome(built, captured_stderr=built.child_stderr)
+            if outcome.status == "nonzero":
+                unmeasured(
+                    Subject.IMRE,
+                    Unmeasured.BUILD_FAILED,
+                    outcome.stderr or f"Imre exited {outcome.exit_code}",
+                )
+            elif not outcome.ok:
+                raise RuntimeError(
+                    f"{workload.name}: Imre build stopped: {outcome.status}"
+                )
+            else:
+                entry["binary_bytes"][Subject.IMRE] = binary.stat().st_size
+                runner.stage([binary])
+                subjects.append((Subject.IMRE, [Staged(binary)]))
+        for subject, argv in subjects:
+            commands = argv_of(argv)
+            subject_env = env
+            subject_cwd = local_cwd
+            if subject is Subject.CPYTHON and workload.bench is not None:
+                # Nightly applications may admit sibling imports or runtime data.
+                # Count the same isolated invocation that produced their expected output.
+                invocation = admitted.reference_invocation(
+                    [ctx["counting_python"], *BENCHMARK_PYTHON_ARGUMENTS],
+                    env,
+                )
+                commands = {None: invocation.command}
+                subject_env = dict(invocation.environment)
+                subject_cwd = invocation.cwd
+            started = time.monotonic()
             counted = _count_subject(
                 runner,
                 workload,
-                argv_of(argv),
+                commands,
+                reference=reference,
                 repeats=repeats,
                 timeout=timeout,
-                cwd=local_cwd,
-                env=env,
+                cwd=subject_cwd,
+                env=subject_env,
             )
-            if isinstance(counted, str):
+            if subject is Subject.IMRE:
+                entry["run_s"] += round(time.monotonic() - started, 3)
+            if isinstance(counted, CountFailure):
+                if subject is Subject.IMRE:
+                    unmeasured(subject, counted.reason, counted.detail)
+                    continue
                 raise RuntimeError(
-                    f"{workload.name}: {subject} reference failed: {counted}"
+                    f"{workload.name}: {subject} reference {counted.reason}: {counted.detail}"
                 )
-            samples, first = counted
-            differs = parity(first)
-            if differs is not None:
-                raise RuntimeError(
-                    f"{workload.name}: {subject} reference output differs: {differs}"
-                )
-            axes(subject, _phase_values(workload, samples))
+            axes(subject, _phase_values(workload, counted))
     return entry
 
 
@@ -1606,6 +1706,8 @@ def measure_record(
     repeats: int,
     timeout: float,
     compile_cells: bool = False,
+    imre: ImreToolchain | None = None,
+    build_timeout: float = bench.DEFAULT_BATCH_BUILD_TIMEOUT_S,
 ) -> dict[str, Any]:
     started = time.monotonic()
     env = _run_env()
@@ -1621,6 +1723,14 @@ def measure_record(
         # Prove the counter with the actual child environment before any build,
         # and resolve the counting host's CPython (a reference subject).
         references: dict[str, Any] = {"clang": _clang_version()}
+        if imre is not None:
+            references["imre"] = {
+                **identity["imre"],
+                "compiler": str(imre.compiler),
+                "runtime": str(imre.runtime),
+                "version": _checked_tool([str(imre.compiler), "--version"], 30).strip(),
+                "opt_level": 3,
+            }
         if host is None:
             preflight = observe(
                 counter,
@@ -1693,6 +1803,8 @@ def measure_record(
             "counter": counter.value,
             "cpython": cpython.executable,
             "counting_python": counting_python,
+            "build_timeout": build_timeout,
+            "imre": imre,
             "programs": str(programs),
             "scratch": str(scratch),
             "timeout": timeout,
@@ -1716,6 +1828,8 @@ def measure_record(
         measured_s = time.monotonic() - measured_at
         compile_axes = measure_compile(out / "compile") if compile_cells else []
         compile_s = time.monotonic() - measured_at - measured_s
+    if imre is not None and imre.identity() != identity["imre"]:
+        raise ValueError("Imre toolchain changed during measurement")
     order = {w.name: index for index, w in enumerate(selected)}
     entries.sort(key=lambda row: order[row["name"]])
     return {
@@ -1931,7 +2045,16 @@ def run(args: argparse.Namespace) -> int:
     tier = Tier(args.tier)
     counter = select_counter(args.counter, args.host)
     commit = _git(ROOT, "rev-parse", "HEAD")
-    identity = run_identity(counter, tier, host=args.host, backends=_backends(args))
+    selected = _select(tier, args.programs)
+    imre = ImreToolchain.from_paths(args.imre)
+    identity = run_identity(
+        counter,
+        tier,
+        host=args.host,
+        backends=_backends(args),
+        imre=imre,
+        programs=args.programs,
+    )
     digest = identity_digest(identity)
     store = RecordStore(args.store or default_store())
     out = args.out_dir.expanduser().absolute()
@@ -1940,7 +2063,7 @@ def run(args: argparse.Namespace) -> int:
     if record is None:
         base = store.nearest_measured_ancestor(ROOT, commit, digest)
         record = measure_record(
-            _select(tier, args.programs),
+            selected,
             counter=counter,
             identity=identity,
             commit=commit,
@@ -1949,6 +2072,8 @@ def run(args: argparse.Namespace) -> int:
             repeats=MIN_REPEATS,
             timeout=args.timeout,
             compile_cells=tier is Tier.HOURLY and not args.programs,
+            imre=imre,
+            build_timeout=args.build_timeout,
         )
         store.put(record)
     else:
@@ -1968,11 +2093,20 @@ def measure(args: argparse.Namespace) -> int:
     """Count only: no store, no verdict (lane A/B)."""
     tier = Tier(args.tier)
     counter = select_counter(args.counter, args.host)
-    identity = run_identity(counter, tier, host=args.host, backends=_backends(args))
+    selected = _select(tier, args.programs)
+    imre = ImreToolchain.from_paths(args.imre)
+    identity = run_identity(
+        counter,
+        tier,
+        host=args.host,
+        backends=_backends(args),
+        imre=imre,
+        programs=args.programs,
+    )
     out = args.out_dir.expanduser().absolute()
     out.mkdir(parents=True, exist_ok=False)
     record = measure_record(
-        _select(tier, args.programs),
+        selected,
         counter=counter,
         identity=identity,
         commit=_git(ROOT, "rev-parse", "HEAD"),
@@ -1981,6 +2115,8 @@ def measure(args: argparse.Namespace) -> int:
         repeats=args.repeats,
         timeout=args.timeout,
         compile_cells=args.compile,
+        imre=imre,
+        build_timeout=args.build_timeout,
     )
     (out / "record.json").write_bytes(_json_bytes(record))
     markdown, table = render_cbar(record)
@@ -2030,6 +2166,8 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
             "cell": program,
             "c": c,
             "cpython": cell.get(Subject.CPYTHON),
+            "imre": cell.get(Subject.IMRE),
+            "imre_bytes": sizes.get(program, {}).get(Subject.IMRE),
         }
         for backend in get_args(Backend):
             value = cell.get(Subject(backend), f"not measured on {host}")
@@ -2065,29 +2203,63 @@ def render_cbar(record: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         f"Python {CBAR_TARGET_PYTHON} (Tier 1); CPython {CPYTHON_SELECTOR} checks "
         "its output.",
         "",
-        "| cell | Molt Cranelift | Molt LLVM | C | CPython | Cranelift/C | LLVM/C "
-        "| Cranelift bytes | LLVM bytes | wasm32 |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| cell | Molt Cranelift | Molt LLVM | C | CPython | Imre | Cranelift/C | LLVM/C "
+        "| Cranelift bytes | LLVM bytes | Imre bytes | wasm32 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in rows:
         lines.append(
             f"| {row['cell']} | {num(row['cranelift'])} | {num(row['llvm'])} "
-            f"| {num(row['c'])} | {num(row['cpython'])} "
+            f"| {num(row['c'])} | {num(row['cpython'])} | {num(row['imre'])} "
             f"| {ratio(row['cranelift_ratio'], row['c'])} "
             f"| {ratio(row['llvm_ratio'], row['c'])} "
             f"| {num(row['cranelift_bytes'])} | {num(row['llvm_bytes'])} "
-            f"| {row['wasm32']} |"
+            f"| {num(row['imre_bytes'])} | {row['wasm32']} |"
         )
     lines.append("")
     lines.append(
         "A measured Molt cell matched CPython's output exactly (an unmeasured "
         "cell names why); C and CPython print the same result."
     )
+    comparisons: dict[tuple[str, Phase], dict[str, object]] = {}
+    for axis in record["axes"]:
+        key = AxisId.parse(axis["axis"])
+        row = comparisons.setdefault((key.program, key.phase), {})
+        row[key.subject] = (
+            statistics.median(axis["samples"])
+            if "samples" in axis
+            else axis["unmeasured"]
+        )
+    external_rows = [
+        {"program": program, "phase": phase.value, **subjects}
+        for (program, phase), subjects in comparisons.items()
+        if Subject.IMRE in subjects
+    ]
+    if external_rows:
+        lines.extend(
+            [
+                "",
+                "## Same-source instruction comparisons",
+                "",
+                "Startup and whole-program cells report instructions per process. "
+                "Per-operation cells report the difference from the zero-iteration run divided by operations.",
+                "",
+                "| Program | Phase | Molt Cranelift | Molt LLVM | CPython | Imre |",
+                "|---|---|---:|---:|---:|---:|",
+            ]
+        )
+        for item in external_rows:
+            lines.append(
+                f"| {item['program']} | {item['phase']} | "
+                f"{num(item.get('cranelift'))} | {num(item.get('llvm'))} | "
+                f"{num(item.get('cpython'))} | {num(item.get('imre'))} |"
+            )
     table = {
         "schema": "molt.cbar.v1",
         "commit": record["commit"],
         "identity_digest": record["identity_digest"],
         "rows": rows,
+        "comparisons": external_rows,
     }
     return "\n".join(lines) + "\n", table
 
@@ -2163,8 +2335,13 @@ def status(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str]) -> int:
+    from tools import benchmark_native_abi
+
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="action", required=True)
+    benchmark_native_abi.configure_parser(
+        sub.add_parser("native-abi", help="measure a native C ABI boundary")
+    )
     for name in ("run", "measure"):
         mode = sub.add_parser(name)
         mode.add_argument("--out-dir", required=True, type=Path)
@@ -2173,10 +2350,23 @@ def main(argv: list[str]) -> int:
         mode.add_argument("--counter", choices=["auto", *Counter], default="auto")
         mode.add_argument("--timeout", type=float, default=600)
         mode.add_argument(
+            "--build-timeout",
+            type=bench.validate_build_timeout,
+            default=bench.DEFAULT_BATCH_BUILD_TIMEOUT_S,
+            help="seconds per compiler build",
+        )
+        mode.add_argument(
             "--host",
             help="count on this tools/cross_hosts.toml host (cross-built here)",
         )
         mode.add_argument("--backend", action="append", choices=get_args(Backend))
+        mode.add_argument(
+            "--imre",
+            type=Path,
+            nargs=2,
+            metavar=("COMPILER", "RUNTIME"),
+            help="also count Imre and CPython on eligible workloads with this compiler and target runtime archive",
+        )
     sub.choices["run"].add_argument(
         "--store",
         type=Path,
@@ -2203,6 +2393,7 @@ def main(argv: list[str]) -> int:
             "measure": measure,
             "status": status,
             "cbar": cbar,
+            "native-abi": benchmark_native_abi.run,
         }[args.action](args)
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         print(f"instructions: {exc}", file=sys.stderr)

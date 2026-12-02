@@ -1335,6 +1335,78 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
         == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind)));
 }
 
+/// A callee that binds home 1 to one of two ints on two paths and then
+/// calls code that may inspect its frame: no parameter of the join passes
+/// the binding, which each edge holds in its own value.
+fn joined_home_callee(name: &str) -> TirFunction {
+    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+        "return_abi": "value", "name": name, "execution_context": "local",
+        "params": ["p"], "param_types": ["Any"], "ops": [
+            {"kind":"trace_enter_slot","s_value":name,"value":2},
+            {"kind":"check_exception","exception_edge":"origin","value":9},
+            {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
+            {"kind":"const_none","out":"nil"},
+            {"kind":"is","args":["p","nil"],"out":"pick"},
+            {"kind":"if","args":["pick"]},
+            {"kind":"const","value":1,"out":"one"},
+            {"kind":"frame_home_store","value":1,"args":["one"],"out":"first"},
+            {"kind":"else"},
+            {"kind":"const","value":2,"out":"two"},
+            {"kind":"frame_home_store","value":1,"args":["two"],"out":"second"},
+            {"kind":"end_if"},
+            {"kind":"frame_set_location","value":7},
+            {"kind":"call","s_value":"inspect_caller","args":["home"],"out":"r"},
+            {"kind":"check_exception","exception_edge":"origin","value":9},
+            {"kind":"trace_exit"},{"kind":"ret","args":["r"]},
+            {"kind":"label","value":9},{"kind":"trace_exit"},{"kind":"ret_void"}
+        ]
+    }))
+    .unwrap();
+    let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+    crate::tir::passes::frame_home_placement::prove_home_writes_nothrow(&mut func);
+    func
+}
+
+/// The join's phi exists only in the spliced copy: the clone of the join
+/// block gains one raw-int parameter, each cloned edge into it passes its
+/// own int, and the frame state binds home 1 to that parameter.
+#[test]
+fn a_joined_home_gains_its_parameter_in_the_spliced_copy_only() {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let callee = joined_home_callee("target");
+    crate::tir::verify::verify_function(&callee).unwrap();
+    super::super::sync_frame::SyncFrame::analyze(&callee)
+        .expect("every source observer has a valid frame");
+    let params =
+        |func: &TirFunction| -> usize { func.blocks.values().map(|block| block.args.len()).sum() };
+    let before = params(&callee);
+    let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
+    let caller_params = params(&caller);
+    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
+        .expect("a joined home is describable");
+    crate::tir::verify::verify_function(&caller).unwrap();
+    assert_eq!(params(&callee), before, "the callee keeps its blocks");
+    let added: Vec<_> = caller
+        .blocks
+        .values()
+        .flat_map(|block| &block.args)
+        .filter(|arg| arg.ty == TirType::I64)
+        .map(|arg| arg.id)
+        .collect();
+    assert!(params(&caller) > caller_params);
+    let bound: Vec<_> = caller
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.runtime == Some(RuntimeFn::SplicedFrameBindHome))
+        .flat_map(|op| op.operands.iter().copied())
+        .collect();
+    assert!(
+        added.iter().any(|param| bound.contains(param)),
+        "the frame state binds home 1 to the join's parameter: {added:?} {bound:?}"
+    );
+}
+
 #[test]
 fn a_frame_entering_callee_needs_its_function_object_and_a_framed_caller() {
     let callee = framed_callee("target");

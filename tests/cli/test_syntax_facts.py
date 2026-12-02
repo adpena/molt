@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from molt.backend_protocol_generated import SyntaxFactsSource
+from molt.backend_protocol_generated import ProgramProjectionGroup, SyntaxFactsSource
 from molt.cli import syntax_facts
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.cli.syntax_facts import (
@@ -152,6 +152,46 @@ def test_cache_eviction_sees_each_record_file(tmp_path: Path) -> None:
         path in collected for path in record.parents if store in path.parents
     )
     assert store not in collected
+
+
+def test_projection_revision_rebinds_and_its_segments_follow_cache_retention(
+    tmp_path: Path,
+) -> None:
+    from molt.cache_eviction import _collect_entries
+    from molt.default_paths import syntax_facts_store_root
+
+    store = syntax_facts_store_root(tmp_path)
+    first, second = _table(store), _table(store)
+    producer, source, raw, digest = map(
+        text_key, ("encoder", "source", "raw", "result")
+    )
+    row = ProgramProjectionGroup(
+        source=source, layout="physical", locations=None, records=(raw,), digests=()
+    )
+    install = ProgramProjectionGroup(
+        source=source,
+        layout="physical",
+        locations=None,
+        records=(raw,),
+        digests=(digest,),
+    )
+    assert first.source_projections(PY315, "linux", producer, (install,)) == ({}, {})
+    assert second.source_projections(PY312, "linux", producer, (row,)) == ({}, {})
+    expected = {(source, raw): digest}, {}
+    assert first.source_projections(PY315, "linux", producer, (row,)) == expected
+    assert first.source_projections(PY315, "darwin", producer, (row,)) == ({}, {})
+    syntax_facts.close_producer_host()
+    assert first.source_projections(PY315, "linux", producer, (row,)) == expected
+    (segment,) = (store / "source-projections").glob("*/*/physical/*")
+    stage = segment.parent / ".unpublished"
+    stage.write_bytes(b"stage")
+    collected = {entry.path for entry in _collect_entries(tmp_path)}
+    assert segment in collected
+    assert stage not in collected
+    assert segment.parent not in collected
+    segment.unlink()
+    syntax_facts.close_producer_host()
+    assert first.source_projections(PY315, "linux", producer, (row,)) == ({}, {})
 
 
 def test_wire_top_level_package_spellings_describe_the_same_source() -> None:

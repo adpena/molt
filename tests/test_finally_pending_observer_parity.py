@@ -145,7 +145,15 @@ def _build_extension(
 ) -> None:
     names = ["arm_runtime_error"]
     if target == "native":
-        names.extend(["arm_thread_callback", "thread_callback_count"])
+        names.extend(
+            [
+                "arm_thread_callback",
+                "clear_saved",
+                "retain_and_call",
+                "saved",
+                "thread_callback_count",
+            ]
+        )
     export_args = [
         arg
         for name in names
