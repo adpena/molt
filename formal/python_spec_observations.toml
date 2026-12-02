@@ -948,3 +948,15 @@ model = "formal/lean/MoltPython/Spec/FormatDispatch.lean"
 checker = "formal/tests/check_python_format_dispatch.py"
 reference_operation = "builtin.format_dispatch"
 next = "Run native and Wasm on the existing fixture plus distinct builtin probes for descriptors, specification and result identity, disabled methods, and competing failures."
+
+[[fixtures]]
+path = "tests/differential/basic/builtin_reductions.py"
+sha256 = "af9e84f18bc540e3d07b552299951f87c1acd0e674f1cefaefb5783b66251a54"
+
+[[fixtures.observations]]
+id = "sum.admission-and-generic-handoff"
+description = "Admit the iterator before checking the start, preserve exact integer prefixes at generic addition, and stop at the first failed callback."
+model = "formal/lean/MoltPython/Spec/SumLifecycle.lean"
+checker = "formal/tests/check_python_sum_lifecycle.py"
+reference_operation = "builtin.sum_lifecycle"
+next = "Verify direct and fused compiled native and Wasm paths; floating and complex accumulation and iterator release observability are separate."

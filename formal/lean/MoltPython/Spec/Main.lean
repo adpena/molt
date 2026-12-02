@@ -8,6 +8,7 @@ import MoltPython.Spec.EnumerateProtocol
 import MoltPython.Spec.ReverseSequence
 import MoltPython.Spec.FormattedField
 import MoltPython.Spec.FormatDispatch
+import MoltPython.Spec.SumLifecycle
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
@@ -66,6 +67,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.reverse_sequence" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.outputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
+    | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs

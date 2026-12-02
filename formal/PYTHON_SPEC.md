@@ -1883,3 +1883,17 @@ numeric/string mini-language rendering, `str.format` field grammar, or
 compiled product parity is made by this observation. See
 [PEP 3101](https://peps.python.org/pep-3101/) and
 [CPython 3.15.2 `PyObject_Format`](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c#L853).
+
+### Sum admission and exact-to-generic handoff
+
+`builtin.sum_lifecycle` covers acquiring the input iterator before
+rejecting string or byte starts, preserving the exact integer total when
+a user reflected addition takes over, passing subsequent values to the
+new accumulator, and stopping immediately on an iterator or addition
+exception. The reference runs the real `sum` with small and wide exact
+integers, a user accumulator, explicit failing callbacks and a retained
+custom result. This is not a new general binary dispatch implementation:
+the model checks the reduction's handoff boundary only. Compensated float
+and complex modes, prefetch, version-specific error messages, destructor
+timing and compiled guest parity are separate obligations. See
+[CPython's 3.15.2 builtins source](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L2878).
