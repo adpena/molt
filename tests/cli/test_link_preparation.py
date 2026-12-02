@@ -1,6 +1,10 @@
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Thread
+from typing import cast
+
+import pytest
 
 from molt.backend_protocol_generated import LinkPrepareRequest, LinkPrepareResponse
 from molt.cli import link_preparation, syntax_facts
@@ -14,6 +18,7 @@ class _Host:
         self.closed = False
         self.released: list[int] = []
         self.requests: list[LinkPrepareRequest] = []
+        self.commits: list[bytes] = []
 
     def supports_held_link(self) -> bool:
         return True
@@ -29,9 +34,10 @@ class _Host:
             stdlib_body_positions=(),
         )
 
-    def compile_link(self, request: bytes) -> object:
+    def compile_link(self, request: bytes) -> syntax_facts._Response:
         assert not self.closed
-        return request
+        self.commits.append(request)
+        return syntax_facts._Response(ok=True, pong=False)
 
     def release_link(self, generation: int) -> None:
         assert not self.closed
@@ -41,7 +47,9 @@ class _Host:
         self.closed = True
 
 
-def test_second_build_close_waits_for_held_program(monkeypatch, tmp_path):
+def test_second_build_close_waits_for_held_program(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     slot = syntax_facts._HostSlot()
     monkeypatch.setattr(syntax_facts, "_HOST_SLOT", slot)
     monkeypatch.setattr(syntax_facts, "_StdioHost", _Host)
@@ -60,9 +68,9 @@ def test_second_build_close_waits_for_held_program(monkeypatch, tmp_path):
             )
         )
         assert report.generation == 1
-        active = slot.host
+        active = cast(_Host, slot.host)
 
-        def finish_discovery():
+        def finish_discovery() -> None:
             with syntax_facts._producer_host(producer) as second:
                 assert second is active
             syntax_facts.close_producer_host()
@@ -71,20 +79,23 @@ def test_second_build_close_waits_for_held_program(monkeypatch, tmp_path):
         second.start()
         second.join(timeout=5)
         assert not second.is_alive()
-        assert first.compile(b"commit") == b"commit"
+        assert first.compile(b"commit").ok
+        assert active.commits == [b"commit"]
         assert active is slot.host and not active.closed
     assert active.released == [1] and active.closed
     assert slot.host is None
 
 
-def test_archive_projection_requires_lexical_function_order():
+def test_archive_projection_requires_lexical_function_order() -> None:
     functions = [{"name": "zeta"}, {"name": "alpha"}]
     assert link_preparation._validated_archive_positions([1, 0], functions) == (1, 0)
     for invalid in ([0, 1], [-1], [2], [True], [1, 1]):
         assert link_preparation._validated_archive_positions(invalid, functions) is None
 
 
-def test_link_memo_binds_python_symbol_prefixes(monkeypatch, tmp_path):
+def test_link_memo_binds_python_symbol_prefixes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     slot = syntax_facts._HostSlot()
     monkeypatch.setattr(syntax_facts, "_HOST_SLOT", slot)
     monkeypatch.setattr(syntax_facts, "_StdioHost", _Host)
@@ -108,7 +119,7 @@ def test_link_memo_binds_python_symbol_prefixes(monkeypatch, tmp_path):
     program = BackendIrProgram(program_ir, FunctionDigests())
 
     @contextmanager
-    def prepare():
+    def prepare() -> Generator[link_preparation.LinkRequirements | None]:
         with ExitStack() as scope:
             yield link_preparation.prepare_backend_link(
                 scope,
@@ -129,8 +140,7 @@ def test_link_memo_binds_python_symbol_prefixes(monkeypatch, tmp_path):
     monkeypatch.setattr(link_preparation, "COMPILED_SYMBOL_PREFIXES", ("changed.",))
     with prepare() as changed:
         assert changed is not None and changed.held is not None
-    producer = slot.host
-    assert producer is not None
+    producer = cast(_Host, slot.host)
     assert [request.compiled_symbol_prefixes for request in producer.requests] == [
         ("original.",),
         ("changed.",),
