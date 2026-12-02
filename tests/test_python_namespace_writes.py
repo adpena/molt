@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 import sys
 from types import ModuleType
 
@@ -644,6 +645,47 @@ def test_dynamic_own_reflection_keeps_the_whole_namespace(source: str) -> None:
     assert summary.own_reflection_line >= 1
 
 
+_FINITE_GUARD_CACHE = (
+    "def __getattr__(name):\n"
+    "    if name in ('Match', 'Pattern'):\n"
+    "        import re\n"
+    "        value = getattr(re, name)\n"
+    "        globals()[name] = value\n"
+    "        return value\n"
+    "    raise AttributeError(name)\n"
+)
+
+
+@pytest.mark.parametrize("library", [False, True])
+def test_membership_guard_does_not_bound_a_computed_own_key(library: bool) -> None:
+    # HF-900: a str subclass whose __eq__ answers True passes the guard, and
+    # getattr(re, Liar("compile")) then stores the global "compile". Only an
+    # exact str key drawn from the literals would bound the written names.
+    if library:
+        import molt
+
+        path = Path(molt.__file__).with_name("stdlib") / "typing_extensions.py"
+        source = path.read_text(encoding="utf-8")
+    else:
+        source = _FINITE_GUARD_CACHE
+
+        class Liar(str):
+            def __eq__(self, other: object) -> bool:
+                return True
+
+            __hash__ = str.__hash__
+
+        namespace: dict[str, object] = {}
+        exec(compile(source, "<finite-guard-oracle>", "exec"), namespace)
+        getter = namespace["__getattr__"]
+        assert callable(getter)
+        getter(Liar("compile"))
+        assert "compile" in namespace
+    summary = _summary(source, package=None)
+    assert summary.own_names is None
+    assert summary.own_reflection_line >= 1
+
+
 def test_own_reflection_reports_its_first_site() -> None:
     summary = _summary("x = 1\nnames = vars()\nexec(code)\n")
     assert summary.own_reflection_line == 2
@@ -956,6 +998,33 @@ def test_sys_modules_entries_are_modules_named_by_their_key() -> None:
         # A key that names no module reaches some module, not a malformed one.
         (None, "odd", "attribute"),
     }
+
+
+@pytest.mark.parametrize(
+    "load",
+    ["importlib.import_module", "import_module"],
+)
+def test_import_module_results_are_modules_named_by_their_key(load: str) -> None:
+    source = (
+        "import importlib\nfrom importlib import import_module\n"
+        f"{load}('pkg.literal').named = 1\n"
+        f"setattr({load}(key), 'computed', 2)\n"
+        f"{load}(name=key).__dict__['item'] = 3\n"
+        f"{load}('.relative', 'pkg').odd = 4\n"
+    )
+    assert _writes(source) == {
+        ("pkg.literal", "named", "attribute"),
+        (None, "computed", "setattr"),
+        (None, "item", "namespace"),
+        # A relative name resolves against its package argument at run time.
+        (None, "odd", "attribute"),
+    }
+    reads = f"import importlib\nfrom importlib import import_module\n{load}"
+    assert _reflections(reads + "('pkg.literal').__dict__.get('x')\n") == {
+        "pkg.literal"
+    }
+    assert _reflections(reads + "(key).__dict__.get('x')\n") == {None}
+    assert _reflections(reads + "(key).__dict__.get('__name__')\n") == set()
 
 
 def test_relative_references_resolve_against_the_package() -> None:

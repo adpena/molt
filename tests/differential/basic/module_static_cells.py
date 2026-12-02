@@ -63,6 +63,19 @@ helper.value = 12
 # A missing name reaches the module __getattr__ hook.
 print("getattr hook", helper.missing_name)
 
+# The hook stores a layout name through `global`: the first miss runs it,
+# then attribute access, the helper's own read and from-import see the cell.
+try:
+    helper.read_cached()
+except NameError as exc:
+    print("cached before hook", type(exc).__name__)
+print("cached listed before hook", "cached" in dir(helper))
+print("cached hook", helper.cached)
+print("cached cell", helper.read_cached(), "cached" in dir(helper))
+from module_static_cells_mod import cached
+
+print("cached import", cached is helper.cached)
+
 # Computed names read the cells.
 for name in ["value", "label", "read_value"]:
     attr = getattr(helper, name)

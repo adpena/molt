@@ -2369,6 +2369,17 @@ impl<'t> Collector<'t> {
         {
             return (true, literal_module_name(tree, Some(args[0]), self.target));
         }
+        // An `import_module` result is the module its name imports: a
+        // positional literal names it; a keyword, starred or relative name
+        // (resolved against a run-time package) may be any module.
+        if let Some((func, args, _)) = call_parts(tree, node)
+            && self.reference(func).as_deref() == Some("importlib.import_module")
+        {
+            return (
+                true,
+                literal_module_name(tree, args.first().copied(), self.target),
+            );
+        }
         (false, None)
     }
 
