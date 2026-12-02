@@ -1208,3 +1208,12 @@ Probes cover concrete bytearray, array and memoryview on all four pins, not
 arbitrary C-exported descriptors or user overrides of the method.
 [CPython's built-in wrapper](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L10468-L10499)
 is the source for receiver checking.
+
+`buffer.acquire` observes construction with a Python exporter. A bound
+descriptor sees the actual instance; an instance-only override or ordinary
+attribute interception is not the protocol. CPython passes the full read-only
+flags to the accepted method. A returned live view can acquire a lease;
+a non-view or already released view fails without a release notification.
+Exceptions raised by binding or acquisition retain their original identity.
+Only the controlled cases are observed here; all flags, validation order for
+extension descriptors, and read/write transfers are outside this operation.

@@ -89,6 +89,7 @@ private def response (args : Json) : Except String Json := do
     | "buffer.custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.outputs
     | "buffer.hooks" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.hookOutputs
     | "buffer.release_origin" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.originOutputs
+    | "buffer.acquire" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.acquireOutputs
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs

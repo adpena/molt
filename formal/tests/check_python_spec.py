@@ -68,7 +68,8 @@ def main() -> None:
                          "check_python_dict_iterator.py",
                          "check_python_buffer_custody.py",
                          "check_python_buffer_hooks.py",
-                         "check_python_buffer_release_origin.py"):
+                         "check_python_buffer_release_origin.py",
+                         "check_python_buffer_acquire.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):

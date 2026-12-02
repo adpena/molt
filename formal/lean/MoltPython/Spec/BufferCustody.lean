@@ -170,4 +170,41 @@ private def originProbe (row : Json) : Except String Json := do
 
 def originOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM originProbe
 
+private inductive Acquisition where
+  | admitted
+  | rejected (name : String) (original : Bool)
+
+private def acquisitionEvents : Acquisition → List Json
+  | .admitted => [.arr #[toJson "release", toJson sourceData]]
+  | .rejected .. => []
+
+private theorem failed_acquisition_cannot_notify_release (name : String) (original : Bool) :
+    acquisitionEvents (.rejected name original) = [] := rfl
+
+private def acquiredResult : Acquisition → Json
+  | .admitted => ok (toJson sourceData)
+  | .rejected name original => .arr #[toJson "error", toJson name, toJson original]
+
+private def acquireProbe (row : Json) : Except String Json := do
+  let kind ← row.getObjValAs? String "kind"
+  let result ← row.getObjValAs? String "return_kind"
+  if !["ordinary", "descriptor", "descriptor-raises", "instance", "noncallable"].contains kind ||
+      !["view", "released-view", "bytes", "raises"].contains result then
+    throw "unsupported buffer acquisition scenario"
+  let bind : Json := .arr #[toJson "bind", toJson true]
+  let enter : Json := .arr #[toJson "acquire", toJson (284 : Nat)]
+  let (trace, decision) := match kind with
+    | "instance" | "noncallable" => ([], Acquisition.rejected "TypeError" false)
+    | "descriptor-raises" => ([bind], Acquisition.rejected "OSError" true)
+    | _ =>
+      let actions := if kind == "descriptor" then [bind, enter] else [enter]
+      (actions, match result with
+        | "view" => .admitted
+        | "released-view" => .rejected "ValueError" false
+        | "bytes" => .rejected "TypeError" false
+        | _ => .rejected "OSError" true)
+  return .arr #[toJson (trace ++ acquisitionEvents decision), acquiredResult decision]
+
+def acquireOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM acquireProbe
+
 end MoltPython.Spec.BufferCustody
