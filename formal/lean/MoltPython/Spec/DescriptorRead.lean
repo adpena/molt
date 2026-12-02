@@ -186,4 +186,58 @@ private def writeProbe (row : Lean.Json) : Except String Lean.Json := do
 def descriptorWriteOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM writeProbe
 
+private inductive LookupSignal where
+  | found (source : String)
+  | fault (name : String) (isAttributeError : Bool) (getter : Bool)
+
+private def throwSignal (name : String) (getter active : Bool) : Lean.Json :=
+  .arr #[Lean.toJson "error", Lean.toJson name, Lean.toJson getter,
+    Lean.toJson (!getter), Lean.toJson active, Lean.toJson false]
+
+private def optionalProjection (method : String) (active : Bool) (signal : LookupSignal) :
+    Lean.Json :=
+  let ret (value : Lean.Json) : Lean.Json := .arr #[Lean.toJson "result", value]
+  match signal with
+  | .found source => ret (if method == "hasattr" then Lean.toJson true else Lean.toJson source)
+  | .fault name missing getter =>
+    if missing && method != "required" then
+      ret (if method == "hasattr" then Lean.toJson false else Lean.toJson "default")
+    else throwSignal name getter active
+
+private theorem optional_lookup_never_consumes_non_attribute_errors
+    (method name : String) (active getter : Bool) :
+    optionalProjection method active (.fault name false getter) =
+      throwSignal name getter active := rfl
+
+private def optionalProbe (row : Lean.Json) : Except String Lean.Json := do
+  let method ← row.getObjValAs? String "operation"
+  let route ← row.getObjValAs? String "route"
+  let fallback ← row.getObjValAs? String "fallback"
+  let active ← row.getObjValAs? Bool "active"
+  if !["required", "default", "hasattr"].contains method ||
+      !["value", "attribute", "subclass", "failure"].contains route ||
+      !["none", "value", "attribute", "failure"].contains fallback then
+    throw "unsupported optional lookup scenario"
+  let getter : Lean.Json := .arr #[Lean.toJson "getter", Lean.toJson active]
+  let miss (name : String) := LookupSignal.fault name true true
+  let initial : LookupSignal := match route with
+    | "value" => .found "getter"
+    | "attribute" => miss "AttributeError"
+    | "subclass" => miss "Absent"
+    | _ => .fault "RuntimeError" false true
+  let fallbackSignal : LookupSignal := match fallback with
+    | "value" => .found "fallback"
+    | "attribute" => .fault "Absent" true false
+    | _ => .fault "ValueError" false false
+  let (events, selected) : List Lean.Json × LookupSignal := match initial with
+    | .fault _ true _ =>
+      if fallback == "none" then ([getter], initial)
+      else ([getter, .arr #[Lean.toJson "fallback", Lean.toJson "name", Lean.toJson active,
+        Lean.toJson false]], fallbackSignal)
+    | _ => ([getter], initial)
+  return .arr #[Lean.toJson events, optionalProjection method active selected, Lean.toJson active]
+
+def optionalAttributeOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM optionalProbe
+
 end MoltPython.Spec

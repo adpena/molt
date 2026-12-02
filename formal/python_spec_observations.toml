@@ -558,3 +558,15 @@ model = "formal/lean/MoltPython/Spec/BufferGeometry.lean"
 checker = "formal/tests/check_python_buffer_strided_write.py"
 reference_operation = "buffer.strided_write"
 next = "Verify exact native and Wasm program; this fixture does not cover the overlapping-source witness, membership, or the C export ABI."
+
+[[fixtures]]
+path = "tests/differential/basic/attribute_optional_lookup.py"
+sha256 = "a35761ad831baaf90a6d15e8da16b1c4d0360f29a25a6f5195ed175f42cca779"
+
+[[fixtures.observations]]
+id = "attribute.optional-lookup-error-custody"
+description = "Optional lookup suppresses only AttributeError and preserves an ambient handled exception through fallbacks."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_optional_attribute.py"
+reference_operation = "object.optional_attribute"
+next = "Verify compiled exact fixture; this association does not cover the module protocol, isinstance, or generated missing-attribute metadata."

@@ -1234,3 +1234,14 @@ obligation, not a claim that Rust currently uses it. Before using it for native
 memory, the runtime would still need valid byte extents, stable leases and a
 conservative no-overlap check. Unproved or overlapping layouts must retain
 snapshot-equivalent semantics.
+
+`object.optional_attribute` observes property lookup through required
+`getattr`, default-bearing `getattr`, and `hasattr`. Only a real
+`AttributeError` (including a subclass) permits fallback or gets suppressed
+by the optional observer. The fallback sees the ambient handled exception,
+not the descriptor's miss; if it fails, that failure keeps its identity and
+original ambient context. The default is returned by identity, and
+`hasattr` reports presence without truth-testing the found value.
+[CPython's optional accessor](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c#L1393-L1450)
+and [fallback slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11091-L11160)
+are the reference. Module hooks and synthetic error metadata are separate.

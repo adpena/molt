@@ -79,6 +79,7 @@ private def response (args : Json) : Except String Json := do
     | "object.descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= descriptorReadOutputs
     | "object.class_descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= classDescriptorReadOutputs
     | "object.descriptor_write" => args.getObjValAs? (List Json) "inputs" >>= descriptorWriteOutputs
+    | "object.optional_attribute" => args.getObjValAs? (List Json) "inputs" >>= optionalAttributeOutputs
     | "object.class_hooks" => args.getObjValAs? (List Json) "inputs" >>= classHookOutputs
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs
