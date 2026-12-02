@@ -11,9 +11,9 @@ import sys
 import tomllib
 
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.import_file import bind_repository_imports  # noqa: E402
 
@@ -35,7 +35,7 @@ class Count:
 
 def git(*args: str, stdin: bytes | None = None) -> bytes:
     result = _COMMANDS.run(
-        ["git", *args], cwd=ROOT, input=stdin, capture_output=True, check=True
+        ["git", *args], cwd=_REPO_ROOT, input=stdin, capture_output=True, check=True
     )
     if not isinstance(result.stdout, bytes):
         raise TypeError("Git census requires byte output")
