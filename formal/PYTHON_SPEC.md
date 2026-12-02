@@ -889,3 +889,18 @@ receiver/value identity, the returned result, and the underlying
 dictionary. Custom mutation hooks, metaclass writes, and object release
 order are outside this model.
 See [CPython generic mutation](https://github.com/python/cpython/blob/v3.15.2/Objects/object.c#L1893-L1994).
+
+`object.class_hooks` covers the default class constructor's
+`__set_name__`, `__init_subclass__` and decorator order. The
+`__set_name__` traversal sees its original ordered snapshot, even
+when a callback adds, replaces or removes a live class attribute.
+An instance-only decoy does not become a special method. A failing
+name hook stops the remaining hooks and adds a note to the same
+exception; a failing subclass hook stops decoration and does not
+add the name-hook note. The oracle checks exact owner and keyword
+identity and confirms that setting a descriptor on an already
+created class is not another automatic name hook. Lean proves the
+snapshot fold stops at its first failing callback. Custom metaclass
+construction and arbitrary namespace mappings are separate.
+See [PEP 487](https://peps.python.org/pep-0487/) and
+[CPython's name hook traversal](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11609-L11642).

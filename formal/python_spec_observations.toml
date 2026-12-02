@@ -358,3 +358,14 @@ description = "Prefer a class attribute to a metaclass nondata descriptor; obser
 model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Verify compiled runtime and native guards without merging this with instance-field semantics."
+
+[[fixtures]]
+path = "tests/differential/basic/descriptor_set_name_order.py"
+sha256 = "7834825eda208a7ea1733477cabda5415ac66348956e6994bb36bbc098df036b"
+
+[[fixtures.observations]]
+id = "object.class-name-hook-order"
+description = "Call descriptor name hooks in namespace order before the parent initializer."
+model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Compare exact compiled behavior; special class construction and metaclass namespace preparation are separate."
