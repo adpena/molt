@@ -558,3 +558,22 @@ Authoritative references: [PEP 380](https://peps.python.org/pep-0380/) and
 This does not yet model custom method-lookup effects, chained delegates or
 subgenerator finalization. Run `check_python_delegation.py` with each
 supported CPython minor to reproduce the reference checks.
+
+### Async generator awaitable ownership
+
+`generator.async_awaitable` distinguishes constructing a protocol awaitable
+from driving it, and the generator's state from the separately spent
+awaitable. Within a bounded two-yield body, `__anext__`, `asend`, `athrow`
+and `aclose` each construct without running the body. The first drive
+delivers its value, exception or cleanup effects. Reusing the same
+awaitable raises the corresponding RuntimeError without touching the
+generator. A fresh non-None `asend` spends its awaitable but leaves its
+generator unstarted. Closing an already closed generator and throwing
+into it are separate from iteration exhaustion.
+
+The Lean theorem constrains spent awaitables in this projection, and
+the CPython checker compares callbacks, exception identity, completion,
+and frame closure. [PEP 525](https://peps.python.org/pep-0525/) and
+[CPython's generator implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/genobject.c)
+ground the distinction. This projection omits an internal `await` with
+pending work, concurrent ownership, scheduling and shutdown hooks.

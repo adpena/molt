@@ -167,3 +167,14 @@ description = "Close a live generic delegate before executing the outer finally 
 model = "formal/lean/MoltPython/Spec/Delegation.lean"
 checker = "formal/tests/check_python_delegation.py"
 next = "Verify the exact compiled fixture. The model also checks generic optional-method behavior; the fixture's actual subgenerators and gi_yieldfrom inspection are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/async_generator_awaitable_classes.py"
+sha256 = "2f3418a39620ce76eff815f8c6610468ad50364793f96d4747a608bbad89b335"
+
+[[fixtures.observations]]
+id = "generator.async-awaitable-single-use"
+description = "A completed async generator awaitable rejects reuse; other awaitables can continue the generator."
+model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
+checker = "formal/tests/check_python_async_generator.py"
+next = "Run exact native and Wasm fixture. Its class metadata, concurrent scheduler and internal await suspension are not justified by this model."

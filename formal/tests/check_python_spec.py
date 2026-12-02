@@ -37,7 +37,8 @@ def main() -> None:
                          "check_python_positional_spec.py", "check_python_mixed_spec.py",
                          "check_python_exit_spec.py", "check_python_comprehension_spec.py",
                          "check_python_genexpr_spec.py", "check_python_comprehension_chain.py",
-                         "check_python_generator_control.py", "check_python_delegation.py"):
+                         "check_python_generator_control.py", "check_python_delegation.py",
+                         "check_python_async_generator.py"):
             test = Path(__file__).with_name(filename)
             subprocess.run([sys.executable, "-B", test, checker], check=True, timeout=60)
         for filename in ("test_python_spec_inventory.py", "test_conformance_evidence.py"):
