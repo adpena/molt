@@ -14,6 +14,7 @@ from molt.python_private_names import (
 )
 from molt.compiler_analysis.python_source_keys import python_ast_digest
 from molt.frontend import compile_to_tir
+from tests.compiled_declaration_support import compiled_declaration
 
 
 def code_named(code: types.CodeType, name: str) -> types.CodeType:
@@ -207,17 +208,41 @@ def test_earlier_type_parameter_bound_uses_complete_private_parameter_set() -> N
 def test_lowering_preserves_private_callable_public_name_and_attribute_identity() -> (
     None
 ):
-    result = compile_to_tir("""
+    source = """
 class Owner:
     __slots__ = ("__value",)
     def __method(self, __argument):
         self.__value = __argument
         return self.__value
-""")
-    import json
-
-    text = json.dumps(result)
-    assert '"_Owner__value"' in text
-    assert '"_Owner__argument"' in text
-    assert '"__method"' in text
-    assert '"Owner.__method"' in text
+"""
+    owner = code_named(compile(source, "<private>", "exec"), "Owner")
+    expected = code_named(owner, "__method")
+    binding = next(name for name in owner.co_names if name.endswith("__method"))
+    functions = compile_to_tir(source)["functions"]
+    main = next(fn for fn in functions if fn["name"] == "molt_main")
+    definitions = {op["out"]: op for op in main["ops"] if "out" in op}
+    cls = next(op for op in main["ops"] if op["kind"] == "class_def")
+    bases = int(cls["s_value"].split(",")[0])
+    entries = cls["args"][1 + bases :]
+    namespace = {
+        definitions[key]["s_value"]: value
+        for key, value in zip(entries[::2], entries[1::2], strict=True)
+    }
+    method = namespace[binding]
+    publication = next(
+        op
+        for op in main["ops"]
+        if op["kind"] == "function_init_compiled" and op["args"][0] == method
+    )
+    declaration = compiled_declaration(
+        bytes(definitions[publication["args"][4]]["bytes"])
+    )
+    assert declaration.name == expected.co_name
+    assert declaration.qualname == expected.co_qualname
+    assert declaration.varnames == expected.co_varnames
+    body = next(fn for fn in functions if fn["name"] == definitions[method]["s_value"])
+    assert body["name"] == publication["s_value"]
+    for access in ("set_attr_", "get_attr_"):
+        assert [
+            op["s_value"] for op in body["ops"] if op["kind"].startswith(access)
+        ] == list(expected.co_names)
