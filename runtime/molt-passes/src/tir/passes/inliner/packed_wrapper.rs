@@ -260,7 +260,7 @@ fn snapshot(
     let homes = point
         .homes
         .iter()
-        .map(|&(slot, word)| match *sources.get(&word)? {
+        .map(|&(slot, word)| match *sources.get(&word.value()?)? {
             Source::Formal(position) => Some((slot, position)),
             Source::CallResult(call) => {
                 let proof = forwarded.filter(|proof| proof.call == call)?;
