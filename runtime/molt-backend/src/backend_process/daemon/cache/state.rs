@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use molt_ir::addressed_program::{AdmittedWireBody, FunctionDigest};
+use molt_ir::deterministic_hash::HashMap;
 use molt_passes::resident_cache::ResidentCache;
 
 use crate::backend_process::origin::DaemonCacheEntry;
@@ -50,7 +50,7 @@ impl DaemonLru {
     pub(crate) fn new(max_bytes: Option<usize>) -> Self {
         Self {
             resident: ResidentCache::new(max_bytes),
-            artifacts: ArtifactIndex::new(),
+            artifacts: ArtifactIndex::default(),
             next_generation: ArtifactGeneration(0),
         }
     }
