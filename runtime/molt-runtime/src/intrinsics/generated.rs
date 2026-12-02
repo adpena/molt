@@ -2388,14 +2388,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_code_new),
     },
     IntrinsicSpec {
-        name: "molt_code_set_class_body",
-        symbol: "molt_code_set_class_body",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_code_set_class_body),
-    },
-    IntrinsicSpec {
         name: "molt_code_slot_set",
         symbol: "molt_code_slot_set",
         arity: 3,
@@ -18861,4 +18853,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x40637a7d91bd4857;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xbc8549fec5cc30bd;

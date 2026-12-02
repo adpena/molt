@@ -677,7 +677,6 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_frame_locals_set",
     "molt_frame_class_locals_set",
     "molt_class_body_builtins",
-    "molt_code_set_class_body",
     "molt_class_frame_set_location",
     "molt_getframe",
     "molt_locals_builtin",
@@ -694,6 +693,7 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_function_set_fixed_builtin",
     "molt_function_init_metadata",
     "molt_function_init_metadata_packed",
+    "molt_class_code_compiled",
     "molt_function_init_compiled",
     "molt_function_set_defaults",
     "molt_function_defaults_version",
@@ -4134,23 +4134,23 @@ pub mod id {
     pub const molt_frame_locals_set: usize = 670;
     pub const molt_frame_class_locals_set: usize = 671;
     pub const molt_class_body_builtins: usize = 672;
-    pub const molt_code_set_class_body: usize = 673;
-    pub const molt_class_frame_set_location: usize = 674;
-    pub const molt_getframe: usize = 675;
-    pub const molt_locals_builtin: usize = 676;
-    pub const molt_globals_builtin: usize = 677;
-    pub const molt_compile_builtin: usize = 678;
-    pub const molt_codeop_compile: usize = 679;
-    pub const molt_codeop_compile_command: usize = 680;
-    pub const molt_func_new: usize = 681;
-    pub const molt_func_new_builtin: usize = 682;
-    pub const molt_function_new_unreachable: usize = 683;
-    pub const molt_func_new_builtin_named: usize = 684;
-    pub const molt_func_new_closure: usize = 685;
-    pub const molt_function_set_builtin: usize = 686;
-    pub const molt_function_set_fixed_builtin: usize = 687;
-    pub const molt_function_init_metadata: usize = 688;
-    pub const molt_function_init_metadata_packed: usize = 689;
+    pub const molt_class_frame_set_location: usize = 673;
+    pub const molt_getframe: usize = 674;
+    pub const molt_locals_builtin: usize = 675;
+    pub const molt_globals_builtin: usize = 676;
+    pub const molt_compile_builtin: usize = 677;
+    pub const molt_codeop_compile: usize = 678;
+    pub const molt_codeop_compile_command: usize = 679;
+    pub const molt_func_new: usize = 680;
+    pub const molt_func_new_builtin: usize = 681;
+    pub const molt_function_new_unreachable: usize = 682;
+    pub const molt_func_new_builtin_named: usize = 683;
+    pub const molt_func_new_closure: usize = 684;
+    pub const molt_function_set_builtin: usize = 685;
+    pub const molt_function_set_fixed_builtin: usize = 686;
+    pub const molt_function_init_metadata: usize = 687;
+    pub const molt_function_init_metadata_packed: usize = 688;
+    pub const molt_class_code_compiled: usize = 689;
     pub const molt_function_init_compiled: usize = 690;
     pub const molt_function_set_defaults: usize = 691;
     pub const molt_function_defaults_version: usize = 692;

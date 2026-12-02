@@ -1548,11 +1548,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_code_set_class_body",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_code_slot_set",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -15760,6 +15755,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_class_builder_check__molt_context_66fa900595616b00",
         },
+        "molt_class_code_compiled" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_class_code_compiled__molt_context_66fa900595616b00",
+        },
         "molt_class_def_namespace" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_class_def_namespace__molt_context_66fa900595616b00",
@@ -15939,10 +15938,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_code_replace" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_code_replace__molt_context_66fa900595616b00",
-        },
-        "molt_code_set_class_body" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_code_set_class_body__molt_context_66fa900595616b00",
         },
         "molt_code_slot_set" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

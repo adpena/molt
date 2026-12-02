@@ -177,6 +177,25 @@ callable facts and frame locations and publishes the typed initializer in
 SimpleIR. Rust lowers the initializer and materializes or attaches its code.
 The synthetic native-export wrapper owns its packed metadata emitter.
 
+Class-body code uses the same compiled declaration format. The class statement
+publishes a code-owner symbol, its static names and a separate location table.
+Shared Rust lowering resolves the symbol to its slot. The runtime materializes
+the code on first use with the class scope and lexical qualified name.
+Subsequent evaluations use that code and execute the class statement with its
+current namespace, globals and builtins.
+
+Across 181 retained SQLGlot module contexts based on `d0438310a630`, all
+1,490 class bodies used the compact initializer. Published operations fell
+from 1,549,488 to 1,520,523. The reduced initializer sizes removed 12 synthetic
+module chunks. Every source code-owner symbol remained present, including
+all 6,311 callable declarations. Python still visits the class suites and
+computes their name tables. Class free-variable and cell-variable declarations
+still carry empty lists, as in the preceding constructor. On CPython 3.15 a
+class that reads an enclosing `x` and defines a method referencing `__class__`
+can publish `('x',)` in `co_freevars` and `('__class__', '__classdict__')` in
+`co_cellvars`. The source lexical owner and class frame must agree on these
+names before this part of class introspection can qualify.
+
 `runtime/runtime_abi.toml` owns the declaration format. The ABI generator
 emits the typed Python producer and Rust reader from that schema. The
 development compiler includes the generated encoder in frontend cache

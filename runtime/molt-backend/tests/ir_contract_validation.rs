@@ -40,6 +40,7 @@ fn operation_shape_fixture(
                 s_value: match shape.kind {
                     molt_ir::OpKind::CodeSlotSet
                     | molt_ir::OpKind::TraceEnterSlot
+                    | molt_ir::OpKind::ClassCodeCompiled
                     | molt_ir::OpKind::FunctionInitCompiled => {
                         Some("operation_shape_fixture".into())
                     }
@@ -110,7 +111,10 @@ fn generated_operation_shapes_agree_across_all_transport_boundaries() {
             cases.push((shape.operands, None, Some("value")));
             cases.push((shape.operands, Some(-1), Some("value")));
         }
-        if shape.kind == molt_ir::OpKind::FunctionInitCompiled {
+        if matches!(
+            shape.kind,
+            molt_ir::OpKind::ClassCodeCompiled | molt_ir::OpKind::FunctionInitCompiled
+        ) {
             cases.push((shape.operands, value, Some("s_value")));
         }
         for (operands, value, invalid_field) in cases {

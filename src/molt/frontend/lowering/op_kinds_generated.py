@@ -139,6 +139,7 @@ FrontendOpKind = Literal[
     'CHECK_EXCEPTION',
     'CHR',
     'CLASSMETHOD_NEW',
+    'CLASS_CODE_COMPILED',
     'CLASS_DEF',
     'CLASS_LAYOUT_FIELD_COUNT',
     'CLASS_LAYOUT_SLOT_COUNT',
@@ -670,6 +671,7 @@ WireOpKind = Literal[
     'checked_add',
     'checked_mul',
     'chr',
+    'class_code_compiled',
     'class_def',
     'class_layout_field_count',
     'class_layout_slot_count',
@@ -1182,6 +1184,7 @@ class FrontendKinds:
     CHECK_EXCEPTION: Final = 'CHECK_EXCEPTION'
     CHR: Final = 'CHR'
     CLASSMETHOD_NEW: Final = 'CLASSMETHOD_NEW'
+    CLASS_CODE_COMPILED: Final = 'CLASS_CODE_COMPILED'
     CLASS_DEF: Final = 'CLASS_DEF'
     CLASS_LAYOUT_FIELD_COUNT: Final = 'CLASS_LAYOUT_FIELD_COUNT'
     CLASS_LAYOUT_SLOT_COUNT: Final = 'CLASS_LAYOUT_SLOT_COUNT'
@@ -1713,6 +1716,7 @@ class WireKinds:
     CHECKED_ADD: Final = 'checked_add'
     CHECKED_MUL: Final = 'checked_mul'
     CHR: Final = 'chr'
+    CLASS_CODE_COMPILED: Final = 'class_code_compiled'
     CLASS_DEF: Final = 'class_def'
     CLASS_LAYOUT_FIELD_COUNT: Final = 'class_layout_field_count'
     CLASS_LAYOUT_SLOT_COUNT: Final = 'class_layout_slot_count'
@@ -2226,6 +2230,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'CHECK_EXCEPTION': 'check_exception',
     'CHR': 'chr',
     'CLASSMETHOD_NEW': 'classmethod_new',
+    'CLASS_CODE_COMPILED': 'class_code_compiled',
     'CLASS_DEF': 'class_def',
     'CLASS_LAYOUT_FIELD_COUNT': 'class_layout_field_count',
     'CLASS_LAYOUT_SLOT_COUNT': 'class_layout_slot_count',
@@ -2750,6 +2755,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "checked_add",
         "checked_mul",
         "chr",
+        "class_code_compiled",
         "class_def",
         "class_layout_field_count",
         "class_layout_slot_count",
@@ -3263,6 +3269,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CHECK_EXCEPTION",
         "CHR",
         "CLASSMETHOD_NEW",
+        "CLASS_CODE_COMPILED",
         "CLASS_DEF",
         "CLASS_LAYOUT_FIELD_COUNT",
         "CLASS_LAYOUT_SLOT_COUNT",
@@ -4670,6 +4677,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "checked_add": 0,
     "checked_mul": 0,
     "chr": 512,
+    "class_code_compiled": 64,
     "class_layout_field_count": 64,
     "class_layout_slot_count": 64,
     "class_set_definition": 64,
@@ -5334,6 +5342,7 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "callargs_push_kw",
         "callargs_push_pos",
         "chr",
+        "class_code_compiled",
         "class_def",
         "class_set_definition",
         "classmethod_new",

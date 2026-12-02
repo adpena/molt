@@ -951,6 +951,7 @@ All use the standard `args` + `out` pattern.
 | `func_new_closure`        | `s_value`, `value`, `args` [closure], `out`, optional paired `task_kind` / `task_closure_size` | Create closure |
 | `builtin_func`            | `s_value` (runtime symbol), `value` (arity), `out`, paired `builtin_name` / `args` [name] | Acquire a public builtin binding or construct a runtime callable |
 | `code_new`                | `args`, `out`                            | Create code object             |
+| `class_code_compiled`   | `s_value` (code-owner symbol), `args` [declaration bytes, location bytes], `out` | Materialize the class body's immutable code in its compiled slot |
 | `code_slot_set`           | `s_value` (code-owner symbol), `args` [code_obj, globals_dict] | Bind owned code and lexical namespace in the program's slot |
 | `code_slots_init`         | `value` (count)                          | Initialize code slot table     |
 | `classmethod_new`         | `args`, `out`                            | Wrap as classmethod            |

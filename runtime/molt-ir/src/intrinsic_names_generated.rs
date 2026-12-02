@@ -293,7 +293,6 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_cmath_tan",
     "molt_cmath_tanh",
     "molt_code_new",
-    "molt_code_set_class_body",
     "molt_code_slot_set",
     "molt_code_slots_init",
     "molt_codecs_bom_utf16_be",

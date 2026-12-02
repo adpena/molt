@@ -10,6 +10,8 @@ SimpleTIRGenerator MRO at runtime.
 from __future__ import annotations
 
 import ast
+from molt._compiled_declaration_generated import encode as encode_compiled_declaration
+from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.python_canonical_ast import source_annotation
 from molt.python_private_names import python_definition_name
 from typing import (
@@ -1190,41 +1192,41 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
 
         code_symbol = class_id.body_code_symbol
         self._register_code_symbol(code_symbol)
-        file_val = self._emit_const_value(self.source_path or "<unknown>")
-        first_line = self._emit_const_value(
+        first_line = (
             node.decorator_list[0].lineno if node.decorator_list else node.lineno
         )
-        no_table = self._emit_const_value(None)
-        empty_names = MoltValue(self.next_var(), type_hint="tuple")
-        self.emit(MoltOp(kind="TUPLE_NEW", args=[], result=empty_names))
-        code_names = []
-        for code_name in self._collect_code_names_for_body(
-            node.body, varnames=[], free_vars=[], module_scope=True
-        ):
-            code_names.append(self._emit_const_value(code_name))
-        names_tuple = MoltValue(self.next_var(), type_hint="tuple")
-        self.emit(MoltOp(kind="TUPLE_NEW", args=code_names, result=names_tuple))
-        zero = self._emit_const_value(0)
+        declaration = encode_compiled_declaration(
+            first_line=first_line,
+            name=python_definition_name(node),
+            qualname=qualname,
+            filename=self.source_path or "<unknown>",
+            code_names=tuple(
+                self._collect_code_names_for_body(
+                    node.body, varnames=[], free_vars=[], module_scope=True
+                )
+            ),
+            execution=FunctionKind.SYNC,
+            posonly=0,
+            positional=0,
+            keyword_only=0,
+            vararg=False,
+            varkw=False,
+            varnames=(),
+            freevars=(),
+            cellvars=(),
+            doc=None,
+        )
         body_code = MoltValue(self.next_var(), type_hint="code")
         self.emit(
             MoltOp(
-                kind="CODE_NEW",
+                kind="CLASS_CODE_COMPILED",
                 args=[
-                    file_val,
-                    name_val,
-                    first_line,
-                    no_table,
-                    empty_names,
-                    names_tuple,
-                    zero,
-                    zero,
-                    zero,
+                    self._emit_const_value(declaration),
+                    self._emit_const_value(None),
                 ],
                 result=body_code,
+                metadata={"code_symbol": code_symbol, "code_first_line": first_line},
             )
-        )
-        self._emit_intrinsic_call(
-            "molt_code_set_class_body", [body_code], type_hint="None"
         )
         self.emit(
             MoltOp(

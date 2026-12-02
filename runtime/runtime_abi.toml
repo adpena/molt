@@ -1324,10 +1324,9 @@ runtime_name = "molt_class_body_builtins"
 callable_arity = 1
 
 [[import]]
-name = "code_set_class_body"
-type = 2
-runtime_name = "molt_code_set_class_body"
-callable_arity = 1
+name = "class_code_compiled"
+type = 4
+return_contract = "owned_object"
 
 [[import]]
 name = "class_frame_enter"

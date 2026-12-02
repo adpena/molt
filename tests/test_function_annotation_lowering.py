@@ -4,6 +4,8 @@ import ast
 
 import pytest
 
+from tests.compiled_declaration_support import compiled_declaration
+
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
 from tools.check_ir_structure import verify_frontend_tir
 
@@ -288,13 +290,18 @@ class Box[T]:
     # home; the published code object names it `format` (co_varnames and the
     # signature; differential basic/annotate_format_parameter.py).
     assert annotate["params"] == ["__molt_closure__", ".format"]
-    published = {
-        op["s_value"]
+    owner_ops, initializer = next(
+        (function["ops"], op)
         for function in ir["functions"]
         for op in function["ops"]
-        if op.get("kind") == "const_str"
-    }
-    assert "format" in published and ".format" not in published
+        if op["kind"] == "function_init_compiled" and op["s_value"] == annotate["name"]
+    )
+    definitions = {op["out"]: op for op in owner_ops if op.get("out")}
+    declaration = compiled_declaration(
+        bytes(definitions[initializer["args"][4]]["bytes"])
+    )
+    assert declaration.varnames == ("format",)
+    assert declaration.positional_count == declaration.posonly_count == 1
     assert any(
         op.get("kind") == "func_new_closure" and op.get("s_value") == annotate["name"]
         for function in ir["functions"]
