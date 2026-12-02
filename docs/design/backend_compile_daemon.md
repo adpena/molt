@@ -254,6 +254,13 @@ capacity relative to live entries. Health `cache_bytes` and TIR
 `resident_bytes` report that same charge; their configured limits use those
 units. Full process/resource acceptance remains V1-07.
 
+Native artifact capture reserves the observed output length, hashes the bytes
+during the read, and moves the completed buffer into the shared cache generation.
+The generation owns both the boxed bytes and their emission origin. Cache hits
+share that generation. If the reservation fails, capture continues to verify
+the output and reports that it skipped memory retention. A module key and a
+function key that share a generation each incur its full retention charge.
+
 The ownership weighers destructure the closed key/context/target types without
 `..`; adding a field fails the weigher until its allocation policy is explicit.
 The semantic identity has fixed inline storage and no transitive allocations.
