@@ -92,6 +92,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ClassHooks,
              `MoltPython.Spec.ClassBases,
              `MoltPython.Spec.ClassCell,
+             `MoltPython.Spec.ClassAnnotations,
              `MoltPython.Spec.FieldReceipt,
              `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
 

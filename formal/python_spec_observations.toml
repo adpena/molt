@@ -396,3 +396,19 @@ description = "Fail class construction when the metaclass leaves the original co
 model = "formal/lean/MoltPython/Spec/ClassCell.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Run the exact compiled zero-argument-super case rather than assuming runtime dispatch parity from this closure model."
+
+[[fixtures]]
+path = "tests/differential/basic/class_prepare_classdictcell.py"
+sha256 = "8b65b22bd921025353bf6fe150f2fac6e71b249655cd03d22d19a6711bb97633"
+
+[[fixtures.observations]]
+id = "object.annotated-assignment-classdictcell-custody"
+description = "For a class with an annotated assignment, pass the class mapping cell and hide its namespace slot after class creation."
+model = "formal/lean/MoltPython/Spec/ClassAnnotations.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Verify the exact compiled metadata and separate annotation value and cache coordinates."
+
+[[fixtures.observations]]
+id = "object.classdictcell-lexical-eligibility"
+description = "Distinguish simple methods, lambdas, comprehensions, compound statements and nested lexical scopes."
+next = "Model the compiler's class mapping cell selection and order with respect to classcell."

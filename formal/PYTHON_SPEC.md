@@ -942,3 +942,19 @@ statement's result without requiring the original cell to be
 populated. A failure from returning a real type with an empty
 original cell remains distinct. This check describes the class
 body boundary, not the behavior of decorators taking that object.
+
+`object.class_annotations` separates eager class annotations on Python
+3.12 and 3.13 from deferred evaluation on 3.14 and 3.15. For the
+annotated assignment in this model, forwarding the original class
+dictionary cell makes the evaluator see the final class namespace.
+Dropping or replacing that cell leaves the original evaluator attached
+to the prepared mapping instead. Changing one mapping does not act
+like changing the other. The first successful ordinary annotation
+read retains its dictionary; direct `__annotate__(1)` calls see the
+current binding and do not establish that cached identity. A lookup
+error before a successful read leaves evaluation retryable. The
+oracle distinguishes mapping identity, value, exceptions and cache
+identity. This does not cover annotation formats other than value,
+stored descriptors, type alias scopes, or cache setter/deleter effects.
+See [PEP 649](https://peps.python.org/pep-0649/) and
+[PEP 749](https://peps.python.org/pep-0749/).

@@ -11,6 +11,7 @@ from descriptor_reference import cases, class_cases, observe, observe_class
 from class_hook_reference import cases as class_hook_cases, observe as observe_class_hooks
 from class_bases_reference import cases as class_base_cases, observe as observe_class_bases
 from class_cell_reference import cases as class_cell_cases, observe as observe_class_cells
+from class_annotation_reference import cases as class_annotation_cases, observe as observe_class_annotations
 from descriptor_write_reference import observe_write, write_cases
 
 
@@ -50,6 +51,8 @@ def main():
           (("left", "other"), ("right", False)))
     check(checker, "object.class_cell", list(class_cell_cases()), observe_class_cells,
           (("prepare", "unknown"), ("action", "opaque"), ("cell_needed", "true")))
+    check(checker, "object.class_annotations", list(class_annotation_cases(sys.version_info.minor)),
+          observe_class_annotations, (("mode", "unknown"), ("minor", 16), ("mutation", 0)))
 
 
 if __name__ == "__main__":
