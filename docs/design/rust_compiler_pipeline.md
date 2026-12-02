@@ -107,8 +107,9 @@ memory running macOS 26.4 arm64. The application cache started empty. The
 release compiler executable selected by `--backend llvm` and the dev-fast
 runtime were already admitted. The guest build used the dev profile. Discovery
 took 258.07 s and IR lowering took 104.64 s. The emission receipt identifies
-`native-workers`, which used Cranelift for the application code. The backend
-stage took 186.46 s. The executable reproduced all
+`native-workers` as the path that produced the object files. The 186.46 s
+backend stage includes worker compilation under the requested configuration.
+The executable reproduced all
 58,114 bytes from independent CPython 3.15.2 execution. A **1,000×
 cold-build improvement** requires the entire build invocation to finish in
 **0.645 s** under these conditions. Guest execution and edits have separate
@@ -263,7 +264,9 @@ The experiment assigned 764 of 7,139 bodies and 16,219 of 1,881,413
 operations to Rust. Both cold SQLGlot executables were 61,990,440 bytes
 and matched the independent output with SHA-256
 `00c5fa84c975fa68abf28c2a92951fa5c966091c675e3b265c1d450444cd5125`.
-The edited executables reproduced all 58,121 expected bytes. Measured
+The edited executables reproduced all 58,121 expected bytes. On public Molt,
+370 of the edited build's 372 native worker receipts matched the cold build
+in full, including their original process IDs. Measured
 separately, cold SQLGlot guest execution took 2.18 s on public and 2.10 s
 on the experiment. The matched evidence is
 `source-frontend-20261202/native-product/matched-results.json`.
