@@ -319,6 +319,24 @@ because the JIT tier already owns its program's call graph:
    executables keep the ordinary link. This phase follows the JIT tier, which proves the
    function-level identity and the differential gate first.
 
+### Standalone developer executables on macOS arm64
+
+The system linker aligns the executable's import stubs to the Darwin arm64
+segment page (16 KiB) in the development profile. A small change in guest
+text can then leave the stubs and subsequent sections at the same addresses.
+Crossing an alignment boundary can still move them. The linker command is
+part of the existing final-link fingerprint.
+
+A two-function SQLGlot edit reused 370 of 372 application objects. With the
+previous layout, 13,676 of 15,135 4 KiB executable pages differed. The aligned
+pair differed on 25 pages. Both images remained 61,990,440 bytes and both
+guests matched CPython. Transferring those edits to a second Mac using the
+stock rsync delta protocol sent 54,453,519 and 181,239 bytes respectively.
+Each receiver reconstructed the exact signed executable. On an independent
+five-import edit both layouts changed three pages and sent 5,079 bytes.
+These figures measure publication locality. Producing the new executable
+still requires a full link.
+
 ## Costs
 
 ### Round two baseline and first-call compilation (2026-11-20)

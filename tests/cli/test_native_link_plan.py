@@ -200,6 +200,35 @@ def test_darwin_link_plans_use_admitted_target_without_arch_probe(
 
 
 @pytest.mark.parametrize(
+    ("arch", "profile", "linker", "expected"),
+    [
+        ("arm64", "dev", None, True),
+        ("arm64", "release", None, False),
+        ("x86_64", "dev", None, False),
+        ("arm64", "dev", "zig", False),
+        ("arm64", "dev", "lld", False),
+    ],
+)
+def test_native_dev_import_stub_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    arch: str,
+    profile: str,
+    linker: str | None,
+    expected: bool,
+) -> None:
+    plan = _plan(
+        monkeypatch,
+        tmp_path,
+        host_platform="darwin",
+        host_arch=arch,
+        profile=profile,
+        linker=linker,
+    )
+    assert ("-Wl,-sectalign,__TEXT,__stubs,4000" in plan.command) is expected
+
+
+@pytest.mark.parametrize(
     ("host_arch", "override"), [("arm64", "x86_64"), ("x86_64", "arm64")]
 )
 def test_darwin_arch_override_still_refuses_conflicting_admitted_target(

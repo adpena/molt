@@ -35,6 +35,7 @@ from molt.cli.runtime_native_codegen import NativeRuntimeCodegenBinding
 from molt.cli.runtime_identity_schema import RuntimeBuildIdentity
 from molt.cli.native_link_plan import (
     NativeLinkPlan,
+    NativeLinkerKind,
     NativeLinkOutput,
     NativeLinkSidecar,
     NativeSymbolStrip,
@@ -529,6 +530,15 @@ def _build_native_link_plan(
             dead_strip=policy.dead_strip,
         )
     )
+    if (
+        profile == "dev"
+        and target.object_format is NativeObjectFormat.MACHO
+        and target.arch == "aarch64"
+        and capabilities.linker is NativeLinkerKind.SYSTEM
+    ):
+        # The Darwin arm64 segment page is 16 KiB. Keep short __text edits
+        # within a page from retargeting calls to every following import stub.
+        link_cmd.append("-Wl,-sectalign,__TEXT,__stubs,4000")
     if policy.symbol_strip is NativeSymbolStrip.AT_LINK:
         link_cmd.extend(native_link_strip_flags(target))
     _append_darwin_runtime_frameworks(link_cmd, target=target)
