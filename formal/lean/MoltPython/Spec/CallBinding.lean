@@ -85,15 +85,16 @@ def callBindingOutputs (inputs : List Json) : Except String (List Json) :=
       | .ok bound => Json.mkObj [("return", toJson bound)]
       | .error .rejected => Json.mkObj [("raise", toJson "TypeError")])
 
-private inductive CapturedCode where
+private inductive CapturedFunction where
   | original | replacement
   deriving DecidableEq
 
-private inductive DefaultEdit where
+private inductive CapturedEdit where
   | unchanged | rebind | reset | emptyPos | emptyKw | customDict | reentrant | rebindAndReset
+  | replaceCode | replaceCodeAndRebind
   deriving DecidableEq
 
-private def decodeEdit : String → Except String DefaultEdit
+private def decodeEdit : String → Except String CapturedEdit
   | "none" => pure .unchanged
   | "rebind" => pure .rebind
   | "reset" => pure .reset
@@ -102,21 +103,38 @@ private def decodeEdit : String → Except String DefaultEdit
   | "dict-subclass" => pure .customDict
   | "reenter-key" => pure .reentrant
   | "rebind-and-reset" => pure .rebindAndReset
-  | _ => throw "unknown captured call default edit"
+  | "code" => pure .replaceCode
+  | "code-and-rebind" => pure .replaceCodeAndRebind
+  | _ => throw "unknown captured call metadata edit"
 
-private def retainCode (captured : CapturedCode) (edit : DefaultEdit) :
-    CapturedCode × CapturedCode :=
-  (captured, if edit == .rebind || edit == .rebindAndReset then .replacement else .original)
+private def retainFunction (captured : CapturedFunction) (edit : CapturedEdit) :
+    CapturedFunction × CapturedFunction :=
+  (captured, if edit == .rebind || edit == .rebindAndReset ||
+    edit == .replaceCodeAndRebind then .replacement else .original)
 
-private theorem argumentRebindDoesNotChangeCode (captured : CapturedCode) (edit : DefaultEdit) :
-    (retainCode captured edit).1 = captured := rfl
+private theorem argumentRebindDoesNotChangeFunction (captured : CapturedFunction) (edit : CapturedEdit) :
+    (retainFunction captured edit).1 = captured := rfl
+
+-- The callable object survives argument evaluation; its executable body need not.
+private def liveBody (captured : CapturedFunction) (edit : CapturedEdit) : String :=
+  match captured with
+  | .replacement => "replacement"
+  | .original =>
+    if edit == .replaceCode || edit == .replaceCodeAndRebind
+    then "updated" else "original"
+
+private theorem replaceCodeKeepsFunctionButChangesBody (edit : CapturedEdit)
+    (mutates : edit = .replaceCode ∨ edit = .replaceCodeAndRebind) :
+    (retainFunction .original edit).1 = .original ∧
+    liveBody (retainFunction .original edit).1 edit = "updated" := by
+  rcases mutates with h | h <;> subst edit <;> decide
 
 private structure LiveDefaults where
   positional : Option Int
   key : Option Int
   extra : Option Int
 
-private def defaultsAfterFirst : DefaultEdit → LiveDefaults
+private def defaultsAfterFirst : CapturedEdit → LiveDefaults
   | .reset | .rebindAndReset => ⟨some 7, some 11, some 13⟩
   | .emptyPos => ⟨none, some 3, some 4⟩
   | .emptyKw => ⟨some 2, none, none⟩
@@ -124,7 +142,7 @@ private def defaultsAfterFirst : DefaultEdit → LiveDefaults
   | .reentrant => ⟨some 2, some 41, some 43⟩
   | _ => ⟨some 2, some 3, some 4⟩
 
-private def lookupKeywordSlots (defaults : LiveDefaults) (edit : DefaultEdit)
+private def lookupKeywordSlots (defaults : LiveDefaults) (edit : CapturedEdit)
     (two explicit : Bool) : LiveDefaults × Bool :=
   let compare := edit == .reentrant && !explicit
   let extra := if compare then some 29 else if two && defaults.extra.isSome
@@ -147,8 +165,8 @@ private def capturedDefaultsProbe (row : Json) : Except String Json := do
   let explicit ← row.getObjValAs? Bool "explicit"
   if !["attribute", "alias", "replacement"].contains callee then
      throw "unknown captured call route"
-  let snapshot := if callee == "replacement" then CapturedCode.replacement else .original
-  let (captured, moduleCode) := retainCode snapshot edit
+  let snapshot := if callee == "replacement" then CapturedFunction.replacement else .original
+  let (captured, moduleFunction) := retainFunction snapshot edit
   let trace := ["first"] ++ (if two then ["second"] else []) ++
     (if explicit then ["keyword"] else [])
   let args : List Int := if two then [5, 6] else [5]
@@ -161,9 +179,9 @@ private def capturedDefaultsProbe (row : Json) : Except String Json := do
       let (defaults, compared) := lookupKeywordSlots (defaultsAfterFirst edit) edit two explicit
       let entered := trace ++ if compared then ["compare-key"] else []
       match bindCall (capturedSignature defaults) args kwargs with
-      | .ok bound => (entered ++ ["original"], returned (toJson bound.slots))
+      | .ok bound => (entered ++ [liveBody captured edit], returned (toJson bound.slots))
       | .error _ => (entered, toJson ["error", "TypeError"])
-  return .arr #[toJson pair.1, pair.2, toJson (moduleCode == .original)]
+  return .arr #[toJson pair.1, pair.2, toJson (moduleFunction == .original)]
 
 def capturedDefaultsOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM capturedDefaultsProbe

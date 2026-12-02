@@ -1,4 +1,4 @@
-"""A captured module function owns its identity, not a frozen defaults tuple."""
+"""Argument effects can update a captured function without replacing its identity."""
 from itertools import product
 from types import ModuleType
 
@@ -8,7 +8,7 @@ def cases():
             for callee, effect, two, explicit in product(
                 ("attribute", "alias", "replacement"),
                 ("none", "rebind", "reset", "empty-pos", "empty-kw",
-                 "dict-subclass", "reenter-key", "rebind-and-reset"),
+                 "dict-subclass", "reenter-key", "rebind-and-reset", "code", "code-and-rebind"),
                 (False, True), (False, True)))
 
 
@@ -18,6 +18,10 @@ def observe(row):
 
     def original(first, second=2, *, key=3, extra=4):
         trace.append("original")
+        return [first, second, key, extra]
+
+    def updated(first, second=47, *, key=53, extra=59):
+        trace.append("updated")
         return [first, second, key, extra]
 
     def replacement(*args, **kwargs):
@@ -44,7 +48,9 @@ def observe(row):
     def first():
         trace.append("first")
         effect = row["effect"]
-        if effect in ("rebind", "rebind-and-reset"):
+        if effect in ("code", "code-and-rebind"):
+            original.__code__ = updated.__code__
+        if effect in ("rebind", "rebind-and-reset", "code-and-rebind"):
             provider.fn = replacement
         if effect in ("reset", "rebind-and-reset"):
             original.__defaults__ = (7,)

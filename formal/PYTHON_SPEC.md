@@ -1257,8 +1257,11 @@ field paths. See [CPython's fallback slot](https://github.com/python/cpython/blo
 `call.captured_defaults` uses the same argument binder after modeling what
 a captured call reads live. Selecting the function before the arguments
 does not freeze its default values. Arguments can rebind the module name or
-edit the retained function; rebinding changes later lookups, not the selected
-code. Physical keyword default lookup ignores a dict subclass's Python
+edit the retained function. Rebinding the name changes later lookups, not
+the selected object. Replacing that object’s `__code__` during argument
+evaluation changes the body but leaves the retained object’s positional and
+keyword defaults in place. This models same-signature replacement; a new
+signature or closure shape is a separate boundary. Physical keyword default lookup ignores a dict subclass's Python
 item override. A callback that replaces the mapping can return the first
 key's old value while the next keyword parameter reads the replacement.
 The model distinguishes explicit keywords, positional completion and an
