@@ -132,3 +132,20 @@ include function body entries that share the Rust resident budget,
 multiple threads, source-admission identity, or persistence. Rust
 counterparts: [archive index transitions](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-backend/src/backend_process/daemon/cache/state.rs)
 and [shared resident owner](https://github.com/adpena/molt/blob/bee2b730831203868292da9c68bd6e9ea7e3da2f/runtime/molt-passes/src/resident_cache.rs).
+
+### Partial daemon body admission
+
+The resident archive model also checks sparse program-body leases. A
+complete request pins each needed resident generation in program order,
+including repeated body positions, before publishing uploaded bodies that
+can evict archive aliases. A partial request publishes its uploaded
+bodies for reuse but returns missing positions and no resident decode plan.
+A retry may then upload just the missing digest. The finite tests keep
+missing-position order, retry seeding and pinned lease lifetime separate;
+they do not prove retry liveness under memory pressure, actual decoding
+cost or filesystem behavior.
+
+This matches the current [daemon admission](https://github.com/adpena/molt/blob/164da120ccafcc0138ea27abbc8a57e2f245477b/runtime/molt-backend/src/backend_process/daemon/cache/shared.rs#L99-L126)
+and [document assembly](https://github.com/adpena/molt/blob/164da120ccafcc0138ea27abbc8a57e2f245477b/runtime/molt-backend/src/backend_process/daemon/compile/document.rs#L31-L60).
+Residency does not erase a program's target, source identity or digest
+validation. Model results are not compiled product receipts.

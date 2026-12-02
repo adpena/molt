@@ -174,4 +174,49 @@ module molt_resident_archive {
     .expect(state.cache.aliases.get(0) == 0 and state.cache.aliases.get(1) == 0)
     .expect(charged(state.cache) == 5)
     .expect(Inv)
+
+  // A program sends only some distinct body digests. Requested positions may
+  // repeat a digest; preserve positions rather than deduplicating the reply.
+  type ProgramLease = { pinned: List[int], missing: List[int] }
+  type AdmissionScan = { pinned: List[int], missing: List[int], position: int }
+
+  pure def admissionScan(c: Cache, order: List[int], shipped: Set[int]): AdmissionScan =
+    order.foldl({ pinned: List(), missing: List(), position: 0 }, (scan, key) => {
+      val advanced = { ...scan, position: scan.position + 1 }
+      val g = c.aliases.get(key)
+      if (shipped.contains(key)) advanced
+      else if (g < 0) { ...advanced, missing: scan.missing.append(scan.position) }
+      else { ...advanced, pinned: scan.pinned.append(g) }
+    })
+
+  pure def programLease(c: Cache, order: List[int], shipped: Set[int]): ProgramLease = {
+    val scan = admissionScan(c, order, shipped)
+    if (scan.missing.length() > 0) { pinned: List(), missing: scan.missing }
+    else { pinned: scan.pinned, missing: List() }
+  }
+
+  run programPinsBeforeUploadCanEvictTest = {
+    val cache = publish(Empty.cache, 0, -1, 4)
+    val held = programLease(cache, List(0, 1, 0), Set(1))
+    val afterward = publish(cache, 1, -1, 4)
+    init.expect(all {
+      held.missing == List(),
+      held.pinned == List(0, 0),
+      afterward.aliases.get(0) == -1,
+      afterward.bytes.get(0) == 4,
+    })
+  }
+
+  run partialProgramDoesNotDecodeAndSeedsRetryTest = {
+    val cache = publish(Empty.cache, 0, -1, 2)
+    val first = programLease(cache, List(0, 2, 1, 2), Set(1))
+    val seeded = publish(cache, 1, -1, 2)
+    val retry = programLease(seeded, List(0, 2, 1, 2), Set(2))
+    init.expect(all {
+      first.pinned == List(),
+      first.missing == List(1, 3),
+      retry.pinned == List(0, 1),
+      retry.missing == List(),
+    })
+  }
 }
