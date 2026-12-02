@@ -33,6 +33,7 @@ bind_repository_imports(__file__)
 from tools.generator_io import (  # noqa: E402
     display_path,
     generator_main,
+    ruff_format_source,
     rustfmt_source,
     rustfmt_sources,
     rustfmt_version,
@@ -44,6 +45,7 @@ from tools.wasm_abi_gen.attached_entries import (  # noqa: E402
     CALL_CENSUS_NAMES_RS,
     render_attached_entries,
 )
+from tools.wasm_abi_gen import compiled_declaration  # noqa: E402
 from tools.wasm_abi_gen.execution_context import (  # noqa: E402
     render_rust_context_abi,
     render_context_storage,
@@ -95,7 +97,12 @@ from tools.wasm_abi_gen.paths import (  # noqa: E402
 )
 
 
-GENERATOR_CACHE_VERSION = "wasm-abi-render-v10"
+GENERATOR_CACHE_VERSION = "wasm-abi-render-v11"
+OUT_DECLARATION_PY = ROOT / "src/molt/_compiled_declaration_generated.py"
+OUT_DECLARATION_RS = (
+    ROOT
+    / "runtime/molt-runtime/src/builtins/functions/function_abi/declaration_wire_generated.rs"
+)
 
 
 def _attached_entry_output_paths() -> tuple[Path, ...]:
@@ -133,6 +140,8 @@ OUTPUT_PATHS: tuple[Path, ...] = (
     OUT_WASM_SOCKET_ABI_RS,
     OUT_JS_SOCKET_ABI,
     OUT_ALLOWED_IMPORTS,
+    OUT_DECLARATION_PY,
+    OUT_DECLARATION_RS,
 )
 
 
@@ -1712,6 +1721,13 @@ def render_js_socket_abi(data: dict) -> str:
 def render_outputs(data: dict) -> dict[Path, str]:
     """Render every output from a loaded manifest, bypassing the render cache."""
     outputs: dict[Path, str] = {}
+    declaration = compiled_declaration.declaration_schema(data)
+    outputs[OUT_DECLARATION_PY] = ruff_format_source(
+        compiled_declaration.render_python(declaration), path=OUT_DECLARATION_PY
+    )
+    outputs[OUT_DECLARATION_RS] = rustfmt_source(
+        compiled_declaration.render_rust(declaration), label=OUT_DECLARATION_RS.name
+    )
     outputs[OUT_RUNTIME_CALLABLES_RS] = render_runtime_callables_rs(data)
     outputs[OUT_RUNTIME_CALLABLE_KEYS_RS] = render_runtime_callable_keys_rs(data)
     outputs[OUT_RUNTIME_CALLABLE_ABI_RS] = rustfmt_source(

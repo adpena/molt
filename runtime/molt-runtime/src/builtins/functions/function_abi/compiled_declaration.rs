@@ -1,13 +1,15 @@
 //! Materialize a source callable's static facts only when its code slot is empty.
 
 use super::{
-    FunctionMetadata, function_metadata_target, function_set_globals_from_module_name,
-    initialize_function_metadata, set_function_declaration_attributes,
+    FunctionMetadata,
+    declaration_wire_generated::{Declaration, Names},
+    function_metadata_target, function_set_globals_from_module_name, initialize_function_metadata,
+    set_function_declaration_attributes,
 };
 use crate::object::backing::{tracked_vec_box_from_raw, tracked_vec_box_with_capacity};
 use crate::object::layout::{
-    CodeExecutionKind, code_declaration_is_published, code_doc_bits, code_name_bits,
-    code_qualname_bits, function_code_bits, prepare_function_code_bits,
+    code_declaration_is_published, code_doc_bits, code_name_bits, code_qualname_bits,
+    function_code_bits, prepare_function_code_bits,
 };
 use crate::object::seq_access::{
     PinnedSequenceItem, PinnedSequenceSnapshot, with_immutable_tuple_slice,
@@ -17,50 +19,6 @@ use crate::{
     alloc_tuple, bytes_data, bytes_len, exception_pending, obj_from_bits, object_type_id,
     raise_exception, record_memory_error_without_allocation, runtime_state,
 };
-
-#[derive(Clone, Copy)]
-struct DeclarationBytes<'a>(&'a [u8]);
-
-impl<'a> DeclarationBytes<'a> {
-    fn word(&mut self) -> Option<u32> {
-        let (value, rest) = self.0.split_first_chunk::<4>()?;
-        self.0 = rest;
-        Some(u32::from_le_bytes(*value))
-    }
-
-    fn byte(&mut self) -> Option<u8> {
-        let (value, rest) = self.0.split_first()?;
-        self.0 = rest;
-        Some(*value)
-    }
-
-    fn string(&mut self) -> Option<Option<&'a [u8]>> {
-        let len = self.word()?;
-        if len == u32::MAX {
-            return Some(None);
-        }
-        let (value, rest) = self.0.split_at_checked(len as usize)?;
-        if !crate::builtins::strings::is_wtf8(value) {
-            return None;
-        }
-        self.0 = rest;
-        Some(Some(value))
-    }
-
-    fn names(&mut self) -> Option<Names<'a>> {
-        let len = self.word()? as usize;
-        let start = *self;
-        for _ in 0..len {
-            self.string()??;
-        }
-        Some(Names { len, start })
-    }
-}
-
-struct Names<'a> {
-    len: usize,
-    start: DeclarationBytes<'a>,
-}
 
 type Owned<'a, 'py> = PinnedSequenceItem<'a, 'py>;
 
@@ -79,13 +37,8 @@ impl Names<'_> {
             return None;
         };
         let mut words = unsafe { tracked_vec_box_from_raw(words) };
-        let mut reader = self.start;
         let initialized = (|| {
-            for _ in 0..self.len {
-                let text = reader
-                    .string()
-                    .flatten()
-                    .expect("admitted declaration names");
+            for text in self.iter() {
                 words.push(own_ptr(py, alloc_string(py, text))?.into_bits());
             }
             Some(())
@@ -96,76 +49,15 @@ impl Names<'_> {
     }
 }
 
-struct Declaration<'a> {
-    first_line: u32,
-    posonly: u32,
-    positional: usize,
-    keyword_only: usize,
-    execution: CodeExecutionKind,
-    vararg: bool,
-    varkw: bool,
-    name: &'a [u8],
-    qualname: &'a [u8],
-    filename: &'a [u8],
-    doc: Option<&'a [u8]>,
-    varnames: Names<'a>,
-    code_names: Names<'a>,
-    freevars: Names<'a>,
-    cellvars: Names<'a>,
-}
-
-impl<'a> Declaration<'a> {
-    fn read(bytes: &'a [u8]) -> Option<Self> {
-        let mut input = DeclarationBytes(bytes);
-        let first_line = input.word()?;
-        let posonly = input.word()?;
-        let positional = input.word()? as usize;
-        let keyword_only = input.word()? as usize;
-        let execution = match input.byte()? {
-            0 => CodeExecutionKind::Direct,
-            1 => CodeExecutionKind::Generator,
-            2 => CodeExecutionKind::Coroutine,
-            3 => CodeExecutionKind::AsyncGenerator,
-            _ => return None,
-        };
-        let flags = input.byte()?;
-        let vararg = flags & 1 != 0;
-        let varkw = flags & 2 != 0;
-        let name = input.string()??;
-        let qualname = input.string()??;
-        let filename = input.string()??;
-        let doc = input.string()?;
-        let varnames = input.names()?;
-        let code_names = input.names()?;
-        let freevars = input.names()?;
-        let cellvars = input.names()?;
-        let parameters = positional
+impl Declaration<'_> {
+    fn parameter_layout(&self) -> Option<(usize, usize)> {
+        let positional = self.positional as usize;
+        let keyword_only = self.keyword_only as usize;
+        let extent = positional
             .checked_add(keyword_only)?
-            .checked_add(usize::from(vararg) + usize::from(varkw))?;
-        if !input.0.is_empty()
-            || flags > 3
-            || posonly as usize > positional
-            || parameters > varnames.len
-        {
-            return None;
-        }
-        Some(Self {
-            first_line,
-            posonly,
-            positional,
-            keyword_only,
-            execution,
-            vararg,
-            varkw,
-            name,
-            qualname,
-            filename,
-            doc,
-            varnames,
-            code_names,
-            freevars,
-            cellvars,
-        })
+            .checked_add(usize::from(self.vararg) + usize::from(self.varkw))?;
+        (self.posonly <= self.positional && extent <= self.varnames.len)
+            .then_some((positional, keyword_only))
     }
 
     fn create<'a1, 'py>(
@@ -178,6 +70,14 @@ impl<'a> Declaration<'a> {
         locations: u64,
     ) -> Option<Owned<'a1, 'py>> {
         let none = MoltObject::none().bits();
+        let Some((positional, keyword_only)) = self.parameter_layout() else {
+            raise_exception::<u64>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid compiled declaration parameter layout",
+            );
+            return None;
+        };
         let name = own_ptr(py, alloc_string(py, self.name))?;
         let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
         let filename = own_ptr(py, alloc_string(py, self.filename))?;
@@ -194,8 +94,8 @@ impl<'a> Declaration<'a> {
             .expect("owned tuple");
         let (positional, kwonly, vararg, varkw) = unsafe {
             with_immutable_tuple_slice(varnames_ptr, |names| {
-                let posonly_end = self.positional;
-                let keyword_end = posonly_end + self.keyword_only;
+                let posonly_end = positional;
+                let keyword_end = posonly_end + keyword_only;
                 Some((
                     own_ptr(py, alloc_tuple(py, &names[..posonly_end]))?,
                     own_ptr(py, alloc_tuple(py, &names[posonly_end..keyword_end]))?,
@@ -223,9 +123,9 @@ impl<'a> Declaration<'a> {
                 locations,
                 varnames.bits(),
                 code_names.bits(),
-                self.positional as u64,
+                u64::from(self.positional),
                 u64::from(self.posonly),
-                self.keyword_only as u64,
+                u64::from(self.keyword_only),
             ),
         )?;
         initialize_function_metadata(
@@ -297,6 +197,27 @@ fn reuse(
     !exception_pending(py)
 }
 
+fn reconcile_reentrant_publication<'a, 'py>(
+    py: &'a PyToken<'py>,
+    slot: &crate::builtins::frames::CompiledCodeSlot,
+    function: *mut u8,
+    code: Owned<'a, 'py>,
+) -> Option<Owned<'a, 'py>> {
+    // Metadata installation can release a callable-cache edge. If its
+    // finalizer reentered the same declaration, that evaluation may have
+    // already published its code. Take an owned edge before touching either
+    // function and keep the namespace and defaults of this evaluation.
+    let published = slot.acquire_code(py);
+    if published == 0 {
+        return Some(code);
+    }
+    let published = unsafe { Owned::from_owned_bits(py, published) };
+    let prepared =
+        unsafe { prepare_function_code_bits(py, function, published.bits(), None, None) }.ok()?;
+    unsafe { prepared.publish(py, function).release(py) };
+    (!exception_pending(py)).then_some(published)
+}
+
 #[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
 pub(super) fn initialize(
     py: &PyToken<'_>,
@@ -362,18 +283,139 @@ pub(super) fn initialize(
     else {
         return none;
     };
-    // Publication may release a callable-cache edge. If the finalizer entered
-    // this same declaration, use the code it has already installed in the slot.
-    let published = slot.acquire_code(py);
-    if published != 0 {
-        let published = unsafe { Owned::from_owned_bits(py, published) };
-        let Ok(prepared) =
-            (unsafe { prepare_function_code_bits(py, function, published.bits(), None, None) })
-        else {
-            return none;
-        };
-        unsafe { prepared.publish(py, function).release(py) };
-        return published.into_bits();
+    reconcile_reentrant_publication(py, slot, function, code).map_or(none, Owned::into_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::layout::CodeExecutionKind;
+
+    fn fixture() -> Vec<u8> {
+        include_str!("../../../../../../tests/fixtures/compiled_declaration_wire.hex")
+            .trim()
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 16).unwrap())
+            .collect()
     }
-    code.into_bits()
+
+    #[test]
+    fn compiled_declaration_wire_decodes_golden_vector_and_refuses_truncation() {
+        let bytes = fixture();
+        let declaration = Declaration::read(&bytes).expect("golden declaration");
+        assert_eq!(declaration.first_line, 17);
+        assert_eq!(declaration.posonly, 1);
+        assert_eq!(declaration.parameter_layout(), Some((2, 1)));
+        assert_eq!(declaration.execution, CodeExecutionKind::Generator);
+        assert!(declaration.vararg && declaration.varkw);
+        assert_eq!(declaration.name, "λ".as_bytes());
+        assert_eq!(declaration.qualname, "outer.<locals>.λ".as_bytes());
+        assert_eq!(declaration.filename, b"x.py");
+        assert_eq!(declaration.doc, None);
+        assert_eq!(
+            declaration.varnames.iter().collect::<Vec<_>>(),
+            [b"a".as_slice(), b"b", b"k", b"args", b"kwargs", b"local"]
+        );
+        assert_eq!(
+            declaration.code_names.iter().next(),
+            Some(b"attribute".as_slice())
+        );
+        assert_eq!(declaration.freevars.iter().next(), Some(b"free".as_slice()));
+        assert_eq!(declaration.cellvars.iter().next(), Some(b"cell".as_slice()));
+        for len in 0..bytes.len() {
+            assert!(
+                Declaration::read(&bytes[..len]).is_none(),
+                "prefix of {len} bytes"
+            );
+        }
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(Declaration::read(&trailing).is_none());
+    }
+
+    #[test]
+    fn compiled_declaration_wire_refuses_mutated_field_kinds() {
+        let bytes = fixture();
+        for (index, value) in [
+            (16, 4),    // unknown execution kind
+            (17, 4),    // unknown flag
+            (18, 255),  // invalid required string length
+            (22, 255),  // invalid WTF-8
+            (24, 255),  // invalid qualified name length
+            (45, 255),  // invalid filename length
+            (53, 254),  // invalid optional string length
+            (57, 255),  // invalid variable-name count
+            (103, 255), // invalid code-name count
+            (120, 255), // invalid free-variable count
+            (132, 255), // invalid cell-variable count
+        ] {
+            let mut altered = bytes.clone();
+            altered[index] = value;
+            assert!(Declaration::read(&altered).is_none(), "byte {index}");
+        }
+        for index in [4, 8, 12] {
+            let mut altered = bytes.clone();
+            altered[index] = 255;
+            let declaration = Declaration::read(&altered).unwrap();
+            assert_eq!(declaration.parameter_layout(), None);
+        }
+        let mut surrogate = bytes;
+        surrogate.splice(53..57, [3, 0, 0, 0, 0xed, 0xa0, 0x80]);
+        assert_eq!(
+            Declaration::read(&surrogate).unwrap().doc,
+            Some(&[0xed, 0xa0, 0x80][..])
+        );
+    }
+
+    #[test]
+    fn compiled_declaration_keeps_code_published_during_outer_initialization() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            let bytes = fixture();
+            let declaration = Declaration::read(&bytes).unwrap();
+            let none = MoltObject::none().bits();
+            let arity = MoltObject::from_int(5).bits();
+            let fresh = |default| {
+                let function = super::super::molt_function_new_unreachable_attached_body(py, arity);
+                let owner = unsafe { Owned::from_owned_bits(py, function) };
+                let pointer = obj_from_bits(function).as_ptr().unwrap();
+                let code = declaration
+                    .create(py, pointer, none, default, none, none)
+                    .unwrap();
+                (owner, pointer, code)
+            };
+            let defaults = |value| {
+                own_ptr(py, alloc_tuple(py, &[MoltObject::from_int(value).bits()])).unwrap()
+            };
+            let outer_defaults = defaults(11);
+            let inner_defaults = defaults(29);
+            let (_outer, outer_ptr, outer_code) = fresh(outer_defaults.bits());
+            let (_inner, inner_ptr, inner_code) = fresh(inner_defaults.bits());
+            assert_ne!(outer_code.bits(), inner_code.bits());
+
+            // The inner evaluation publishes while the outer evaluation is
+            // still between creation of its code and its publication to callers.
+            let globals = own_ptr(py, crate::alloc_dict_with_pairs(py, &[])).unwrap();
+            let id =
+                crate::test_support::publish_test_code_slot(py, inner_code.bits(), globals.bits());
+            let slot = &runtime_state(py).code_slots.get().unwrap()[id as usize];
+            let code = reconcile_reentrant_publication(py, slot, outer_ptr, outer_code).unwrap();
+            assert_eq!(code.bits(), inner_code.bits());
+            crate::molt_code_slot_set_attached_body(py, id, code.bits(), globals.bits());
+            assert!(!exception_pending(py));
+            assert_eq!(unsafe { function_code_bits(outer_ptr) }, unsafe {
+                function_code_bits(inner_ptr)
+            });
+            use crate::object::function_metadata::{FunctionMetadataField, metadata_bits};
+            assert_eq!(
+                unsafe { metadata_bits(outer_ptr, FunctionMetadataField::Defaults) },
+                Some(outer_defaults.bits())
+            );
+            assert_eq!(
+                unsafe { metadata_bits(inner_ptr, FunctionMetadataField::Defaults) },
+                Some(inner_defaults.bits())
+            );
+        });
+    }
 }

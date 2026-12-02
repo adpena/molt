@@ -1,0 +1,284 @@
+"""Render the typed producer and reader of the compiled callable declaration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str
+    kind: str
+    bits: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class DeclarationSchema:
+    absent_string: int
+    fields: tuple[Field, ...]
+    execution_kinds: tuple[tuple[str, str, int], ...]
+
+
+_SCALARS = {"u32": "I", "execution_kind": "B", "flags": "B"}
+_VARIABLE = {"string", "optional_string", "names"}
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def declaration_schema(data: dict) -> DeclarationSchema:
+    raw = data.get("compiled_declaration")
+    if (
+        not isinstance(raw, dict)
+        or raw.keys() != {"encoding", "absent_string", "fields", "execution_kinds"}
+        or raw["encoding"] != "little-endian-u32-length-v1"
+    ):
+        raise ValueError("invalid compiled declaration encoding")
+    absent = raw["absent_string"]
+    if type(absent) is not int or not (0 < absent < 2**32):
+        raise ValueError("invalid compiled declaration absent string sentinel")
+    rows = raw["fields"]
+    kinds = raw["execution_kinds"]
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or not isinstance(kinds, list)
+        or not kinds
+    ):
+        raise ValueError("compiled declaration requires fields and execution kinds")
+    fields: list[Field] = []
+    names: set[str] = set()
+    variable = False
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
+            raise ValueError("invalid compiled declaration field")
+        kind = row["kind"]
+        expected = {"name", "kind", "bits"} if kind == "flags" else {"name", "kind"}
+        if (
+            row.keys() != expected
+            or not isinstance(row["name"], str)
+            or not _IDENT.fullmatch(row["name"])
+        ):
+            raise ValueError("invalid compiled declaration field name")
+        if (
+            kind not in _SCALARS
+            and kind not in _VARIABLE
+            or (variable and kind in _SCALARS)
+        ):
+            raise ValueError(
+                "compiled declaration requires scalar fields before variable fields"
+            )
+        variable |= kind in _VARIABLE
+        flags = row.get("bits", {})
+        if (
+            not isinstance(flags, dict)
+            or (kind == "flags" and not flags)
+            or any(
+                not _IDENT.fullmatch(flag) or type(bit) is not int or not 0 <= bit < 8
+                for flag, bit in flags.items()
+            )
+            or len(set(flags.values())) != len(flags)
+        ):
+            raise ValueError("invalid compiled declaration flag bits")
+        new_names = {row["name"], *flags}
+        if len(new_names) != len(flags) + 1 or names & new_names:
+            raise ValueError("duplicate compiled declaration field")
+        names.update(new_names)
+        fields.append(Field(row["name"], kind, tuple(flags.items())))
+    execution = []
+    for row in kinds:
+        if (
+            not isinstance(row, dict)
+            or row.keys() != {"python", "rust", "value"}
+            or not all(
+                isinstance(row[key], str) and _IDENT.fullmatch(row[key])
+                for key in ("python", "rust")
+            )
+            or type(row["value"]) is not int
+            or not 0 <= row["value"] < 256
+        ):
+            raise ValueError("invalid compiled declaration execution kind")
+        execution.append((row["python"], row["rust"], row["value"]))
+    if any(len(set(column)) != len(execution) for column in zip(*execution)):
+        raise ValueError("duplicate compiled declaration execution kind")
+    return DeclarationSchema(absent, tuple(fields), tuple(execution))
+
+
+_PY_TYPES = {
+    "u32": "int",
+    "execution_kind": "FunctionKind",
+    "string": "str",
+    "optional_string": "str | None",
+    "names": "tuple[str, ...]",
+}
+
+
+def render_python(schema: DeclarationSchema) -> str:
+    header = "<" + "".join(
+        _SCALARS[field.kind] for field in schema.fields if field.kind in _SCALARS
+    )
+    parameters: list[str] = []
+    words: list[str] = []
+    writes: list[str] = []
+    for field in schema.fields:
+        if field.kind == "flags":
+            parameters.extend(f"{name}: bool" for name, _ in field.bits)
+            words.append(
+                " | ".join(f"(int({name}) << {bit})" for name, bit in field.bits)
+            )
+            continue
+        parameters.append(f"{field.name}: {_PY_TYPES[field.kind]}")
+        match field.kind:
+            case "u32":
+                words.append(field.name)
+            case "execution_kind":
+                words.append(f"execution_kind_word({field.name})")
+            case "string" | "optional_string":
+                writes.append(f"    write_string({field.name})\n")
+            case "names":
+                writes.append(
+                    f"    packet.extend(_WORD.pack(len({field.name})))\n"
+                    f"    for text in {field.name}:\n"
+                    "        write_string(text)\n"
+                )
+    kinds = "".join(
+        f"    FunctionKind.{python}: {value},\n"
+        for python, _, value in schema.execution_kinds
+    )
+    args = "".join(f"    {parameter},\n" for parameter in parameters)
+    return f"""# @generated by tools/gen_wasm_abi.py from runtime/runtime_abi.toml.
+from struct import Struct
+
+from molt.compiler_analysis.python_function_kind import FunctionKind
+
+_HEADER = Struct({header!r})
+_WORD = Struct("<I")
+_ABSENT_STRING = {schema.absent_string}
+_EXECUTION_KIND = {{
+{kinds}}}
+
+
+def execution_kind_word(kind: FunctionKind) -> int:
+    return _EXECUTION_KIND[kind]
+
+
+def encode(*,
+{args}) -> bytes:
+    packet = bytearray(_HEADER.pack({", ".join(words)}))
+
+    def write_string(value: str | None) -> None:
+        if value is None:
+            packet.extend(_WORD.pack(_ABSENT_STRING))
+            return
+        data = value.encode("utf-8", errors="surrogatepass")
+        if len(data) >= _ABSENT_STRING:
+            raise ValueError("compiled declaration string is too long")
+        packet.extend(_WORD.pack(len(data)))
+        packet.extend(data)
+
+{"".join(writes)}    return bytes(packet)
+"""
+
+
+_RS_FIELDS = {
+    "u32": ("u32", "reader.word()?"),
+    "execution_kind": (
+        "CodeExecutionKind",
+        "execution_kind(u64::from(reader.byte()?))?",
+    ),
+    "string": ("&'a [u8]", "reader.string()??"),
+    "optional_string": ("Option<&'a [u8]>", "reader.string()?"),
+    "names": ("Names<'a>", "reader.names()?"),
+}
+
+
+def render_rust(schema: DeclarationSchema) -> str:
+    fields: list[tuple[str, str]] = []
+    reads: list[str] = []
+    for field in schema.fields:
+        if field.kind == "flags":
+            mask = sum(1 << bit for _, bit in field.bits)
+            reads.append(f"        let {field.name} = reader.byte()?;\n")
+            reads.append(f"        if {field.name} & !{mask} != 0 {{ return None; }}\n")
+            for name, bit in field.bits:
+                fields.append((name, "bool"))
+                reads.append(f"        let {name} = {field.name} & {1 << bit} != 0;\n")
+        else:
+            type_, value = _RS_FIELDS[field.kind]
+            fields.append((field.name, type_))
+            reads.append(f"        let {field.name} = {value};\n")
+    kinds = "".join(
+        f"        {value} => Some(CodeExecutionKind::{rust}),\n"
+        for _, rust, value in schema.execution_kinds
+    )
+    members = "".join(f"    pub(super) {name}: {type_},\n" for name, type_ in fields)
+    values = ", ".join(name for name, _ in fields)
+    return f"""// @generated by tools/gen_wasm_abi.py from runtime/runtime_abi.toml.
+use crate::object::layout::CodeExecutionKind;
+
+pub(super) fn execution_kind(value: u64) -> Option<CodeExecutionKind> {{
+    match value {{
+{kinds}        _ => None,
+    }}
+}}
+
+#[derive(Clone, Copy)]
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {{
+    fn word(&mut self) -> Option<u32> {{
+        let (value, rest) = self.0.split_first_chunk::<4>()?;
+        self.0 = rest;
+        Some(u32::from_le_bytes(*value))
+    }}
+
+    fn byte(&mut self) -> Option<u8> {{
+        let (value, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(*value)
+    }}
+
+    fn string(&mut self) -> Option<Option<&'a [u8]>> {{
+        let len = self.word()?;
+        if len == {schema.absent_string} {{
+            return Some(None);
+        }}
+        let (value, rest) = self.0.split_at_checked(len as usize)?;
+        if !crate::builtins::strings::is_wtf8(value) {{
+            return None;
+        }}
+        self.0 = rest;
+        Some(Some(value))
+    }}
+
+    fn names(&mut self) -> Option<Names<'a>> {{
+        let len = self.word()? as usize;
+        let start = *self;
+        for _ in 0..len {{
+            self.string()??;
+        }}
+        Some(Names {{ len, start }})
+    }}
+}}
+
+pub(super) struct Names<'a> {{
+    pub(super) len: usize,
+    start: Reader<'a>,
+}}
+
+impl<'a> Names<'a> {{
+    pub(super) fn iter(&self) -> impl Iterator<Item = &'a [u8]> {{
+        let mut reader = self.start;
+        (0..self.len).map(move |_| reader.string().flatten().expect("validated declaration name"))
+    }}
+}}
+
+pub(super) struct Declaration<'a> {{
+{members}}}
+
+impl<'a> Declaration<'a> {{
+    pub(super) fn read(bytes: &'a [u8]) -> Option<Self> {{
+        let mut reader = Reader(bytes);
+{"".join(reads)}        reader.0.is_empty().then_some(Self {{ {values} }})
+    }}
+}}
+"""

@@ -173,7 +173,9 @@ execution of the same declaration can reuse its signature and lexical layout.
 Each execution allocates its own function and closure and runs annotations,
 decorators and namespace stores at their ordinary source positions.
 
-The declaration bytes contain four little-endian 32-bit words for first line,
+`runtime/runtime_abi.toml` owns the declaration format. The ABI generator
+emits the typed Python producer and Rust reader from that schema. The
+declaration bytes contain four little-endian 32-bit words for first line,
 positional-only count, positional count and keyword-only count, followed by
 one byte each for execution kind and variadic flags. Length-prefixed WTF-8
 strings carry name, qualified name, filename and optional docstring, then the

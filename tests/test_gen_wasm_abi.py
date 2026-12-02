@@ -3539,3 +3539,27 @@ def test_runtime_fn_refuses_a_machine_type_its_runtime_export_contradicts(
     monkeypatch.setattr(manifest, "_rust_export_signatures", signatures)
     with pytest.raises(manifest.WasmAbiManifestError, match="molt_load_super_method"):
         manifest.runtime_fn_specs(data)
+
+
+def test_compiled_declaration_producer_preserves_the_wire_vector() -> None:
+    from molt._compiled_declaration_generated import encode
+    from molt.compiler_analysis.python_function_kind import FunctionKind
+
+    fixture = Path(__file__).with_name("fixtures") / "compiled_declaration_wire.hex"
+    assert encode(
+        first_line=17,
+        posonly=1,
+        positional=2,
+        keyword_only=1,
+        execution=FunctionKind.GENERATOR,
+        vararg=True,
+        varkw=True,
+        name="λ",
+        qualname="outer.<locals>.λ",
+        filename="x.py",
+        doc=None,
+        varnames=("a", "b", "k", "args", "kwargs", "local"),
+        code_names=("attribute",),
+        freevars=("free",),
+        cellvars=("cell",),
+    ) == bytes.fromhex(fixture.read_text(encoding="ascii"))

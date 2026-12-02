@@ -19,10 +19,11 @@ from molt.builtin_callables import BUILTIN_FUNC_SPECS
 from molt.compiler_analysis.python_imports import normalize_stdlib_module_name
 from molt.compiler_analysis.python_call_arguments import call_form
 
+from molt._compiled_declaration_generated import encode, execution_kind_word
+
 import ast
 import json
 from dataclasses import dataclass
-from struct import Struct
 from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence, TypeVar
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -95,56 +96,25 @@ class MaterializedFunctionMetadata:
     cellvars: tuple[str, ...]
 
 
-_DECLARATION_HEADER = Struct("<IIIIBB")
-_DECLARATION_LENGTH = Struct("<I")
-
-
 def _compiled_declaration(metadata: MaterializedFunctionMetadata) -> bytes:
     """Encode the immutable declaration read by the compiled code constructor."""
-    vararg = metadata.vararg is not None
-    varkw = metadata.varkw is not None
-    kind = {
-        FunctionKind.SYNC: 0,
-        FunctionKind.GENERATOR: 1,
-        FunctionKind.ASYNC: 2,
-        FunctionKind.ASYNC_GENERATOR: 3,
-    }[metadata.execution_kind]
-    packet = bytearray(
-        _DECLARATION_HEADER.pack(
-            metadata.trace_lineno,
-            len(metadata.posonly_params),
-            len(metadata.posonly_params) + len(metadata.pos_or_kw_params),
-            len(metadata.kwonly_params),
-            kind,
-            int(vararg) | (int(varkw) << 1),
-        )
+    return encode(
+        first_line=metadata.trace_lineno,
+        posonly=len(metadata.posonly_params),
+        positional=len(metadata.posonly_params) + len(metadata.pos_or_kw_params),
+        keyword_only=len(metadata.kwonly_params),
+        execution=metadata.execution_kind,
+        vararg=metadata.vararg is not None,
+        varkw=metadata.varkw is not None,
+        name=metadata.name,
+        qualname=metadata.qualname,
+        filename=metadata.trace_filename,
+        doc=metadata.docstring,
+        varnames=metadata.varnames,
+        code_names=metadata.code_names,
+        freevars=metadata.freevars,
+        cellvars=metadata.cellvars,
     )
-
-    def put_string(value: str | None) -> None:
-        if value is None:
-            packet.extend(b"\xff\xff\xff\xff")
-            return
-        data = value.encode("utf-8", errors="surrogatepass")
-        packet.extend(_DECLARATION_LENGTH.pack(len(data)))
-        packet.extend(data)
-
-    for text in (
-        metadata.name,
-        metadata.qualname,
-        metadata.trace_filename,
-        metadata.docstring,
-    ):
-        put_string(text)
-    for names in (
-        metadata.varnames,
-        metadata.code_names,
-        metadata.freevars,
-        metadata.cellvars,
-    ):
-        packet.extend(_DECLARATION_LENGTH.pack(len(names)))
-        for text in names:
-            put_string(text)
-    return bytes(packet)
 
 
 class FunctionMetadataEmitter(Protocol[_MetadataValue]):
@@ -295,12 +265,7 @@ def emit_materialized_function_metadata(
             ]
         )
 
-    execution_kind = {
-        FunctionKind.SYNC: 0,
-        FunctionKind.GENERATOR: 1,
-        FunctionKind.ASYNC: 2,
-        FunctionKind.ASYNC_GENERATOR: 3,
-    }[metadata.execution_kind]
+    execution_kind = execution_kind_word(metadata.execution_kind)
     metadata_tuple = emitter.tuple_new(
         list(
             ordered_function_metadata_values(

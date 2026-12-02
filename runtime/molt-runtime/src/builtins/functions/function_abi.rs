@@ -13,6 +13,7 @@ use crate::runtime_flags::{self, RuntimeFlag};
 use molt_codegen_abi::is_runtime_callable_key;
 
 mod compiled_declaration;
+mod declaration_wire_generated;
 
 /// A runtime callable's key, as stored in a function object's identity word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1544,18 +1545,16 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
             );
         }
 
-        let execution_kind = match obj_from_bits(metadata[11]).as_int() {
-            Some(0) => crate::object::layout::CodeExecutionKind::Direct,
-            Some(1) => crate::object::layout::CodeExecutionKind::Generator,
-            Some(2) => crate::object::layout::CodeExecutionKind::Coroutine,
-            Some(3) => crate::object::layout::CodeExecutionKind::AsyncGenerator,
-            _ => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "metadata execution kind must be an int in range 0..=3",
-                );
-            }
+        let Some(execution_kind) = obj_from_bits(metadata[11])
+            .as_int()
+            .and_then(|value| u64::try_from(value).ok())
+            .and_then(declaration_wire_generated::execution_kind)
+        else {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "metadata execution kind must be an int in range 0..=3",
+            );
         };
 
         initialize_function_metadata(
