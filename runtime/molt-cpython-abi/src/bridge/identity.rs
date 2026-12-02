@@ -370,10 +370,20 @@ impl ObjectBridge {
         &self,
         pointer: *mut PyObject,
     ) -> Result<Option<MoltValueHandle>, ()> {
+        self.resolve_semantic_handle(pointer, true)
+    }
+
+    fn resolve_semantic_handle(
+        &self,
+        pointer: *mut PyObject,
+        admit_unbound: bool,
+    ) -> Result<Option<MoltValueHandle>, ()> {
         if let Some(bits) = pyobj_to_handle_static(pointer) {
             return Ok(Some(MoltValueHandle(bits)));
         }
-        self.admit_lazy_static_type(pointer)?;
+        if admit_unbound {
+            self.admit_lazy_static_type(pointer)?;
+        }
         let address = self.address_shard(pointer.addr()).lock();
         let record = address.numeric_carriers.get(&pointer.addr()).copied();
         let Some(record) = record else {
@@ -384,6 +394,9 @@ impl ObjectBridge {
             return Ok(self.managed_handle_for_pyobj(pointer).map(MoltValueHandle));
         };
         drop(address);
+        if !admit_unbound && record.bits.is_none() {
+            return Ok(None);
+        }
         // Only a standalone numeric crossing needs adoption custody. Already
         // managed/direct/static values retain their existing lookup cost.
         let _gil = crate::hooks::RuntimeGilGuard::ensure();
@@ -483,6 +496,17 @@ impl ObjectBridge {
     pub fn observed_handle_for_pyobj(&self, ptr: *mut PyObject) -> Option<MoltValueHandle> {
         let value = self.semantic_handle_for_pyobj(ptr).ok()??;
         self.prepare_runtime_value(value, RuntimeValueAccess::Observe)
+    }
+
+    /// Publish mutations on a retained callback operand that already has a
+    /// runtime handle. An unbound C object has nothing to publish.
+    pub(crate) fn observe_callback_operand(&self, pointer: *mut PyObject) -> Result<bool, ()> {
+        let Some(value) = self.resolve_semantic_handle(pointer, false)? else {
+            return Ok(false);
+        };
+        self.prepare_runtime_value(value, RuntimeValueAccess::Observe)
+            .map(|_| true)
+            .ok_or(())
     }
 
     pub(crate) fn prepare_runtime_value(

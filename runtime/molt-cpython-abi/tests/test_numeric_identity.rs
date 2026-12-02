@@ -5,7 +5,7 @@ mod support;
 use molt_cpython_abi::hooks::{OwnedHandleResult, STUB_HOOKS};
 use molt_cpython_abi::{
     abi_types::*,
-    api::{errors, numbers, refcount},
+    api::{callback::CallbackOperands, errors, numbers, object, refcount},
     bridge::{self, GLOBAL_BRIDGE},
 };
 use molt_lang_obj_model::MoltObject;
@@ -143,6 +143,30 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         );
         bridge::molt_capi_any_incref(c_only);
         bridge::molt_capi_any_decref(c_only);
+        let unbound =
+            refcount::OwnedPyObject::from_owned(numbers::PyLong_FromUnsignedLongLong(u64::MAX));
+        assert!(!unbound.as_ptr().is_null());
+        assert!(
+            GLOBAL_BRIDGE
+                .molt_handle_for_pyobj(unbound.as_ptr())
+                .is_none()
+        );
+        let callback_operands = CallbackOperands::from_vector([], &[unbound.as_ptr()]).unwrap();
+        let returned = &raw mut object::_Py_NoneStruct;
+        refcount::Py_INCREF(returned);
+        let completed = callback_operands.complete_callable_result(returned, "numeric callback");
+        assert_eq!(
+            completed, returned,
+            "callback completion does not adopt unbound operands"
+        );
+        refcount::Py_DECREF(completed);
+        drop(callback_operands);
+        assert!(
+            GLOBAL_BRIDGE
+                .molt_handle_for_pyobj(unbound.as_ptr())
+                .is_none()
+        );
+        drop(unbound);
         assert_eq!(
             NEW_CALLS.load(Ordering::SeqCst),
             calls,

@@ -7,6 +7,7 @@ from molt.python_interpreter import readonly_bytecode_arguments
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -148,7 +149,10 @@ def _build_extension(
         names.extend(
             [
                 "arm_thread_callback",
+                "balanced_thread_custody",
                 "clear_saved",
+                "error_with_result",
+                "missing_thread_restore",
                 "retain_and_call",
                 "saved",
                 "thread_callback_count",
@@ -215,6 +219,8 @@ def _run_native_program(
     env: Mapping[str, str],
     target_python: TargetPythonVersion,
     program: Path = PROGRAM,
+    *,
+    check_invalid_custody: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     native_path = artifact_root / ("observer.exe" if os.name == "nt" else "observer")
     native_build = run_native_test_process(
@@ -238,6 +244,23 @@ def _run_native_program(
     assert native_build.returncode == 0, native_build.stderr
     native = run_native_test_process([str(native_path)], cwd=ROOT, env=env, timeout=60)
     assert native.returncode == 0, native.stderr
+    if check_invalid_custody:
+        invalid = run_native_test_process(
+            [str(native_path), "--invalid-custody"], cwd=ROOT, env=env, timeout=60
+        )
+        returncode = (
+            invalid.returncode & 0xFFFFFFFF if os.name == "nt" else invalid.returncode
+        )
+        expected = 0xC0000409 if os.name == "nt" else -signal.SIGABRT
+        assert returncode == expected, invalid.stderr
+        assert "fixed native call returned without restore" in invalid.stderr
+        assert (
+            "foreign callback returned with invalid execution custody" in invalid.stderr
+        )
+        assert (
+            "invalid fixed native return escaped custody validation"
+            not in invalid.stderr
+        )
     return native
 
 
@@ -299,7 +322,9 @@ def test_finally_pending_observer_parity(
         # and each interpreter's own call-return poll as the independent oracle.
         program = FIXTURE / "thread_pending_call.py"
         thread_oracle = _run_cpython_oracle(artifact_root, env, program)
-        thread_result = _run_native_program(artifact_root, env, target_python, program)
+        thread_result = _run_native_program(
+            artifact_root, env, target_python, program, check_invalid_custody=True
+        )
         actual_thread = Outputs(
             thread_result.stdout, thread_result.stderr, thread_result.returncode
         )

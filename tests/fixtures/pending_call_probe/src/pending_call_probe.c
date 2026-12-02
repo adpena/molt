@@ -1,4 +1,5 @@
 #include <Python.h>
+#include <stdio.h>
 
 #if !defined(__wasi__)
 #if defined(_WIN32)
@@ -116,6 +117,31 @@ static PyObject *clear_saved(PyObject *self, PyObject *ignored) {
     Py_CLEAR(retained);
     Py_RETURN_NONE;
 }
+
+static PyObject *balanced_thread_custody(PyObject *self, PyObject *value) {
+    (void)self;
+    PyThreadState *state = PyEval_SaveThread();
+    PyEval_RestoreThread(state);
+    return Py_NewRef(value);
+}
+
+static PyObject *missing_thread_restore(PyObject *self, PyObject *ignored) {
+    (void)self;
+    (void)ignored;
+    (void)PyEval_SaveThread();
+    fputs("fixed native call returned without restore\n", stderr);
+    fflush(stderr);
+    return NULL;
+}
+
+static PyObject *error_with_result(PyObject *self, PyObject *value) {
+    (void)self;
+    if (PyList_Append(value, Py_None) < 0) {
+        return NULL;
+    }
+    PyErr_SetString(PyExc_ValueError, "native returned a value with an error");
+    return Py_NewRef(value);
+}
 #endif
 
 static int pending_runtime_error(void *unused) {
@@ -146,6 +172,9 @@ static PyMethodDef pending_call_probe_methods[] = {
     {"retain_and_call", retain_and_call, METH_O, "Retain, mutate and reenter."},
     {"saved", saved, METH_NOARGS, "Read the retained operand."},
     {"clear_saved", clear_saved, METH_NOARGS, "Release the retained operand."},
+    {"balanced_thread_custody", balanced_thread_custody, METH_O, "Restore execution before return."},
+    {"missing_thread_restore", missing_thread_restore, METH_NOARGS, "Leave execution suspended."},
+    {"error_with_result", error_with_result, METH_O, "Return a result with a pending exception."},
 #endif
     {NULL, NULL, 0, NULL},
 };

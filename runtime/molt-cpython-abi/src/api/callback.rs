@@ -21,19 +21,20 @@ fn synchronize_operands(
     // Later observations run with both exact channels preserved on their
     // own stacks, so one failure never skips publication of other operands.
     for operand in operands {
-        if operand.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(operand).is_none() {
+        if operand.is_null() {
             continue;
         }
-        let observe = || {
-            let observed = GLOBAL_BRIDGE.observed_handle_for_pyobj(operand).is_some();
-            if !observed {
+        let observe = || match GLOBAL_BRIDGE.observe_callback_operand(operand) {
+            Ok(false) => true,
+            Ok(true) => !errors::raised_error_pending(),
+            Err(()) => {
                 unsafe {
                     crate::bridge::ensure_result_error(
                         c"native callback operand synchronization failed",
                     )
                 };
+                false
             }
-            observed && !errors::raised_error_pending()
         };
         let observed = if errors::raised_error_pending() {
             errors::with_preserved_error(observe)
