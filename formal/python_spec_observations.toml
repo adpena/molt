@@ -461,3 +461,15 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_from_resolution.py"
 reference_operation = "import.from_resolution"
 next = "Verify the compiled reference, cache and exception routes on the exact fixture; this is independent of diagnostic rendering."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_insertion_order.py"
+sha256 = "73b9950efb761c4d816e673659e431ff197b849c67da8996d20879b243de6bb7"
+
+[[fixtures.observations]]
+id = "dict.overwrite-and-reinsert-order"
+description = "Overwriting an existing binding keeps its insertion position, but insertion after deletion appends a new key position."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_key_identity.py"
+reference_operation = "dict.key_identity"
+next = "Run the exact compiled fixture separately; this plain-key fixture is not an oracle for effectful equality or key object identity."

@@ -1125,3 +1125,25 @@ exact Rust source pin and test adapter digest; the Lean checks run its
 retained bytes on every integrated spec check. It is a historical
 test-only replay, not evidence for every build, a gate on production
 inlining, a generated guest run, or a speed measurement.
+
+### Exact dictionary key retention and insertion order
+
+`dict.key_identity` observes actual exact dictionaries with two retained
+entries and independent selected key probes. A replacement with an equal but
+distinct key retains the original key object and its insertion position.
+Deletion followed by another insertion appends the supplied key object, not
+the removed original. Lean proves the modeled value update preserves every
+entry identity and the order of the entries. The reference checks direct
+assignment, indexing, `get`, `setdefault`, `pop`, and deletion followed by
+insertion. It distinguishes key identity, equality, unequal hash collisions,
+and an unrelated hash.
+
+The hook trace is specific to the authored table shape and pinned CPython
+implementations, not a promise about arbitrary collision layouts or hash
+probe counts. For the pure failing hooks in these cases, the original
+exception escapes and no new key or value is installed. A missing pop or
+subscript carries the requested key in `KeyError.args[0]` by identity.
+Callbacks which mutate the dictionary, subclass `__missing__`, resize races,
+and general table behavior are outside this observation. The existing
+plain-key fixture is associated only with insertion order, not all of these
+key and hook observations. No compiled Molt target is claimed.
