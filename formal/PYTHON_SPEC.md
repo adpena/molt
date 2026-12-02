@@ -1610,3 +1610,13 @@ exception. The checker retains the injected exception identity and context.
 See [the exception clause](https://docs.python.org/3/reference/compound_stmts.html#except-clause)
 and [PEP 342](https://peps.python.org/pep-0342/).
 It does not establish garbage-collection finalization or guest execution.
+
+`control.handler_selection` covers ordinary dynamic exception clauses before
+handler-body entry. It reuses handled-stack and fresh-exception context rules:
+the selector sees the original exception; a selector failure exits before the
+next clause, with the original as context; the ambient exception is restored.
+A flat tuple is validated in full before matching by canonical inheritance.
+Neither tuple-subclass access hooks nor metaclass subclass/instance hooks run
+during admission or matching. This is a bounded correspondence check, not
+a compiled-guest result. See [CPython ceval.c](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c)
+and [CHECK_EXC_MATCH](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c).

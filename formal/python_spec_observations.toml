@@ -680,3 +680,15 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_augmented_target.py"
 reference_operation = "syntax.augmented_target"
 next = "Check actual guest callbacks; the reference additionally probes setters rebound by the RHS."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_handler_selection.py"
+sha256 = "f87ef90875c2380ddcdc6b5ef5c8e3934d1b1f84ebcb306316b23ee5d05d9b5d"
+
+[[fixtures.observations]]
+id = "control.ordinary-handler-selection"
+description = "Keep the caught exception active during selection, validate flat tuples before matching, and preserve failure context."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_handler_selection.py"
+reference_operation = "control.handler_selection"
+next = "Run the standalone fixture against compiled native and Wasm binaries; CPython/Lean traces alone are not guest evidence."

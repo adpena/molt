@@ -592,4 +592,54 @@ end HandlerTarget
 
 def handlerTargetOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM HandlerTarget.probe
+
+namespace HandlerSelection
+
+/-- A flat vector of canonical class matches, with none denoting an invalid
+entry. The runtime must validate every entry before using any match. -/
+def decide (entries : List (Option Bool)) : Except String Bool :=
+  if entries.contains none then .error "TypeError"
+  else .ok (entries.contains (some true))
+
+theorem invalid_entry_wins (before suffix : List (Option Bool)) :
+    decide (before ++ none :: suffix) = .error "TypeError" := by
+  simp [decide]
+
+private def observed (entries : Except String (List (Option Bool))) : List String :=
+  let stack : RunningHandlers String := ⟨some "ambient", []⟩
+  let handler := stack.enter "original"
+  let current := handler.observe.getD "missing"
+  let result := entries >>= decide
+  let outcome := match result with
+    | .ok true => ["first:original:" ++ current]
+    | .ok false => ["fallback:" ++ current, "second:original:" ++ current]
+    | .error error =>
+        let original : ExceptionLinks String := ⟨current, none, none, false⟩
+        let replacement := ExceptionLinks.fresh error (some original) .implicit
+        ["out:" ++ replacement.identity ++ ":" ++ replacement.context.getD "missing"]
+  ["header:" ++ current] ++ outcome ++
+    ["restored:" ++ ((handler.leave.bind RunningHandlers.observe).getD "missing")]
+
+def probe (row : Json) : Except String Json := do
+  let derived ← match ← row.getObjValAs? String "original" with
+    | "derived" => pure true
+    | "system" => pure false
+    | _ => throw "unknown original exception"
+  let inputs : Except String (List (Option Bool)) ← match ← row.getObjValAs? String "selector" with
+    | "base" => pure (.ok [some derived])
+    | "overridden_subclass" | "other" => pure (.ok [some false])
+    | "empty" => pure (.ok [])
+    | "both" | "tuple_subclass" => pure (.ok [some false, some true])
+    | "invalid_tail" | "nested" => pure (.ok [some true, none])
+    | "invalid_head" => pure (.ok [none, some true])
+    | "instance" => pure (.ok [none])
+    | "failing_header" => pure (.error "header_failure")
+    | _ => throw "unknown ordinary exception selector"
+  return toJson (observed inputs)
+
+end HandlerSelection
+
+def handlerSelectionOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM HandlerSelection.probe
+
 end MoltPython.Spec
