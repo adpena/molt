@@ -502,3 +502,15 @@ next = "Verify the actual compiled fixture; this association covers only the rep
 id = "dict.exact-string-and-attribute-fast-paths"
 description = "Keep subclass hash/equality and attribute descriptor precedence on exact-string fast routes."
 next = "Separate proof and product evidence for each fast path; do not infer it from generic collision handling."
+
+[[fixtures]]
+path = "tests/differential/basic/pair_unpack_loops.py"
+sha256 = "3eb82d01862ba477b9bcee3d32a620d1cb1f36b421d15bf0ff00c5b04f8c635d"
+
+[[fixtures.observations]]
+id = "dict.reverse-live-item-order"
+description = "A reverse items iterator projects key and value in reverse insertion order without structural edits."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_iterator.py"
+reference_operation = "dict.iterator"
+next = "Execute exact compiled fixture; separate pair allocation and mutation handling from ordinary reverse order."

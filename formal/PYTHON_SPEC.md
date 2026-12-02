@@ -1165,3 +1165,14 @@ The probes do not establish behavior for arbitrary nested callbacks, resizing
 or destruction. The authoritative CPython lookup checks the key storage and
 compared key after rich comparison before accepting its result
 (`Objects/dictobject.c`, including `compare_generic` in v3.15.2).
+
+`dict.iterator` observes exact dicts and their keys, values and items views over
+retained cursors, live value writes, deletes, insertion and controlled table
+repacking. An observed size fault persists even across subsequent pulls;
+ordinary retirement and the forward keys-changed failure make later pulls
+stop. In the exact observed releases 3.13.18, 3.14.10 and 3.15.2, the reverse
+path also rejects an extra remaining key and retires if a repack makes the
+saved position invalid. The 3.12.16 reverse oracle preserves the older
+behavior. These observations refer to those four pinned CPython patch
+releases, not all maintenance versions. The model does not cover concurrent
+free-threaded mutation, arbitrary table layouts, or hint overflow.

@@ -217,4 +217,102 @@ private def reentrantProbe (row : Json) : Except String Json := do
 def reentrantOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM reentrantProbe
 
+private inductive IterState where
+  | live (cursor : Nat) (remaining : Nat) (used : Nat)
+  | sizeFault
+  | retired
+
+private def iterationFault (message : String) : Json :=
+  .arr #[toJson "error", toJson message]
+
+private def yieldEntry (view : String) (entry : Entry) : Json :=
+  let payload := if view == "values" then toJson entry.value
+    else if view == "items" then .arr #[toJson entry.key, toJson entry.value]
+    else toJson entry.key
+  .arr #[toJson "value", payload]
+
+private def stopIteration : Json := .arr #[toJson "stop"]
+
+private def gatherRow (slots : List (Option Entry)) (reverse : Bool) (cursor : Nat) :
+    Option (Nat × Entry) :=
+  let available := slots.zipIdx.filter fun (_, i) => if reverse then i < cursor else i ≥ cursor
+  let ordered := if reverse then available.reverse else available
+  ordered.findSome? fun (entry, i) => entry.map fun value => (i, value)
+
+private def iterStep (view : String) (reverse : Bool) (modern : Bool)
+    (slots : List (Option Entry)) (state : IterState) : Json × IterState :=
+  let badSize := iterationFault "dictionary changed size during iteration"
+  match state with
+  | .retired => (stopIteration, .retired)
+  | .sizeFault => (badSize, .sizeFault)
+  | .live cursor remaining used =>
+    if used != (slots.filterMap id).length then (badSize, .sizeFault)
+    else if reverse && modern && cursor > slots.length then (stopIteration, .retired)
+    else match gatherRow slots reverse cursor with
+      | none => (stopIteration, .retired)
+      | some (index, entry) =>
+        if (!reverse || modern) && remaining == 0 then
+          (iterationFault "dictionary keys changed during iteration", .retired)
+        else (yieldEntry view entry, .live (if reverse then index else index+1) (remaining-1) used)
+
+private theorem retired_stays_retired
+    (view : String) (reverse modern : Bool) (slots : List (Option Entry)) :
+    iterStep view reverse modern slots .retired = (stopIteration, .retired) := rfl
+
+private theorem size_fault_survives_mutation
+    (view : String) (reverse modern : Bool) (slots : List (Option Entry)) :
+    (iterStep view reverse modern slots .sizeFault).2 = .sizeFault := rfl
+
+private def pullIter (step : IterState → Json × IterState) :
+    Nat → IterState → List Json × IterState
+  | 0, state => ([], state)
+  | count+1, state =>
+    let (value, after) := step state
+    let (values, terminal) := pullIter step count after
+    (value :: values, terminal)
+
+private def iterProbe (row : Json) : Except String Json := do
+  let direction ← row.getObjValAs? String "direction"
+  let view ← row.getObjValAs? String "view"
+  let beforeCount ← row.getObjValAs? Nat "prefix"
+  let action ← row.getObjValAs? String "action"
+  let minor ← row.getObjValAs? Nat "minor"
+  let layout ← row.getObjValAs? String "layout"
+  if !["forward", "reverse"].contains direction || !["direct", "keys", "values", "items"].contains view
+      || ![0, 1, 3, 4].contains beforeCount || minor < 12 || minor > 15 then
+    throw "unsupported dictionary iterator scenario"
+  let a : Entry := ⟨"a", 11⟩
+  let b : Entry := ⟨"b", 22⟩
+  let c : Entry := ⟨"c", 33⟩
+  let z : Entry := ⟨"z", 77⟩
+  let original : List (Option Entry) := [some a, some b, some c]
+  let regular := layout == "regular"
+  let reverse := direction == "reverse"
+  let slots := if regular then original else [none, none, some a, some b]
+  if !regular && (!reverse || beforeCount != 1 || action != "repack") then
+    throw "unsupported dictionary repack setup"
+  let after ← if regular then match action with
+    | "none" => pure original
+    | "overwrite" => pure [some a, some (overwrite "b" 99 b), some c]
+    | "insert" => pure (original ++ [some z])
+    | "delete" => pure [some a, none, some c]
+    | "replace-first" => pure [none, some b, some c, some z]
+    | "replace-middle" => pure [some a, none, some c, some z]
+    | "replace-last" => pure [some a, some b, none, some z]
+    | "clear" => pure []
+    | _ => throw "unknown dictionary iterator mutation"
+  else match layout with
+    | "repacked-extra" => pure [some a, none, some b]
+    | "repacked-short" => pure [some a, some b]
+    | _ => throw "unknown dictionary iterator layout"
+  let observed := (slots.filterMap id).length
+  let init : IterState := .live (if reverse then slots.length else 0) observed observed
+  let (before, state) := pullIter (iterStep view reverse (minor ≥ 13) slots) beforeCount init
+  let (rest, _) := pullIter (iterStep view reverse (minor ≥ 13) after) 6 state
+  return .arr #[toJson before, toJson rest, toJson
+    ((after.filterMap id).map fun entry => Json.arr #[toJson entry.key, toJson entry.value])]
+
+def iteratorOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM iterProbe
+
 end MoltPython.Spec.DictKeyIdentity
