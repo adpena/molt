@@ -1560,3 +1560,13 @@ Sources: [compiler constant cache](https://github.com/python/cpython/blob/v3.15.
 and [recursive slice constant keys](https://github.com/python/cpython/blob/v3.15.2/Objects/codeobject.c#L2881-L2911).
 The checker does not model arbitrary constants, serialization, allocation
 failure, or native and Wasm product parity.
+
+`syntax.augmented_target` uses the same load/RHS/operator/store ordering
+as the slice transaction. It separates saving the receiver/key from
+saving a descriptor or a converted integer index. An RHS that replaces
+the descriptor affects the later setter. A stateful `__index__` on the
+retained key runs again for the later list store, which may address a
+different element than the load. The in-place callback can decline to
+the binary callback; a failure omits later events and preserves exception
+identity. These are bounded callback traces, not an exhaustive model of
+augmented arithmetic or compiled guest parity.

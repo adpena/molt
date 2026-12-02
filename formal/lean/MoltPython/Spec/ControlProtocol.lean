@@ -166,6 +166,15 @@ inductive AbortAt where
   | load | rhs | operator | store | normal
   deriving DecidableEq
 
+/-- Shared execution boundary: a failure stops at the failed phase,
+    including that phase's own observations. -/
+def traceStages (load ops store : List Json) : AbortAt → List Json × Bool
+  | .load => (load, false)
+  | .rhs => (load ++ [toJson "rhs"], false)
+  | .operator => (load ++ [toJson "rhs"] ++ ops, false)
+  | .store => (load ++ [toJson "rhs"] ++ ops ++ store, false)
+  | .normal => (load ++ [toJson "rhs"] ++ ops ++ store, true)
+
 /-- Does the observable setter receive the key object used by the getter?
     An implicit-step literal moves to the shared path starting in 3.14;
     the dynamic-bound implicit path continues to make two keys. -/
@@ -188,15 +197,10 @@ def observe (same constantSlice : Bool) (abort : AbortAt) : Json :=
   let bounds := if constantSlice then [] else [toJson "stop"]
   let load := [toJson "receiver"] ++ bounds ++
     [.arr #[toJson "get", .null, toJson (5 : Nat), .null]]
-  if abort == .load then error load
-  else let rhs := load ++ [toJson "rhs"]
-       if abort == .rhs then error rhs
-       else let operated := rhs ++ [.arr #[toJson "iadd", toJson (2 : Nat)]]
-            if abort == .operator then error operated
-            else let store := operated ++
-                       [.arr #[toJson "set", .null, toJson (5 : Nat), .null, toJson same, toJson "new"]]
-                 if abort == .store then error store
-                 else .arr #[toJson store, toJson ["return"]]
+  let op := [.arr #[toJson "iadd", toJson (2 : Nat)]]
+  let store := [.arr #[toJson "set", .null, toJson (5 : Nat), .null, toJson same, toJson "new"]]
+  let (events, success) := traceStages load op store abort
+  if success then .arr #[toJson events, toJson ["return"]] else error events
 
 theorem load_failure_does_not_depend_on_store_key (first second constantSlice : Bool) :
     observe first constantSlice .load = observe second constantSlice .load := rfl
@@ -299,4 +303,82 @@ end SliceConstantScope
 
 def sliceConstantScopeOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM SliceConstantScope.probe
+end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace AugmentedTarget
+
+inductive Target where
+  | attribute | subscript
+  deriving DecidableEq
+
+inductive Failure where
+  | load | rhs | inplaceOp | fallbackOp | store | normal
+  deriving DecidableEq
+
+/-- Values returned by the fixture's operator callbacks. -/
+def resultToken (fallback : Bool) : String :=
+  if fallback then "binary" else "inplace"
+
+private def loadEvents (target : Target) : List Json :=
+  [toJson "receiver"] ++ match target with
+  | .attribute => [toJson ["get", "old"]]
+  | .subscript => [toJson "key", .arr #[toJson "index", toJson (0 : Nat)]]
+
+private def storeEvents (target : Target) (token : String) : List Json :=
+  match target with
+  | .attribute => [toJson ["set", "new", token]]
+  | .subscript => [.arr #[toJson "index", toJson (1 : Nat)]]
+
+private def failureOutput (events : List Json) : Json :=
+  .arr #[toJson events, .arr #[toJson "error", toJson true], toJson ["first", "second"]]
+
+def observe (target : Target) (fallback : Bool) (failure : Failure) : Json :=
+  let ops := [toJson "iadd"] ++
+    (if fallback && failure != .inplaceOp then [toJson "add"] else [])
+  let phase : AugmentedSlice.AbortAt := match failure with
+    | .load => .load
+    | .rhs => .rhs
+    | .inplaceOp | .fallbackOp => .operator
+    | .store => .store
+    | .normal => .normal
+  let token := resultToken fallback
+  let (events, success) :=
+    AugmentedSlice.traceStages (loadEvents target) ops (storeEvents target token) phase
+  if success then .arr #[toJson events, toJson ["returned"], toJson ["first", token]]
+  else failureOutput events
+
+theorem rhs_abort_never_invokes_operator (target : Target) (fallback : Bool) :
+    observe target fallback .rhs = failureOutput (loadEvents target ++ [toJson "rhs"]) := rfl
+
+theorem store_uses_live_descriptor (token : String) :
+    storeEvents .attribute token = [toJson ["set", "new", token]] := rfl
+
+theorem subscript_write_converts_again :
+    storeEvents .subscript "value" =
+      [.arr #[toJson "index", toJson (1 : Nat)]] := rfl
+
+def targetProbe (row : Json) : Except String Json := do
+  let target : Target ← match ← row.getObjValAs? String "target" with
+    | "attribute" => pure .attribute
+    | "subscript" => pure .subscript
+    | _ => throw "unknown augmented target"
+  let fallback ← row.getObjValAs? Bool "fallback"
+  let failure : Failure ← match ← row.getObjValAs? String "failure" with
+    | "none" => pure .normal
+    | "load" => pure .load
+    | "rhs" => pure .rhs
+    | "iadd" => pure .inplaceOp
+    | "add" => pure .fallbackOp
+    | "store" => pure .store
+    | _ => throw "unknown augmented target failure"
+  if !fallback && failure == .fallbackOp then throw "fallback is not reachable"
+  return observe target fallback failure
+
+end AugmentedTarget
+
+def augmentedTargetOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM AugmentedTarget.targetProbe
 end MoltPython.Spec

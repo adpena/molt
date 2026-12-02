@@ -668,3 +668,15 @@ model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
 checker = "formal/tests/check_python_metaclass_snapshot.py"
 reference_operation = "object.metaclass_snapshot"
 next = "Separate dynamic class construction support from lookup semantics and verify compiled native and Wasm behavior."
+
+[[fixtures]]
+path = "tests/differential/basic/augassign_attribute_order.py"
+sha256 = "cb8f4555d8915459ab9b1724c5ca76bbbdea2ebfb6c44ee07c566076ffcff6ad"
+
+[[fixtures.observations]]
+id = "syntax.augmented-attribute-target-order"
+description = "Preserve receiver lookup, in-place operation, and descriptor store order."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_augmented_target.py"
+reference_operation = "syntax.augmented_target"
+next = "Check actual guest callbacks; the reference additionally probes setters rebound by the RHS."
