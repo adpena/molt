@@ -205,6 +205,55 @@ distinguishes remaining consumer gaps from mechanisms already implemented.
 
 ---
 
+### Two-way coverage for a verified build
+
+The unit of coverage is a semantic obligation at a shipping boundary. Examples
+are the meaning of an IR operation, the side conditions of an optimization, an
+ABI ownership transfer and the behavior of a backend for an admitted target.
+A single parametric proof can cover a family. Each member still needs a checked
+connection to the code that implements it.
+
+The proposed admission process has four steps.
+
+1. Enumerate implementation entries from their typed owners, including the
+   selected build features and targets. Establish which theorem and refinement
+   check cover each entry. Traverse from each exported assurance claim back to
+   live implementation entries. Shared lemmas and definitions can remain
+   internal to a proof.
+2. Compile an independently stated contract against the offered proof. Inspect
+   its transitive axioms. A changed statement, a missing provider, an unapproved
+   assumption or a reachable proof hole fails that family's verification.
+   In the capability model, the [checked consumer](../../formal/lean/MoltTIR/Tests/CapabilityGate.lean)
+   pins the decision for a resolved grant set and generated operation
+   requirements. Actual native and Wasm consumers exercise policy enforcement.
+   The model still assumes the runtime supplies the correct set and target.
+3. Establish implementation correspondence. Pure Rust kernels are candidates
+   for extraction into Lean. A compiler rewrite or a backend can instead
+   supply a certificate for an independently checked refinement of its input.
+   A symbol match, a source digest or a differential test alone cannot
+   establish that refinement. Host calls, FFI, unsafe memory operations and
+   external backends must name their assumptions and target-specific evidence.
+4. Bind the successful checks to the source, theorem and dependency closure,
+   checker/toolchain, target, backend, ABI and features. A verified compiler
+   build or release refuses absent, stale or incompatible evidence. A consumer
+   using an already-qualified compiler can reuse the exact evidence. New
+   compilation-specific transformations discharge their own obligations.
+   A cached object must retain the evidence for the code actually selected.
+
+Start with one complete implementation family and its reverse coverage before
+making an entire release depend on the gate. Exercise removal of a production
+entry, a weakened theorem, a newly trusted axiom, and a stale certificate after
+a target or semantic change. Compare clean, warm and one-rule-edit build time.
+The ordinary developer can then see which obligation failed at the source of
+the change. Proof search, counterexample generators and code synthesis may
+propose repairs. An independently maintained specification and checker decide
+whether to accept them.
+
+Relevant precedents include [Lean's proof validation tools](https://lean-lang.org/doc/reference/latest/ValidatingProofs/),
+[CompCert's semantic preservation contract](https://compcert.org/man/manual001.html),
+[Aeneas's Rust-to-Lean translation](https://github.com/AeneasVerif/aeneas), and
+[Alive2's bounded LLVM translation validation](https://github.com/AliveToolkit/alive2).
+
 ## Codon CIR comparison (2026-10-14)
 
 Source: Codon `develop` at 45261e03, read against Molt at da5c5ee53. Codon is fast for one reason:

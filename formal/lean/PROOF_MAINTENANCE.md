@@ -14,8 +14,10 @@ cd formal/lean
 lake build
 ```
 
-This type-checks every `.lean` file in the project. A successful build with no errors
-means all proofs are valid and there are no sorry tactics.
+Lake builds the default target and its transitive imports. Consult the roots in
+[lakefile.lean](lakefile.lean) when adding a module. Successful elaboration can
+use an admitted theorem. The formal CI command also runs the checked-in
+[sorry baseline](SORRY_BASELINE) after the build.
 
 ### Interpreting Build Errors
 
@@ -30,14 +32,16 @@ means all proofs are valid and there are no sorry tactics.
 
 ### Checking Sorry Count
 
-To verify zero sorrys, search for tactic-level `sorry` usage:
+Run the repository's baseline check from the checkout root.
 
 ```bash
-grep -rn '^  sorry' --include='*.lean' formal/lean/ | grep -v '/--' | grep -v '-- '
+python tools/check_lean_sorry_count.py
 ```
 
-The word "sorry" appears in comments and documentation (e.g., `SorryAudit.lean`).
-These are not tactic invocations and do not affect soundness.
+This source scan has documented exclusions. For a particular assurance claim,
+inspect its transitive axioms with Lean after elaboration. The
+[capability contract](MoltTIR/Tests/CapabilityGate.lean) exercises that check
+as part of the default target.
 
 ### Checking Axiom Count
 
@@ -270,12 +274,12 @@ Every sorry must have:
 1. A TODO comment with owner, priority, and blocking reason
 2. An entry in `CERTIFICATION_STATUS.md`
 
-**The main branch sorry baseline is 0. Do not merge new sorrys.**
+The current allowance lives in [SORRY_BASELINE](SORRY_BASELINE). A prerequisite for a verified property is that its proof and dependencies are free of `sorryAx`, regardless of the repository-wide total.
 
 ### When to Write a Full Proof
 
-The default. If a property is expressible and provable in Lean, prove it. Prefer
-proof over axiom. Prefer axiom over sorry.
+Prove internal properties in Lean and record unresolved obligations as debt.
+Document the external assumptions on which the proof depends.
 
 ---
 
@@ -286,7 +290,7 @@ The Molt correctness argument spans three verification layers:
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                    Lean 4 Proofs                        │
-│  ~1,331 theorems, 0 sorrys, 68 trust axioms            │
+│  Kernel-checked statements and declared assumptions     │
 │  Covers: IR semantics, pass correctness, backend        │
 │          equivalence, determinism, type safety           │
 ├─────────────────────────────────────────────────────────┤

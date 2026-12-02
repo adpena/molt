@@ -66,7 +66,7 @@ lean_lib MoltTIR where
              `MoltTIR.Semantics.ExceptionModel,
              `MoltTIR.Passes.BCECorrect, `MoltTIR.Passes.TypeRefine,
              `MoltTIR.Termination.PassTermination,
-             `MoltTIR.Tests.Smoke]
+             `MoltTIR.Tests.CapabilityGate, `MoltTIR.Tests.Smoke]
 
 lean_lib MoltPython where
   srcDir := "."
