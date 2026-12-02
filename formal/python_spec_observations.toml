@@ -284,3 +284,29 @@ description = "The exit callable captured before entry still runs when entry mut
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_async_context.py"
 next = "Run the exact compiled fixture. The bounded reference does not cover the other nested cases."
+
+[[fixtures]]
+path = "tests/differential/stdlib/contextvars_basic.py"
+sha256 = "a2a5999fae69740d24c67b776545c0758b00952f3f6205edc8d1db3f0188cd90"
+
+[[fixtures.observations]]
+id = "contextvars.token-and-copy-identity"
+description = "Preserve captured bindings independently of context identity; a copied context cannot consume the source token."
+model = "formal/lean/MoltPython/Spec/ContextToken.lean"
+checker = "formal/tests/check_python_context_token.py"
+next = "Run the exact compiled fixture and confirm identical root identity is not mistaken for Context identity."
+
+[[fixtures.observations]]
+id = "contextvars.mapping-and-retained-root-observers"
+description = "Distinguish mapping defaults from variable defaults and retain iterator roots across replacement; compare values through reentrant callbacks."
+next = "Model mapping observation, iterator root lifetime, value identity and equality callbacks before claiming this fixture fully covered."
+
+[[fixtures.observations]]
+id = "contextvars.manual-resume-and-tracing"
+description = "Inherit the currently entered Context on a manual coroutine resume and preserve traced ownership in runtime object cycles."
+next = "Separate manual versus scheduled lease evidence from object tracing and weak reference lifetime."
+
+[[fixtures.observations]]
+id = "contextvars.python-object-surface"
+description = "Constructor and receiver admission, generic aliases, token metadata, hashability, mutability and helper types."
+next = "Inventory versioned constructor and introspection cases independently of state-transition proofs."

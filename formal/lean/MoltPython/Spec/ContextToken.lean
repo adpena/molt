@@ -15,11 +15,26 @@ private structure ContextToken where
 private structure ContextTokenState where
   binding : Nat → Nat → Option Nat := fun _ _ => none
   tokens : Array ContextToken := #[]
+  createdCopy : Bool := false
 
 private def ContextTokenState.write (state : ContextTokenState)
     (context varId : Nat) (value : Option Nat) : ContextTokenState :=
   { state with binding := fun c v =>
     if c == context && v == varId then value else state.binding c v }
+
+private def ContextTokenState.copy (state : ContextTokenState) (source : Nat) :
+    ContextTokenState :=
+  { state with
+    binding := fun c v => if c == 2 then state.binding source v else state.binding c v
+    createdCopy := true }
+
+private theorem copy_keeps_captured_bindings (state : ContextTokenState)
+    (source v : Nat) :
+    (state.copy source).binding 2 v = state.binding source v := by
+  simp [ContextTokenState.copy]
+
+private theorem copy_cannot_transfer_token_ownership (state : ContextTokenState)
+    (source : Nat) : (state.copy source).tokens = state.tokens := rfl
 
 private def resetError (token : ContextToken) (context varId : Nat) : Option String :=
   if token.used then some "RuntimeError"
@@ -62,7 +77,8 @@ private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
   let c ← fields[1]!.getNat?
   let v ← fields[2]!.getNat?
   let n ← fields[3]!.getNat?
-  if c >= 2 || v >= 2 then throw "context token identity out of range"
+  if (c >= 2 && !(c == 2 && state.createdCopy)) || v >= 2 then
+    throw "context token identity out of range"
   match op with
   | "set" =>
     let old := state.binding c v
@@ -70,6 +86,9 @@ private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
       Lean.toJson true, Lean.toJson old]
     let next := (state.write c v (some n))
     return (result, { next with tokens := next.tokens.push ⟨c, v, old, false⟩ })
+  | "copy" =>
+    if state.createdCopy || v != 0 || n != 2 then throw "invalid context copy"
+    return (Lean.toJson ["copy"], state.copy c)
   | "reset" =>
     match state.tokens[n]? with
     | some token => return reset state n token c v
@@ -79,7 +98,8 @@ private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
 private def contextTokenProbe (rows : List Lean.Json) : Except String Lean.Json := do
   let (_, outputs) ← rows.foldlM (fun (state, outputs) row => do
     let (observation, next) ← tokenStep state row
-    let snapshot := Lean.toJson (([0, 1] : List Nat).map
+    let contexts := if next.createdCopy then [0, 1, 2] else [0, 1]
+    let snapshot := Lean.toJson (contexts.map
       (fun c => ([0, 1] : List Nat).map (next.binding c)))
     return (next, outputs.push (Lean.Json.arr #[observation, snapshot])))
     (({} : ContextTokenState), (#[] : Array Lean.Json))

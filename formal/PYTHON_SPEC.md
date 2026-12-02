@@ -783,8 +783,16 @@ consumes the token nor mutates its context. The used check takes
 precedence over both ownership checks. The oracle observes the old
 value, exact variable identity, each attempted reset, and the mappings
 after every operation. Lean proves rejection is inert and a successful
-write leaves all other contexts unchanged. Context copying, iterator
+write leaves all other contexts unchanged. Iterator
 snapshots, scheduler leases and the Python 3.14 Token context-manager
 API require separate observations.
 See [PEP 567](https://peps.python.org/pep-0567/#contextvars-token) and
 [CPython's reset implementation](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L390-L423).
+
+The same `state.context_token` state also admits a fresh copy of one
+of the contexts. The copy inherits the bindings at capture time, but
+subsequent writes and resets act on its own identity. Tokens from
+neither side can reset the other, even while the mappings are equal.
+Lean proves the copy captures the source binding and cannot move
+token ownership. This does not specify persistent trie layout,
+iterator root lifetimes, or runtime costs.

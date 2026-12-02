@@ -31,13 +31,14 @@ def main():
         for invalid in (
             [["reset", 0, 0, 0]], [["set", 2, 0, 1]],
             [["set", 0, 0, True]], [["inspect", 0, 0, 0]],
+            [["copy", 0, 0, 2], ["copy", 1, 0, 2]],
         ):
             require_equal(
                 checker, operation, invalid, 2, run([invalid]).returncode,
                 kind="protocol_error",
             )
     print(f"{len(rows)} context token traces matched CPython {sys.version.split()[0]}; "
-          "4 invalid requests rejected")
+          "5 invalid requests rejected")
 
 
 if __name__ == "__main__":

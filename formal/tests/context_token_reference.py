@@ -34,7 +34,11 @@ def probe(steps):
                 return ["raise", reason]
             return ["reset"]
 
-        event = context.run(perform)
+        if op == "copy":
+            contexts.append(context.run(contextvars.copy_context))
+            event = ["copy"]
+        else:
+            event = context.run(perform)
         bindings = [[c.get(v) for v in variables] for c in contexts]
         events.append([event, bindings])
     return events
@@ -55,6 +59,28 @@ def cases():
                 ("reset", 1, 1, first),
             ]
             yield [list(step) for step in steps + invalid_then_valid]
+    for origin, key, initial, order in itertools.product(
+        range(2), range(2), (False, True), (False, True)
+    ):
+        steps = [("set", origin, key, 7)] if initial else []
+        parent_token = len(steps)
+        steps += [
+            ("set", origin, key, 11),
+            ("copy", origin, 0, 2),
+            ("reset", 2, key, parent_token),  # Equal bindings do not confer ownership.
+        ]
+        copy_token = parent_token + 1
+        steps += [("set", 2, key, 22)]
+        parent_reset = ("reset", origin, key, parent_token)
+        child_reset = ("reset", 2, key, copy_token)
+        steps += [
+            ("reset", 2, key, parent_token),
+            ("reset", origin, key, copy_token),
+            *([child_reset, parent_reset] if order else [parent_reset, child_reset]),
+            ("set", origin, 1 - key, 33),
+            ("set", 2, 1 - key, 44),
+        ]
+        yield [list(step) for step in steps]
 
 
 if __name__ == "__main__":
