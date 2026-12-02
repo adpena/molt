@@ -59,6 +59,7 @@ private def response (args : Json) : Except String Json := do
     | "context.async_task_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextTaskCancelOutputs
     | "asyncio.cancelled_observers" => args.getObjValAs? (List Json) "inputs" >>= cancelledObserverOutputs
     | "state.context_token" => args.getObjValAs? (List (List Json)) "inputs" >>= contextTokenOutputs
+    | "state.context_token_manager" => args.getObjValAs? (List Json) "inputs" >>= contextTokenManagerOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs

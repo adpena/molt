@@ -783,8 +783,7 @@ consumes the token nor mutates its context. The used check takes
 precedence over both ownership checks. The oracle observes the old
 value, exact variable identity, each attempted reset, and the mappings
 after every operation. Lean proves rejection is inert and a successful
-write leaves all other contexts unchanged. Scheduler leases and the Python 3.14 Token context-manager
-API require separate observations.
+write leaves all other contexts unchanged. Scheduler leases remain a separate surface.
 See [PEP 567](https://peps.python.org/pep-0567/#contextvars-token) and
 [CPython's reset implementation](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L390-L423).
 
@@ -806,3 +805,17 @@ logical observers intact, not that a runtime allocation is kept alive
 or released at a particular point. Iterator partial advancement and
 reentrant equality remain distinct.
 See [CPython context mapping accessors](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L553-L729).
+
+`state.context_token_manager` applies the existing single-use reset to
+the Token context-manager API. Python 3.12 and 3.13 reject `with token`
+before the body. On 3.14 and 3.15, entry returns the same token, even
+for a used token or one from a different context. The body executes
+before those failures can occur at cleanup. Successful exit restores
+the old binding and never suppresses a body exception. An invalid
+exit replaces a body exception and keeps it as context; a wrong-context
+exit leaves the original token available to its owner. The oracle
+uses actual `with` syntax and compares exception identity, context,
+bindings and a subsequent reset. Molt's native method registration
+gates these two methods on a target minor of at least 14 and delegates
+exit to its existing reset implementation.
+See [CPython's token methods](https://github.com/python/cpython/blob/v3.15.2/Python/context.c#L1224-L1266).

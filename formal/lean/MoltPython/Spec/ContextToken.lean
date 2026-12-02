@@ -95,6 +95,12 @@ private theorem write_preserves_other_context (state : ContextTokenState)
     (state.write context varId value).binding other v = state.binding other v := by
   simp [ContextTokenState.write, distinct]
 
+private def ContextTokenState.setToken (state : ContextTokenState)
+    (c v n : Nat) : ContextTokenState :=
+  let old := state.binding c v
+  let next := state.write c v (some n)
+  { next with tokens := next.tokens.push ⟨c, v, old, false⟩ }
+
 private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
     Except String (Lean.Json × ContextTokenState) := do
   let fields ← row.getArr?
@@ -110,8 +116,7 @@ private def tokenStep (state : ContextTokenState) (row : Lean.Json) :
     let old := state.binding c v
     let result := Lean.Json.arr #[Lean.toJson "set", Lean.toJson state.tokens.size,
       Lean.toJson true, Lean.toJson old]
-    let next := (state.write c v (some n))
-    return (result, { next with tokens := next.tokens.push ⟨c, v, old, false⟩ })
+    return (result, state.setToken c v n)
   | "watch-keys" | "watch-values" | "watch-items" | "watch-iter" =>
     if v != 0 || n != state.observers.size then throw "invalid context observer slot"
     let mode := if op == "watch-values" then Projection.values
@@ -144,5 +149,49 @@ private def contextTokenProbe (rows : List Lean.Json) : Except String Lean.Json 
 
 def contextTokenOutputs (inputs : List (List Lean.Json)) : Except String (List Lean.Json) :=
   inputs.mapM contextTokenProbe
+
+private def managerValue : Option Nat → Lean.Json
+  | none => Lean.Json.null
+  | some 1 => Lean.toJson "old"
+  | some _ => Lean.toJson "new"
+
+private def managerProbe (row : Lean.Json) : Except String Lean.Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unmodeled Python minor"
+  let old ← row.getObjValAs? Bool "old"
+  let used ← row.getObjValAs? Bool "used"
+  let foreign ← row.getObjValAs? Bool "foreign"
+  let failure ← row.getObjValAs? Bool "body_failure"
+  let initial : ContextTokenState := {}
+  let setOld := if old then initial.write 0 0 (some 1) else initial
+  let installed := setOld.setToken 0 0 2
+  let some t := installed.tokens[0]? | throw "context token manager invariant"
+  let before := if used then (reset installed 0 t 0 0).2 else installed
+  let some token := before.tokens[0]? | throw "context token manager invariant"
+  let enabled := decide (minor >= 14)
+  let ctx := if foreign then 1 else 0
+  let body := if enabled then
+    Lean.Json.arr #[Lean.toJson true,
+      if (before.binding ctx 0).isNone then Lean.toJson "default"
+      else managerValue (before.binding ctx 0), Lean.toJson true]
+    else Lean.Json.arr #[]
+  let (result, cause, after) :=
+    if !enabled then ("TypeError", false, before)
+    else
+      let next := (reset before 0 token ctx 0).2
+      match resetError token ctx 0 with
+      | some "context" => ("ValueError", failure, next)
+      | some reason => (reason, failure, next)
+      | none => (if failure then "body" else "ok", false, next)
+  let some post := after.tokens[0]? | throw "context token manager invariant"
+  let replay := if post.used then "used" else "reset"
+  let finalState := (reset after 0 post 0 0).2
+  return Lean.Json.arr #[Lean.toJson enabled, Lean.toJson enabled, body,
+    Lean.Json.arr #[Lean.toJson result, Lean.toJson cause],
+    Lean.Json.arr #[managerValue (after.binding 0 0), managerValue (after.binding 1 0)],
+    Lean.toJson replay, managerValue (finalState.binding 0 0)]
+
+def contextTokenManagerOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM managerProbe
 
 end MoltPython.Spec
