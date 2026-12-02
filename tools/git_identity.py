@@ -143,15 +143,25 @@ def branch_changed_paths(
     own tip, so a diff against it is empty.
     """
     merge_base = run_git(["merge-base", base_ref, "HEAD"]).strip()
-    head = run_git(["rev-parse", "HEAD"]).strip()
-    paths = dict.fromkeys(changed_paths(merge_base, head, run_git=run_git))
+    head, target, *merging = run_git(
+        ["rev-parse", "--revs-only", "HEAD", f"{base_ref}^{{commit}}", "MERGE_HEAD"]
+    ).splitlines()
+    # A resolved merge has already incorporated its integration target.
+    # Only the resolution and the lane's own changes differ from that parent.
+    if merging == [target] and not run_git(["ls-files", "--unmerged", "-z"]):
+        index_base = target
+        paths: set[str] = set()
+    else:
+        index_base = head
+        paths = set(changed_paths(merge_base, head, run_git=run_git))
+    # The index can introduce a path subsequently removed in the worktree.
+    # Both snapshots matter to a gate serving precommit and commit callers.
     for arguments in (
-        ["diff", "--name-only", "-z", "HEAD"],
+        ["diff", "--cached", "--no-renames", "--name-only", "-z", index_base],
+        ["diff", "--no-renames", "--name-only", "-z"],
         ["ls-files", "--others", "--exclude-standard", "-z"],
     ):
-        paths.update(
-            dict.fromkeys(path for path in run_git(arguments).split("\0") if path)
-        )
+        paths.update(path for path in run_git(arguments).split("\0") if path)
     return sorted(paths)
 
 
