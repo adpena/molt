@@ -292,10 +292,11 @@ mod tests {
     use crate::object::layout::CodeExecutionKind;
 
     fn fixture() -> Vec<u8> {
-        include_str!("../../../../../../tests/fixtures/compiled_declaration_wire.hex")
-            .trim()
-            .as_bytes()
-            .chunks_exact(2)
+        let hex = include_str!("../../../../../../tests/fixtures/compiled_declaration_wire.hex");
+        let (bytes, remainder) = hex.trim().as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty());
+        bytes
+            .iter()
             .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 16).unwrap())
             .collect()
     }
