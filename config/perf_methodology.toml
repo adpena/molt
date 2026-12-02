@@ -443,6 +443,10 @@ reason = "publishes disposable analyzer cache entries with existing atomic IO; c
 path = "src/molt/cli/module_source.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
 
+[[mechanics]]
+path = "src/molt/cli/source_body_publication.py"
+reason = "module_source imports only its snapshot annotation under TYPE_CHECKING, so benchmark source dependency admission never loads companion bodies"
+
 [[methodology]]
 path = "src/molt/cli/python_import_resolution.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
