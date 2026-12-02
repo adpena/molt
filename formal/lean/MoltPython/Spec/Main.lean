@@ -105,6 +105,7 @@ private def response (args : Json) : Except String Json := do
     | "stdlib.bisect_protocol" => args.getObjValAs? (List Json) "inputs" >>= bisectProtocolOutputs
     | "pattern.mapping_keys" => args.getObjValAs? (List Json) "inputs" >>= mappingMatchOutputs
     | "pattern.collection_marker" => args.getObjValAs? (List Json) "inputs" >>= collectionMarkerOutputs
+    | "pattern.mapping_rest" => args.getObjValAs? (List Json) "inputs" >>= mappingRestOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs

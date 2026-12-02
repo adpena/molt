@@ -134,4 +134,62 @@ private def probeMarkers (r : Lean.Json) : Except String Lean.Json := do
 def collectionMarkerOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeMarkers
 
+/-! Rest capture executes after subpattern success. Its copy and deletion
+are separate from the earlier get operation and can observe its mutations. -/
+
+private inductive RestDecision where
+  | failPattern (trace : List String)
+  | errorFromGet (trace : List String)
+  | makeRest (trace : List String) (matched : Bool) (live : List (String × Int))
+
+private def decideRest (mode getter : String) : RestDecision :=
+  let rows : List (String × Int) := [("a", 1), ("b", 2)]
+  if mode == "whole" then .makeRest [] false rows
+  else
+    let trace := ["length", "get:a"]
+    if getter == "raises" then .errorFromGet trace
+    else if getter == "missing" || mode == "literal-miss" then .failPattern trace
+    else .makeRest trace true (if getter == "deletes" then [("b", 2)] else rows)
+
+private def restProjection (decision : RestDecision) (copier : String) : Lean.Json :=
+  let reply (trace : List String) (value : Lean.Json) : Lean.Json :=
+    Lean.Json.arr #[Lean.toJson trace, value]
+  let err (kind : String) (same : Bool) :=
+    Lean.Json.arr #[Lean.toJson "error", Lean.toJson kind, Lean.toJson same]
+  match decision with
+  | .failPattern trace => reply trace (Lean.toJson ["miss"])
+  | .errorFromGet trace => reply trace (err "RuntimeError" true)
+  | .makeRest trace matched live =>
+    let keys := trace ++ ["keys"]
+    if copier == "keys-fail" then reply keys (err "RuntimeError" true)
+    else
+      let items := live.map fun row => "item:" ++ row.1
+      if copier == "item-fail" then reply (keys ++ items.take 1) (err "RuntimeError" true)
+      else
+        let doneCopy := keys ++ items
+        if matched && !(live.any (fun row => row.1 == "a")) then
+          reply doneCopy (err "KeyError" false)
+        else
+          let remaining := if matched then live.filter (fun row => row.1 != "a") else live
+          reply doneCopy (Lean.Json.arr #[Lean.toJson "match",
+            if matched then Lean.toJson (1 : Int) else .null, Lean.toJson remaining])
+
+private theorem failed_pattern_never_calls_copy (getter copier : String)
+    (notRaised : (getter == "raises") = false) :
+    restProjection (decideRest "literal-miss" getter) copier =
+      restProjection (.failPattern ["length", "get:a"]) copier := by
+  simp [decideRest, notRaised]
+
+private def restProbe (r : Lean.Json) : Except String Lean.Json := do
+  let mode ← r.getObjValAs? String "mode"
+  let getter ← r.getObjValAs? String "getter"
+  let copier ← r.getObjValAs? String "copier"
+  if !["whole", "capture", "literal-miss"].contains mode then throw "invalid rest mode"
+  if !["present", "missing", "deletes", "raises"].contains getter then throw "invalid rest getter"
+  if !["normal", "keys-fail", "item-fail"].contains copier then throw "invalid rest copier"
+  return restProjection (decideRest mode getter) copier
+
+def mappingRestOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM restProbe
+
 end MoltPython.Spec

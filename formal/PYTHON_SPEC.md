@@ -1355,3 +1355,15 @@ records the virtual relationship but does not publish these pattern flags.
 Its current frontend also uses separate builtin type checks for mapping
 and sequence patterns. These are source observations, separate from
 end-to-end match execution.
+
+`pattern.mapping_rest` checks the separate rest-copy stage. It runs only
+after the required keys and subpatterns succeed; a rest-only pattern does
+not ask for length or call `get`. The pinned CPython path copies the live
+mapping through its keys and item protocol and then removes the matched
+keys. A getter that deletes a matched key can therefore cause `KeyError`
+after the copy. A copy callback may fail earlier with the original error.
+Rest values are copied in mapping order; the model covers this bounded
+case, not arbitrary key equality or duplicate enumeration.
+See [CPython's rest lowering](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6299-L6348).
+The current Molt lowering's default-bearing pop is a source-level
+discrepancy with the strict delete; this does not report a guest run.
