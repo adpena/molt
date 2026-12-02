@@ -77,6 +77,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs
     | "object.class_annotations" => args.getObjValAs? (List Json) "inputs" >>= classAnnotationOutputs
+    | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs
     | "stdlib.bisect_protocol" => args.getObjValAs? (List Json) "inputs" >>= bisectProtocolOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs

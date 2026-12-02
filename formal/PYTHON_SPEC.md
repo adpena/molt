@@ -1020,3 +1020,23 @@ blocks the association; a changed checker or model makes the reference receipt
 stale. These are local comparison records, not signed artifacts and not
 evidence that the referenced fixture itself ran or that compiled Molt matched.
 Proof, host runtime, and compiled target receipts remain distinct.
+
+### Weak proxy comparison and hashing
+
+`stdlib.weakref_proxy` extends the same weak reference model with mixed
+reference/proxy observations. A direct reference's equality and inequality
+slot can compare two live referents, returning the original rich result.
+Infix comparison is directional: a dead proxy can return unequal for
+`ref == proxy` without raising, while `proxy == ref` raises before invoking
+the referent's comparison. The controls distinguish direct `__lt__` returning
+`NotImplemented` from infix ordering fallback and its possible dead-proxy
+error. These cases have distinct referents and one defined user comparison
+per tested operator, not arbitrary reflected methods or subclass dispatch.
+
+Neither ordinary nor callable weak proxies are hashable in the pinned
+CPython implementations. The model never enters the target's hash hook,
+including while the target is alive. The oracle verifies both proxy types
+before and after referent death. Neither this model nor its exact CPython
+comparison records verify compiled Molt. The optional product differential
+case is not attached to the existing proxy attribute-forwarding fixture:
+its bytes do not contain the new observation.

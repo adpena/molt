@@ -76,4 +76,42 @@ private def observation (row : List String) : Except String Json := do
 def outputs (inputs : List (List String)) : Except String (List Json) :=
   inputs.mapM observation
 
+private def proxyAnswer (trace : List Json) (outcome : Json) : Json :=
+  .arr #[toJson trace, outcome]
+
+private def proxyError (name : String) : Json :=
+  proxyAnswer [] (tagged "error" (toJson name))
+
+private def proxyHash (_callable _alive : Bool) : Json := proxyError "TypeError"
+
+private theorem proxy_hash_precedes_referent_effects (callable alive : Bool) :
+    proxyHash callable alive = proxyAnswer [] (tagged "error" (toJson "TypeError")) := rfl
+
+private def proxyProbe (row : List String) : Except String Json := do
+  let [dispatch, operation, lifetime] := row
+    | throw "expected three weak proxy inputs"
+  if operation == "hash" then
+    if !["proxy", "callable-proxy"].contains dispatch then throw "unknown weak proxy kind"
+    if !["live", "proxy-dead"].contains lifetime then throw "unknown weak proxy lifetime"
+    return proxyHash (dispatch == "callable-proxy") (lifetime == "live")
+  if !["ref-direct", "ref-left", "proxy-left"].contains dispatch then
+    throw "unknown weak proxy comparison route"
+  if !["eq", "ne", "lt"].contains operation then throw "unknown weak proxy comparison"
+  if !["live", "ref-dead", "proxy-dead", "both-dead"].contains lifetime then
+    throw "unknown weak reference and proxy lifetime"
+  let proxyAlive := lifetime == "live" || lifetime == "ref-dead"
+  let payload := toJson ["same-payload"]
+  if dispatch == "proxy-left" then
+    if !proxyAlive then return proxyError "ReferenceError"
+    return proxyAnswer [toJson [operation, "proxy", "ReferenceType"]] payload
+  if operation == "lt" then
+    if dispatch == "ref-direct" then return proxyAnswer [] (toJson ["NotImplemented"])
+    return proxyError (if proxyAlive then "TypeError" else "ReferenceError")
+  if lifetime == "live" then
+    return proxyAnswer [toJson [operation, "ref", "Target"]] payload
+  return proxyAnswer [] (tagged "return" (toJson (operation == "ne")))
+
+def proxyOutputs (inputs : List (List String)) : Except String (List Json) :=
+  inputs.mapM proxyProbe
+
 end MoltPython.Spec.WeakrefObservation
