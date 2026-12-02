@@ -382,3 +382,89 @@ end AugmentedTarget
 def augmentedTargetOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM AugmentedTarget.targetProbe
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+namespace NestedAssignment
+
+abbrev Publication := String × Json
+
+structure State where
+  events : List Json
+  published : List Publication
+
+/-- The setter attempt is visible. Failure stops before publication of this
+    leaf, preserving any prior leaves and their effects. -/
+def assignLeaves (fail : String) : List Publication → State → Bool × State
+  | [], state => (true, state)
+  | (name, value) :: rest, state =>
+    let witnessed := { state with events := state.events ++
+      [.arr #[toJson "store", toJson name, value]] }
+    if name == fail then (false, witnessed)
+    else assignLeaves fail rest
+          { witnessed with published := state.published ++ [(name, value)] }
+
+theorem denied_leaf_keeps_publication (name : String) (value : Json)
+    (rest : List Publication) (state : State) :
+    (assignLeaves name ((name, value) :: rest) state).2.published = state.published := by
+  simp [assignLeaves]
+
+theorem empty_group_publishes_nothing (fail : String) (state : State) :
+    (assignLeaves fail [] state).2.published = state.published := rfl
+
+private def finish (state : State) (outcome : Json) : Json :=
+  .arr #[toJson state.events, toJson (state.published.map fun (k, v) =>
+    Json.arr #[toJson k, v]), outcome]
+
+private def raised : Json := .arr #[toJson "raised", toJson true]
+
+private def arity (tooMany : Bool) : Json := .arr #[toJson "arity", toJson tooMany]
+
+private def innerEvent (value : Nat) : Json :=
+  .arr #[toJson "inner", toJson value]
+
+def observe (starred : Bool) (phase : String) : Json := Id.run do
+  let outer := [toJson "outer-start", toJson "outer-inner"]
+  if phase == "outer-short" then
+    return finish ⟨outer ++ [toJson "outer-end"], []⟩ (arity false)
+  let tail := outer ++ [toJson "outer-tail"]
+  if phase == "outer-long" then
+    return finish ⟨tail ++ [toJson "outer-extra"], []⟩ (arity true)
+  let (keepGoing, afterHead) :=
+    assignLeaves phase [("head", toJson (10 : Nat))] ⟨tail ++ [toJson "outer-end"], []⟩
+  if !keepGoing then return finish afterHead raised
+  let started := afterHead.events ++ [toJson "inner-start"]
+  if phase == "inner-short" then
+    return finish {afterHead with events := started ++ [innerEvent 21, toJson "inner-end"]}
+      (arity false)
+  if phase == "inner-raise" then
+    return finish {afterHead with events := started ++ [innerEvent 21, toJson "inner-error"]}
+      raised
+  -- The committed head setter can change an input not yet unpacked.
+  let original : List Nat := if starred then [21, 22, 23] else [21, 22]
+  let live := if phase == "grow" then 20 :: original else original
+  let read := started ++ live.map innerEvent
+  if !starred && live.length > 2 then
+    return finish {afterHead with events := read} (arity true)
+  let leaves := [("left", toJson (live.headD 0))] ++
+    (if starred then [("rest", toJson ((live.drop 1).take (live.length - 2)))] else []) ++
+    [("right", toJson (live.getLastD 0)), ("tail", toJson (40 : Nat))]
+  let (success, done) :=
+    assignLeaves phase leaves {afterHead with events := read ++ [toJson "inner-end"]}
+  return finish done (if success then toJson ["returned"] else raised)
+
+private def probe (row : Json) : Except String Json := do
+  let starred ← row.getObjValAs? Bool "starred"
+  let phase ← row.getObjValAs? String "phase"
+  unless ["none", "outer-short", "outer-long", "inner-short", "inner-raise", "head",
+      "left", "rest", "right", "tail", "grow"].contains phase do
+    throw "unknown nesting failure"
+  if phase == "rest" && !starred then throw "rest target absent"
+  return observe starred phase
+
+end NestedAssignment
+
+def nestedAssignmentOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM NestedAssignment.probe
+end MoltPython.Spec

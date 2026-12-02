@@ -87,6 +87,7 @@ private def response (args : Json) : Except String Json := do
     | "syntax.augmented_slice" => args.getObjValAs? (List Json) "inputs" >>= augmentedSliceOutputs
     | "syntax.slice_constant_scope" => args.getObjValAs? (List Json) "inputs" >>= sliceConstantScopeOutputs
     | "syntax.augmented_target" => args.getObjValAs? (List Json) "inputs" >>= augmentedTargetOutputs
+    | "syntax.nested_assignment" => args.getObjValAs? (List Json) "inputs" >>= nestedAssignmentOutputs
     | "object.class_descriptor_read" => args.getObjValAs? (List Json) "inputs" >>= classDescriptorReadOutputs
     | "object.descriptor_write" => args.getObjValAs? (List Json) "inputs" >>= descriptorWriteOutputs
     | "object.optional_attribute" => args.getObjValAs? (List Json) "inputs" >>= optionalAttributeOutputs

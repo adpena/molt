@@ -1570,3 +1570,13 @@ different element than the load. The in-place callback can decline to
 the binary callback; a failure omits later events and preserves exception
 identity. These are bounded callback traces, not an exhaustive model of
 augmented arithmetic or compiled guest parity.
+
+`syntax.nested_assignment` separates validation of each unpacking level
+from that level's target stores. If outer validation fails, no target
+has been stored. Once the first leaf setter succeeds, its publication is
+not rolled back when nested iteration, arity, or a later setter fails.
+An earlier setter can also change the values available to a later nested
+iterator. The fixed and starred cases share the same checked leaf
+publication rule. This checker is separate from the existing extended
+iterator acquisition and length hint checker. See
+[the recursive assignment rules](https://docs.python.org/3/reference/simple_stmts.html#assignment-statements).
