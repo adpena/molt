@@ -135,7 +135,7 @@ def _run_build_pipeline(
         and not capture_link_inputs
         and fact_graph_request is None
         and not output_layout.is_mlir_emit
-        and output_layout.emit_mode != "jit"
+        and output_layout.emit_mode in {"bin", "wasm"}
         and output_layout.emit_ir_path is None
         and (not output_layout.is_wasm or output_layout.linked)
         and prepared_frontend_pipeline_bundle.syntax_facts is not None
