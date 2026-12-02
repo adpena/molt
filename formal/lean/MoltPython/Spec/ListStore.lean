@@ -60,3 +60,32 @@ theorem append_does_not_change_other_container (heap : ListStore)
 
 end ListStore
 end MoltPython.Spec
+
+namespace MoltPython.Spec.ListSliceOwnership
+
+/-- A single victim has no owners except the receiver and selected copy.
+    This does not model GC scheduling, resurrection, or multi-victim ordering. -/
+def copyOwns (positions : List Nat) (victim : Nat) (copySlice : Bool) : Bool :=
+  copySlice && positions.contains victim
+
+theorem selected_copy_owns (positions : List Nat) (victim : Nat)
+    (selected : positions.contains victim = true) :
+    copyOwns positions victim true = true := by simpa only [copyOwns, Bool.true_and] using selected
+
+theorem excluded_copy_does_not_own (positions : List Nat) (victim : Nat)
+    (absent : positions.contains victim = false) :
+    copyOwns positions victim true = false := by simpa only [copyOwns, Bool.true_and] using absent
+
+/-- The only modeled finalizer optionally appends after publication. Keep
+    both its observed state and its reentrant edit, not a stale snapshot. -/
+def releaseLastOwner (published : List String) (append : Bool) :
+    List String × List String :=
+  (published, if append then published ++ ["callback"] else published)
+
+theorem release_sees_published (published : List String) (append : Bool) :
+    (releaseLastOwner published append).1 = published := rfl
+
+theorem release_preserves_reentrant_append (published : List String) :
+    (releaseLastOwner published true).2 = published ++ ["callback"] := rfl
+
+end MoltPython.Spec.ListSliceOwnership

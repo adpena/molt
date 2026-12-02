@@ -1479,3 +1479,13 @@ internal ascending order of the reversed input, not final output order.
 The checker covers stable ties and these bounded reentrant cases, not
 comparator counts or arbitrary partial permutations after comparison
 failure. See [CPython's list sort](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c).
+
+`list.slice_heap` covers a single finalizable object initially owned only by an
+exact list. A selected copy retains the same object; an excluded copy does not.
+After replacement or deletion, a finalizer observes the published list and its
+reentrant append survives. Extended slice cardinality failure leaves the list
+and its owner unchanged. Weak references observe the release in these bounded
+traces. The oracle uses ordinary CPython 3.12–3.15 builds and
+[the list implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L916-L993).
+No claim is made about cyclic GC, resurrection, multiple finalizers, other
+threading modes, or the compiled Molt targets.

@@ -110,6 +110,7 @@ private def response (args : Json) : Except String Json := do
     | "pattern.sequence_unpack" => args.getObjValAs? (List Json) "inputs" >>= sequenceMatchOutputs
     | "list.slice_rhs_custody" => args.getObjValAs? (List Json) "inputs" >>= listSliceRhsOutputs
     | "list.sort_custody" => args.getObjValAs? (List Json) "inputs" >>= sortCustodyOutputs
+    | "list.slice_heap" => args.getObjValAs? (List Json) "inputs" >>= sliceHeapOutputs
     | "sequence.fast_materialization_failures" => args.getObjValAs? (List Json) "inputs" >>= fastMaterializationFailureOutputs
     | "tuple.slice_identity" => args.getObjValAs? (List Json) "inputs" >>= tupleSliceOutputs
     | "pattern.capture_publication" => args.getObjValAs? (List Json) "inputs" >>= matchCaptureOutputs

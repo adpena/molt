@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Spec.ListStore
+import MoltPython.Spec.SliceGeometry
 
 namespace MoltPython.Spec
 open Lean
@@ -105,5 +106,42 @@ private def sortCustodyProbe (row : Json) : Except String Json := do
 
 def sortCustodyOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM sortCustodyProbe
+
+end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+private def sliceHeapProbe (row : Json) : Except String Json := do
+  let index ← row.getObjValAs? Nat "slice"
+  let mode ← row.getObjValAs? String "mode"
+  let reenter ← row.getObjValAs? Bool "reenter"
+  let geometry : SliceGeometry.Slice ← match index with
+    | 0 => pure ⟨some 1, some 2, 1⟩
+    | 1 => pure ⟨some 1, some 4, 2⟩
+    | 2 => pure ⟨some 3, some 0, -2⟩
+    | 3 => pure ⟨none, none, 1⟩
+    | _ => throw "unknown slice heap fixture"
+  let positions := SliceGeometry.positions 5 geometry
+  let some victim := positions.getLast? | throw "empty slice heap fixture"
+  let original := ["a", "b", "c", "d", "e"].set victim "victim"
+  if mode == "mismatch" then
+    if geometry.step == 1 then throw "mismatch requires an extended slice"
+    return .arr #[toJson true, toJson true, toJson true, .arr #[], toJson original, .arr #[]]
+  unless ["copy", "excluded", "replace", "delete"].contains mode do
+    throw "unknown list slice heap mode"
+  let copyPositions := if mode == "excluded" then [if victim == 0 then 4 else 0] else positions
+  let held := ListSliceOwnership.copyOwns copyPositions victim (mode == "copy" || mode == "excluded")
+  let published := original.zipIdx.filterMap fun (item, i) =>
+    if positions.contains i then
+      if mode == "replace" then some "replacement" else none
+    else some item
+  let (observed, final) := ListSliceOwnership.releaseLastOwner published reenter
+  let events : Json := .arr #[.arr #[toJson "finalizer", toJson observed], .arr #[toJson "weakref"]]
+  return .arr #[toJson true, toJson held, toJson held, if held then .arr #[] else events,
+    toJson final, events]
+
+def sliceHeapOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM sliceHeapProbe
 
 end MoltPython.Spec

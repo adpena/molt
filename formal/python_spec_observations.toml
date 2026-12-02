@@ -609,5 +609,13 @@ next = "Verify the compiled exact self-assignment fixture separately. Other slic
 
 [[fixtures.observations]]
 id = "list.slice-heap-and-finalizer-custody"
-description = "Retain heap items on copies and preserve weak references and observable finalizers on release."
-next = "Attach a bounded proof for slice-owned references and publish-before-release before counting this obligation as modeled."
+description = "In the single-victim slice fixture, preserve the selected copy's owner and publish before reentrant finalization."
+model = "formal/lean/MoltPython/Spec/ListStore.lean"
+checker = "formal/tests/check_python_list_slice_heap.py"
+reference_operation = "list.slice_heap"
+next = "Verify native and Wasm guests separately; multiple eligible finalizers, cyclic GC, and resurrection are not checked here."
+
+[[fixtures.observations]]
+id = "list.slice-general-heap-custody"
+description = "Account for multiple removed owners, cyclic finalizers, and possible resurrection."
+next = "Separate implementation-sensitive release order from portable side effects before generalizing the bounded checker."

@@ -34,6 +34,7 @@ def main() -> None:
         for filename in ("check_python_expr_spec.py", "check_python_finally_spec.py",
                          "check_python_list_spec.py", "check_python_cell_spec.py",
                          "check_python_list_sort_custody.py",
+                         "check_python_list_slice_heap.py",
                          "check_python_call_spec.py", "check_python_keyword_spec.py",
                          "check_python_positional_spec.py", "check_python_mixed_spec.py",
                          "check_python_exit_spec.py", "check_python_comprehension_spec.py",
