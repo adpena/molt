@@ -172,15 +172,21 @@ active globals. The code slot retains the immutable code object so another
 execution of the same declaration can reuse its signature and lexical layout.
 Each execution allocates its own function and closure and runs annotations,
 decorators and namespace stores at their ordinary source positions.
+The source emitter requires a compiled code slot. Python computes the
+callable facts and frame locations and publishes the typed initializer in
+SimpleIR. Rust lowers the initializer and materializes or attaches its code.
+The synthetic native-export wrapper owns its packed metadata emitter.
 
 `runtime/runtime_abi.toml` owns the declaration format. The ABI generator
 emits the typed Python producer and Rust reader from that schema. The
-declaration bytes contain four little-endian 32-bit words for first line,
-positional-only count, positional count and keyword-only count, followed by
-one byte each for execution kind and variadic flags. Length-prefixed WTF-8
-strings carry name, qualified name, filename and optional docstring, then the
-variable names, code names, free variables and cell variables in four counted
-lists. An optional absent string uses the length `0xffffffff`. The contiguous
+development compiler includes the generated encoder in frontend cache
+identity. The declaration bytes contain four little-endian 32-bit words for
+first line, positional-only count, positional count and keyword-only count,
+followed by one byte each for execution kind and variadic flags.
+Length-prefixed WTF-8 strings carry name, qualified name, filename and
+optional docstring, then the variable names, code names, free variables and
+cell variables in four counted lists. An optional absent string uses the
+length `0xffffffff`. The contiguous
 parameter prefix of variable names supplies the signature's names. The
 operation carries its declared code-slot identity and dynamic values through
 frontend publication and native/Wasm lowering.
@@ -192,8 +198,33 @@ went from 255 to 211 operations and from 19,691 to 16,465 encoded bytes. A
 standalone callable-creation fixture matched the CPython 3.15 output on native
 and linked Pure Wasm. Its assertions check shared code, separately owned
 closures and defaults, and a decorator failure before a custom namespace
-receives the method. The replay measures emitted work. Product build and
-guest performance acceptance require separate comparisons.
+receives the method. The order-balanced replay with the generated schema
+measured median wall time of 46.25 s and 44.10 s, including record hashing.
+
+On macOS arm64 with the release LLVM host compiler and the development
+runtime, both native SQLGlot arms matched independent CPython 3.15 output in
+all three build states. The public arm was `300d1356c2` and the generated-schema
+arm was `00d2e4c5b9`. Each used its own primed compiler and runtime. The cold
+build started with an empty application cache for each arm. The no-op and
+edit reused that arm's artifacts. Removing the unused source fallback
+subsequently preserved the header and every encoded function body across all
+181 retained contexts.
+
+| Build | Public wall, s | Generated-schema wall, s | Public peak tree, GB | Generated-schema peak tree, GB |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 457.55 | 455.15 | 4.992 | 4.761 |
+| No-op | 16.30 | 14.73 | 1.465 | 1.376 |
+| Edit | 51.17 | 43.26 | 3.668 | 3.162 |
+
+Cold IR lowering took 69.51 s and 51.79 s. The linked executable went from
+62,007,000 to 57,984,744 bytes. Four order-balanced runs of each edited guest
+measured median wall time of 1.039 s and 0.990 s with peak RSS of 108.26 MB
+and 111.99 MB. The closure fixture's 100,000-iteration median went from
+0.723 s to 0.240 s. Each additional 1,000 creations allocated 1,000 functions
+and 1,000 cells in both arms, with code-object allocations going from 1,000 to
+zero in the `alloc_object` log. The candidate passed the shared-code assertion
+that failed on public. Receipts are under
+`source-frontend-20261202/declaration-inventory/compiled-declaration/product`.
 
 An edit also shows where the backend can stop earlier. LLVM workers reused
 370 of 372 application objects, yet the backend spent 41.42 s and prepared
