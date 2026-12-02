@@ -1286,3 +1286,14 @@ These are CPython observations on the four pins, not Molt native or Wasm
 execution evidence. They anchor the simulator; the simulator does not
 duplicate exception chaining or dictate a particular CPython polling instant
 within the admitted interval.
+
+`control.delivered_finally` composes an *already delivered* callback error
+with the existing statement-exit and exception-link model. The adapter does
+not enqueue, poll or choose a thread; the Quint model is the separate
+authority for bounded custody. A delivered fresh exception retains the
+original pending exception as context, just as the ordinary explicit
+replacement does. Competing final errors are outside this two-case witness.
+The optional `check_python_pending_observer.py` uses a locally compiled,
+version-matched CPython fixture instead of prescribing callbacks from a
+synthetic transcript. It is separate from the compiler-independent
+Python-spec checker because it requires the matching C extension.

@@ -47,6 +47,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.bool_flow" => args.getObjValAs? (List Json) "inputs" >>= booleanFlowOutputs
     | "expression.rich_compare" => args.getObjValAs? (List Json) "inputs" >>= richComparisonOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
+    | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs
     | "state.closure_cell" => args.getObjValAs? (List (List Json)) "inputs" >>= cellStoreOutputs

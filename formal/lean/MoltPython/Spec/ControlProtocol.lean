@@ -82,6 +82,36 @@ def finallyExceptionOutputs (inputs : List Json) : Except String (List Json) := 
     return Json.mkObj [("cleanup_entered", toJson entered),
       ("active", toJson (active.map (·.identity))), ("exception", toJson raised)]
 
+/-- The observer supplies an already admitted callback failure. Scheduling
+eligibility belongs to the custody model, not this exception adapter. -/
+private def finallyObservedError (pending : LinkedException) (supplied : String) :
+    StatementExit Unit LinkedException :=
+  let body := StatementExit.raiseException pending
+  (observeFinallyWithActive body none fun active =>
+    .raiseException (ExceptionLinks.fresh supplied active .implicit)).2
+
+private theorem finally_observed_error_links_original (pending : LinkedException)
+    (supplied : String) :
+    finallyObservedError pending supplied =
+      .raiseException (ExceptionLinks.fresh supplied (some pending) .implicit) := rfl
+
+def deliveredFinallyOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM fun row => do
+    let id ← row.getObjValAs? String "pending"
+    let explicit ← row.getObjValAs? (Option String) "explicit"
+    let delivered ← row.getObjValAs? (Option String) "delivered"
+    if explicit.isSome && delivered.isSome then
+      throw "competing final errors not covered by the observer fixture"
+    let pending := ExceptionLinks.fresh id none .implicit
+    let replacement := explicit.or delivered
+    if replacement == some id then throw "replacement identity must be fresh"
+    let outcome : StatementExit Unit LinkedException := match replacement with
+      | some supplied => finallyObservedError pending supplied
+      | none => finishFinally (.raiseException pending) (fun _ => .fallthrough)
+    match outcome with
+    | .raiseException e => return encodeException e
+    | _ => throw "modeled observer did not propagate an error"
+
 private inductive ActivationPhase where
   | suspended (owned : List LinkedException)
   | running (handlers : RunningHandlers LinkedException)
