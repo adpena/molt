@@ -1467,3 +1467,15 @@ object, explicit cause, and active context. The oracle checks that callback
 writes remain visible even when replacement fails, and that a suppressed
 hint can lead to a later strided cardinality error.
 See [CPython's abstract sequence APIs](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+
+`list.sort_custody` observes the temporarily detached receiver during key
+acquisition and key retirement. Clearing the untouched empty receiver
+does not change it, but appending and popping does, even though it is
+empty again. A key failure retains its identity and restores the
+starting permutation; a completed sort selects a mutation error after
+key retirement and publishes the sorted permutation without temporary
+callback-added values. In reverse mode, key retirement follows the
+internal ascending order of the reversed input, not final output order.
+The checker covers stable ties and these bounded reentrant cases, not
+comparator counts or arbitrary partial permutations after comparison
+failure. See [CPython's list sort](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c).

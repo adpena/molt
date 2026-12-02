@@ -62,4 +62,48 @@ def listStoreOutputs (inputs : List (List Json)) : Except String (List Json) :=
       | _ => throw "unmodeled mutable list action"
     return toJson observed
 
+private def clearSortView (visible : List String) (modified : Bool) : List String × Bool :=
+  ([], modified || !visible.isEmpty)
+
+private theorem clearing_detached_empty_list_has_no_mutation :
+    clearSortView [] false = ([], false) := rfl
+
+private def keyReleaseOrder (entries : List (String × Nat)) (rev : Bool) :
+    List (String × Nat) :=
+  (if rev then entries.reverse else entries).mergeSort
+    (fun a b => decide (a.2 ≤ b.2))
+
+private def sortCustodyProbe (row : Json) : Except String Json := do
+  let reverse ← row.getObjValAs? Bool "reverse"
+  let mode ← row.getObjValAs? String "mode"
+  let scores ← row.getObjValAs? (List Nat) "scores"
+  if scores.length != 4 || !["plain","append-pop","mutate-fail","drop-mutation",
+       "empty-clear"].contains mode then throw "unknown sort custody scenario"
+  let entries := ["A", "B", "C", "D"].zip scores
+  let makeEvent (kind label : String) (visible : List String) :=
+    Json.arr #[toJson kind, toJson label, toJson visible]
+  let cap := if mode == "mutate-fail" then entries.take 2 else entries
+  let mut events := cap.map fun (label, _) => makeEvent "key" label []
+  if mode == "mutate-fail" then
+    events := events ++ [makeEvent "drop" "A" []]
+    return .arr #[toJson events, toJson "same", toJson (entries.map Prod.fst)]
+  let mut visible : List String := []
+  let mut modified := mode == "append-pop"
+  if mode == "empty-clear" then
+    let (after, changed) := clearSortView visible modified
+    visible := after
+    modified := changed
+  let internal := keyReleaseOrder entries reverse
+  for (label, _) in internal do
+    events := events ++ [makeEvent "drop" label visible]
+    if mode == "drop-mutation" && label == "A" then
+      visible := visible ++ ["temporary"]
+      modified := true
+  let final := if reverse then internal.reverse else internal
+  return .arr #[toJson events, toJson (if modified then "mutated" else "ok"),
+    toJson (final.map Prod.fst)]
+
+def sortCustodyOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM sortCustodyProbe
+
 end MoltPython.Spec
