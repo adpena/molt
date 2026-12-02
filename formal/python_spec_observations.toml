@@ -812,3 +812,15 @@ model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_range_protocol.py"
 reference_operation = "builtin.range"
 next = "Execute the exact native and Wasm witnesses; keep counted lowering and host length width separately attributable."
+
+[[fixtures]]
+path = "tests/differential/basic/range_ops.py"
+sha256 = "a48cc2e149ec7c8cb5a511a395e631353761e91a7a03d38384f7d4da8df8bbbf"
+
+[[fixtures.observations]]
+id = "range.slice-exact-normalization"
+description = "Normalize exact unclipped slice index objects before computing resulting range fields."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_range_slice.py"
+reference_operation = "builtin.range_slice"
+next = "Run both language-level and base-method subscriptions in actual compiled native and Wasm guests."

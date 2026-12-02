@@ -1721,3 +1721,11 @@ bounded iteration prefix even when `len` exceeds the host index width.
 The host limit is explicit in the model, not inferred from the guest target.
 The checker does not establish parity for membership, slicing, counted-loop
 lowering, or Wasm's active length width. See [CPython's range implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c).
+
+`builtin.range_slice` reuses the exact range length and leading values.
+It observes step, start, and stop conversion in that order, rejects zero
+step before touching endpoints, and distinguishes omitted negative-step
+sentinels from explicit negative bounds. Results record the three exact
+new range fields, not merely a sequence that compares equal. It does not
+infer target-width or compiled parity. See [CPython range slicing](https://github.com/python/cpython/blob/v3.15.2/Objects/rangeobject.c)
+and [long slice indices](https://github.com/python/cpython/blob/v3.15.2/Objects/sliceobject.c).

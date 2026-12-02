@@ -55,6 +55,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_map" => args.getObjValAs? (List Json) "inputs" >>= parallelMapOutputs
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
+    | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs

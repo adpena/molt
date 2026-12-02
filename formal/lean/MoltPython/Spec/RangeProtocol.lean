@@ -16,6 +16,9 @@ theorem length_positive_empty (start stop step : Int) (positive : step > 0)
   have hn : ¬ step < 0 := by omega
   simp [length, hlt, hn]
 
+private def leadingValues (start step n : Int) : List Int :=
+  (List.range (min n.toNat 3)).map fun (i : Nat) => start + Int.ofNat i * step
+
 private def observe (row : Json) : Except String Json := do
   let args ← row.getObjValAs? (List Json) "arguments"
   let keyword ← row.getObjValAs? Bool "keyword"
@@ -51,12 +54,85 @@ private def observe (row : Json) : Except String Json := do
   if step == 0 then
     return failed trace "ValueError"
   let n := length start stop step
-  let front := (List.range (min n.toNat 3)).map fun (i : Nat) => start + Int.ofNat i * step
+  let front := leadingValues start step n
   let size := if n > maxLen then toJson ["overflow"] else Json.arr #[toJson "len", toJson n]
   return .arr #[toJson trace, .arr #[toJson "return", toJson [start, stop, step],
     toJson front, size, toJson true]]
 
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM observe
+
+private def clampBound (n low high x : Int) : Int :=
+  max low (min high (if x < 0 then x+n else x))
+
+private theorem clamp_stays_in_window {n low high x : Int} (bounds : low ≤ high) :
+    low ≤ clampBound n low high x ∧ clampBound n low high x ≤ high := by
+  simp only [clampBound]
+  omega
+
+private inductive Field where
+  | omitted
+  | exact (value : Int)
+  | index (value : Int)
+  | malformed
+  | failure
+
+private def decodeField (j : Json) : Except String Field := do
+  let mode ← j.getObjValAs? String "mode"
+  let value ← j.getObjValAs? Int "value"
+  match mode with
+  | "none" => return .omitted
+  | "int" => return .exact value
+  | "index" => return .index value
+  | "bad-return" => return .malformed
+  | "raise" => return .failure
+  | _ => throw "unsupported slice index field"
+
+private def readField (name : String) (f : Field) : List String × Except String (Option Int) :=
+  match f with
+  | .omitted => ([], .ok none)
+  | .exact n => ([], .ok (some n))
+  | .index n => ([name], .ok (some n))
+  | .malformed => ([name], .error "TypeError")
+  | .failure => ([name], .error "LookupError")
+
+private def observeSlice (row : Json) : Except String Json := do
+  let values ← row.getObjValAs? (List Int) "range"
+  let [start, stop, step] := values | throw "expected three range parameters"
+  if step == 0 then throw "range step must be nonzero"
+  let fields ← row.getObjValAs? (List Json) "fields" >>= List.mapM decodeField
+  let [startField, stopField, stepField] := fields | throw "expected three slice fields"
+  let failed (events : List String) (kind : String) :=
+    Json.arr #[toJson events, .arr #[toJson "raise", toJson kind,
+      toJson (kind == "LookupError"), toJson true]]
+  let (events, decodedStep) := readField "step" stepField
+  let stride ← match decodedStep with
+    | .ok value => pure value
+    | .error kind => return failed events kind
+  let stride := stride.getD 1
+  if stride == 0 then return failed events "ValueError"
+  let n := length start stop step
+  let low := if stride < 0 then -1 else 0
+  let high := if stride < 0 then n-1 else n
+  let (startEvents, decodedStart) := readField "start" startField
+  let events := events ++ startEvents
+  match decodedStart with
+  | .error kind => return failed events kind
+  | .ok fromBound =>
+    let (stopEvents, decodedStop) := readField "stop" stopField
+    let events := events ++ stopEvents
+    match decodedStop with
+    | .error kind => return failed events kind
+    | .ok toBound =>
+      let first := fromBound.map (clampBound n low high) |>.getD (if stride < 0 then high else low)
+      let last := toBound.map (clampBound n low high) |>.getD (if stride < 0 then low else high)
+      let a := start + first*step
+      let b := start + last*step
+      let c := step*stride
+      return .arr #[toJson events, .arr #[toJson "return", toJson [a,b,c],
+        toJson (leadingValues a c (length a b c)), toJson true]]
+
+def sliceOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM observeSlice
 
 end MoltPython.Spec.RangeProtocol
