@@ -82,12 +82,16 @@ fn daemon_response_payload_omits_false_optional_fields() {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        link_prepare: None,
+        held_link: false,
     })
     .expect("response payload");
 
     let text = String::from_utf8(payload).expect("utf8 json");
     assert!(!text.contains("\"needs_ir\""));
     assert!(!text.contains("\"health\""));
+    assert!(!text.contains("\"held_link\""));
+    assert!(!text.contains("\"link_prepare\""));
     assert!(!text.contains("\"error\""));
 }
 
