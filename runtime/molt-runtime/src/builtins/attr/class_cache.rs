@@ -13,11 +13,11 @@
 //!   chosen by heap address and differ per build (HF-886). So it lives in a
 //!   record that never evicts within one global type epoch; the first
 //!   publication after the epoch moves drops every older entry.
-use crate::object::gc::RegistryAddressHash;
 use crate::{
     MoltObject, PyToken, TYPE_ID_STRING, dec_ref_bits, inc_ref_bits, obj_from_bits,
     object_class_bits, object_type_id, string_len,
 };
+use molt_obj_model::address_hash::RegistryAddressHash;
 use std::collections::HashMap;
 
 const SLOTS: usize = 256;

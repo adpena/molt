@@ -1,6 +1,7 @@
 //! Core object representation for Molt.
 //! Uses NaN-boxing to represent primitives and heap pointers in 64 bits.
 
+pub mod address_hash;
 mod attribute_lookup;
 pub use attribute_lookup::AttributeLookup;
 

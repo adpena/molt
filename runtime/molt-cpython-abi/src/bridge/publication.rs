@@ -107,6 +107,14 @@ impl<'a> PublicationBuildGuard<'a> {
     /// Enter before metadata construction: resolving a base or an exception's
     /// class can itself construct views before this frame has a C allocation.
     fn enter(bridge: &'a ObjectBridge, bits: AbiHandle) -> Option<Self> {
+        Self::admit(bridge, bits, true).ok().flatten()
+    }
+
+    fn admit(
+        bridge: &'a ObjectBridge,
+        bits: AbiHandle,
+        recursive: bool,
+    ) -> Result<Option<Self>, ()> {
         let admission = PUBLICATION_BUILD_STACK.with(|stack| {
             let mut stack = stack.borrow_mut();
             if stack.find(bridge, bits).is_some() {
@@ -124,6 +132,9 @@ impl<'a> PublicationBuildGuard<'a> {
                 true
             }) {
                 return Err(true);
+            }
+            if !recursive {
+                return Ok(None);
             }
             if stack.frames.try_reserve(1).is_err() || stack.active.try_reserve(1).is_err() {
                 return Err(true);
@@ -144,14 +155,14 @@ impl<'a> PublicationBuildGuard<'a> {
                 retired: None,
             });
             stack.active.push(index);
-            Ok(index)
+            Ok(Some(index))
         });
         match admission {
-            Ok(index) => Some(Self {
+            Ok(index) => Ok(index.map(|index| Self {
                 bridge,
                 index,
                 resolved: false,
-            }),
+            })),
             Err(no_memory) => {
                 unsafe {
                     if no_memory {
@@ -160,7 +171,7 @@ impl<'a> PublicationBuildGuard<'a> {
                         ensure_result_error(c"recursive ABI metadata has no publication skeleton");
                     }
                 }
-                None
+                Err(())
             }
         }
     }
@@ -1509,12 +1520,22 @@ impl ObjectBridge {
     }
 }
 
+/// Ownership on both sides of one handle-to-C crossing. A new C
+/// reference can be acquired from the published view independently of
+/// whether the caller transfers its incoming runtime reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewReference {
+    Borrowed,
+    NewFromBorrowed,
+    NewFromOwned,
+}
+
 // Canonical Molt-handle to CPython-view publication and result ownership.
 impl ObjectBridge {
-    pub(super) unsafe fn handle_to_pyobj_impl(
+    unsafe fn handle_to_pyobj_impl(
         &self,
         bits: AbiHandle,
-        owned: bool,
+        reference: ViewReference,
     ) -> *mut PyObject {
         // Pin before any shard lock.  Runtime ownership, physical projection
         // population, and publication state form one bridge transaction.
@@ -1522,13 +1543,15 @@ impl ObjectBridge {
         if let Some(ptr) = Self::singleton_pyobj(bits) {
             return ptr;
         }
-        if let Some(ptr) = unsafe { self.published_pyobj(bits, owned) } {
+        if let Some(ptr) =
+            unsafe { self.published_pyobj(bits, reference != ViewReference::Borrowed) }
+        {
             if ptr.is_null() {
                 unsafe {
                     ensure_result_error(c"ABI publication is rolling back");
                 }
             }
-            if owned {
+            if reference == ViewReference::NewFromOwned {
                 unsafe { (crate::hooks::hooks_or_stubs().dec_ref)(bits) };
             }
             return ptr;
@@ -1537,7 +1560,14 @@ impl ObjectBridge {
         // Cold preparation can materialize a namespace or traceback. Its
         // explicit failure must replace the incoming error, including runtime
         // emergency state; successful preparation restores the exact owner.
-        let publish = || unsafe { self.publish_cold_pyobj(bits, owned) };
+        let publish = || unsafe {
+            // A cold owned publication consumes one runtime hold, including on
+            // failure. Acquire it only when a borrowed source needs a new view.
+            if reference == ViewReference::NewFromBorrowed {
+                (crate::hooks::hooks_or_stubs().inc_ref)(bits);
+            }
+            self.publish_cold_pyobj(bits, reference != ViewReference::Borrowed)
+        };
         if crate::api::errors::raised_error_pending() {
             crate::api::errors::with_saved_error(|| {
                 let pointer = publish();
@@ -1555,7 +1585,12 @@ impl ObjectBridge {
 
     /// Publish under the caller's runtime GIL and fallible preparation boundary.
     pub(super) unsafe fn publish_cold_pyobj(&self, bits: AbiHandle, owned: bool) -> *mut PyObject {
-        let Some(build_guard) = PublicationBuildGuard::enter(self, bits) else {
+        // An inline numeric has all its immutable digits or float payload in
+        // the handle. Constructing its C view reads no runtime class, object
+        // fields or child identities. It can enter both maps already Ready.
+        let value = MoltObject::from_bits(bits);
+        let recursive = !(value.is_int() || value.is_float());
+        let Ok(build_guard) = PublicationBuildGuard::admit(self, bits, recursive) else {
             if owned {
                 unsafe { (crate::hooks::hooks_or_stubs().dec_ref)(bits) };
             }
@@ -1570,12 +1605,13 @@ impl ObjectBridge {
             let runtime_refs = unsafe { crate::hooks::hooks_or_stubs().ref_count(bits) };
             let (initial_refs, has_non_view_runtime_owner) =
                 initial_managed_view_refs(runtime_refs, owned);
-            let pinned_refs = if crate::abi_types::is_immortal_refcnt(initial_refs) {
-                initial_refs
-            } else {
-                initial_refs + 1
-            };
-            let Some((entry, raw_ptr)) =
+            let pinned_refs =
+                if build_guard.is_none() || crate::abi_types::is_immortal_refcnt(initial_refs) {
+                    initial_refs
+                } else {
+                    initial_refs + 1
+                };
+            let Some((mut entry, raw_ptr)) =
                 // One temporary C pin keeps even an otherwise unowned nested
                 // view alive until its recursive component commits or unwinds.
                 (unsafe { self.build_pyobj_entry(bits, pinned_refs, has_non_view_runtime_owner) })
@@ -1587,8 +1623,35 @@ impl ObjectBridge {
                 drop(build_guard);
                 return std::ptr::null_mut();
             };
+            // Select the projection while its typed owner is still local. The
+            // refresher runs only after insertion so recursive fields can
+            // resolve this Building identity without holding a shard lock.
+            let refresh: Option<fn(&Self, AbiHandle) -> bool> = match &entry.view {
+                ManagedView::Type { .. } => Some(Self::refresh_type_view),
+                ManagedView::Method(_) => {
+                    Some(|bridge, bits| bridge.refresh_method_view_with_origins(bits, None))
+                }
+                ManagedView::Tuple { .. } => Some(Self::refresh_tuple_view),
+                ManagedView::Slice(_) => {
+                    Some(|bridge, bits| bridge.refresh_slice_view_with_origins(bits, None))
+                }
+                ManagedView::List { .. } => Some(Self::refresh_list_view),
+                ManagedView::Exception(_) => Some(Self::refresh_exception_view),
+                ManagedView::MemoryView { .. } => Some(Self::refresh_memoryview_view),
+                ManagedView::Numeric(_)
+                | ManagedView::Object(_)
+                | ManagedView::CFunction(_)
+                | ManagedView::RuntimeCallable(_) => None,
+            };
+            if build_guard.is_none() {
+                debug_assert!(matches!(entry.view, ManagedView::Numeric(_)));
+                entry.publication = PublicationState::Ready;
+            }
             match self.insert_managed_entry(bits, entry) {
-                Ok(()) => build_guard.inserted(raw_ptr),
+                Ok(()) => match &build_guard {
+                    Some(guard) => guard.inserted(raw_ptr),
+                    None => return raw_ptr,
+                },
                 Err((_, ManagedEntryRejection::Occupied)) => {
                     let published = unsafe { self.published_pyobj(bits, owned) };
                     if published.is_some_and(|ptr| ptr.is_null()) {
@@ -1601,7 +1664,7 @@ impl ObjectBridge {
                         if owned {
                             unsafe { (crate::hooks::hooks_or_stubs().dec_ref)(bits) };
                         }
-                        if !build_guard.finish() {
+                        if build_guard.is_some_and(|guard| !guard.finish()) {
                             return std::ptr::null_mut();
                         }
                         return ptr;
@@ -1618,21 +1681,14 @@ impl ObjectBridge {
                 }
             }
 
-            if !self.refresh_type_view(bits)
-                || !self.refresh_method_view_with_origins(bits, None)
-                || !self.refresh_tuple_view(bits)
-                || !self.refresh_slice_view_with_origins(bits, None)
-                || !self.refresh_list_view(bits)
-                || !self.refresh_exception_view(bits)
-                || !self.refresh_memoryview_view(bits)
-            {
+            if refresh.is_some_and(|refresh| !refresh(self, bits)) {
                 unsafe {
                     ensure_result_error(c"managed runtime handle could not populate an ABI view")
                 };
                 drop(build_guard);
                 return std::ptr::null_mut();
             }
-            if !build_guard.finish() {
+            if build_guard.is_some_and(|guard| !guard.finish()) {
                 unsafe {
                     ensure_result_error(c"recursive ABI view publication failed");
                 }
@@ -1644,20 +1700,19 @@ impl ObjectBridge {
 
     /// Translate a Molt handle to a new-reference `PyObject*`.
     pub unsafe fn owned_handle_to_pyobj(&self, bits: AbiHandle) -> *mut PyObject {
-        unsafe { self.handle_to_pyobj_impl(bits, true) }
+        unsafe { self.handle_to_pyobj_impl(bits, ViewReference::NewFromOwned) }
     }
 
     /// Translate a Molt handle to a borrowed `PyObject*`.
     pub unsafe fn handle_to_borrowed_pyobj(&self, bits: AbiHandle) -> *mut PyObject {
-        unsafe { self.handle_to_pyobj_impl(bits, false) }
+        unsafe { self.handle_to_pyobj_impl(bits, ViewReference::Borrowed) }
     }
 
     /// Acquire a new C reference without consuming the caller's runtime owner.
     /// All borrowed runtime arguments use this crossing, including foreign
     /// slot names, values, positional tuples, and keyword dictionaries.
     pub unsafe fn borrowed_handle_to_new_pyobj(&self, bits: AbiHandle) -> *mut PyObject {
-        unsafe { (crate::hooks::hooks_or_stubs().inc_ref)(bits) };
-        unsafe { self.owned_handle_to_pyobj(bits) }
+        unsafe { self.handle_to_pyobj_impl(bits, ViewReference::NewFromBorrowed) }
     }
 
     pub unsafe fn owned_result_to_pyobj(
