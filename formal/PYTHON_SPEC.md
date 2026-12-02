@@ -764,3 +764,13 @@ from the fallback state. The reference uses the real CPython event loop
 and all four-observer orders. It does not cover simultaneous observers,
 repeated requests, uncancel, or cancellation during normal task return.
 See [CPython cancellation ownership](https://github.com/python/cpython/blob/v3.15.2/Modules/_asynciomodule.c#L672-L689).
+
+`context.async_task_cancel` drives the same cleanup transitions through
+one actual CPython event-loop `Task.cancel("cancel")` instead of manual
+coroutine injection. Each entry, body, or exit checkpoint waits on an
+explicit future gate. The checker observes request acceptance, delivered
+message and identity, context, and terminal task counters. A suppressed
+body cancellation can finish normally but still records one request;
+only an escaping cancellation marks this task cancelled. This models
+one accepted request around these gates, not arbitrary event-loop
+scheduling, repeated requests, or uncancel.

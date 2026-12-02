@@ -55,6 +55,7 @@ private def response (args : Json) : Except String Json := do
     | "context.manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= contextProtocolOutputs
     | "context.async_manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= asyncContextOutputs
     | "context.async_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextCancelOutputs
+    | "context.async_task_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextTaskCancelOutputs
     | "asyncio.cancelled_observers" => args.getObjValAs? (List Json) "inputs" >>= cancelledObserverOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs

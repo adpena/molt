@@ -239,37 +239,73 @@ private def tagged (tag name : String) : Lean.Json :=
 private def transfer (tag subject : String) (active : Option String) : Lean.Json :=
   Lean.Json.arr #[Lean.toJson tag, Lean.toJson subject, Lean.toJson active]
 
-private def suspendAt (injection : Option AsyncSite) (site : AsyncSite)
+
+private inductive CancelDriver where
+  | coroutine | task
+
+private def requestEvent (driver : CancelDriver) (site : AsyncSite) : Lean.Json :=
+  match driver with
+  | .coroutine => tagged "inject" site.name
+  | .task => Lean.Json.arr #[Lean.toJson "request", Lean.toJson site.name, Lean.toJson true]
+
+private def deliveredEvent (driver : CancelDriver) (site : AsyncSite) : Lean.Json :=
+  let fields := #[Lean.toJson "delivered", Lean.toJson site.name, Lean.toJson "cancel", Lean.Json.null]
+  Lean.Json.arr (match driver with
+    | .coroutine => fields
+    | .task => fields.push (Lean.toJson "cancel"))
+
+private def taskRequestCount (injection : Option AsyncSite) : Nat :=
+  if injection.isSome then 1 else 0
+
+private def escapeEvent (driver : CancelDriver) (injection : Option AsyncSite)
+    (subject : String) (context : Option String) : Lean.Json :=
+  match driver with
+  | .coroutine => transfer "escape" subject context
+  | .task => Lean.Json.arr #[Lean.toJson "escape", Lean.toJson subject, Lean.toJson context,
+      Lean.toJson (taskRequestCount injection), Lean.toJson (subject == "cancel")]
+
+private def doneEvent (driver : CancelDriver) (injection : Option AsyncSite) : Lean.Json :=
+  match driver with
+  | .coroutine => Lean.Json.arr #[Lean.toJson "done"]
+  | .task => Lean.Json.arr #[Lean.toJson "done",
+      Lean.toJson (taskRequestCount injection), Lean.toJson false]
+
+private def suspendAt (driver : CancelDriver) (injection : Option AsyncSite) (site : AsyncSite)
     (active : Option String) : List Lean.Json × Bool :=
   let waiting := [transfer "await" site.name active, tagged "suspend" site.name]
   if injection == some site then
-    (waiting ++ [tagged "inject" site.name,
-      Lean.Json.arr #[Lean.toJson "delivered", Lean.toJson site.name,
-        Lean.toJson "cancel", Lean.Json.null]], true)
+    (waiting ++ [requestEvent driver site, deliveredEvent driver site], true)
   else (waiting ++ [transfer "resume" site.name active], false)
 
-private def cancelInside (injection : Option AsyncSite) (bodyFault : Bool)
+private def cancelWith (driver : CancelDriver) (injection : Option AsyncSite) (bodyFault : Bool)
     (choice : ExitChoice) : List Lean.Json :=
-  let (enterWait, enterCancelled) := suspendAt injection .enter none
+  let (enterWait, enterCancelled) := suspendAt driver injection .enter none
   let entering := Lean.Json.arr #[Lean.toJson "enter"] :: enterWait
-  if enterCancelled then entering ++ [transfer "escape" "cancel" none]
+  let escaped := escapeEvent driver injection
+  if enterCancelled then entering ++ [escaped "cancel" none]
   else
-    let (bodyWait, bodyCancelled) := suspendAt injection .body none
+    let (bodyWait, bodyCancelled) := suspendAt driver injection .body none
     let incoming : Option String :=
       if bodyCancelled then some "cancel" else if bodyFault then some "body" else none
     let exit := Lean.Json.arr #[Lean.toJson "exit", Lean.toJson incoming, Lean.toJson incoming,
       Lean.toJson true, Lean.toJson true]
-    let (exitWait, exitCancelled) := suspendAt injection .exit incoming
+    let (exitWait, exitCancelled) := suspendAt driver injection .exit incoming
     let exiting := entering ++ (Lean.Json.arr #[Lean.toJson "body"] :: bodyWait) ++ [exit] ++ exitWait
-    if exitCancelled then exiting ++ [transfer "escape" "cancel" incoming]
+    if exitCancelled then exiting ++ [escaped "cancel" incoming]
     else
       let (testTruth, decision) := resolveExit incoming.isSome choice
       let truth := if testTruth then [Lean.Json.arr #[Lean.toJson "truth", Lean.toJson incoming]] else []
       let terminal := match decision with
-        | .resume => [Lean.Json.arr #[Lean.toJson "after"], Lean.Json.arr #[Lean.toJson "done"]]
-        | .preserve => [transfer "escape" (incoming.getD "") none]
-        | .replace => [transfer "escape" "exit" incoming]
+        | .resume => [Lean.Json.arr #[Lean.toJson "after"], doneEvent driver injection]
+        | .preserve => [escaped (incoming.getD "") none]
+        | .replace => [escaped "exit" incoming]
       exiting ++ truth ++ terminal
+
+private def cancelInside := cancelWith .coroutine
+
+private theorem suppressed_task_cancellation_retains_request_count :
+    (cancelWith .task (some .body) false .suppress).getLast? =
+      some (Lean.Json.arr #[Lean.toJson "done", Lean.toJson (1 : Nat), Lean.toJson false]) := rfl
 
 private theorem cancelled_entry_does_not_consult_body_or_exit (bodyFault : Bool)
     (choice : ExitChoice) :
@@ -289,13 +325,16 @@ private def parseInjection : String → Except String (Option AsyncSite)
   | "exit" => pure (some .exit)
   | _ => throw "unmodeled async context cancellation site"
 
-private def probeContextCancel (row : Lean.Json) : Except String Lean.Json := do
+private def probeContextCancel (driver : CancelDriver) (row : Lean.Json) : Except String Lean.Json := do
   let site ← row.getObjValAs? String "cancel_at" >>= parseInjection
   let body ← row.getObjValAs? Bool "body_fault"
   let exit ← row.getObjValAs? String "exit_action" >>= parseExitChoice
-  return Lean.toJson (cancelInside site body exit)
+  return Lean.toJson (cancelWith driver site body exit)
 
 def asyncContextCancelOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
-  inputs.mapM probeContextCancel
+  inputs.mapM (probeContextCancel .coroutine)
+
+def asyncContextTaskCancelOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM (probeContextCancel .task)
 
 end MoltPython.Spec
