@@ -21,6 +21,13 @@ reduced to a token does not establish confinement. WASM isolation depends on the
 selected engine and admitted host imports. An embedding host is responsible for
 the authority and validation of its callbacks.
 
+The Lean capability model describes membership in the runtime’s frozen grant
+set and the Boolean decision for a target-supported operation with its required
+and call-specific grants. The full built-in tier expands to its registered
+grants. Extensible names require membership. Separate host decisions that
+consult the tier directly include module search and the native FFI bridge.
+[Capability model](../formal/lean/MoltTIR/Runtime/CapabilityGate.lean)
+
 ## Memory, extension and resource boundaries
 
 Rust ownership, collection checks and object-layout invariants are part of the

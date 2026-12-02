@@ -1,9 +1,9 @@
 // molt_runtime_determinism.qnt — Quint model for Molt runtime determinism.
 //
-// Models deterministic scheduling and capability gating:
+// Models deterministic scheduling and seed selection:
 //   - Async task queue ordering under deterministic mode
 //   - Nondeterminism source pinning (time, random, hash seeds)
-//   - Capability-gated I/O surfaces
+// Frozen capability membership is modeled in MoltTIR/Runtime/CapabilityGate.lean.
 //
 // Usage:
 //   quint run  formal/quint/molt_runtime_determinism.qnt --invariant=Inv --max-steps=15
