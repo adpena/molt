@@ -454,3 +454,36 @@ Triage the first wrong result using the fixture bytes, target, backend,
 revision and CPython version; a build failure before output supplies no
 observed semantic result. Keep the evidence with the regression or
 tracked issue; do not suppress a mismatch to make a gate green.
+
+### Bounded materialized comprehension effects
+
+`comprehension.materialized` projects a synchronous list, set or dictionary
+comprehension with one loop, an observable filter, and an assignment expression
+in the value. It observes the outer iterable expression using the enclosing
+binding, the iteration and filter callbacks, dictionary key before value,
+the enclosing binding after normal or exceptional exit, and the most recent
+successful assignment expression. The bounded custom iterator observes two
+acquisitions on CPython 3.13, one on 3.12, 3.14 and 3.15, and a separate failure
+at the second acquisition on 3.13. The pinned [3.13.18 compiler](https://github.com/python/cpython/blob/v3.13.18/Python/compile.c#L5500-L5509)
+acquires before pushing the comprehension state, and its
+[generator emitter](https://github.com/python/cpython/blob/v3.13.18/Python/compile.c#L5103-L5107)
+acquires again before entering the loop. A callback failure preserves the exception
+object, skips later callbacks and does not undo earlier assignments. Result
+values in this finite model are unique exact integers; it does not model
+hashing, equality, duplicate dictionary keys, or insertion failure.
+
+[PEP 709](https://peps.python.org/pep-0709/) gives the enclosing-frame and
+temporary-binding boundary. The Lean model separates the saved home from the
+temporary slot and published effects, and proves that the value step cannot run
+after a failing dictionary key within that model. The independent checker
+executes real comprehension expressions, with instrumented iterator, filter,
+key and value callbacks, against the pinned CPython minors. The observed
+filter-failure projection maps to the existing differential fixture; generator
+expressions in that fixture are a distinct open obligation.
+
+The Molt frontend's `_emit_materialized_comprehension` obtains the outer
+iterator before `_comprehension_scope`; `_emit_comprehension_generators`
+assigns the temporary loop slot before filters, and the closing path in
+`local_bindings.py` restores frame homes. This is a source-level linkage, not
+a lowering theorem or compiled conformance result. Nested binding cells,
+unbound outer locals, async suspension and destruction timing remain separate.

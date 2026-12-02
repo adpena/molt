@@ -1,0 +1,110 @@
+import Lean.Data.Json
+
+/-! Observable effects of a bounded, synchronous, single-clause materialized
+comprehension. The iteration slot and the enclosing walrus binding have
+different owners. This is not an implementation of collection insertion. -/
+set_option autoImplicit false
+
+namespace MoltPython.Spec
+
+private inductive CompShape where
+  | list | set | dict
+  deriving DecidableEq
+
+private structure CompInput where
+  minor : Nat
+  shape : CompShape
+  size : Nat
+  acceptZero : Bool
+  fail : String
+  atIndex : Nat
+  deriving DecidableEq
+
+private structure CompProgress where
+  events : List String := []
+  items : List Nat := []
+  walrus : Int := -1
+  iterationHome : Option Nat := none
+  failed : Bool := false
+
+/-- The temporary iteration target is not the enclosing binding. Closing
+the region exposes the saved binding and the already-committed effects. -/
+private structure CompScope (α : Type) where
+  savedHome : α
+  progress : CompProgress
+
+private def CompScope.close {α : Type} (scope : CompScope α) : α × CompProgress :=
+  (scope.savedHome, scope.progress)
+
+private theorem close_preserves_home_and_effects {α : Type} (saved : α)
+    (progress : CompProgress) :
+    (CompScope.mk saved progress).close = (saved, progress) := rfl
+
+private def CompProgress.step (s : CompProgress) (event : String) (fault : Bool) :
+    CompProgress :=
+  { s with events := s.events ++ [event], failed := fault }
+
+private def CompProgress.beforeValue (s : CompProgress) (i : Nat)
+    (keyFails valueFails : Bool) : CompProgress :=
+  let k := s.step s!"key:{i}" keyFails
+  if k.failed then k else k.step s!"value:{i}" valueFails
+
+private theorem failing_key_has_no_value_effect (s : CompProgress) (i : Nat)
+    (valueFails : Bool) :
+    (s.beforeValue i true valueFails).events = s.events ++ [s!"key:{i}"] := rfl
+
+private def loopItem (input : CompInput) (s : CompProgress) (i : Nat) : CompProgress := Id.run do
+  let fails := fun phase => input.fail == phase && input.atIndex == i
+  if s.failed then return s
+  let s := s.step s!"next:{i}" (fails "next")
+  if s.failed || i == input.size then return s
+  let s := ({ s with iterationHome := some i }).step s!"guard:{i}" (fails "guard")
+  if s.failed || (i == 0 && !input.acceptZero) then return s
+  let s := if input.shape == .dict then s.beforeValue i (fails "key") (fails "value")
+    else s.step s!"value:{i}" (fails "value")
+  if s.failed then return s
+  return { s with items := s.items ++ [i], walrus := Int.ofNat i }
+
+private def compTrace (input : CompInput) (savedHome : Int) : Lean.Json := Id.run do
+  let start : CompProgress := {}
+  let s := start.step s!"outer:{savedHome}" (input.fail == "outer")
+  let s := if s.failed then s else s.step "iter:1" (input.fail == "iter")
+  let s := if s.failed || input.minor != 13 then s
+    else s.step "iter:2" (input.fail == "iter_again")
+  let progress := (List.range (input.size + 1)).foldl (loopItem input) s
+  let (after, progress) := (CompScope.mk savedHome progress).close
+  let value := if input.shape == .dict
+    then Lean.toJson (progress.items.map fun i => [i, i])
+    else Lean.toJson progress.items
+  let outcome := if progress.failed then
+    Lean.Json.mkObj [("raise", Lean.toJson "RuntimeError"), ("same", Lean.toJson true)]
+    else Lean.Json.mkObj [("return", value)]
+  return Lean.Json.mkObj [
+    ("events", Lean.toJson progress.events), ("after", Lean.toJson after),
+    ("walrus", Lean.toJson progress.walrus), ("outcome", outcome)]
+
+private def compOutput (row : Lean.Json) : Except String Lean.Json := do
+  let shapeName ← row.getObjValAs? String "shape"
+  let shape ← match shapeName with
+    | "list" => pure CompShape.list
+    | "set" => pure CompShape.set
+    | "dict" => pure CompShape.dict
+    | _ => throw "unmodeled comprehension shape"
+  let minor ← row.getObjValAs? Nat "minor"
+  if !([12, 13, 14, 15].contains minor) then throw "unmodeled comprehension minor"
+  let size ← row.getObjValAs? Nat "size"
+  let index ← row.getObjValAs? Nat "index"
+  let acceptZero ← row.getObjValAs? Bool "accept_zero"
+  let fail ← row.getObjValAs? String "fail"
+  let saved ← row.getObjValAs? Int "saved_home"
+  if size > 4 || index > size ||
+      !(["none", "outer", "iter", "iter_again", "next", "guard", "key", "value"].contains fail) then
+    throw "unmodeled comprehension input"
+  if fail == "key" && shape != .dict then throw "key phase requires dictionary"
+  if fail == "iter_again" && minor != 13 then throw "second iterator acquisition is 3.13-only"
+  return compTrace ⟨minor, shape, size, acceptZero, fail, index⟩ saved
+
+def comprehensionOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM compOutput
+
+end MoltPython.Spec

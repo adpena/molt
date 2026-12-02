@@ -127,3 +127,19 @@ next = "Extend to named keyword groups and verify compiled traces, not just the 
 id = "call.argument-frame-ownership"
 description = "Preserve cleanup order and object lifetime across preparation, dispatch, parameter rebinding and traceback retention."
 next = "Model object custody separately from the first failing phase."
+
+[[fixtures]]
+path = "tests/differential/basic/comprehension_exception_propagation.py"
+sha256 = "b1ab0c54d681b50663a7fce88ecf0e3293d8f62426e99e2135f34b59c270ae17"
+
+[[fixtures.observations]]
+id = "comprehension.materialized-filter-failure"
+description = "Propagate a filter failure out of a list, set, or dictionary comprehension without executing later leaf effects."
+model = "formal/lean/MoltPython/Spec/Comprehension.lean"
+checker = "formal/tests/check_python_comprehension_spec.py"
+next = "Run the exact admitted native and Wasm fixtures; the current reference also observes exception identity, restored outer bindings and prior assignments."
+
+[[fixtures.observations]]
+id = "comprehension.generator-filter-failure"
+description = "Propagate generator expression filter failure during consumption."
+next = "Specify its distinct suspended frame, iteration-time exception and cleanup before claiming compiled coverage."

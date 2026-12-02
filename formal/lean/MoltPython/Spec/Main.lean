@@ -9,6 +9,7 @@ import MoltPython.Spec.KeywordExpansion
 import MoltPython.Spec.PositionalExpansion
 import MoltPython.Spec.MixedExpansion
 import MoltPython.Spec.ProcessExit
+import MoltPython.Spec.Comprehension
 
 open Lean
 open MoltPython.Spec
@@ -32,6 +33,7 @@ private def response (args : Json) : Except String Json := do
     | "call.expand_keywords" => args.getObjValAs? (List Json) "inputs" >>= keywordExpansionOutputs
     | "call.expand_positionals" => args.getObjValAs? (List Json) "inputs" >>= positionalExpansionOutputs
     | "call.expand_mixed" => args.getObjValAs? (List Json) "inputs" >>= mixedExpansionOutputs
+    | "comprehension.materialized" => args.getObjValAs? (List Json) "inputs" >>= comprehensionOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
