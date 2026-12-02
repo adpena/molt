@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import BinaryIO
+
 from tests.runtime_build_identity_helper import runtime_cargo_environment_inputs
 
 from functools import partial
@@ -1371,9 +1374,14 @@ def test_runtime_admission_reads_current_content_and_rejects_preserved_metadata_
     real_hash_exact = archive_identity._hash_exact
     hash_calls: list[int] = []
 
-    def counting_hash_exact(stream, size: int) -> str:
+    def counting_hash_exact(
+        stream: BinaryIO,
+        size: int,
+        *,
+        whole_update: Callable[[bytes], None] | None = None,
+    ) -> str:
         hash_calls.append(size)
-        return real_hash_exact(stream, size)
+        return real_hash_exact(stream, size, whole_update=whole_update)
 
     monkeypatch.setattr(archive_identity, "_hash_exact", counting_hash_exact)
     for _ in range(3):

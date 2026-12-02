@@ -11,6 +11,7 @@ import pytest
 
 from molt.cli.static_archive_identity import (
     StaticArchiveMember,
+    _static_archive_stream_identity,
     StaticArchiveIdentityError,
     artifact_content_identity,
     capture_archive_artifact_identity,
@@ -531,3 +532,45 @@ def test_original_worker_bytes_admit_only_documented_darwin_member_padding(
         )
         assert seen[0].name_format == "bsd-extended"
         assert seen[0].size == len(original) + padding
+
+
+def test_full_archive_capture_is_forward_only_with_trailing_gnu_name_table(
+    tmp_path: Path,
+) -> None:
+    # A GNU reference may precede its name table. Derived members and
+    # padding still contribute to the physical identity and the staged file.
+    data = b"!<arch>\n" + b"".join(
+        (
+            _member("/", b"index", timestamp=1),
+            _member("/0", b"abc", timestamp=2),
+            _member("/0", b"", timestamp=3),
+            _member("//", b"object-with-a-long-name.o/\n", timestamp=4),
+        )
+    )
+    path = tmp_path / "example.a"
+    path.write_bytes(data)
+    expected = static_archive_identity(path, visit_member=lambda _member, _stream: None)
+
+    class ForwardOnly(BytesIO):
+        def seek(self, offset: int, whence: int = 0) -> int:
+            raise AssertionError(f"second archive traversal at {offset} ({whence})")
+
+    staged = bytearray()
+    result = _static_archive_stream_identity(
+        ForwardOnly(data), archive_size=len(data), whole_update=staged.extend
+    )
+    assert result == expected
+    assert result["member_count"] == 2
+    assert result["content_size_bytes"] == 3
+    assert bytes(staged) == data
+
+
+@pytest.mark.parametrize("member", [b"", _member("item/", b"a", timestamp=0)])
+def test_forward_capture_rejects_missing_declared_byte_at_header_boundary(
+    member: bytes,
+) -> None:
+    data = b"!<arch>\n" + member
+    with pytest.raises(StaticArchiveIdentityError, match="truncated"):
+        _static_archive_stream_identity(
+            BytesIO(data), archive_size=len(data) + 1, whole_update=bytearray().extend
+        )

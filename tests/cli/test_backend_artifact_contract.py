@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from molt.compilation_target import admit_target
 
 from contextlib import contextmanager
@@ -388,9 +390,14 @@ def test_archive_shape_skips_payload_hash_and_reads_only_required_header_bytes(
             streams.append(meter)
             yield replace(opened, stream=meter)
 
-    def metered_hash(stream, size):
+    def metered_hash(
+        stream: BinaryIO,
+        size: int,
+        *,
+        whole_update: Callable[[bytes], None] | None = None,
+    ) -> str:
         hashed_sizes.append(size)
-        return real_hash(stream, size)
+        return real_hash(stream, size, whole_update=whole_update)
 
     monkeypatch.setattr(contracts, "open_stable_regular_file", metered_open)
     monkeypatch.setattr(archive_identity, "open_stable_regular_file", metered_open)

@@ -3065,6 +3065,19 @@ On 2026-10-16 the orphaned `codex/v1-wip-integration` lane (46 commits beyond ma
 
 ## Retained integration evidence
 
+### HF-908 runtime archive admission on a native edit
+
+The retained SQLGlot edit at `7d2a890ad6` spent 8.27 s admitting its native
+runtime generation. A replay on `c52f613dbc` spent 8.19 s in the same
+operation for the 221,318,000-byte runtime. Scanning for the 8,605 member
+boundaries before reading their payloads accounted for 7.52 s in that replay.
+Native runtime admission now derives the archive's physical SHA-256 and
+ordered member identity during one forward traversal. Forward references to a
+GNU name table resolve after the last member. Metadata-only readers can still
+skip payloads. Tests cover staged bytes, late names, duplicate and empty
+members, invalid padding, and missing bytes at the declared end.
+HF-908 remains open for end-to-end, output-changing edit latency.
+
 ### Compiler and runtime integration history
 
 2026-11-25 Node linked launch (HF-26), Linux arm64, Node 26.13.0 and the retained

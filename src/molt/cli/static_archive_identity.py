@@ -187,10 +187,22 @@ def _canonical_member_name(name: str) -> str:
     return name
 
 
+@dataclass(slots=True)
+class _ArchiveCapture:
+    """Digests in physical member order; GNU name resolution may follow payloads."""
+
+    members: list[str]
+    whole: Callable[[bytes], None] | None
+
+    def framing(self, block: bytes) -> None:
+        if self.whole is not None:
+            self.whole(block)
+
+
 def _static_archive_stream_members(
-    stream: BinaryIO, *, archive_size: int
+    stream: BinaryIO, *, archive_size: int, capture: _ArchiveCapture | None = None
 ) -> tuple[StaticArchiveMember, ...]:
-    """Parse one bounded archive envelope without reading opaque member payloads."""
+    """Parse framing, consuming member bytes only for an identity capture."""
     entries: list[tuple[str, int, bool, int]] = []
     long_names: bytes | None = None
     magic = stream.read(len(_ARCHIVE_MAGIC))
@@ -198,12 +210,18 @@ def _static_archive_stream_members(
         raise StaticArchiveIdentityError("thin archives are not self-contained")
     if magic != _ARCHIVE_MAGIC:
         raise StaticArchiveIdentityError("static archive magic is invalid")
+    if capture is not None:
+        capture.framing(magic)
     while True:
         header = stream.read(_HEADER_SIZE)
         if not header:
+            if stream.tell() != archive_size:
+                raise StaticArchiveIdentityError("truncated archive member payload")
             break
         if len(header) != _HEADER_SIZE or header[58:60] != b"`\n":
             raise StaticArchiveIdentityError("static archive header is invalid")
+        if capture is not None:
+            capture.framing(header)
         try:
             raw_name = header[:16].decode("ascii", "strict").strip()
         except UnicodeDecodeError as exc:
@@ -214,17 +232,23 @@ def _static_archive_stream_members(
         content_size = stored_size
         content_offset = stream.tell()
         payload_end = content_offset + stored_size
+        member_name: str | None = None
+        bsd_extended = False
         if raw_name == "//":
             long_names = _read_exact(stream, stored_size)
+            if capture is not None:
+                capture.framing(long_names)
         elif raw_name.startswith("#1/"):
             name_size = _decimal_field(raw_name[3:].encode("ascii"), field="name")
             if name_size > stored_size:
                 raise StaticArchiveIdentityError(
                     "BSD archive member name exceeds member size"
                 )
-            name_bytes = _read_exact(stream, name_size).rstrip(b"\0")
+            name_bytes = _read_exact(stream, name_size)
+            if capture is not None:
+                capture.framing(name_bytes)
             try:
-                name = name_bytes.decode("utf-8", "strict")
+                name = name_bytes.rstrip(b"\0").decode("utf-8", "strict")
             except UnicodeDecodeError as exc:
                 raise StaticArchiveIdentityError(
                     "archive member name is not UTF-8"
@@ -232,23 +256,38 @@ def _static_archive_stream_members(
             content_size -= name_size
             content_offset = stream.tell()
             if name not in _DERIVED_MEMBER_NAMES:
-                entries.append((name, content_size, True, content_offset))
+                member_name = name
+                bsd_extended = True
         else:
             short_name = raw_name.removesuffix("/")
             if (
                 raw_name not in _DERIVED_MEMBER_NAMES
                 and short_name not in _DERIVED_MEMBER_NAMES
             ):
-                entries.append((raw_name, content_size, False, content_offset))
+                member_name = raw_name
         # Seeking alone is not evidence of an existing payload: all member
         # extents, including derived indexes, must fit the stable handle size.
         # Metadata bounds above deliberately remain checked before this seek.
         if payload_end > archive_size:
             raise StaticArchiveIdentityError("truncated archive member payload")
-        stream.seek(payload_end)
+        if member_name is not None:
+            entries.append((member_name, content_size, bsd_extended, content_offset))
+        if capture is None:
+            stream.seek(payload_end)
+        elif member_name is not None:
+            capture.members.append(
+                _hash_exact(stream, content_size, whole_update=capture.whole)
+            )
+        elif capture.whole is not None:
+            for part in _exact_chunks(stream, payload_end - stream.tell()):
+                capture.whole(part)
+        else:
+            stream.seek(payload_end)
         if stored_size & 1:
             if stream.read(1) != b"\n":
                 raise StaticArchiveIdentityError("archive padding byte is invalid")
+            if capture is not None:
+                capture.framing(b"\n")
     if long_names is None and any(
         name.startswith("/") and not resolved for name, _, resolved, _ in entries
     ):
@@ -288,22 +327,19 @@ def _static_archive_stream_identity(
     visit_member: StaticArchiveMemberVisitor | None = None,
     whole_update: Callable[[bytes], None] | None = None,
 ) -> dict[str, object]:
-    members = _static_archive_stream_members(stream, archive_size=archive_size)
-    if whole_update is not None:
-        assert visit_member is None
-        stream.seek(0)
+    capture = _ArchiveCapture([], whole_update) if visit_member is None else None
+    members = _static_archive_stream_members(
+        stream, archive_size=archive_size, capture=capture
+    )
     digest = hashlib.sha256()
     digest.update((_IDENTITY_SCHEMA + "\n").encode("ascii"))
     for ordinal, member in enumerate(members):
-        if whole_update is None:
+        if capture is not None:
+            content_digest = capture.members[ordinal]
+        else:
+            assert visit_member is not None and whole_update is None
             stream.seek(member.content_offset)
             content_digest = _hash_exact(stream, member.size)
-        else:
-            # Framing and indexes contribute only to the whole-file digest.
-            for block in _exact_chunks(stream, member.content_offset - stream.tell()):
-                whole_update(block)
-            content_digest = _hash_exact(stream, member.size, whole_update=whole_update)
-        if visit_member is not None:
             visit_member(member, stream)
         canonical_name = _canonical_member_name(member.name).encode("utf-8")
         digest.update(ordinal.to_bytes(8, "big"))
@@ -311,9 +347,6 @@ def _static_archive_stream_identity(
         digest.update(canonical_name)
         digest.update(member.size.to_bytes(8, "big"))
         digest.update(bytes.fromhex(content_digest))
-    if whole_update is not None:
-        for block in _exact_chunks(stream, archive_size - stream.tell()):
-            whole_update(block)
     return {
         "schema": _IDENTITY_SCHEMA,
         "semantic_sha256": digest.hexdigest(),
