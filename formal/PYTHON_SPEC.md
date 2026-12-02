@@ -1380,3 +1380,14 @@ nested patterns or a new contract for callback counts.
 See [CPython's sequence-pattern lowering](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6485-L6553).
 Current Molt frontend IR instead indexes fixed matches and extracts ignored
 items in the all-wildcard case; these are IR observations, not guest runs.
+
+`sequence.starred_unpack` checks prefix and remainder custody shared by
+assignment and captured-star patterns. The subject supplies an iterator,
+which is advanced for the fixed prefix before list materialization.
+The remainder list reacquires iteration from that iterator and asks
+the original iterator for its hint at the new offset. If reacquisition
+returns a different iterator, that iterator supplies the tail while the
+original still supplies the hint. Fixed unpack has no list or hint stage.
+An early prefix stop skips the hint, and callback failures preserve their
+identity. The bounded oracle exercises both source forms and a star-only
+pattern. See [CPython's unpack helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L2358-L2453).

@@ -108,6 +108,7 @@ private def response (args : Json) : Except String Json := do
     | "pattern.collection_marker" => args.getObjValAs? (List Json) "inputs" >>= collectionMarkerOutputs
     | "pattern.mapping_rest" => args.getObjValAs? (List Json) "inputs" >>= mappingRestOutputs
     | "pattern.sequence_unpack" => args.getObjValAs? (List Json) "inputs" >>= sequenceMatchOutputs
+    | "sequence.starred_unpack" => args.getObjValAs? (List Json) "inputs" >>= starredUnpackOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs

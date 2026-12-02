@@ -51,4 +51,63 @@ private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
 def sequenceMatchOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM sequenceProbe
 
+/-! The fixed and extended forms share prefix iteration. Extended unpack
+hands the acquired iterator to list materialization, not the original source.
+This proof seam is shared by assignment and sequence patterns. -/
+
+private def unpackNextEvents (owner : String) (start count : Nat) : List String :=
+  (List.range count).map fun i => "next:" ++ owner ++ ":" ++ toString (start + i)
+
+private def extendedListEntry (prefixCount : Nat) : List String :=
+  ["iter:original", "hint:original:" ++ toString prefixCount]
+
+private theorem remainder_hint_is_after_prefix (prefixCount : Nat) :
+    (extendedListEntry prefixCount)[1]? = some ("hint:original:" ++ toString prefixCount) := rfl
+
+private def observeStarred (shape behavior : String) : Lean.Json :=
+  let output (events : List String) (value : Lean.Json) := Lean.Json.arr #[Lean.toJson events, value]
+  let failure (kind : String) (same : Bool) := Lean.Json.arr #[
+    Lean.toJson "error", Lean.toJson kind, Lean.toJson same]
+  let subject := (if shape == "fixed" || shape == "bound-star" then ["length:subject"] else []) ++
+    ["iter:subject"]
+  let values : List Nat := if behavior == "empty" then [] else if behavior == "short" then [9]
+    else [9, 8, 7]
+  if shape == "fixed" then
+    if behavior == "tail-error" then
+      output (subject ++ unpackNextEvents "original" 0 2) (failure "RuntimeError" true)
+    else
+      let trace := subject ++ unpackNextEvents "original" 0 (values.length + 1)
+      if values.length != 3 then output trace (failure "ValueError" false)
+      else output trace (.arr ((Lean.toJson "out" :: values.map Lean.toJson).toArray))
+  else
+    let prefixCount : Nat := if shape == "star-only" then 0 else 1
+    let initial := subject ++ unpackNextEvents "original" 0 prefixCount
+    if values.length < prefixCount then output initial (failure "ValueError" false)
+    else
+      let listEntry := initial ++ extendedListEntry prefixCount
+      if behavior == "hint-error" then output listEntry (failure "RuntimeError" true)
+      else if behavior == "tail-error" then
+        output (listEntry ++ unpackNextEvents "original" prefixCount (2 - prefixCount))
+          (failure "RuntimeError" true)
+      else
+        let alternate := behavior == "alternate"
+        let live := if alternate then [60, 50, 40] else values.drop prefixCount
+        let trace := listEntry ++ unpackNextEvents (if alternate then "alternate" else "original")
+          (if alternate then 0 else prefixCount) (live.length + 1)
+        if shape == "star-only" then output trace (.arr #[Lean.toJson "out", Lean.toJson live])
+        else if live.isEmpty then output trace (failure "ValueError" false)
+        else output trace (.arr #[Lean.toJson "out", Lean.toJson (9 : Nat),
+          Lean.toJson (live.take (live.length - 1)), Lean.toJson (live.getLastD 0)])
+
+private def starredProbe (row : Lean.Json) : Except String Lean.Json := do
+  let form ← row.getObjValAs? String "form"
+  let behavior ← row.getObjValAs? String "behavior"
+  if !["fixed", "bound-star", "star-only", "assign"].contains form then throw "bad extended unpack form"
+  if !["plain", "alternate", "hint-error", "tail-error", "short", "empty"].contains behavior then
+    throw "bad iterator behavior"
+  return observeStarred form behavior
+
+def starredUnpackOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM starredProbe
+
 end MoltPython.Spec
