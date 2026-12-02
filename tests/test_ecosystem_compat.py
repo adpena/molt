@@ -123,27 +123,30 @@ def test_distribution_is_deterministic(guard):
     assert dist["partial"] == 9
 
 
-def test_extension_rows_distinguish_binary_and_source_paths(guard):
-    features = guard.load_features()
-    triage = guard.load_triage()
-    assert guard.derive_verdict(["D23"], features) == ("incompatible-by-design", "D23")
-    assert guard.derive_verdict(
+def test_extension_rows_distinguish_binary_and_source_paths() -> None:
+    features = check_ecosystem_compat.load_features()
+    triage = check_ecosystem_compat.load_triage()
+    assert check_ecosystem_compat.derive_verdict(["D23"], features) == (
+        "incompatible-by-design",
+        "D23",
+    )
+    assert check_ecosystem_compat.derive_verdict(
         triage["markupsafe"]["required_features"], features
     ) == ("partial", "D28")
     assert triage["markupsafe"]["compile_probe_status"] == "pending"
 
 
-def test_retired_bridge_baseline_preserves_existing_ratchet(sandbox, guard):
-    sandbox.make_baseline()
-    prior = sandbox.load(sandbox.BASELINE_PATH)
+@pytest.mark.usefixtures("sandbox")
+def test_retired_bridge_baseline_preserves_existing_ratchet() -> None:
+    assert check_ecosystem_compat.cmd_update_baseline() == 0
+    prior = check_ecosystem_compat.load_baseline()
     prior["packages"]["markupsafe"]["verdict"] = "compatible-via-bridge"
     prior["partial_ceiling"] -= 1
-    sandbox.save(sandbox.BASELINE_PATH, prior)
-    assert guard.cmd_update_baseline() == 0
-    assert (
-        sandbox.load(sandbox.BASELINE_PATH)["packages"]["markupsafe"]["verdict"]
-        == "partial"
-    )
+    path = check_ecosystem_compat.BASELINE_PATH
+    path.write_text(json.dumps(prior), encoding="utf-8")
+    assert check_ecosystem_compat.cmd_update_baseline() == 0
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["packages"]["markupsafe"]["verdict"] == "partial"
 
 
 def test_min_is_worst_class(guard):
