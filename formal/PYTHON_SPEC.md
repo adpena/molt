@@ -1317,3 +1317,23 @@ The optional `check_python_pending_observer.py` uses a locally compiled,
 version-matched CPython fixture instead of prescribing callbacks from a
 synthetic transcript. It is separate from the compiler-independent
 Python-spec checker because it requires the matching C extension.
+
+### Mapping pattern key admission
+
+`pattern.mapping_keys` distinguishes a real mapping from a class that merely
+supplies indexing and `get`. The pinned [PEP 634 mapping rules](https://peps.python.org/pep-0634/#mapping-patterns)
+admit mapping proxies and declared mappings as well as dictionaries. For two
+required keys, the [CPython lowering](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L6250-L6301)
+checks length before resolving the dotted key values. It resolves both keys
+before acquiring the two-argument getter, then checks for duplicates and
+materializes the values before evaluating the subpatterns. A miss at the
+first key stops lookup; an equal later key raises without a second getter
+call if the first lookup succeeded. The checker covers custom getters and
+dict overrides, not arbitrary equality, mapping registration changes, or
+rest copying. Callback order here is an observation of the pinned CPython
+source, not an extra promise added to the PEP.
+
+The [Molt frontend](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/src/molt/frontend/visitors/pattern_match.py#L272-L339)
+currently admits dictionaries and emits storage-level gets interleaved
+with subpatterns. Actual frontend IR confirms this path on all four target
+minors. Native and Wasm execution of the new cases is not yet recorded.

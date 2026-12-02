@@ -24,6 +24,7 @@ import MoltPython.Spec.ClassBases
 import MoltPython.Spec.ClassCell
 import MoltPython.Spec.ClassAnnotations
 import MoltPython.Spec.BisectProtocol
+import MoltPython.Spec.MappingMatch
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.FrameHomeReceipt
@@ -102,6 +103,7 @@ private def response (args : Json) : Except String Json := do
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs
     | "stdlib.bisect_protocol" => args.getObjValAs? (List Json) "inputs" >>= bisectProtocolOutputs
+    | "pattern.mapping_keys" => args.getObjValAs? (List Json) "inputs" >>= mappingMatchOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
