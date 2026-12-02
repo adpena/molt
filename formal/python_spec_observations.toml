@@ -776,3 +776,15 @@ model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
 checker = "formal/tests/check_python_parallel_map.py"
 reference_operation = "builtin.parallel_map"
 next = "Verify ordinary map in actual guests. Explicit strict map on Python 3.14 and 3.15 is an open constructor and iterator gap, not a guest pass."
+
+[[fixtures]]
+path = "tests/differential/basic/error_messages_runtime.py"
+sha256 = "1a003219f9142be13c385af692df18de2167d7fd3551b820cc9b0fd5d40c1193"
+
+[[fixtures.observations]]
+id = "set.iterator-size-fault"
+description = "A set cursor reports the size change when advanced after an insertion."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_set_iterator.py"
+reference_operation = "set.iterator"
+next = "Run the compiled fixture, then add distinct guest checks for hint-only observation, sticky failure and retirement."

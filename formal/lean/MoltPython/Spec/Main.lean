@@ -112,6 +112,7 @@ private def response (args : Json) : Except String Json := do
     | "dict.missing" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.missingOutputs
     | "dict.reentrant" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.reentrantOutputs
     | "dict.iterator" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.iteratorOutputs
+    | "set.iterator" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.setIteratorOutputs
     | "buffer.custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.outputs
     | "buffer.hooks" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.hookOutputs
     | "buffer.release_origin" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.originOutputs

@@ -1703,3 +1703,13 @@ uses the same full-row and tail-probe rule as `builtin.parallel_map`.
 This is a bounded CPython reference check, not general pickle support,
 a native or Wasm receipt, or a verified Molt runtime implementation. See
 [CPython's map reduction and state implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L1662-L1698).
+
+`set.iterator` checks exact sets with zero or one original item across
+transient size changes. A length hint observes but does not latch a
+mismatch. A pull at the changed size latches an error on that iterator,
+even if the old size is restored, while a retired iterator stays retired
+and a new iterator starts independently. The executable observation
+shares the dictionary iterator size guard without assuming either
+container shares the other's storage or ordering. Same-size replacement
+of entries and set-iterator reduction are outside this model. See
+[CPython's set iterator](https://github.com/python/cpython/blob/v3.15.2/Objects/setobject.c).

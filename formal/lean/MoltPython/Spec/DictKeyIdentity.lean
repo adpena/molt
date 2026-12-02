@@ -239,21 +239,27 @@ private def gatherRow (slots : List (Option Entry)) (reverse : Bool) (cursor : N
   let ordered := if reverse then available.reverse else available
   ordered.findSome? fun (entry, i) => entry.map fun value => (i, value)
 
+-- Both mutable hash iterators attach for a size fault and detach on stop.
+private def guardHashSize (state : IterState) (used : Nat) : Option IterState :=
+  match state with
+  | .live _ _ expected => if expected == used then none else some .sizeFault
+  | .sizeFault => some .sizeFault
+  | .retired => some .retired
+
 private def iterStep (view : String) (reverse : Bool) (modern : Bool)
     (slots : List (Option Entry)) (state : IterState) : Json × IterState :=
   let badSize := iterationFault "dictionary changed size during iteration"
-  match state with
-  | .retired => (stopIteration, .retired)
-  | .sizeFault => (badSize, .sizeFault)
-  | .live cursor remaining used =>
-    if used != (slots.filterMap id).length then (badSize, .sizeFault)
-    else if reverse && modern && cursor > slots.length then (stopIteration, .retired)
+  match guardHashSize state (slots.filterMap id).length, state with
+  | some .sizeFault, _ => (badSize, .sizeFault)
+  | none, .live cursor remaining used =>
+    if reverse && modern && cursor > slots.length then (stopIteration, .retired)
     else match gatherRow slots reverse cursor with
       | none => (stopIteration, .retired)
       | some (index, entry) =>
         if (!reverse || modern) && remaining == 0 then
           (iterationFault "dictionary keys changed during iteration", .retired)
         else (yieldEntry view entry, .live (if reverse then index else index+1) (remaining-1) used)
+  | _, _ => (stopIteration, .retired)
 
 private theorem retired_stays_retired
     (view : String) (reverse modern : Bool) (slots : List (Option Entry)) :
@@ -314,5 +320,45 @@ private def iterProbe (row : Json) : Except String Json := do
 
 def iteratorOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM iterProbe
+
+private def setHint (state : IterState) (used : Nat) : Nat :=
+  match guardHashSize state used, state with
+  | none, .live _ remaining _ => remaining
+  | _, _ => 0
+
+private def setStep (state : IterState) (used : Nat) : Json × IterState :=
+  match guardHashSize state used, state with
+  | some .sizeFault, _ =>
+    (iterationFault "Set changed size during iteration", .sizeFault)
+  | none, .live cursor (remaining+1) expected =>
+    (.arr #[toJson "value", toJson (1 : Nat)], .live (cursor+1) remaining expected)
+  | _, _ => (stopIteration, .retired)
+
+private theorem faulted_set_hint_is_zero (used : Nat) :
+    setHint .sizeFault used = 0 := rfl
+
+private def setIterProbe (row : Json) : Except String Json := do
+  let initial ← row.getObjValAs? Nat "initial"
+  let minor ← row.getObjValAs? Nat "minor"
+  let actions ← row.getObjValAs? (List String) "actions"
+  if initial > 1 || minor < 12 || minor > 15 || actions.length > 16 ||
+      !actions.all (fun a => ["clear", "restore", "grow", "hint", "next", "fresh"].contains a) then
+    throw "unsupported set iterator scenario"
+  let (_, _, out) ← actions.foldlM (fun (used, iter, out) action => do
+    match action with
+    | "clear" => pure (0, iter, out)
+    | "restore" => pure (initial, iter, out)
+    | "grow" => pure (initial+1, iter, out)
+    | "fresh" => pure (used, .live 0 used used, out)
+    | "hint" => pure (used, iter, out ++ [.arr #[toJson "hint", toJson (setHint iter used)]])
+    | _ =>
+      if used > initial && (guardHashSize iter used).isNone then
+        throw "cannot observe order of grown set"
+      let (event, next) := setStep iter used
+      pure (used, next, out ++ [event])) (initial, .live 0 initial initial, [])
+  return toJson out
+
+def setIteratorOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM setIterProbe
 
 end MoltPython.Spec.DictKeyIdentity
