@@ -524,3 +524,19 @@ and [async clause](https://github.com/python/cpython/blob/v3.13.18/Python/compil
 The syntactically optimized singleton clause, arbitrary nesting, mixed async
 materialization, cancellation and frame-local identity are not part of this
 operation. Reference tests do not establish compiled behavior.
+
+### Synchronous generator control
+
+`generator.control` models a bounded generator activation with two yields,
+a return payload, a finally suite, and three `GeneratorExit` handlers. It
+checks `next`, `send(None)`, `send(value)`, throw of an existing exception
+instance, and close, across input sequences and final exhaustion. Rejecting
+a non-None first send leaves the activation unstarted. A yielded value from
+a close handler does not escape: close raises `RuntimeError`, with the
+generator still suspended. A subsequent resume may finish normally. Lean
+checks that closed activations never execute additional body effects. A return
+from a handler is the public close result starting in Python 3.13; Python
+3.12 returns None. See [CPython's close method](https://docs.python.org/3.13/reference/expressions.html#generator.close).
+The Molt runtime already branches by target version for that return result.
+This source observation and reference replay do not establish compiled
+parity. Delegation, async control, reentry and finalizer lifetime are separate.

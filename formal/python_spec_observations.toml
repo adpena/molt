@@ -145,3 +145,14 @@ description = "Propagate generator expression filter failure during consumption.
 model = "formal/lean/MoltPython/Spec/Comprehension.lean"
 checker = "formal/tests/check_python_genexpr_spec.py"
 next = "Run the exact compiled fixture and a 3.13-only second-acquisition witness; generator destruction and suspended nested captures are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/generator_close_multiple_yields.py"
+sha256 = "810f09a58b85a41b7a7425989240333e5ce1146a9639de58510474bf5c47ee67"
+
+[[fixtures.observations]]
+id = "generator.close-rejects-yield"
+description = "The public close method raises RuntimeError if a synchronous generator yields instead of terminating."
+model = "formal/lean/MoltPython/Spec/GeneratorProtocol.lean"
+checker = "formal/tests/check_python_generator_control.py"
+next = "Verify native and Wasm against the exact fixture. Multiple yields in a finally suite or destruction after an ignored close are not modeled by this projection."
