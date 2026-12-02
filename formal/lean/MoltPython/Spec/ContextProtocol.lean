@@ -220,4 +220,82 @@ private def probeAsyncContext (row : Lean.Json) : Except String Lean.Json := do
 def asyncContextOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeAsyncContext
 
+
+/-! Injection while awaiting entry is outside the cleanup region, while
+injection in the body is inside it. Exit can itself be interrupted. -/
+
+private inductive AsyncSite where
+  | enter | body | exit
+  deriving DecidableEq
+
+private def AsyncSite.name : AsyncSite → String
+  | .enter => "enter"
+  | .body => "body"
+  | .exit => "exit"
+
+private def tagged (tag name : String) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson tag, Lean.toJson name]
+
+private def transfer (tag subject : String) (active : Option String) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson tag, Lean.toJson subject, Lean.toJson active]
+
+private def suspendAt (injection : Option AsyncSite) (site : AsyncSite)
+    (active : Option String) : List Lean.Json × Bool :=
+  let waiting := [transfer "await" site.name active, tagged "suspend" site.name]
+  if injection == some site then
+    (waiting ++ [tagged "inject" site.name,
+      Lean.Json.arr #[Lean.toJson "delivered", Lean.toJson site.name,
+        Lean.toJson "cancel", Lean.Json.null]], true)
+  else (waiting ++ [transfer "resume" site.name active], false)
+
+private def cancelInside (injection : Option AsyncSite) (bodyFault : Bool)
+    (choice : ExitChoice) : List Lean.Json :=
+  let (enterWait, enterCancelled) := suspendAt injection .enter none
+  let entering := Lean.Json.arr #[Lean.toJson "enter"] :: enterWait
+  if enterCancelled then entering ++ [transfer "escape" "cancel" none]
+  else
+    let (bodyWait, bodyCancelled) := suspendAt injection .body none
+    let incoming : Option String :=
+      if bodyCancelled then some "cancel" else if bodyFault then some "body" else none
+    let exit := Lean.Json.arr #[Lean.toJson "exit", Lean.toJson incoming, Lean.toJson incoming,
+      Lean.toJson true, Lean.toJson true]
+    let (exitWait, exitCancelled) := suspendAt injection .exit incoming
+    let exiting := entering ++ (Lean.Json.arr #[Lean.toJson "body"] :: bodyWait) ++ [exit] ++ exitWait
+    if exitCancelled then exiting ++ [transfer "escape" "cancel" incoming]
+    else
+      let (testTruth, decision) := resolveExit incoming.isSome choice
+      let truth := if testTruth then [Lean.Json.arr #[Lean.toJson "truth", Lean.toJson incoming]] else []
+      let terminal := match decision with
+        | .resume => [Lean.Json.arr #[Lean.toJson "after"], Lean.Json.arr #[Lean.toJson "done"]]
+        | .preserve => [transfer "escape" (incoming.getD "") none]
+        | .replace => [transfer "escape" "exit" incoming]
+      exiting ++ truth ++ terminal
+
+private theorem cancelled_entry_does_not_consult_body_or_exit (bodyFault : Bool)
+    (choice : ExitChoice) :
+    cancelInside (some .enter) bodyFault choice =
+      cancelInside (some .enter) false .propagate := rfl
+
+private theorem cancelled_exit_does_not_consult_the_exit_result (bodyFault : Bool)
+    (choice : ExitChoice) :
+    cancelInside (some .exit) bodyFault choice =
+      cancelInside (some .exit) bodyFault .propagate := by
+  cases bodyFault <;> rfl
+
+private def parseInjection : String → Except String (Option AsyncSite)
+  | "none" => pure none
+  | "enter" => pure (some .enter)
+  | "body" => pure (some .body)
+  | "exit" => pure (some .exit)
+  | _ => throw "unmodeled async context cancellation site"
+
+private def probeContextCancel (row : Lean.Json) : Except String Lean.Json := do
+  let site ← row.getObjValAs? String "cancel_at" >>= parseInjection
+  let body ← row.getObjValAs? Bool "body_fault"
+  let exit ← row.getObjValAs? String "exit_action" >>= parseExitChoice
+  return Lean.toJson (cancelInside site body exit)
+
+def asyncContextCancelOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeContextCancel
+
 end MoltPython.Spec

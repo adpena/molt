@@ -53,6 +53,7 @@ private def response (args : Json) : Except String Json := do
     | "exception.group_selector_custody" => args.getObjValAs? (List Json) "inputs" >>= selectorCustodyOutputs
     | "context.manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= contextProtocolOutputs
     | "context.async_manager_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= asyncContextOutputs
+    | "context.async_cancel" => args.getObjValAs? (List Json) "inputs" >>= asyncContextCancelOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs

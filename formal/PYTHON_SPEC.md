@@ -739,3 +739,15 @@ exit is truth-tested; ordinary return is not suppressed. The checker
 manually drives one real suspension at each modeled await boundary.
 Task cancellation, competing event-loop work and nested async acquisition
 remain distinct cases. See [PEP 492](https://peps.python.org/pep-0492/#asynchronous-context-managers-and-async-with).
+
+`context.async_cancel` checks one manually injected cancellation at a
+suspended async entry, body, or exit. Cancellation during entry never
+acquires cleanup; cancellation in the body reaches exit as the same
+exception and may be suppressed or replaced using the shared exit rule.
+Cancellation inside exit skips truth testing and escapes with the
+previous failure as its context, even though the newly thrown value
+has no context yet at delivery to the suspended awaitable. The model
+proves that cancelled entry or exit does not consult the exit result.
+The oracle drives a real CPython coroutine with `throw` on the desired
+suspension. This is not a scheduler, repeated cancellation, or
+`asyncio.Task.cancel` conformance claim.
