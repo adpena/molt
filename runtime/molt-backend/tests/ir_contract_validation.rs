@@ -38,7 +38,9 @@ fn operation_shape_fixture(
                 args: Some(params.clone()),
                 value,
                 s_value: match shape.kind {
-                    molt_ir::OpKind::CodeSlotSet | molt_ir::OpKind::TraceEnterSlot => {
+                    molt_ir::OpKind::CodeSlotSet
+                    | molt_ir::OpKind::TraceEnterSlot
+                    | molt_ir::OpKind::FunctionInitCompiled => {
                         Some("operation_shape_fixture".into())
                     }
                     molt_ir::OpKind::ModuleSlot | molt_ir::OpKind::StaticCellBase => {
@@ -108,8 +110,15 @@ fn generated_operation_shapes_agree_across_all_transport_boundaries() {
             cases.push((shape.operands, None, Some("value")));
             cases.push((shape.operands, Some(-1), Some("value")));
         }
+        if shape.kind == molt_ir::OpKind::FunctionInitCompiled {
+            cases.push((shape.operands, value, Some("s_value")));
+        }
         for (operands, value, invalid_field) in cases {
-            let ir = operation_shape_fixture(shape, operands, value);
+            let mut ir = operation_shape_fixture(shape, operands, value);
+            if invalid_field == Some("s_value") {
+                ir.functions[0].ops[0].s_value = None;
+                assert_checked_shape_rejection(&ir);
+            }
             let valid = invalid_field.is_none();
             let encoded = serde_json::to_string(&ir).unwrap();
             let mut function = serde_json::to_value(&ir.functions[0]).unwrap();
