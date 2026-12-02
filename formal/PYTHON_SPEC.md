@@ -1197,3 +1197,14 @@ through `sys.unraisablehook`, preserving exception identity while the release
 returns normally. Independently retained exporter views keep their own pin.
 See [memoryview retirement](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L1109-L1145)
 and [Python buffer release slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11586-L11630).
+
+`buffer.release_origin` covers the direct built-in `__release_buffer__` call,
+independent of automatic Python callback notification. The receiver must
+match the live buffer descriptor's exporter, not the most recently created
+intermediate view. A retained slice/clone can share that exporter; cloning an
+ordinary memoryview does not turn that view into an exporter. Wrong exporter,
+already released, and non-view inputs never release another live view.
+Probes cover concrete bytearray, array and memoryview on all four pins, not
+arbitrary C-exported descriptors or user overrides of the method.
+[CPython's built-in wrapper](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L10468-L10499)
+is the source for receiver checking.

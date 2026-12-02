@@ -125,4 +125,49 @@ private def hooksProbe (row : Json) : Except String Json := do
 
 def hookOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM hooksProbe
 
+private structure ViewProvenance where
+  view : View
+  exporter : Nat
+
+private def releaseFrom (receiver : Nat) (view : ViewProvenance)
+    (knownViews : List View) (live : List Nat) : Json × List Nat :=
+  if view.exporter != receiver || !live.contains view.view.identity then
+    (error "ValueError", live)
+  else
+    let (released, next) := release knownViews live view.view.identity
+    (if released then ok .null else error "BufferError", next)
+
+private theorem foreign_export_cannot_change_custody
+    (receiver : Nat) (view : ViewProvenance) (knownViews : List View)
+    (live : List Nat) (guard : view.exporter != receiver) :
+    (releaseFrom receiver view knownViews live).2 = live := by
+  simp [releaseFrom, guard]
+
+private def originProbe (row : Json) : Except String Json := do
+  let owner ← row.getObjValAs? String "owner"
+  let mode ← row.getObjValAs? String "supplied"
+  if !["bytearray", "array", "view"].contains owner ||
+      !["origin", "constructor", "foreign", "slice", "clone", "not-view",
+        "already-released", "wrong-owner"].contains mode then
+    throw "unsupported direct buffer release scenario"
+  let direct : View := ⟨0, none, 0⟩
+  let receiver := if mode == "wrong-owner" then 1 else 0
+  let exporter := if mode == "foreign" || (owner == "view" && mode == "constructor")
+    then 1 else 0
+  let supplied := if ["origin", "already-released", "wrong-owner"].contains mode then direct
+    else ⟨1, none, if mode == "slice" then 1 else 0⟩
+  let views := [direct, supplied]
+  let live := if mode == "already-released" then [] else views.map View.identity
+  let provenance : ViewProvenance := ⟨supplied, exporter⟩
+  let drop (active : List Nat) :=
+    if mode == "not-view" then (error "TypeError", active)
+    else releaseFrom receiver provenance views active
+  let (first, next) := drop live
+  let read (view : View) := if next.contains view.identity then ok (toJson (sourceData.drop view.offset))
+    else error "ValueError"
+  let observed := if mode == "not-view" then ok (toJson ([120] : List Nat)) else read supplied
+  return .arr #[first, read direct, observed, (drop next).1]
+
+def originOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM originProbe
+
 end MoltPython.Spec.BufferCustody
