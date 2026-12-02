@@ -844,3 +844,15 @@ model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
 checker = "formal/tests/check_python_bytes_membership.py"
 reference_operation = "builtin.bytes_membership"
 next = "Run compiled integer witness and add separately routed unusual buffer exporter and fallback probes."
+
+[[fixtures]]
+path = "tests/differential/basic/bytes_constructors.py"
+sha256 = "e6e3a9014dc34442b1cca72708022f88b33a2e0eeb6f24d045c52aed083ba304"
+
+[[fixtures.observations]]
+id = "bytes.constructor-source-admission"
+description = "Admit the count, byte conversion, buffer, or iterator path under its specific precedence rules."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_bytes_construction.py"
+reference_operation = "builtin.bytes_construction"
+next = "Run existing count controls in compiled guests; route richer one-source cases separately."

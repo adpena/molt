@@ -247,4 +247,49 @@ private def membershipProbe (row : Json) : Except String Json := do
 def membershipOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM membershipProbe
 
+private def constructBytesProbe (row : Json) : Except String Json := do
+  let target ← row.getObjValAs? String "target"
+  let bytesMode ← row.getObjValAs? String "bytes_mode"
+  let countMode ← row.getObjValAs? String "count_mode"
+  let buffer ← row.getObjValAs? String "buffer_mode"
+  let iterable ← row.getObjValAs? String "iter_mode"
+  let count ← row.getObjValAs? Int "count"
+  let payload ← row.getObjValAs? (List Nat) "payload"
+  if !["bytes", "bytearray"].contains target ||
+      !["omit", "ok", "bad", "raise"].contains bytesMode ||
+      !["omit", "raw", "ok", "bad", "type-error", "raise"].contains countMode ||
+      !["omit", "ok", "bad", "raise"].contains buffer ||
+      !["omit", "ok", "raise"].contains iterable ||
+      count < -8 || count > 8 || payload.length > 8 || payload.any (· > 255) ||
+      (countMode == "raw" && (bytesMode != "omit" || buffer != "omit" || iterable != "omit")) then
+    throw "unsupported bytes constructor observation"
+  let success (events : List Json) (value : List Nat) :=
+    Json.arr #[toJson events, .arr #[toJson "return", toJson value, toJson target, toJson true]]
+  let fail (events : List Json) (kind : String) (source : String := "") :=
+    Json.arr #[toJson events, .arr #[toJson "raise", toJson kind, toJson source, toJson true]]
+  let viaBytes := [toJson ["bytes"]]
+  if target == "bytes" && bytesMode != "omit" then
+    if bytesMode == "ok" then return success viaBytes payload
+    if bytesMode == "raise" then return fail viaBytes "LookupError" "bytes"
+    return fail viaBytes "TypeError"
+  let trace := if countMode == "omit" || countMode == "raw" then [] else [toJson ["index"]]
+  if countMode == "raise" then return fail trace "LookupError" "index"
+  if countMode == "ok" || countMode == "raw" then
+    if count < 0 then return fail trace "ValueError"
+    return success trace (List.replicate count.toNat 0)
+  if buffer != "omit" then
+    let trace := trace ++ [.arr #[toJson "acquire", toJson (284 : Nat)]]
+    if buffer == "raise" then return fail trace "OSError" "buffer"
+    if buffer == "bad" then return fail trace "TypeError"
+    return success (trace ++ acquisitionEvents payload .admitted) payload
+  if iterable == "omit" then return fail trace "TypeError"
+  let trace := trace ++ [toJson ["iter"]]
+  if iterable == "raise" then return fail trace "RuntimeError" "iter"
+  let pulls := (List.range (payload.length + 1)).map fun i =>
+    Json.arr #[toJson "next", toJson i]
+  return success (trace ++ pulls) payload
+
+def constructionOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM constructBytesProbe
+
 end MoltPython.Spec.BufferCustody

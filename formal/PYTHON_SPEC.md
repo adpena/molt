@@ -1746,3 +1746,12 @@ if a buffer is available; a failed conversion is discarded before
 separate index and buffer errors, and complete/empty contiguous needle
 matches. It does not model mutation or concurrent exporter effects.
 See [the shared CPython byte membership operation](https://github.com/python/cpython/blob/v3.15.2/Objects/bytes_methods.c).
+
+`builtin.bytes_construction` covers one non-string argument, including
+`bytes`'s `__bytes__` precedence and `bytearray`'s intentional lack of that
+route. A TypeError from count conversion falls through; other failures
+stop. Buffers use a read-only full export before iterable fallback and
+release successful leases; an acquisition failure does not try iteration.
+This observation excludes allocation failure, mutable initializers,
+length-hint callbacks, and encoded text. See [CPython bytes](https://github.com/python/cpython/blob/v3.15.2/Objects/bytesobject.c)
+and [bytearray](https://github.com/python/cpython/blob/v3.15.2/Objects/bytearrayobject.c).
