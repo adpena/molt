@@ -73,4 +73,56 @@ private def probe (row : Json) : Except String Json := do
 
 def outputs (inputs : List Json) : Except String (List Json) := inputs.mapM probe
 
+private def notifyLast (before after : List Nat) : Bool :=
+  !before.isEmpty && after.isEmpty
+
+private theorem retired_never_notifies (after : List Nat) :
+    notifyLast [] after = false := rfl
+
+private theorem blocked_never_notifies (views : List View) (before : List Nat)
+    (identity : Nat) (guard : heldByExport views before identity = true) :
+    notifyLast before (release views before identity).2 = false := by
+  rw [blocked_release_preserves_ownership views before identity guard]
+  cases before <;> rfl
+
+private def sourceData : List Nat := [97, 98, 99]
+
+private def callbackEvents (raises : Bool) : List Json :=
+  [ .arr #[toJson "release", toJson true, toJson sourceData]
+  , .arr #[toJson "reentry", ok .null, error "ValueError"] ] ++
+  (if raises then [.arr #[toJson "unraisable", toJson true, toJson "OSError"]] else [])
+
+private def releaseAttempts (views : List View) (raises : Bool) :
+    List Nat → List (String × View) → List Json
+  | _, [] => []
+  | before, (name, view) :: tail =>
+    let (released, after) := release views before view.identity
+    let attempts : List Json := [.arr #[toJson "attempt", toJson name]]
+    let callbacks := if notifyLast before after then callbackEvents raises else []
+    let outcome : Json := if released then .arr #[toJson "result", toJson "ok", .null]
+      else .arr #[toJson "result", toJson "error", toJson "BufferError"]
+    attempts ++ callbacks ++ [outcome] ++ releaseAttempts views raises after tail
+
+private def hooksProbe (row : Json) : Except String Json := do
+  let child ← row.getObjValAs? String "child"
+  let result ← row.getObjValAs? String "release"
+  let order ← row.getObjValAs? String "order"
+  if !["none", "slice", "export"].contains child || !["normal", "raise"].contains result ||
+      !["root-first", "child-first"].contains order || child == "none" && order == "child-first" then
+    throw "unsupported buffer callback scenario"
+  let root : View := ⟨0, none, 0⟩
+  let views := [("root", root)] ++ if child == "none" then []
+    else [("child", ⟨1, if child == "export" then some 0 else none, 0⟩)]
+  let attempts := if order == "child-first" then views.reverse else views
+  let live := views.map fun (_, v) => v.identity
+  let ending : List Json :=
+    [ .arr #[toJson "after", error "ValueError", ok (toJson sourceData)]
+    , .arr #[toJson "grow-before", error "BufferError"]
+    , .arr #[toJson "exporter-release", ok .null]
+    , .arr #[toJson "grow-after", ok .null] ]
+  return toJson ([.arr #[toJson "acquire", toJson (284 : Nat)]] ++
+    releaseAttempts (views.map Prod.snd) (result == "raise") live (attempts ++ attempts) ++ ending)
+
+def hookOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM hooksProbe
+
 end MoltPython.Spec.BufferCustody

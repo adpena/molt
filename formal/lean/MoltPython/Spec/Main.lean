@@ -87,6 +87,7 @@ private def response (args : Json) : Except String Json := do
     | "dict.reentrant" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.reentrantOutputs
     | "dict.iterator" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.iteratorOutputs
     | "buffer.custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.outputs
+    | "buffer.hooks" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.hookOutputs
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs

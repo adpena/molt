@@ -1187,3 +1187,13 @@ and retained value reads; [PEP 688](https://peps.python.org/pep-0688/) and
 [pinned CPython](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L1109-L1145)
 provide the protocol and implementation reference. User-defined release
 callbacks, tensor shape/stride math, and native export ABI remain separate.
+
+`buffer.hooks` reuses the lease transitions to observe a [PEP 688](https://peps.python.org/pep-0688/)
+exporter's actual acquisition and retirement. A callback is not eligible on a
+blocked release or an already-retired state; after the final lease retires,
+the callback sees that change and receives the same view the Python exporter
+returned. The exact four CPython references report a raising release callback
+through `sys.unraisablehook`, preserving exception identity while the release
+returns normally. Independently retained exporter views keep their own pin.
+See [memoryview retirement](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L1109-L1145)
+and [Python buffer release slot](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L11586-L11630).

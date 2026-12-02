@@ -538,3 +538,11 @@ model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
 checker = "formal/tests/check_python_buffer_custody.py"
 reference_operation = "buffer.custody"
 next = "Verify exact compiled fixture; this observation does not cover formatted arithmetic, user hooks, or exception chaining."
+
+[[fixtures.observations]]
+id = "buffer.reentrant-release-notified-once"
+description = "The release callback sees the source view as retired, receives its originally acquired view and cannot trigger duplicate release by reentry."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_buffer_hooks.py"
+reference_operation = "buffer.hooks"
+next = "Run the exact compiled fixture separately; this example does not test sys.unraisablehook, malicious callback inputs or a native ABI extension."
