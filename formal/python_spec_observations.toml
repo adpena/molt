@@ -728,3 +728,15 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_body_rollback.py"
 reference_operation = "import.body_rollback"
 next = "Verify default cold retry and the isolated variants with compiled native and Wasm guests; custom loaders and reload remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/assert_message_custody.py"
+sha256 = "e4af96ac6edda5d001ec1da14514c637fc3102df51334dc83d774cabd5622756"
+
+[[fixtures.observations]]
+id = "control.assertion-message-custody"
+description = "Evaluate the assertion message only on the false edge, preserving message and exception identity."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_assertion.py"
+reference_operation = "control.assertion"
+next = "Run native and Wasm witnesses. Enabled assertion behavior is separate from compiled assertion removal."

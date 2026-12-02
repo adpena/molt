@@ -1653,3 +1653,12 @@ proves eviction preserves any distinct cache slot. Custom loaders, reload
 and concurrent initialization are separate. See
 [the Python import reference](https://docs.python.org/3/reference/import.html#loading)
 and [CPython's importlib bootstrap](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py).
+
+`control.assertion` specifies enabled `assert` statements. Operand and truth
+failures escape unchanged. A successful true test skips the detail; a false
+test evaluates it at most once. If detail evaluation raises, its original
+exception escapes; otherwise the built-in `AssertionError` has no arguments
+for an omitted message or exactly one argument with the message's identity.
+This bounded model excludes optimized-away assertions. See
+[the Python assert statement](https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement)
+and [CPython code generation](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c).

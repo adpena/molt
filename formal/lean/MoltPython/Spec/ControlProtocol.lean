@@ -642,4 +642,66 @@ end HandlerSelection
 def handlerSelectionOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM HandlerSelection.probe
 
+
+namespace AssertProtocol
+
+/-- The condition's truth test already ran. A detail thunk belongs only
+to the false-success edge. Its raised exception is not an AssertionError. -/
+def run (truth : Except String Bool) (detail : Unit → Except String (List Json)) :
+    Bool × StatementExit Unit (String × List Json) :=
+  match truth with
+  | .error kind => (false, .raiseException (kind, []))
+  | .ok true => (false, .fallthrough)
+  | .ok false =>
+      (true, match detail () with
+        | .ok values => .raiseException ("AssertionError", values)
+        | .error kind => .raiseException (kind, []))
+
+theorem successful_condition_ignores_detail (detail : Unit → Except String (List Json)) :
+    run (.ok true) detail = (false, .fallthrough) := rfl
+
+theorem failed_truth_ignores_detail (kind : String) (detail : Unit → Except String (List Json)) :
+    run (.error kind) detail = (false, .raiseException (kind, [])) := rfl
+
+private def argShape (selected : String) : List Json :=
+  match selected with
+  | "omitted" => []
+  | _ => [toJson (1 : Nat), toJson (selected == "object"),
+          toJson (selected == "tuple"), toJson (selected == "none")]
+
+private def observe (condition detail : String) : Json :=
+  let before := ["operand", "truth"].take (if condition == "operand-fails" then 1 else 2)
+  let known := condition == "true" || condition == "false"
+  let test := if known then .ok (condition == "true") else .error "LookupError"
+  let (reached, result) := run test fun _ =>
+    if detail == "fails" then .error "LookupError" else .ok (argShape detail)
+  let ambient : ExceptionLinks String := ⟨"ambient", none, none, false⟩
+  let trace : List Json := before.map (fun n => .arr #[toJson n, toJson true])
+  let message : List Json := if reached && detail != "omitted" then
+    [.arr #[toJson "message", toJson true]]
+    else []
+  let report : Json := match result with
+    | .raiseException (kind, payload) =>
+        let fresh := ExceptionLinks.fresh kind (some ambient) .implicit
+        let builtin := fresh.identity == "AssertionError"
+        .arr #[toJson "error", toJson fresh.identity, toJson builtin,
+          toJson (!builtin), toJson (fresh.context == some "ambient"),
+          if builtin then toJson payload else .null]
+    | _ => toJson ["continues"]
+  toJson (trace ++ message ++ [report, .arr #[toJson "restored", toJson true]])
+
+def probe (row : Json) : Except String Json := do
+  let condition ← row.getObjValAs? String "condition"
+  let detail ← row.getObjValAs? String "detail"
+  if !["true", "false", "operand-fails", "truth-fails"].contains condition then
+    throw "unknown assert condition"
+  if !["omitted", "none", "tuple", "object", "fails"].contains detail then
+    throw "unknown assert detail"
+  return observe condition detail
+
+end AssertProtocol
+
+def assertionOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM AssertProtocol.probe
+
 end MoltPython.Spec
