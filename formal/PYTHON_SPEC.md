@@ -1267,3 +1267,22 @@ remain outside this operation. See [the CPython binder](https://github.com/pytho
 and [the current Molt compiled fixture](https://github.com/adpena/molt/blob/e328f6519751ad15dd76b046d282c0d9b2fa4259/tests/differential/basic/captured_function_defaults.py).
 That fixture entered main after this formal branch's inventory base and is
 not silently added to the older mapped inventory.
+
+The [bounded pending-observer model](quint/molt_pending_observer.qnt) owns
+queue and safepoint custody, not Python error selection. A foreign publisher
+may finish before or after native detachment. Only an attached main thread
+at a marked observation or a backedge can consume work; a plain observer
+does not drain the queue. The model checks queue order, no duplicate
+execution and refusal when the queue is full. Its finite capacity and
+bounded simulation do not prove scheduling liveness or actual machine code.
+
+The exact [CPython C fixture](https://github.com/adpena/molt/tree/e328f6519751ad15dd76b046d282c0d9b2fa4259/tests/fixtures/pending_call_probe)
+was built against each oracle interpreter's own headers and native linker.
+It distinguishes an ordinary finally replacement from a queued callback
+replacement, which retains the prior Python exception as context. The
+separate native-thread witness reports two callbacks after actual backedges
+and checks retained operands across Python callbacks and an original error.
+These are CPython observations on the four pins, not Molt native or Wasm
+execution evidence. They anchor the simulator; the simulator does not
+duplicate exception chaining or dictate a particular CPython polling instant
+within the admitted interval.
