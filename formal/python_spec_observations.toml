@@ -888,3 +888,15 @@ model = "formal/lean/MoltPython/Spec/CallableIterator.lean"
 checker = "formal/tests/check_python_callable_iterator.py"
 reference_operation = "builtin.callable_iterator"
 next = "Execute the existing simple fixture and extend actual guest evidence to repeated next, callback errors, and recursive advancement."
+
+[[fixtures]]
+path = "tests/differential/basic/int_round_trunc_protocol.py"
+sha256 = "dc7058890227b77b7071f6373e901e09c3f3ffae13654c248e119dad0300afaf"
+
+[[fixtures.observations]]
+id = "int.implicit-conversion-slots"
+description = "Prioritize implicit integer and index slots, then use legacy truncation only on applicable Python versions."
+model = "formal/lean/MoltPython/Spec/IntConversion.lean"
+checker = "formal/tests/check_python_int_conversion.py"
+reference_operation = "builtin.int_conversion"
+next = "Run native and Wasm on each supported version, including warning-before-callback and malformed-result controls beyond this fixture."

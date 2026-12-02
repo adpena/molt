@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from python_spec_inventory import associate_observations, read_reference_passes
+from python_spec_inventory import associate_observations, project, read_reference_passes
 
 
 class ObservationJoinTests(unittest.TestCase):
@@ -28,6 +28,13 @@ class ObservationJoinTests(unittest.TestCase):
                 {"id": "two"},
             ],
         }]}
+
+    def test_current_worklist_projects_against_verified_subset(self):
+        report = project()
+        self.assertTrue(report["coordinates"])
+        self.assertGreater(report["summary"]["cpython_equivalence_programs"], 0)
+        self.assertGreater(report["summary"]["observations_by_source_association"]
+                           .get("modeled_reference", 0), 0)
 
     def test_keeps_unclassified_and_partial_rows(self):
         report = associate_observations(self.records, self.spec, {"core": {"b.py"}}, self.root)

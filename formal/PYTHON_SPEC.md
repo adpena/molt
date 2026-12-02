@@ -1792,3 +1792,22 @@ callbacks.
 Authority: CPython `Objects/iterobject.c` (`calliter_iternext`) and
 `Objects/object.c` (`PyObject_RichCompareBool`); Molt's corresponding
 transition is `call_iter_next` in the shared runtime.
+
+### Implicit integer conversion
+
+`builtin.int_conversion` specifies callback selection for one-argument
+`int(x)` on user objects. `__int__` precedes `__index__`; an exception or
+invalid result from a selected slot is final. Python 3.12 and 3.13 also
+delegate to `__trunc__` after issuing a deprecation warning; making that
+warning an error prevents the callback. Truncation can return an object
+with an index slot. Python 3.14 and 3.15 do not look up truncation here.
+A strict int subclass returned by a direct conversion slot is normalized
+after the warning; the legacy truncation path copies that integer
+without a second warning. The executable witness checks integer value,
+exact result type, warning and callback order. This is not the semantics
+of explicit-base parsing, built-in numeric storage, or direct descriptor
+calls. Native and Wasm witnesses remain separate.
+
+Authority: CPython `Objects/abstract.c`, `PyNumber_Long`,
+`_PyNumber_Index` and `PyNumber_Index`; Molt's corresponding runtime
+entry is `int_from_number_protocol`.
