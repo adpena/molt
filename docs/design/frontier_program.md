@@ -38,6 +38,53 @@ that let refcounting be skipped, pass the independent checker of HF-204 before a
 consumes them; refcount elimination by borrow inference and reuse (design 27, refreshed and owned by
 its own row) follows that checker.
 
+## Experiments that remove whole classes of work
+
+**Edit the application plan by difference.** SQLGlot's recorded native provider
+edits took a median 31.26 s in the archive candidate, against 34.84 s in its
+public control. All three edited binaries matched between arms. A 1,000-fold
+reduction against that control requires a complete ready edit in about 35 ms.
+Carry the existing `LocalFunctionSummary`, ordered job identities and relocation
+dependencies to their consumers. For an edit with a small verified effect, open
+body and object bytes only for the affected units. Test lookup, planning, link
+and publication separately, then time the ordinary CLI. Compare unchanged,
+changed and restored products with a fresh build. Include provider removal, a
+previously absent binding and a relocation-only change. A hash hit by itself
+does not establish that the compiler skipped work.
+
+**Specialize a region across the runtime boundary.** The archived ETL LLVM
+binary still calls string splitting, generic attribute lookup and boxed
+arithmetic in its application function. It is a development build and gives no
+release instruction count. In a separate CPython 3.15.2 source experiment,
+moving parse and record construction outside the repeated loop removed 47,200
+row parses at 800 rows. Exact output matched at 193, 800 and 1,803 rows. Median
+800-row CPU time was 22.89 ms before and 2.55 ms after. A row replacement between
+iterations made the same motion produce a different result. This is a source
+control for an optimization opportunity. It leaves the compiler and benchmark
+unchanged.
+
+Start with the existing SSA split-field deforestation, call binding, and
+runtime effect and release-observer facts. The current field-bounds sequence
+scans the same split three times to publish start, end and ASCII status. Test
+one checked scan feeding a bounded parse and reduction region. Preserve live
+inputs, exception order, callbacks, and observable releases. Use the existing
+runtime call census in an instrumented build and measure uninstrumented native
+and linked Wasm products separately. Keep the pinned CPython result and an
+independently written C control for the admitted kernel. A proof that permits
+the region rewrite must reject the row-replacement control. Any decoder that
+assumes digits also needs a value-range proof. The original arithmetic parser
+accepts `0A` and returns 17, so preserve that recurrence or reject the
+specialization for this input.
+
+Use stronger independently checked facts as an experimental input. Remove
+each premise in turn and observe where the generated code changes. If a stronger
+fact fails to improve the ordinary product, inspect where it was lost and
+whether another pass or back end blocks the gain. Keep searches for schedules,
+representations and rewrites outside the production critical path. Only the
+existing semantic validators can admit their results.
+[Partial evaluation](https://arxiv.org/abs/2411.10559) ·
+[Optimization inconsistencies under stronger facts](https://doi.org/10.1145/3656404)
+
 ## Supporting levers, ordered by measured share, never as hard prerequisites
 
 - **Instruction oracle.** The hourly and nightly instruction signal exists (HF-459 fixed, HF-222).
