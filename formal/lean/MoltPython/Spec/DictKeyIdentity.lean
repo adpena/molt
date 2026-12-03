@@ -361,4 +361,44 @@ private def setIterProbe (row : Json) : Except String Json := do
 def setIteratorOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM setIterProbe
 
+private inductive ViewKind where
+  | keys | items
+
+/-- A retained view selects a projection, not a snapshot. Each consumption
+    reads the owner's current entries; active cursors are modeled separately. -/
+private def refresh (view : ViewKind) (owner : List Entry) : Json :=
+  match view with
+  | .keys => toJson (owner.map Entry.key)
+  | .items => toJson (owner.map (fun e => Json.arr #[toJson e.key, toJson e.value]))
+
+private theorem fresh_keys_keep_order_on_replacement
+    (key : String) (value : Nat) (owner : List Entry) :
+    refresh .keys (owner.map (overwrite key value)) = refresh .keys owner := by
+  simp only [refresh]
+  rw [overwrite_preserves_order]
+
+private def viewStep (state : List Entry × List Json) (action : Json) :
+    Except String (List Entry × List Json) := do
+  let (owner, events) := state
+  let op ← action.getObjValAs? String "op"
+  if op == "keys" then return (owner, events ++ [refresh .keys owner])
+  if op == "items" then return (owner, events ++ [refresh .items owner])
+  unless ["put", "pop"].contains op do throw "unknown dictionary view operation"
+  let key ← action.getObjValAs? String "key"
+  unless ["a", "b", "c"].contains key do throw "unmodeled exact string key"
+  if op == "pop" then return (owner.filter (fun e => e.key != key), events)
+  let value ← action.getObjValAs? Nat "value"
+  let next := if owner.any (fun entry => entry.key == key)
+    then owner.map (overwrite key value) else owner ++ [⟨key, value⟩]
+  return (next, events)
+
+private def viewRefresh (actions : Json) : Except String Json := do
+  let steps ← fromJson? (α := List Json) actions
+  if steps.length > 16 then throw "unmodeled trace length"
+  let (_, observed) ← steps.foldlM viewStep ([⟨"a", 1⟩, ⟨"b", 2⟩], [])
+  return toJson observed
+
+def viewRefreshOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM viewRefresh
+
 end MoltPython.Spec.DictKeyIdentity

@@ -133,6 +133,7 @@ def main() -> None:
                          "check_python_dict_missing.py",
                          "check_python_dict_reentrant.py",
                          "check_python_dict_iterator.py",
+                         "check_python_dict_view_refresh.py",
                          "check_python_set_iterator.py",
                          "check_python_buffer_custody.py",
                          "check_python_buffer_hooks.py",

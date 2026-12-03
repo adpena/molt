@@ -1506,3 +1506,15 @@ description = "A custom iterable returning one value is acquired and raises Valu
 model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_fixed_assignment.py"
 next = "Run the exact fixture on compiled native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_view_dynamic.py"
+sha256 = "b052e81a41ca7ef7b5864b8df90240680ff3da864e6fad175bd0a49a592b9e2d"
+
+[[fixtures.observations]]
+id = "dict.retained-views-see-current-order"
+reference_operation = "dict.view_refresh"
+description = "The same keys and items views are consumed afresh after insertion and deletion, showing current members, current values, and insertion order. Active cursor invalidation is separate."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_view_refresh.py"
+next = "Verify the existing fixture through compiled native and Wasm."

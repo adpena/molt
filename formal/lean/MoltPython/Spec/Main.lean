@@ -180,6 +180,7 @@ private def response (args : Json) : Except String Json := do
     | "dict.key_identity" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.outputs
     | "dict.missing" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.missingOutputs
     | "dict.reentrant" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.reentrantOutputs
+    | "dict.view_refresh" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.viewRefreshOutputs
     | "dict.iterator" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.iteratorOutputs
     | "set.iterator" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.setIteratorOutputs
     | "buffer.custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.outputs
