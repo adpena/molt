@@ -502,10 +502,12 @@ def _state_lock_plan(
 
     This plan is never cached across operations. Publication revalidates after
     acquisition and at completion, including a reader delayed by retirement.
+    The lock map names each physical stripe once, with its first logical root.
     """
     from .build_state_layout import build_state_address
 
     coordinates: dict[Path, _ManagedStateRoot | None] = {}
+    planned_roots: set[Path] = set()
     locks: dict[Path, Path] = {}
     bound = []
 
@@ -542,12 +544,14 @@ def _state_lock_plan(
             paths.insert(0, dependency.parent.parent)
         for path in paths:
             known = qualify(path)
-            if known is not None and known.root not in locks:
-                locks[known.root] = hot_path(
+            if known is not None and known.root not in planned_roots:
+                planned_roots.add(known.root)
+                lock = hot_path(
                     known.artifact,
                     *_STATE_LOCK_DIR,
                     lock_stripe(build_state_address(known.root)) + ".lock",
                 )
+                locks.setdefault(lock, known.root)
     return tuple(bound), locks
 
 
@@ -571,7 +575,7 @@ def _publish_checkout_use(
 def checkout_state_lock_paths(root: Path) -> tuple[Path, ...]:
     """The existing external lifetime locks; observing them creates nothing."""
     _, locks = _state_lock_plan(((root, None),))
-    return tuple(locks.values())
+    return tuple(locks)
 
 
 def is_checkout_state_control_file(path: Path) -> bool:
@@ -595,7 +599,7 @@ def checkout_state_control_files(
     for resource, owner in checkout_state_environment_roots(source_root, environment):
         # The lock plan a use of this resource takes, with its declared owner.
         _, planned = _state_lock_plan(((resource, owner),))
-        locks = tuple(planned.values())
+        locks = tuple(planned)
         if not locks:
             continue
         metadata = _state_metadata_root(resource)
@@ -629,8 +633,8 @@ def checkout_state_use(
 
     with ExitStack() as stack:
         handles = []
-        for root, lock in sorted(
-            locks.items(), key=lambda item: (len(item[0].parts), str(item[0]))
+        for lock, root in sorted(
+            locks.items(), key=lambda item: (len(item[1].parts), str(item[1]))
         ):
             handle = _acquire_file_lock(
                 lock,
@@ -676,31 +680,34 @@ def checkout_state_use(
 @contextmanager
 def checkout_state_retirement(
     root: Path,
-    *,
+    *related_roots: Path,
     purged_root: Path | None = None,
 ) -> Generator[bool, None, None]:
     """Try exclusive mutation; every live managed reader keeps its lineage."""
     from .file_locks import _try_acquire_file_lock, _release_file_lock
 
-    coordinate = _managed_coordinate(root)
-    owner = (
-        None
-        if coordinate is None
-        else bound_checkout_owner(coordinate.root, coordinate.artifact)
+    coordinates = tuple(
+        coordinate
+        for path in (root, *related_roots)
+        if (coordinate := _managed_coordinate(path)) is not None
     )
-    if coordinate is not None:
-        root = coordinate.root
+    selections = tuple(
+        (coordinate, bound_checkout_owner(coordinate.root, coordinate.artifact))
+        for coordinate in coordinates
+    )
+    if purged_root is not None and related_roots:
+        raise ValueError("purged root metadata requires a single retirement root")
+    _, locks = _state_lock_plan(selections)
     with ExitStack() as stack:
-        _, locks = _state_lock_plan(((coordinate or root, owner),))
-        for lock in locks.values():
+        for lock in locks:
             handle = _try_acquire_file_lock(lock)
             if handle is None:
                 yield False
                 return
             stack.callback(_release_file_lock, handle)
-        if (
-            coordinate is not None
-            and bound_checkout_owner(coordinate.root, coordinate.artifact) != owner
+        if any(
+            bound_checkout_owner(coordinate.root, coordinate.artifact) != owner
+            for coordinate, owner in selections
         ):
             # A control's changed owner must never redirect its dependency
             # while retirement holds the previous owner's lock chain.
@@ -710,11 +717,8 @@ def checkout_state_retirement(
         # Managed owner/use metadata can live outside its immutable payload.
         # Remove it only after physical reclamation, including historical
         # retired generations, and never while a replacement exists.
-        if (
-            purged_root is not None
-            and not os.path.lexists(purged_root)
-            and coordinate is not None
-        ):
+        if purged_root is not None and not os.path.lexists(purged_root) and coordinates:
+            root = coordinates[0].root
             metadata = _state_metadata_root(root)
             if not os.path.lexists(root):
                 try:

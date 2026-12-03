@@ -15008,6 +15008,35 @@ class TestStorageAuthority:
             assert archive.extractfile("logs/storage/proof.bin").read() == payload
         assert not linked.exists()
 
+    def test_checkout_retirement_acquires_colliding_package_stripes_once(
+        self, tmp_path, monkeypatch
+    ):
+        from molt import checkout_state
+        from tests.tools.test_disk_guard import _registered_worktree_scope
+        from tools import molt_dev_retire
+
+        _scope, _main, linked = _registered_worktree_scope(tmp_path)
+        artifact = tmp_path / "data"
+        artifact.mkdir()
+        monkeypatch.setenv("MOLT_EXT_ROOT", str(artifact))
+        monkeypatch.setattr(checkout_state, "lock_stripe", lambda _key: "abc")
+        browser = linked.joinpath(*storage_rule("browser-environment").relative)
+        edgebox = linked.joinpath(*storage_rule("edgebox-environment").relative)
+        assert checkout_state.checkout_state_lock_paths(browser) == (
+            checkout_state.checkout_state_lock_paths(edgebox)
+        )
+
+        with checkout_state_use(
+            ((browser, None), (edgebox, None)), publish=False
+        ) as held:
+            assert len(held) == 1
+            with pytest.raises(molt_dev.DriverError, match="live state"):
+                with molt_dev_retire.prepare_checkout_retirement(linked):
+                    pytest.fail("retirement ignored a held package stripe")
+
+        with molt_dev_retire.prepare_checkout_retirement(linked):
+            assert linked.is_dir()
+
     def test_every_class_has_volume_owner_and_closed_retention(self, tmp_path):
         from molt.custody_layout import ExternalProviderRetention
 

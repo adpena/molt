@@ -106,21 +106,23 @@ fn cpu_identity() -> Vec<u8> {
             libc::getauxval(libc::AT_HWCAP2),
         )
     };
-    let mut identity = format!("hwcap={hwcap:x} hwcap2={hwcap2:x}").into_bytes();
+    let identity = format!("hwcap={hwcap:x} hwcap2={hwcap2:x}").into_bytes();
     #[cfg(target_arch = "x86_64")]
-    {
+    let identity = {
         // cpuid is available on every x86-64 processor.
-        let brand: Vec<u8> = (0x8000_0002u32..=0x8000_0004)
+        let brand = (0x8000_0002u32..=0x8000_0004)
             .flat_map(|leaf| {
                 let result = std::arch::x86_64::__cpuid(leaf);
                 [result.eax, result.ebx, result.ecx, result.edx]
                     .into_iter()
                     .flat_map(u32::to_le_bytes)
             })
-            .collect();
+            .take_while(|&byte| byte != 0);
+        let mut identity = identity;
         identity.extend_from_slice(b" brand=");
-        identity.extend(brand.into_iter().take_while(|&byte| byte != 0));
-    }
+        identity.extend(brand);
+        identity
+    };
     identity
 }
 

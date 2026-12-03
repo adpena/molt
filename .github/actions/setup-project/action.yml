@@ -168,6 +168,20 @@ runs:
       with:
         node-version: ${{ steps.inputs.outputs.node-version }}
 
+    # Bootstrap also invokes Cargo. Hosted jobs use direct rustc throughout;
+    # the persistent development compiler cache is managed separately (HF-190).
+    - name: Select direct rustc
+      if: steps.inputs.outputs.rust-toolchain != ''
+      shell: bash
+      run: echo "MOLT_RUST_COMPILER_CACHE=off" >> "$GITHUB_ENV"
+
+    # The pinned Cargo uses libgit2 for dependency checkouts. Its Ruff
+    # checkout includes working-tree paths longer than Windows MAX_PATH.
+    - name: Enable long dependency checkout paths
+      if: runner.os == 'Windows' && steps.inputs.outputs.rust-toolchain != ''
+      shell: bash
+      run: git config --global core.longpaths true
+
     - name: Install exact Rust
       if: steps.inputs.outputs.rust-toolchain != ''
       shell: bash
@@ -307,14 +321,6 @@ runs:
         else
           echo "$UV_PROJECT_ENVIRONMENT/bin" >> "$GITHUB_PATH"
         fi
-
-    # A GitHub job discards its compiler cache store, so CI builds run rustc
-    # directly (the kache store persists only on development hosts; HF-190
-    # owns CI cache persistence).
-    - name: Select direct rustc
-      if: steps.inputs.outputs.rust-toolchain != ''
-      shell: bash
-      run: echo "MOLT_RUST_COMPILER_CACHE=off" >> "$GITHUB_ENV"
 
     # Python downloads belong to setup, never to later test discovery, so the
     # target lines install here; afterwards UV_PYTHON_DOWNLOADS stays never.

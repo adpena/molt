@@ -367,9 +367,10 @@ def test_native_stdlib_objects_reuse_across_code_slot_layouts() -> None:
     """New dense frame and module IDs must not invalidate shared machine code."""
     from molt._wasm_abi_generated import compiled_execution_symbol
     from molt.backend_environment import environment_keys
+    from molt.backend_protocol import BackendNativeWorkerOrigin, BackendStdlibOrigin
     from molt.cli.native_symbol_inspection import _native_archive_global_symbol_facts
+    from molt.exact_json import loads_exact
     from molt.memory_guard_paths import harness_guard_artifact_dir
-    from molt.toolchain_identity import stable_file_content_identity
     from molt.cli.function_records import decode_lowering_record
     from molt.cli.source_record_store import STORE_RELATIVE_PATH
     import sqlite3
@@ -403,7 +404,7 @@ def test_native_stdlib_objects_reuse_across_code_slot_layouts() -> None:
     layouts: list[dict[str, int]] = []
     module_layouts: list[dict[str, int]] = []
     members: list[dict[str, frozenset[str]]] = []
-    inventories: list[dict[str, dict[str, object]]] = []
+    stdlib_workers: set[BackendNativeWorkerOrigin] = set()
 
     with process_guard_common.guarded_temporary_directory(
         prefix="molt-stdlib-reuse-"
@@ -522,35 +523,27 @@ def test_native_stdlib_objects_reuse_across_code_slot_layouts() -> None:
             assert len(counts) == 4, reuse_lines
             hits, misses, reused_bytes, emitted_bytes = counts
             assert misses > 0 and emitted_bytes > 0
-            entries = {}
-            for entry in sorted(
-                (cache / "native-stdlib-objects-v1").glob("*/object.entry")
-            ):
-                entries[entry.parent.name] = {
-                    **stable_file_content_identity(entry, label="stdlib cache object"),
-                    "mtime_ns": entry.stat().st_mtime_ns,
-                }
-            assert entries
-            if inventories:
-                previous = inventories[-1]
-                assert all(entries.get(key) == value for key, value in previous.items())
-                assert len(entries.keys() - previous.keys()) == misses
-                assert hits == len(previous), (
-                    "adding shlex must reuse every existing stdlib object; "
-                    f"observed {hits} hits for {len(previous)} unchanged units"
-                )
-                assert reused_bytes > 0
-            else:
-                assert hits == 0 and reused_bytes == 0
-                assert len(entries) == misses
-            inventories.append(entries)
-
             archives = set((cache / "shared-stdlib").glob("*/stdlib.a"))
             new_archives = archives - known_archives
             assert len(new_archives) == 1, sorted(map(str, new_archives))
             archive = next(iter(new_archives))
             archive_keys.append(archive.parent.name)
             known_archives = archives
+            # Application and stdlib workers share an object store. The archive
+            # origin owns the exact stdlib objects and their original producers.
+            origin = BackendStdlibOrigin.from_payload(
+                loads_exact(archive.with_suffix(".origin.json").read_text("utf-8"))
+            )
+            origin.verify_output(archive)
+            current_workers = set(origin.workers)
+            assert len(current_workers) == len(origin.workers) == hits + misses
+            assert stdlib_workers <= current_workers, (
+                "adding shlex must reuse every existing stdlib worker origin"
+            )
+            assert hits == len(stdlib_workers)
+            assert misses == len(current_workers - stdlib_workers)
+            assert (reused_bytes > 0) == bool(stdlib_workers)
+            stdlib_workers = current_workers
             facts = _native_archive_global_symbol_facts(archive)
             assert facts.members
             members.append(

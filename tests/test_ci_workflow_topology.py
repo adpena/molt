@@ -2459,8 +2459,22 @@ def test_setup_project_cache_identity_is_complete_and_non_incremental() -> None:
     assert "steps.cargo-restore.outputs.cache-primary-key" in str(record["env"])
     assert "MOLT_CARGO_CACHE_KEY=" in record["run"]
     install = next(step for step in steps if step.get("name") == "Install exact Rust")
+    direct_rustc = next(
+        step for step in steps if step.get("name") == "Select direct rustc"
+    )
+    checkout_paths = next(
+        step
+        for step in steps
+        if step.get("name") == "Enable long dependency checkout paths"
+    )
+    assert direct_rustc["if"] == install["if"]
+    assert '"MOLT_RUST_COMPILER_CACHE=off" >> "$GITHUB_ENV"' in direct_rustc["run"]
+    assert checkout_paths["if"] == f"runner.os == 'Windows' && {install['if']}"
+    assert checkout_paths["run"] == "git config --global core.longpaths true"
     assert (
-        steps.index(install)
+        steps.index(direct_rustc)
+        < steps.index(checkout_paths)
+        < steps.index(install)
         < steps.index(configure)
         < steps.index(restore)
         < steps.index(record)

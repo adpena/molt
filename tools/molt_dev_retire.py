@@ -293,15 +293,14 @@ def prepare_checkout_retirement(
     environment = os.environ
     artifact = artifact_root(common.parent, environment)
     with ExitStack() as custody:
-        for path in (
-            checkout / LOG_ROOT,
-            *(
-                checkout.joinpath(*storage_rule(kind).relative)
-                for kind in get_args(PackageEnvironmentKind)
-            ),
+        package_roots = tuple(
+            checkout.joinpath(*storage_rule(kind).relative)
+            for kind in get_args(PackageEnvironmentKind)
+        )
+        if not custody.enter_context(
+            checkout_state_retirement(checkout / LOG_ROOT, *package_roots)
         ):
-            if not custody.enter_context(checkout_state_retirement(path)):
-                raise DriverError(f"retirement kept live state: {path}")
+            raise DriverError(f"retirement kept live state: {checkout}")
         if any(
             record.active or record.status == "invalid"
             for record in load_records(checkout)
