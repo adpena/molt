@@ -78,4 +78,66 @@ private def observe (row : Json) : Except String Json := do
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
 
+namespace Update
+
+inductive CommitMode where
+  | staged | eager
+  deriving DecidableEq
+
+/-- A failed staged mutation does not publish its scratch state, whereas
+    writes already applied to an eager target are not rolled back. -/
+def published {State : Type} (mode : CommitMode) (original current : State)
+    (success : Bool) : State :=
+  if decide (mode = .staged) && !success then original else current
+
+theorem staged_failure_keeps_owner {State : Type} (before scratch : State) :
+    published .staged before scratch false = before := rfl
+
+theorem eager_failure_keeps_prefix {State : Type} (before progress : State) :
+    published .eager before progress false = progress := rfl
+
+private inductive Entry where
+  | zero | stored | requested
+  deriving DecidableEq, BEq
+
+private def result (success : Bool) : Json :=
+  Json.arr #[toJson (if success then "returned" else "raised"), toJson true]
+
+private def intersectionCase (fails : Bool) : Json :=
+  let before : List Nat := [1, 2]
+  let first : List Nat := [1]
+  let second : List Nat := if fails then [2] else [2, 1]
+  let proposed := before.filter (fun x => first.contains x && second.contains x)
+  let during := published .staged before proposed false
+  Json.arr #[
+    toJson [during, during], toJson (published .staged before proposed (!fails)), result (!fails),
+  ]
+
+private def differenceCase (symmetric fails : Bool) : Json :=
+  let before : List Entry := [.zero, .stored]
+  -- The controlled exact-set fixture processes literal zero before the
+  -- colliding pair. Other hash/slot visitation orders are outside this probe.
+  let afterZero := before.filter (· != .zero)
+  let comparison := if fails then Compare.throws else Compare.miss
+  let extend := symmetric && decide (comparison = .miss)
+  let progressed := if extend then afterZero ++ [.requested] else afterZero
+  let current := published .eager before progressed (!fails)
+  let during := afterZero.contains .zero
+  let events := if extend then [during, during] else [during]
+  Json.arr #[toJson events,
+    Json.arr #[toJson (current.contains .zero), toJson current.length,
+      toJson (current.contains .stored), toJson (current.contains .requested)], result (!fails)]
+
+private def probe (row : Json) : Except String Json := do
+  let operation ← row.getObjValAs? String "mode"
+  let fails ← row.getObjValAs? Bool "raises"
+  match operation with
+  | "intersection" => return intersectionCase fails
+  | "difference" => return differenceCase false fails
+  | "symmetric" => return differenceCase true fails
+  | _ => throw "unknown set update mode"
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
+end Update
+
 end MoltPython.Spec.SetDisjointness

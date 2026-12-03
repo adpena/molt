@@ -107,6 +107,7 @@ private def response (args : Json) : Except String Json := do
     | "list.search_custody" => args.getObjValAs? (List Json) "inputs" >>= ListSearchCustody.outputs
     | "dict.update_admission" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.outputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
+    | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs

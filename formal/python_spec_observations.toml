@@ -1247,6 +1247,14 @@ checker = "formal/tests/check_python_buffer_strided_write.py"
 reference_operation = "buffer.view_values"
 next = "Run the exact compiled fixture on both targets; this observation does not classify floating comparison, NaN identity, release, or the entire fixture."
 
+[[fixtures.observations]]
+id = "set.update-late-raise-custody"
+reference_operation = "set.update_publication"
+description = "A later iterator failure leaves the receiver of multi-operand intersection_update unchanged. In the controlled exact-set difference and symmetric-difference failures, the earlier removal of zero remains visible. This fixture does not observe intermediate callbacks or guarantee general hash order."
+model = "formal/lean/MoltPython/Spec/SetDisjointness.lean"
+checker = "formal/tests/check_python_set_update_publication.py"
+next = "Verify these named observations on compiled native and Wasm."
+
 [[fixtures]]
 path = "tests/differential/basic/match_guard_capture_order.py"
 sha256 = "0af3951208097fbe433e43d441e831d427427e2e32f71cd59c6d179447ae7e5f"
