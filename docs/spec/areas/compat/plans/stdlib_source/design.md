@@ -1,9 +1,257 @@
-# Python 3.15 target policy and versioned CPython stdlib source
+# Pinned CPython standard library providers and toolchain artifacts
 
 Author: Alejandro Peña. Date: 2026-11-16.
-State: approved with the Integrator Correction (2026-11-16) below; implementation in progress.
+State: target admission landed. The 2026-12-03 design revision updates source and object delivery. Provider migration and qualification remain open.
 Architecture owner: [Closed-world stdlib](../stdlib_lowering_plan.md#closed-world-stdlib-architecture).
 Open obligations: HF-820 and HF-855 in `docs/agent/V1_HANDOFF_FINDINGS.md`.
+
+## Toolchain artifact decision (2026-12-03)
+
+The compiler selects upstream providers lazily from a pinned toolchain catalog.
+Toolchain assembly acquires the CPython release once, verifies its source and
+resources, and publishes the exact content the compiler consumes. Molt's Git
+tree keeps the release pin, source catalog schema, owned runtime primitives,
+and any admitted small patch. The upstream Python files and package data are
+distribution artifacts. This replaces the 2026-11-16 delivery choice of
+checking generated copies of upstream files into Git. The 3.15 baseline and
+target policy still follow the dated correction.
+
+| Upstream owner | Generic producer | User compilation |
+|---|---|---|
+| Python module | Compile pinned source with the ordinary Molt compiler and publish the source facts and verified objects. | Find reachable providers, read their summaries, admit compatible object members, and specialize selected bodies when the optimization profile calls for it. |
+| Python module with a C accelerator | Compile the Python module and qualify the accelerator independently. | Resolve the import against the catalog's target availability and preserve the upstream Python module's optional-import semantics. |
+| C module or accelerator | Recompile eligible source against the Molt source-compatible C API, or use one explicitly owned Rust provider. | Admit the chosen provider's artifacts, exported initializer and dependency closure for the requested target. |
+
+### Capture, scheduling and publication
+
+1. Use the existing CPython pin and the release producer's execution root.
+   Toolchain assembly may fetch the pinned input. It verifies the Git tree
+   and original blobs, preserves `compiler_payload.source_snapshot`'s Git
+   checkout inventory, and stages CPython inputs beside it as provider
+   payload members. Require an exact provider-root inventory of relative
+   paths, file modes, sizes and digests in canonical path order. Extra entries,
+   duplicates, type changes and wrong content fail admission. The compiler
+   manifest schema adds a source-and-summary provider role with catalog,
+   file and summary digests. A separately qualified generic object role adds
+   its own member index. Each artifact record carries its applicable source
+   release, provenance, target, backend, profile, ABI/header and recipe
+   identities. Keep `_stage_stdlib_source_summaries` as the publisher.
+   Pass the admitted catalog and roots to `tools/release/stdlib_source_summaries.py`
+   in place of the current fixed checkout stdlib path.
+2. The pre-signing consumer verifies its sealed candidate or proof manifest
+   and exact archive digest before setup. The production release workflow
+   runs that consumer before attestation. Publication uses
+   `release_authority.verify_signed_release` for the complete signed release.
+   Public installation obtains the selected archive, release manifest and
+   provenance bundle. It applies `release_evidence.verify_provenance`
+   separately to the manifest and archive against the expected repository,
+   workflow and source commit, then checks the archive against its
+   authenticated manifest subject. This is the single-package handoff to
+   setup. For the native bundle, `packaging/bootstrap.py` receives the
+   admitted immutable root from the launcher. Bootstrap checks
+   the provider manifest and complete provider inventory within that root
+   before creating or selecting its locked frontend dependency environment.
+   Include the compiler manifest's verified provider-role digest in
+   bootstrap's existing root and interpreter environment identity. Setup
+   may fetch locked frontend dependencies. Use the existing staged
+   environment and stable-file admission rules. A failed setup leaves the
+   supplied bundle and any previously usable bundle intact. Version
+   selection belongs to installation or invocation of a verified bundle
+   root. Bootstrap operates within that selected root. Offline proof starts
+   after explicit setup and covers ordinary build and guest execution.
+   The separate wheel installation requires its own setup proof.
+3. V1-07 owns the closed generic provider producer. The existing native
+   archive and object-admission path provides a basis. Its current source
+   slicing and dead-function elimination occur before object production,
+   which can change the provider object as application demand changes.
+   Produce closed target-lowerable members from complete source and derive
+   resolver and feature roots from application reachability. Publish the
+   generic index only for qualified backend, target, profile and runtime
+   ABI cells. WASM has its own verified provider and linked-artifact admission.
+4. Keep signed installed object admission distinct from same-host incremental
+   object keys. The signed producer record binds member bytes, target recipe,
+   provider dependencies, exported ABI and runtime SDK. The installed reader
+   checks those fields and actual object origins through the existing
+   release receiver. Local reuse keeps its executing-backend identity,
+   including mapped platform dependencies. Relocation of an installed
+   toolchain can reuse the signed member under its admitted coordinate.
+   A different user host or target requires a qualified producer-to-consumer
+   cell. CPU or feature, SDK, runtime, export and relocation mismatches
+   refuse admission.
+5. Drive ordinary compilation by demanded providers. The Rust query database
+   can admit summaries and members against their recorded reads, including
+   positive and absent resolutions. Open source and body records when
+   semantics, source locations, reflection or specialization need them.
+   Specialization uses the existing TIR call binding, clone admission and
+   inlining cost bounds. A change to a consumed type, layout, callback,
+   exception or provider assumption invalidates the dependent specialization.
+   An unproven assumption or exhausted budget selects the admitted generic
+   entry when the target can use it. The linker binds current reachable
+   objects, ordered relocations and the application-owned registry and code
+   slots.
+6. Precompilation fixes code and summaries. Interpreter-local mutable state,
+   import ordering and failure visibility follow the executable's ordered
+   initializer. A `urllib.parse.uses_netloc` append changes later
+   `urlunsplit` results. Verify first and repeated imports, mutation, and
+   partial visibility through an initialization failure or cycle. Only
+   values with independent proof of safe persistence can enter the image
+   heap. Use AST inventories and isolated CPython introspection during
+   toolchain preparation for independent provenance and parity probes.
+
+### Rebuilding upstream C accelerators
+
+Use Molt's [source-compat C API](../../../compat/contracts/libmolt_extension_abi_contract.md)
+as the build target. The source-compatible Tier B facade supplies public APIs
+and Tier C admits upstream-owned generated inputs. The release provider
+producer captures admitted CPython `Modules/` sources and header bytes
+from the same pinned commit as Lib, and third-party sources from their own
+immutable pins. It hands each typed recipe to the existing
+`source_extension_producer` and `source_extension_input_custody` owners.
+Generated sources or headers bind their tool, inputs and output digests.
+The public SDK and the default recipe exclude CPython private headers.
+The distinct linked
+header tier declares CPython 3.12 object layouts. A Python 3.15 semantic
+target supplies no higher layout claim. Each module and target has one
+catalogued C or Rust implementation. Bind the recipe to the upstream source
+and generated inputs, target data model, selected headers, runtime ABI,
+compile and link flags, and initializer symbol. Native qualification
+checks the actual loadable or linkable artifact and its symbol closure.
+WASM qualifies a statically linked provider where supported. Existing
+CPython wheel binaries carry a different linkage contract.
+
+Start with unmodified source compiled against the public Molt SDK. Capture the
+first missing public primitive, private header or layout dependency. Add
+generally applicable public primitives to their existing Rust authority when
+the semantics are implementable. A provider depending on CPython's private
+object model requires either a bounded source adaptation or Rust ownership.
+Record approved C adaptations in the existing extension recipe, including
+review authority, exact preimage and postimage, license and the named C ABI
+dependency. Python verified-subset patches retain their existing authority. Delete the
+superseded provider and its consumers when the selected implementation passes.
+Compile success is an intermediate check. Qualification imports the actual
+extension in a standalone native executable or linked WASM, verifies the
+initializer, per-interpreter state, lifecycle and error paths, and measures
+build cost and guest performance against the prior provider. A legitimately
+absent optional accelerator lets the upstream Python module follow its own
+optional-import branch. A corrupt selected artifact fails before that
+branch can mask the installation error.
+
+The current source compile controls make this selection concrete. CPython
+3.15.2 `_bisectmodule.c` requires `pycore_call.h`. Its `_json.c` requires
+several private headers beginning with `pycore_ceval.h`. MarkupSafe 3.0.3's
+`_speedups.c` includes only `Python.h` and requires an exposed
+`PyUnicodeObject` type in the current compile. All three failed compilation
+against the checkout SDK. These are evidence-only probes. A selected
+accelerator needs a named provider and recipe under the C-API authority.
+`urllib.parse` is the Python-owned control. Its first product witness combines
+upstream source identity, tuple results, a mutable scheme table and exact
+output.
+
+### First implementation boundary
+
+HF-820 can land source capture and selection independently of V1-07's
+generic object producer. Implement the first source-only slice in
+`tools/release/compiler_payload.py`, `tools/release/stdlib_source_summaries.py`,
+`src/molt/compiler_distribution.py`, the planned selector
+`src/molt/stdlib_source.py` and its build-input and import-resolution
+consumers. Extend `packaging/bootstrap.py`,
+`tools/release/build_bundle.py`, `tools/release/execution_root.py`,
+`tools/release/verify_consumer.py`, `tools/release/consumer_replay.py`,
+and the existing source-resolution and release-supply-chain tests. Register the exact proof inputs with the
+existing proof-plan owner.
+
+Use `urllib.parse` in two complementary source-only controls. The development
+mechanism check compiles an explicit project-local copy of the complete
+pinned `urllib` package through the existing PathFinder precedence.
+For source-only qualification, extend `build_bundle.py` to stage an
+isolated native bundle in the existing release proof executor. The proof
+candidate has a closed probe-only manifest. `build_bundle.py` records the
+named proof cell, bundle size and digest, compiler source identity, provider
+catalog digest, target platform/architecture, Rust target, runtime ABI, and
+guest input and oracle digests. The proof entry validates them against the
+selected proof cell and authentic sealed bundle independently of the
+production candidate loader. The native audit binds the executable's
+architecture and linked runtime identities to the bundle coordinate through
+the existing binary-architecture and runtime admission checks. Wheel tag
+and minimum-platform claims remain in the existing production audit.
+The probe catalog assigns the complete pinned `urllib` package a single
+upstream owner. Its source and
+summary inventories are required, and the generic object index stays
+absent. Extend `verify_consumer.py` with a native-bundle-only source
+provider probe entry using its existing candidate staging and guest
+verification functions. This probe uses the named proof-plan cell and
+its scoped receipt. The production release consumer retains its
+bundle-and-wheel scope and its separate result schema.
+
+Bind the probe purpose, exact bundle, input source and CPython output
+digest into compilation and the native and linked WASM guest replay.
+`consumer_replay.py` checks that same input and output pair instead of
+using the production case's source. Both guests must reproduce the
+CPython tuple, hostname and mutable scheme-policy outputs. Compilation
+records must identify the selected upstream `urllib.parse` bytes.
+Production candidate and receipt admission explicitly reject the probe
+manifest and receipt purposes.
+Regular installations keep their production owner until package cutover.
+HF-855 owns the first production family, asyncio, and its Rust lifecycle
+work. A production family moves with its complete package closure and
+retires old producers and Rust entry points after consumer and cost checks.
+
+Two independent payload assemblies from the same pinned inputs must
+produce identical provider file inventories and bytes, catalog and summary
+digests. A separate two-location installation of one seal tests relocation.
+Extend `execution_root.stage_compilation_inputs` to project the admitted
+provider catalog and every source, resource and summary member to its
+bundle-relative coordinate. Verify canonical executable bits when the
+sealed projection normalizes regular-file modes to 0444 or 0555. Re-admit
+the exact provider inventory before launching a build. A missing, extra or
+tampered member fails at this boundary. The Git checkout inventory remains
+under its existing owner. Use the existing compilation-input custody and
+guest case records. A source-only receipt qualifies source acquisition,
+admitted selection and the specified execution cells. Generic object
+publication needs its own receipts.
+
+Then qualify V1-07's independently produced generic objects. Install the same
+sealed toolchain into two fresh locations and build applications reaching
+`f` and `f + g` from one unchanged provider. Require identical admitted
+provider bytes and expected final symbols and guest output. Independently
+check same-source retention, body and ABI changes, absent dependencies
+becoming present, dead and live unavailable intrinsics, provider-to-application
+references and exhausted specialization budget. The WASM cell exercises
+linked exports, table placement and relocations through its own link and
+guest runner. The target matrix gates publication of each object coordinate.
+
+The installed witness runs with networking disabled, empty user caches,
+and no checkout, host Lib, Rust toolchain, Cargo or developer-capacity guard
+dependency. Declare the installed linker and other qualified tools it may
+invoke. A compatible generic object is admitted. A legitimately unavailable
+provider receives the specified target diagnostic or upstream optional-import
+behavior. An unsupported artifact coordinate is visible at selection.
+An explicitly authorized development or specialization configuration may
+produce an object from the same sealed source after a genuine input change.
+Missing data for a selected installed provider and tampering report
+installation damage. Interrupted setup preserves previously verified bundles
+and prevents use of the incomplete dependency environment.
+Assert artifact origin, diagnostic, exit status and execution for each case.
+
+Compare sealed source and summaries alone with the configuration that adds
+generic objects on the five-import and larger application workloads.
+Record installation and package bytes, source parses, summary and object
+reads, rebuilt units, peak RSS and end-to-end cold, no-change and edit wall
+time. Adopt generic packing per qualified cell when it improves ordinary
+compile time within the existing release size and memory budgets. Reuse
+the existing release consumer and proof cells.
+
+### Long-term standard library performance
+
+The first delivery goal is upstream behavior, deterministic provider selection
+and reusable generic objects. Profile those products across core compilation,
+application startup, hot stdlib calls and representative applications. Keep
+whole-program stdlib specialization, proven immutable initialization and
+Rust acceleration of measured kernels as longer-term work. A kernel proposal
+names the real cost, preserves the upstream wrapper and observable semantics
+where applicable, and earns adoption with native and WASM evidence plus a
+maintenance and size comparison. Version and target expansion follow the
+same evidence without making a full handwritten stdlib a release condition.
 
 ## Owner decisions and delivery order (2026-11-16)
 
@@ -15,7 +263,7 @@ Python 3.12, 3.13 and 3.14 remain buildable and tested as Tier 2, never
 release-blocking. Part 1 admits 3.15, changes the default and migrates its
 consumers; it lands before any source replacement. Part 2 builds version-keyed
 source selection but vendors only CPython 3.15 for v1, with asyncio first and
-then complete module families ranked by use. Admission, source availability and
+then complete module families ranked by use. The 2026-12-03 decision above updates the delivery mechanism. Admission, source availability and
 qualified behavior are separate facts. These decisions supersede this draft's
 earlier four-minor vendoring proposal and pending-admission question.
 
@@ -62,10 +310,9 @@ Reuse and reconcile them rather than adding another scheduler or Future store.
 ## Goals and limits
 
 Every module implemented in upstream Python is selected through the typed target
-from exact pinned source, plus explicitly recorded subset patches. For v1 the
-vendored release is 3.15 only; this is not a claim of older-minor source parity. Source
+from exact pinned source, plus explicitly recorded subset patches. The v1 toolchain captures 3.15 source. Older-minor source and behavior require their own evidence. Source
 availability, semantic support and executed qualification remain different facts.
-CPython C implementations use Rust primitives and thin glue. A completed family
+CPython C implementations select a source-rebuilt accelerator or an owned Rust provider with thin glue, according to the accelerator rules above. A completed family
 deletes its Molt Python implementation and every consumer of retired interfaces.
 Installed compilers, repository builds, development and release use the same
 selection and bytes. No generated program uses a host Python interpreter.
@@ -144,36 +391,20 @@ Reuse `config/cpython_regrtest_sources.toml` for upstream commits and
 `src/molt/_python_release_generated.py` stays a projection of receipted
 `Include/patchlevel.h`, never a separately edited pin list.
 
-Extend the existing `config/cpython_stdlib_snapshot.json` capture with exact
-3.15 Lib bytes and their upstream Git-object/SHA-256 receipts, plus the license texts
-and file modes. Keep original bytes, including encodings and line endings;
-encode non-UTF-8 data losslessly. Installed uv Lib files are acquisition inputs
-and independent witnesses, not proof of a complete cross-platform source tree.
-Verify the interpreter's exact release through `python_interpreter` and
-`PythonIdentityVerifier`, then compare each selected installed file with the
-same pinned Git blob. A difference fails capture and names both identities;
-never silently choose one. Files absent from the installed distribution, such as
-another OS's modules, must come from the pinned upstream tree and carry that
-explicit acquisition origin. Exclude site-packages, bytecode and host-generated
-sysconfig data. Preserve package data required by the upstream modules.
+The capture extends the existing release provenance. It binds exact original
+bytes, encodings, file modes, package data and license texts to the pinned
+Git tree. The managed interpreter's installed Lib files are independent
+witnesses. Capture reports any mismatch and acquires upstream-only files from
+the same pin. The full private-helper inventory is distinct from the public
+module union. `Lib/test` stays with the regrtest harness.
 
-Capture the full Python library inventory, including private helpers not rooted
-in `sys.stdlib_module_names`. Keep that inventory distinct from the public module
-union. The current union generator deliberately filters to public top-level
-members; using that filtered inventory as the vendoring closure would lose
-private dependencies. `Lib/test` is a test resource, not shipped production
-stdlib; test-support use is selected explicitly by the existing regrtest runner.
-
-The generator writes version-keyed consumed sources to
-`src/molt/stdlib_cpython/3.15/`, with license and provenance data. Its schema is
-version-keyed; no 3.12-3.14 source trees are captured for this v1 migration. Original
-bytes live in the existing snapshot; generated consumed files are projections,
-not a second implementation. Extend this generator's manifest entry and use
-`tools/generators.py write/check`. Build and installation never fetch upstream,
-patch source, or regenerate these files. The source snapshot is already omitted
-from compiler bundles; consumed sources and their compact generated receipts
-must be shipped. This keeps ordinary builds offline and avoids rehashing an
-entire raw upstream tree on each user build.
+The release pipeline publishes consumed files and a compact provider catalog
+through the existing compiler payload and source-summaries producer. The
+entry binds the upstream commit, blob identity and digest, optional admitted
+patch, owner and exact target availability. Source extraction and admission
+are bounded and atomic, with no path escape, symlink substitution or payload
+rewrite during user compilation. Development and release select the same
+provider bytes through the provisioned artifact.
 
 ### Patches and migration ownership
 
@@ -212,19 +443,23 @@ It consumes `TargetPythonVersion` and the generated source catalog and returns
 `sysconfig`, `os.name` or environment selectors here. No new environment variable
 is needed. Resolve target Python before stdlib selection in `cli/build_inputs.py`.
 
-The semantic target and source release are different typed fields. For a
-migrated family, explicit catalog records select the 3.15 source release; no
-missing-version fallback searches for the nearest release. Tier 2 targets retain
-their own target facts and removed-module availability. Qualification on 3.12-3.14
-is limited to the existing cheap cases, with failures reported as Tier 2 debt.
-Do not claim these records are source from an older CPython release. Once a
-family migrates, its old Python implementation is deleted for all targets.
-This is the principal review risk: an older target may need a construct or
-semantic difference that 3.15 source cannot express within the existing contract.
-Minimize that case and return it for a dated owner decision before deleting a
-needed provider; do not silently raise the target, keep a compatibility rewrite,
-vendor another minor, or broaden subset patches. Part 1 remains independently
-landable even if this Part 2 boundary needs a Correction.
+The semantic target and source release are different typed fields. The initial
+admitted provider set captures exact 3.15 source. For any admitted older target,
+a reachable request for a migrated family with no matching provider record
+fails before compilation with a family-specific availability diagnostic.
+Missing bytes for an admitted provider are installation damage. Test success
+on an older target without the family, then add a reachable import and assert
+the exact diagnostic and zero legacy provider admissions.
+
+The older-target refusal is an availability rule with an exit condition.
+Use the same provider pipeline to qualify a family from an already pinned
+older minor when the package's exact source, resources, private dependencies,
+target-specific semantics and native/WASM evidence pass. Publish a matching
+catalog entry under its own source release. This can restore that import
+while the target stays Tier 2. Preserve the existing 3.15-first rollout.
+Record an explicit owner decision before expanding the release's promised
+provider set. A release-blocking promotion is a separate decision in
+the [support matrix](../../../../../design/v0_1_support_matrix.md).
 
 Replace the assumption of a single unversioned `Path` with this selection across
 CLI build records, import resolution, graph discovery, source scanning and
@@ -288,8 +523,9 @@ cross-lane dependency before implementation.
    exact blob; installed interpreter release and source origin are recorded.
 2. **Target custody:** every selected source is a function of the admitted target
    and catalog, never host state; source capture alone admits no language target.
-   Semantic target and source release are distinct typed identities. V1 vendors
-   only 3.15; explicit Tier 2 mappings confer no older-source parity claim.
+   Semantic target and source release are distinct typed identities. V1 captures
+   3.15 initially. A missing target-family provider fails at selection.
+   A qualified matching-source provider may serve a Tier 2 target.
 3. **Single owner:** a module/release has exactly one source owner; migrated
    modules have no legacy candidate, proxy or silent fallback. Package closure
    cannot mix minors. Unavailable and corrupt are distinct outcomes.
@@ -382,8 +618,8 @@ def select_stdlib_source(
     """Select the installed catalog under invariants 1, 2, 3 and 6.
 
     Requires: compiler_root is the selected compiler's admitted source root.
-    Ensures: explicit target-to-source-release mapping, immutable dense records,
-    no host discovery and no implicit nearest-version selection.
+    Ensures: immutable dense records and explicit target availability. Initial
+    migration admits 3.15. Each added source release needs its own evidence.
     Raises: unsupported-target or corrupt-installation error before graph work.
     """
     ...
@@ -409,11 +645,12 @@ def capture_stdlib_sources(
     interpreter: PythonInterpreter,
     upstream: Path,
 ) -> CapturedStdlib:
-    """Capture all relevant Lib inputs under invariants 1 and 5.
+    """Capture Lib inputs and admitted provider-recipe inputs under invariants 1 and 5.
 
     Requires: upstream revision and exact interpreter identity are verified.
     Ensures: sorted typed file receipts, complete private-helper inventory,
-    licenses, and explicit upstream-only origins for absent installed files.
+    licenses, explicit upstream-only origins for absent installed files,
+    and provenance for original and generated accelerator inputs.
     Raises: source mismatch, unsafe path, changed input or incomplete capture;
     the previous snapshot remains intact on every refusal.
     """
@@ -488,7 +725,7 @@ mechanism joins the slice before landing; an unreconciled consumer blocks it.
 | Policy fixtures and direct readers | `tests/cli/test_cli_target_python.py`, `test_cli_target_python_coverage.py`, `tests/test_target_python_oracle.py`, `test_python_runtime_identity.py`, `test_module_registry_gates.py`, `test_proof_plan.py`, `test_table_drift_gate.py`, `test_generator_manifest.py`, `tests/tools/test_release_supply_chain.py`, `test_setup_project_inputs.py`, `test_dev_py.py`, `test_verified_subset.py`, `test_gen_python_numeric_errors.py`, `test_gen_token_metadata.py`, `tests/cli/test_cli_cache_fingerprint.py`, `test_cli_module_graph_cache_authority.py`, `test_cli_import_collection.py`, `test_cli_lowering_cache_tooling_scope.py`: separate default assumptions from intentional version tests and update fake release/interpreter records at their real boundary. |
 | Memory and timeout readers | `src/molt/environment_registry.toml` and generated `_environment_registry.py`, `tools/harness_memory_guard.py`, `tools/memory_guard_core/harness_outcomes.py`, `tools/ci_resource_env.py`, `tests/conftest.py`, `tests/process_guard_common.py`, `tests/test_molt_diff_memory_guard.py`, `tests/test_cpython_regrtest_memory_guard.py`, `tests/test_harness_memory_guard.py`, `tests/tools/test_ci_resource_env.py`: reuse the existing registered limits, verify effective child environments, and retain guard receipts; no new environment selector or guard registry. |
 | Pins and capture | `config/cpython_regrtest_sources.toml`, `config/cpython_stdlib_snapshot.json`, `tools/gen_stdlib_module_union.py`, `tools/cpython_regrtest.py`, `src/molt/_python_release_generated.py`, `src/molt/target_python.py`, `src/molt/target_python_policy.py`: preserve pin/admission split; extend existing capture and typed source projections. |
-| Generated source and patches | New `src/molt/stdlib_cpython/`, `src/molt/_stdlib_source_generated.py`, `src/molt/stdlib_source.py`, `config/cpython_stdlib_patches/manifest.toml` and construct patches: source selection and reproducible subset changes. `tools/generator_manifest.toml` owns all output registration. |
+| Generated source and patches | Sealed compiler payload, generated provider catalog, `src/molt/stdlib_source.py`, `config/cpython_stdlib_patches/manifest.toml` and construct patches: source selection and reproducible subset changes. `tools/generator_manifest.toml` owns all output registration. |
 | Resolution and package closure | `src/molt/cli/module_resolution.py`, `build_inputs.py`, `models.py`, `module_graph_discovery.py`, `module_graph.py`, `module_dependencies.py`, `module_import_scanner.py`, `module_stdlib_policy.py`, `python_import_resolution.py`, `python_import_topology.py`, `frontend_pipeline.py`: pass selection instead of assuming one unversioned path; keep existing topology/lease authority. |
 | Source identity and artifacts | `src/molt/cli/module_source.py`, `module_graph_cache.py`, `cache_fingerprints.py`, `python_source_closure.py`, `python_source_closure.toml`, `backend_cache_setup.py`, `src/molt/logical_source_paths.py`, `src/molt/typed_cache.py`: update role tables, source captures and shared-stdlib identity consumers; no new cache. |
 | Packaging | `pyproject.toml`, `tools/release/compiler_payload.py`, `tools/release/build_bundle.py`, `packaging/bootstrap.py`: package versioned source, resources and notices; preserve snapshot omission; test installed paths without checkout borrowing. |
@@ -525,7 +762,7 @@ authorities in this proposal. No reserved path or descendant is writable.
    exact 3.15 source pin and interpreter identity. Keep
    capture independent from target admission. Stop at a source mismatch before
    generating replacements. Measure snapshot and package bytes so the duplicate
-   original/projection storage cost is visible.
+   original and consumed payload storage costs are visible.
 2. Extend existing source/generator tests: wrong tag/revision, wrong interpreter
    patch, modified installed source, missing cross-OS file, non-UTF-8 resource,
    unsafe path, patch preimage mismatch, failed publication, duplicate ownership,
@@ -625,17 +862,16 @@ multiplies patch reconciliation and qualification ahead of the first release.
 The owner explicitly chose 3.15-only vendoring for v1. The mechanism remains
 version-keyed; adding another source release later needs its own receipts.
 
-**An implicit shared-default tree:** smaller catalog, but masks older-target
-source provenance and missing/removed APIs. Reject silent fallback. Explicit
-target-to-source records expose the chosen 3.15 source and Tier 2 limits; if a
-required older-minor behavior cannot be preserved, obtain a Correction rather
-than calling it supported or retaining the rewrite.
+**A shared source release across targets:** requires independently qualified
+older-target syntax and behavior. Prefer the exact pinned source release
+per admitted target. The initial 3.15 artifact defines the first available
+coordinate. Each added provider enters through its own catalog and proof.
 
-**Download a content-addressed full tree at build time:** sound if all custody
-and distribution machinery exists, but adds network/install failure modes and
-build latency here. Checked-in generated consumed sources reuse the current
-snapshot/generator/package mechanism. Revisit storage only with measured package
-or checkout costs; do not add a second artifact store speculatively.
+**Acquire a content-addressed tree during toolchain assembly:** the release
+producer seals the bytes and the installer admits them. The user compile
+resolves only installed artifacts. The existing source-summaries and object
+stores remain the consumers. Compare packaged bytes and checkout footprint
+before choosing the physical split between source, summaries and objects.
 
 **Ordered overlay paths or retained proxy shims:** apparently easier incremental
 migration, but silently selects legacy code and can mix package versions. Explicit
@@ -704,7 +940,7 @@ interpreter probe stated as fresh verification. Only the design and owning
 architecture pointer change now. All native/LLVM/WASM, Python-minor, platform,
 package and runtime behavioral cells remain unverified by this relaunch.
 
-## Integrator Correction (2026-11-16)
+## Integrator Correction (2026-11-16, target and lifecycle decisions)
 
 Design review by the integrator (Claude). The design is accepted with these settlements;
 implementation starts with Part 1.

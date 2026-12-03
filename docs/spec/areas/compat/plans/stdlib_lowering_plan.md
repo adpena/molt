@@ -1,8 +1,8 @@
-# Stdlib Lowering Plan (Intrinsic-First, CPython 3.12+)
+# Standard library provider and lowering plan
 
 **Status:** Active
 **Owner:** stdlib + runtime + tooling + frontend + tests
-**Scope:** CPython 3.12/3.13/3.14 stdlib union, top-level + submodule coverage, intrinsic-first lowering for native and wasm.
+**Scope:** Pinned CPython sources, C providers, and qualified native and WASM execution across the admitted Python targets.
 
 ## Mission
 Drive Molt to a strict stdlib posture where:
@@ -15,24 +15,26 @@ Drive Molt to a strict stdlib posture where:
 Molt compiles the stdlib with the user program as one closed world. This section owns how; the
 gates below enforce coverage.
 
-The proposed [target policy and versioned source migration](stdlib_source/design.md)
-lands Python 3.15 admission/default first, then vendors 3.15 source with asyncio
-first. It awaits integrator Goldfish review; this is a design, not qualification.
+The [CPython provider and toolchain artifact design](stdlib_source/design.md)
+records the landed Python 3.15 target admission and the open source migration.
+The release producer captures pinned sources and qualified generic objects
+for installed demand-driven compilation.
 
 Owner decisions, 2026-11-16: "We primarily care about supporting the latest minor
 version" for the first release; supporting more minors "will involve a lot of
 minutiae" and comes later. Python 3.15 is the default and only Tier 1 Python;
-3.12-3.14 remain buildable and tested Tier 2, never release-blocking. "Some of
+3.12–3.14 remain buildable and tested Tier 2. A migrated family can gain an
+older-target provider after exact matching-source qualification. An import
+with no admitted provider receives a source-availability diagnostic. "Some of
 the asyncio and related tests have caused out of memory and crashed my computer
 in the past, and we don't want that to happen." The linked design records the
 binding two-job, 6/24/48 GiB limits, timeouts and isolated spinning-loop procedure.
 
 1. **One source of semantics.** A module CPython ships in Python compiles from CPython's pinned
-   `.py` source (version-keyed selection; vendor only 3.15 for v1), patched only where the verified subset
-   forbids a construct; each patch is minimal, provenance-pinned and rebased per release. A module
-   CPython ships in C (`_asyncio`, `_json`, `_struct`, `array`, `_sre`) is a Rust intrinsic with
-   thin Python glue matching CPython's surface. A Molt-authored Python rewrite of a Python module
-   is a defect: a second semantics that drifts (2026-11-09 audit: 142 rewrites and 261 stubs;
+   `.py` source captured in the toolchain payload (3.15 for v1), with small provenance-pinned
+   patches only for explicit verified-subset rules. A C module or accelerator uses one
+   qualified source-rebuilt extension or a Rust provider with thin Python glue. A
+   Molt-authored Python rewrite of a Python module is a defect: a second semantics that drifts (2026-11-09 audit: 142 rewrites and 261 stubs;
    `asyncio/__init__.py` is 2,153 Molt lines where CPython ships 47).
 2. **Part of the program.** Whole-program analysis spans user code and the stdlib: dead code
    is removed at function, class and attribute granularity, stdlib functions are specialized to
@@ -40,10 +42,10 @@ binding two-job, 6/24/48 GiB limits, timeouts and isolated spinning-loop procedu
 3. **Summaries, not reanalysis.** Each module gets a content-addressed interprocedural summary
    (effects, return types, written globals and attributes, init purity). Whole-program analysis
    reads summaries, so a no-change rebuild stays at the Cargo, Go and uv bar.
-4. **Build-time initialization.** A pure module body runs at compile time; its objects (constant
-   tables, enum members, compiled regexes, codec maps) become immortal read-only data, the image
-   heap (GraalVM Native Image's build-time class initialization). Runtime module init disappears.
-   The whole-program literal pool is the first step.
+4. **Build-time initialization.** Persist values whose allocation and effects
+   are proved safe to move into the image heap. The executable retains
+   interpreter-local mutable state and observable initialization in source
+   order. The whole-program literal pool is the first step.
 5. **Target facts are constants.** `sys.platform`, `os.name`, `sys.version_info` and capability
    flags are fixed per target plan; their branches fold, and code for other targets never compiles.
 6. **Static binding.** An intrinsic is bound by typed id, never by name. A simple operation (len
@@ -325,10 +327,10 @@ Specialized long-tail plan:
   `docs/spec/areas/compat/plans/tkinter_lowering_plan.md`.
 
 ## Acceptance Template (Required For Each Module Conversion)
-1. Choose the semantic owner: CPython's own Python source for that target version (compiled,
-   patched only where the verified subset excludes a construct, each patch naming its rule), or a
-   Rust runtime primitive for a C module or a measured hot path. Never a Molt rewrite of CPython's
-   Python (AGENTS.md; HF-820 measures the current rewrites and stubs).
+1. Choose the provider admitted for the target. Compile the upstream Python
+   source and bind any approved subset patch to its exact upstream input.
+   Select one qualified source-rebuilt C accelerator or Rust runtime
+   provider for a C module. HF-820 owns migration of rewritten Python modules.
 2. For a runtime primitive, update its manifest and generated bindings together.
 3. Keep one implementation owner; argument/error/capability handling follows its real API.
 4. Targeted differential tests prove supported semantics, including failure propagation.

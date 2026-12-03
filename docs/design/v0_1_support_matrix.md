@@ -19,6 +19,30 @@ compiles the measured benchmarks within noise of 3.12). Python 3.12-3.14 remain 
 and tested Tier 2. `config/release_targets.toml` remains the sole tier authority. Admission
 and a default selection are not complete semantic or release qualification.
 
+## Tier 2 review and promotion (2026-12-03)
+
+Treat release blocking, availability and qualification as separate decisions.
+A Tier 2 coordinate can gain tested providers and artifacts through its own
+proofs. Adding an older-minor stdlib provider, for example, can restore a
+package import using that minor's exact pinned source. The release blocker
+set stays under `config/release_targets.toml`. The verified subset,
+experimental emitters and capability gates each retain their own authorities.
+
+| Axis | Reassessment |
+|---|---|
+| Python version and stdlib family | Recheck when the automatic provider pipeline removes manual maintenance. Require exact source and resource identity, version-specific diagnostics and standalone native and WASM outcomes. |
+| Build host, architecture and installed delivery | Require a clean installed build and guest run for the actual coordinate. Check relocation, binary ABI, documented tools and the emitted artifact. |
+| Backend, runtime profile and guest host | Qualify observable effects and performance on the delivered combination. A Workers receipt covers its actual host. Standalone WASI, browser and native backends use their own applicable cells. |
+| C API, extensions and runtime modes | Verify the actual SDK, linked ABI, initialization, lifecycle and applicable target. A semantic Python version or a successful compilation supplies only its own evidence. |
+
+Use the current proof plan and installed-consumer receipts to classify each
+coordinate as passed, failed, unsupported or unrun. Update or retire tests,
+diagnostics and ledger dispositions when the underlying condition changes.
+Propose a release-tier change with representative workload demand, verified
+coverage, maintenance cost and measurable release impact. An owner-approved
+change updates the canonical matrix and its generated public contract in one
+transaction.
+
 ## 1. The Tier 1 cells (reviewed and approved)
 
 The derivation, with file:line evidence and two Goldfish rounds, is the lane record
@@ -33,9 +57,9 @@ with one change: the Django witness's cell is the Molt-compiled native cell that
 
 Every Tier 1 cell uses the GIL runtime. A 3.15 cell runs a 3.15 frontend with `--python-version 3.15`.
 
-## 2. Problem, with evidence
+## 2. Historical baseline before the matrix migration
 
-The support matrix and the version rule have six homes, and they disagree.
+The following table records the conflicting authorities before this migration.
 
 | Home | What it says | Consumers |
 | --- | --- | --- |
