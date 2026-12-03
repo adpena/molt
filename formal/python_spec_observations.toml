@@ -1169,3 +1169,15 @@ model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_exitstack_registration.py"
 reference_operation = "context.exitstack_registration"
 next = "The fixture maps only to the LIFO aspect. The separate executable checker observes callable identity, transfer, failure and reentrant registration; verify them on the compiled runtime."
+
+[[fixtures]]
+path = "tests/differential/basic/mappingproxy_merge_paths.py"
+sha256 = "11d9d4d968a3d4f38ddfecba2f7e2610f38b6f53317270a167dd81d34ed6c8ee"
+
+[[fixtures.observations]]
+id = "dict.update-mapping-path"
+description = "The generic mappingproxy path invokes keys and reads each selected value on update; exact proxy and other dispatch paths are separate."
+model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
+checker = "formal/tests/check_python_dict_update.py"
+reference_operation = "dict.update_admission"
+next = "The checker isolates fresh keys acquisition and partial mutation; verify adapter scopes and actual compiled output separately."
