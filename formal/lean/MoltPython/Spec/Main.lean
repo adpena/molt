@@ -73,6 +73,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.keyed_extremum" => args.getObjValAs? (List Json) "inputs" >>= keyedExtremumOutputs
     | "builtin.parallel_zip" => args.getObjValAs? (List Json) "inputs" >>= parallelZipOutputs
     | "builtin.parallel_zip_state" => args.getObjValAs? (List Json) "inputs" >>= parallelZipStateOutputs
+    | "builtin.parallel_zip_retirement" => args.getObjValAs? (List Json) "inputs" >>= parallelZipRetirementOutputs
     | "builtin.parallel_map" => args.getObjValAs? (List Json) "inputs" >>= parallelMapOutputs
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
     | "builtin.parallel_map_resume" => args.getObjValAs? (List Json) "inputs" >>= parallelMapResumeOutputs

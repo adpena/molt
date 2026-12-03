@@ -346,8 +346,8 @@ private def probeTail (cursor : Nat → Nat) (fault : Position) :
     | .failure => ([position], .fault)
     | .value _ => ([position], .mismatch)
 
--- Strictness belongs to the observation after an exhausting pull. A map
--- callback can change it; callers with immutable policy supply a constant.
+-- Strictness belongs to the observation after an exhausting pull and any
+-- retirement before policy sampling. Immutable policies supply a constant.
 private def roundAt (strictAfter : Position → Bool) (atStart : Bool)
     (cursor : Nat → Nat) (fault : Position) :
     List Source → List Position × Round
@@ -637,6 +637,56 @@ def zipStateProbe (row : Json) : Except String Json := do
   return .arr #[reducer initial, toJson setup, toJson setterOutcome, reducer strict,
     toJson trace, outcome, reducer after, toJson true, toJson (cursors[1 - stopping]?.getD 0)]
 
+/-- A stopped round may own a temporary prefix or retain it in the zip cache.
+    Only releasing the temporary prefix can run the modeled item finalizer. -/
+private def retireBeforeZipDecision (heldOutput hasPrefix : Bool)
+    (finalizerPolicy : Bool) : Option Bool :=
+  if heldOutput && hasPrefix then some finalizerPolicy else none
+
+private theorem retained_prefix_does_not_apply_finalizer_policy
+    (initial hasPrefix updated : Bool) :
+    restorePolicy initial (retireBeforeZipDecision false hasPrefix updated) = initial := by
+  rfl
+
+private theorem released_temporary_prefix_applies_finalizer_policy
+    (initial updated : Bool) :
+    restorePolicy initial (retireBeforeZipDecision true true updated) = updated := by
+  rfl
+
+private theorem no_prefix_has_no_finalizer_policy (initial held updated : Bool) :
+    restorePolicy initial (retireBeforeZipDecision held false updated) = initial := by
+  simp [retireBeforeZipDecision, restorePolicy]
+
+/-- The second pull stops after one successful row, leaving the first item
+    of the incomplete row. A finalizer may change strictness, never turn a
+    non-exhaustion error into a normal completion. -/
+def zipRetirementProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let initial ← row.getObjValAs? Bool "initial"
+  let updated ← row.getObjValAs? Bool "updated"
+  let held ← row.getObjValAs? Bool "held"
+  let useDefault ← row.getObjValAs? Bool "default"
+  let failure ← row.getObjValAs? Bool "failure"
+  if ![12, 13, 14, 15].contains minor then
+    throw "unsupported zip retirement observation"
+  let focus := (1, 1)
+  let retirement := retireBeforeZipDecision held true updated
+  let strict := restorePolicy initial retirement
+  let sources := [(0, 2), (1, 1)]
+  let fault := if failure then focus else (2, 1)
+  let (positions, result) := roundAt (policyAfter initial focus strict) true
+    (fun _ => 1) fault sources
+  let trace := positions.flatMap fun p =>
+    if p != focus then []
+    else if retirement.isSome then ["stop", "retire"] else ["stop"]
+  let outcome : Json := match result with
+    | .stop => if useDefault then toJson ["return", "fallback"]
+      else .arr #[toJson "StopIteration", toJson true]
+    | .mismatch => toJson ["ValueError", mismatchText "zip" sources fault positions]
+    | .fault => .arr #[toJson "LookupError", toJson true]
+    | .row _ => Json.null
+  return .arr #[toJson trace, outcome, toJson (if strict then (3 : Nat) else 2)]
+
 end ParallelZip
 
 def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
@@ -656,5 +706,8 @@ def parallelMapReentrantOutputs (inputs : List Json) : Except String (List Json)
 
 def parallelZipStateOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.zipStateProbe
+
+def parallelZipRetirementOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.zipRetirementProbe
 
 end MoltPython.Spec

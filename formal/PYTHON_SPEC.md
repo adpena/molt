@@ -2240,3 +2240,15 @@ input can update strictness while producing its terminal exception; the
 policy sampled after that pull controls probing or exhaustion. The
 witness separates recipe identity, observed callback order, exceptions,
 and remaining input position. It does not establish compiled parity.
+
+
+`builtin.parallel_zip_retirement` adds the ownership boundary before a
+strictness decision. Holding the previous output forces a temporary
+tuple, so failure releases the first item of the partial round before
+strictness is sampled. When the cached result is exclusive, that
+item remains in the cache and its finalizer does not run at that point.
+A finalizer may change the next strictness policy, but it does not
+reclassify an unrelated source exception. The executable witness checks
+both result owners, both old/new policies, original exception identity,
+and the default-value boundary across four interpreter versions. It
+does not prove a compiled finalizer or all garbage collection behavior.
