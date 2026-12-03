@@ -21,7 +21,10 @@ mod demand_flow;
 mod revision;
 mod settled;
 pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand};
-pub use revision::{SourceCorrespondence, match_module_statements};
+pub use revision::{
+    FunctionBodyCorrespondence, SourceCorrespondence, match_function_body_edit,
+    match_module_statements,
+};
 pub use settled::{SettledProgram, SettledSource};
 
 mod owners;
@@ -210,13 +213,13 @@ pub struct ModuleDiscovery {
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivationScan {
     Owner(NodeId),
     Contextual { site: NodeId, definition: NodeId },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct LocalScans {
     initializer: Arc<UnitScan>,
     publication: Arc<publication::InitializerPublication>,
@@ -378,16 +381,36 @@ fn discover_with<'source>(
     mut evaluate: impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     let catalog = ProgramCatalog::new(modules)?;
-    let mut program = ReachedProgram::new(&catalog, roots)?;
+    let mut program = ReachedProgram::new(&catalog, roots, None)?;
     program.initialize(modules, &mut evaluate);
     program.project(modules);
     Ok(program.discovered)
 }
 
-/// Source name admission belongs to the rooted operation. Both the initializer
-/// closure and the demand worklist insert import edges through this catalog.
-struct ReachedProgram<'catalog, 'source> {
+type CatalogReads = BTreeMap<Box<str>, Option<ModuleId>>;
+
+/// Candidate existence is an input, including when a lookup cannot resolve.
+struct CatalogLookup<'catalog, 'source> {
     names: &'catalog HashMap<&'source str, ModuleId>,
+    reads: Option<&'catalog mut CatalogReads>,
+}
+
+impl CatalogLookup<'_, '_> {
+    fn resolve(&mut self, name: &str) -> Option<ModuleId> {
+        let answer = self.names.get(name).copied();
+        if let Some(reads) = &mut self.reads
+            && !reads.contains_key(name)
+        {
+            reads.insert(name.into(), answer);
+        }
+        answer
+    }
+}
+
+/// Source name admission belongs to the rooted operation. The initializer,
+/// publication and demand worklist read the same catalog.
+struct ReachedProgram<'catalog, 'source> {
+    catalog: CatalogLookup<'catalog, 'source>,
     scheduled: Vec<bool>,
     queue: VecDeque<ModuleId>,
     discovered: BTreeMap<ModuleId, ModuleDiscovery>,
@@ -442,9 +465,9 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
     fn new(
         catalog: &'catalog ProgramCatalog<'_, 'source, '_>,
         roots: &[ModuleId],
+        reads: Option<&'catalog mut CatalogReads>,
     ) -> Result<Self, ProgramInputError> {
         let modules = catalog.modules;
-        let names = &catalog.names;
         let mut scheduled = vec![false; modules.len()];
         let mut queue = VecDeque::new();
         for &root in roots {
@@ -457,7 +480,10 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         }
 
         Ok(Self {
-            names,
+            catalog: CatalogLookup {
+                names: &catalog.names,
+                reads,
+            },
             scheduled,
             queue,
             discovered: BTreeMap::new(),
@@ -470,7 +496,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .imports
             .iter()
             .map(|candidate| {
-                let Some(&target) = self.names.get(candidate.as_str()) else {
+                let Some(target) = self.catalog.resolve(candidate) else {
                     return SourceAdmission::RequiresResolver;
                 };
                 if !std::mem::replace(&mut self.scheduled[target.0], true) {
@@ -524,7 +550,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
     fn project(&mut self, modules: &[ProgramModule<'_, '_>]) {
         publication::project_calls(
             modules,
-            self.names,
+            &mut self.catalog,
             &self.publications,
             &mut self.discovered,
         );
@@ -809,6 +835,20 @@ mod tests {
                 .next(),
             Some(("optional", SourceAdmission::RequiresResolver))
         );
+        let unrelated = [
+            input("a", &a),
+            input("b", &unchanged),
+            input("unrelated", &unchanged),
+        ];
+        let revision = ProgramCatalog::new(&unrelated).unwrap();
+        assert!(Arc::ptr_eq(
+            &a1,
+            &session.settle(&revision, &[ModuleId(0)]).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &b1,
+            &session.settle(&revision, &[ModuleId(1)]).unwrap()
+        ));
         let edit = [input("a", &a), input("b", &changed)];
         let revision = ProgramCatalog::new(&edit).unwrap();
         assert!(Arc::ptr_eq(
@@ -834,6 +874,39 @@ mod tests {
                 .next(),
             Some(("optional", SourceAdmission::Admitted(ModuleId(2))))
         );
+        let shadow = [
+            input("a", &a),
+            input("b", &changed),
+            input("optional", &changed),
+        ];
+        let revision = ProgramCatalog::new(&shadow).unwrap();
+        let shadowed = session.settle(&revision, &[ModuleId(0)]).unwrap();
+        assert!(!Arc::ptr_eq(&a2, &shadowed));
+        assert!(std::ptr::eq(
+            shadowed.source(ModuleId(2)).unwrap().source(),
+            Arc::as_ptr(&changed)
+        ));
+        assert_eq!(
+            shadowed.demand(),
+            &ProgramScanCache::default()
+                .discover_catalog_demands(&revision, &[ModuleId(0)])
+                .unwrap()
+        );
+        let reordered = [
+            input("a", &a),
+            input("optional", &changed),
+            input("b", &changed),
+        ];
+        let revision = ProgramCatalog::new(&reordered).unwrap();
+        let rebound = session.settle(&revision, &[ModuleId(0)]).unwrap();
+        assert!(!Arc::ptr_eq(&shadowed, &rebound));
+        assert_eq!(
+            rebound.demand().modules[&ModuleId(0)]
+                .initializer
+                .candidates()
+                .next(),
+            Some(("optional", SourceAdmission::Admitted(ModuleId(1))))
+        );
         let revision = ProgramCatalog::new(&one).unwrap();
         let restored = session.settle(&revision, &[ModuleId(0)]).unwrap();
         assert_eq!(a1.demand(), restored.demand());
@@ -845,6 +918,68 @@ mod tests {
         );
         assert_eq!(a2.source(ModuleId(2)).unwrap().name(), "optional");
         assert!(restored.source(ModuleId(2)).is_none());
+    }
+
+    #[test]
+    fn settled_provider_replay_cuts_off_equal_owner_answers_and_withdraws_changed_effects() {
+        let target = TargetMinor::Py312;
+        let parse = |text| Arc::new(ProgramSource::parse(text, target).unwrap());
+        let entry = parse("from bridge import dispatch\ndispatch()\n");
+        let bridge = parse("from provider import dispatch\n");
+        let effect = parse("");
+        let original = parse("def dispatch():\n    if 1:\n        import effect\n    return 1\n");
+        let equal = parse("def dispatch():\n    if 1:\n        import effect\n    return 2\n");
+        let withdrawn = parse("def dispatch():\n    if 0:\n        import effect\n    return 2\n");
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let mut cache = ProgramScanCache::default();
+        let mut previous: Option<Arc<SettledProgram>> = None;
+        for (source, reached_effect, solves) in [
+            (&original, true, 1),
+            (&equal, true, 1),
+            (&withdrawn, false, 2),
+            (&original, true, 3),
+        ] {
+            let modules = [
+                ("entry", &entry),
+                ("bridge", &bridge),
+                ("provider", source),
+                ("effect", &effect),
+            ]
+            .map(|(name, source)| ProgramModule {
+                name,
+                source,
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            let catalog = ProgramCatalog::new(&modules).unwrap();
+            let retained = cache.settle(&catalog, &[ENTRY]).unwrap();
+            let fresh = ProgramScanCache::default()
+                .discover_catalog_demands(&catalog, &[ENTRY])
+                .unwrap();
+            assert_eq!(retained.demand(), &fresh);
+            assert_eq!(cache.settled.solves, solves);
+            assert_eq!(
+                retained.demand().modules.contains_key(&ModuleId(3)),
+                reached_effect
+            );
+            assert!(!retained.demand().modules[&ModuleId(2)].demanded.is_empty());
+            assert!(std::ptr::eq(
+                retained.source(ModuleId(2)).unwrap().source(),
+                Arc::as_ptr(source)
+            ));
+            if Arc::ptr_eq(source, &equal) {
+                assert!(std::ptr::eq(
+                    retained.demand(),
+                    previous.as_ref().unwrap().demand()
+                ));
+            }
+            previous = Some(retained);
+        }
     }
 
     #[test]

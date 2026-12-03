@@ -12,7 +12,7 @@ import hashlib
 import json
 import shutil
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,7 @@ from molt.cli import build_inputs as cli_build_inputs
 from molt.cli import backend_ir_analysis_cache as cli_backend_ir_analysis_cache
 from molt.cli import binary_image_analysis as cli_binary_image_analysis
 from molt.cli import frontend_pipeline as cli_frontend_pipeline
+from molt.cli.import_graph_record import _ReplayLocations, _redirects
 from molt.cli import module_graph as cli_module_graph
 from molt.cli import module_resolution as cli_module_resolution
 from molt.cli import wrapper_build as cli_wrapper_build
@@ -35,6 +36,49 @@ from molt.cli.source_extension_link_requirements import (
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.compiler_analysis.backend_ir import backend_ir_binary_image_analysis_payload
 from molt.compiler_analysis.backend_ir import backend_ir_allocation_categories
+from molt.compiler_analysis.python_import_redirects import (
+    ImportWriter,
+    import_redirects,
+)
+from molt.compiler_analysis.python_source_keys import (
+    PythonSourceKey,
+    PythonSourceLocations,
+)
+
+
+def test_replayed_redirects_require_every_coalesced_writer_site() -> None:
+    source: PythonSourceKey = (4, 15, 4, 25, "Subscript")
+    operand: PythonSourceKey = (4, 15, 4, 18, "Name")
+    writer = ImportWriter(
+        "provider:4", "write of builtins.None", (operand, source), unanchored=False
+    )
+    redirects = import_redirects(
+        global_writers=(writer,),
+        guarded=(("target.a", writer, ("provider",)), ("target.b", writer, ())),
+        spec_writers=(("builtins", writer),),
+        import_hook_writers=(writer,),
+    )
+    payload = json.loads(json.dumps(asdict(redirects)))
+    current = _ReplayLocations()
+    current.by_module["provider"] = PythonSourceLocations(
+        {3: 3, 5: 6}, key_overrides={source: source, operand: operand}
+    )
+    assert _redirects(payload, current) == redirects
+
+    current.by_module["provider"] = PythonSourceLocations(
+        {3: 3, 5: 6}, key_overrides={source: source}
+    )
+    with pytest.raises(ValueError, match="source line outside the recorded AST"):
+        _redirects(payload, current)
+
+    current.by_module["provider"] = PythonSourceLocations(
+        {3: 3, 5: 6}, key_overrides={source: source, operand: operand}
+    )
+    mixed = import_redirects(
+        global_writers=(writer, ImportWriter(writer.site, writer.construct))
+    )
+    with pytest.raises(ValueError, match="source line outside the recorded AST"):
+        _redirects(json.loads(json.dumps(asdict(mixed))), current)
 
 
 def test_image_capture_events_use_shared_positive_local_operand_facts() -> None:
@@ -425,9 +469,20 @@ def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
         tmp_path, entry, "app", image_scope=resolved.image_scope
     )
     assert shadowed.module_graph["peer"] == provider
+    import_graph_record.publish_import_graph(shadowed, context)
+    provider.unlink()
+    package.rmdir()
+    assert import_graph_record.replay_import_graph(context) is None
+    unshadowed = _materialize_plan(
+        tmp_path, entry, "app", image_scope=resolved.image_scope
+    )
+    assert unshadowed.module_graph["peer"] == peer
 
 
-@pytest.mark.parametrize("change", ["expression", "rebound", "new_import"])
+@pytest.mark.parametrize(
+    "change",
+    ["expression", "rebound", "new_import", "owner_padding", "owner_withdrawal"],
+)
 def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -437,11 +492,14 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
     from molt.cli.syntax_facts import default_syntax_facts_table
 
     entry = tmp_path / "app.py"
-    (tmp_path / "provider.py").write_text(
-        "def result():\n    return 42\n"
-        "def hook(name):\n    print(__import__(name).value)\n",
-        encoding="utf-8",
+    provider = tmp_path / "provider.py"
+    provider_source = (
+        "def result():\n"
+        + ("    if 1:\n        import late\n" if change == "owner_withdrawal" else "")
+        + "    return 42\n"
+        + "def hook(name):\n    print(__import__(name).value)\n"
     )
+    provider.write_text(provider_source, encoding="utf-8")
     (tmp_path / "late.py").write_text("value = 'LATE'\n", encoding="utf-8")
     original = (
         "from provider import result\n"
@@ -449,11 +507,6 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
         + "def main():\n    print(result())\n"
         + "if __name__ == '__main__':\n    main()\n"
     )
-    inserted = {
-        "expression": "print('marker')",
-        "rebound": "observe('late')",
-        "new_import": "import late\nprint(late.value)",
-    }[change]
     entry.write_text(original, encoding="utf-8")
     resolved, error = _resolve_entry(tmp_path, file_path=str(entry))
     assert error is None and resolved is not None
@@ -480,23 +533,40 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
         )
 
     initial = fresh()
-    assert "late" not in initial.module_graph
+    assert ("late" in initial.module_graph) == (change == "owner_withdrawal")
     import_graph_record.publish_import_graph(initial, context)
-    entry.write_text(
-        original.replace("if __name__", inserted + "\n\nif __name__"), encoding="utf-8"
-    )
+    if change == "owner_padding":
+        provider.write_text(
+            provider_source.replace("    return 42", "    pass\n    return 42"),
+            encoding="utf-8",
+        )
+    elif change == "owner_withdrawal":
+        provider.write_text(
+            provider_source.replace("    if 1:", "    if 0:"), encoding="utf-8"
+        )
+    else:
+        inserted = {
+            "expression": "print('marker')",
+            "rebound": "observe('late')",
+            "new_import": "import late\nprint(late.value)",
+        }[change]
+        entry.write_text(
+            original.replace("if __name__", inserted + "\n\nif __name__"),
+            encoding="utf-8",
+        )
     replayed = import_graph_record.replay_import_graph(context)
     current = fresh()
-    if change == "expression":
+    if change in {"expression", "owner_padding"}:
         assert replayed is not None
         assert replayed.scan_authority == current.scan_authority
         assert replayed.closure_payload() == current.closure_payload()
     else:
         assert replayed is None
-        assert "late" in current.module_graph
+        assert ("late" in current.module_graph) == (change != "owner_withdrawal")
         import_graph_record.publish_import_graph(current, context)
 
     entry.write_text(original, encoding="utf-8")
+    provider.write_text(provider_source, encoding="utf-8")
     restored = import_graph_record.replay_import_graph(context)
     assert restored is not None
     assert restored.scan_authority == initial.scan_authority

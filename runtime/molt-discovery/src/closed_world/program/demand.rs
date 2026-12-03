@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use super::ProgramSource;
 use super::demand_flow::{Callable, CallableFlow, Use, Value};
 use super::{
-    ImportedCallContext, ModuleDiscovery, ModuleId, OwnerEvaluationCache, OwnerQuery,
+    CatalogReads, ImportedCallContext, ModuleDiscovery, ModuleId, OwnerEvaluationCache, OwnerQuery,
     OwnerQueryError, ProgramInputError, ProgramModule, ProgramScanCache, ReachedProgram,
     UnitDiscovery,
 };
@@ -443,7 +443,7 @@ pub(super) struct DemandScanCache {
 }
 
 impl DemandScanCache {
-    fn scan(
+    pub(super) fn scan(
         &mut self,
         module: &ProgramModule<'_, '_>,
         owner: &DemandOwner,
@@ -512,8 +512,18 @@ impl ProgramScanCache {
         catalog: &super::ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
     ) -> Result<DemandDiscovery, DemandError> {
+        self.solve_catalog_demands(catalog, roots, None)
+    }
+
+    pub(super) fn solve_catalog_demands(
+        &mut self,
+        catalog: &super::ProgramCatalog<'_, '_, '_>,
+        roots: &[ModuleId],
+        reads: Option<&mut CatalogReads>,
+    ) -> Result<DemandDiscovery, DemandError> {
         let modules = catalog.modules;
-        let mut program = ReachedProgram::new(catalog, roots).map_err(DemandError::Catalog)?;
+        let mut program =
+            ReachedProgram::new(catalog, roots, reads).map_err(DemandError::Catalog)?;
         let mut demands = SourceDemands::default();
         let mut scanned = BTreeSet::new();
         loop {
@@ -547,12 +557,12 @@ impl ProgramScanCache {
             }
         }
         self.demands.sources.retain(|name, cached| {
-            program.names.get(name.as_ref()).is_some_and(|id| {
+            catalog.names.get(name.as_ref()).is_some_and(|id| {
                 std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id.0].source))
             })
         });
         self.modules.retain(|name, cached| {
-            program.names.get(name.as_ref()).is_some_and(|id| {
+            catalog.names.get(name.as_ref()).is_some_and(|id| {
                 std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id.0].source))
             })
         });

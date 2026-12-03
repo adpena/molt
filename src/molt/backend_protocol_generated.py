@@ -532,12 +532,13 @@ class ProgramProjectionHit(
 class ProgramSpliceInput(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A live path and the immutable source generations on either side of a possible source-line insertion."""
+    """A live path and the immutable source generations on either side of a source edit."""
 
     path: str
     source: str
     prior: str
     prior_size: int
+    prior_path: str | None
 
 
 class ProgramSpliceInputs(
@@ -548,15 +549,27 @@ class ProgramSpliceInputs(
     files: tuple[ProgramSpliceInput, ...]
 
 
+class ProgramSourceCoordinates(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A checked parser node correspondence across two authenticated source generations."""
+
+    prior: SourceKey
+    current: SourceKey
+
+
 class ProgramSplice(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."""
+    """The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites."""
 
     source: str
     prior: str
+    start: int
     prior_suffix: int
     current_suffix: int
+    owner: ProgramSourceCoordinates | None
+    subexpressions: tuple[ProgramSourceCoordinates, ...]
     release_sites: tuple[SourceKey, ...]
 
 

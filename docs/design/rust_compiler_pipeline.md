@@ -992,6 +992,29 @@ dependencies, including those reached through a rebound call. A withdrawal can
 recover a historical graph after the current sources, resolver topology and
 query premises validate.
 
+Function-body edits can retain an owner across changed end coordinates. Both
+source generations are authenticated UTF-8 bytes with LF line boundaries. Python
+retains local project owner sources up to 1 MiB, and the Rust splice reader
+enforces its 64 MiB hash budget. The physical header stays intact, including
+its closing line. Inside an edit, only a unique, byte-identical load of a
+name subscription and its two name operands at the same coordinates can
+retain a source witness.
+
+Persisted Python replay compares the complete fresh result digest for each
+changed query that requires evaluation. It reattaches the typed writer
+witnesses to revalidated coordinates and rechecks resolver topology and source
+leases before publication. The separate resident Rust settled-program store
+rechecks its positive and negative catalog reads and consulted source leases
+on reuse.
+
+The query list and digest table record observations in traversal order.
+The digest seals that transcript for content-addressed storage. The SQLGlot
+retained/fresh graph comparison found 11 reordered rows in an identical
+multiset of 51,167 dereferenced query-answer pairs. Graph qualification also
+covers writer withdrawal, restoration and a held-out provider. Ordered
+graph and registry inputs and linked-artifact reproducibility have their own
+product checks.
+
 An archived macOS arm64 SQLGlot application run used the same compiler
 fingerprint for the original, edited and withdrawn sources. The dev Cranelift
 executables matched CPython 3.15 in all three cases. The 29-byte entry edit

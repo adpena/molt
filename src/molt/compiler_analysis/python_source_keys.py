@@ -39,6 +39,7 @@ class PythonSourceLocations:
     slots: Mapping[int, int] | None = None
     columns: Mapping[int, tuple[int, ...]] | None = None
     target_columns: Mapping[int, tuple[int, ...]] | None = None
+    key_overrides: Mapping[PythonSourceKey, PythonSourceKey] | None = None
 
     def line(self, line: int) -> int:
         if self.slots is None or line == 0:
@@ -49,6 +50,11 @@ class PythonSourceLocations:
             raise ValueError(f"source line outside the recorded AST: {line}") from error
 
     def key(self, source: PythonSourceKey) -> PythonSourceKey:
+        if (
+            self.key_overrides is not None
+            and (mapped := self.key_overrides.get(source)) is not None
+        ):
+            return mapped
         if self.slots is None:
             return source
         line, column, end_line, end_column, kind = source

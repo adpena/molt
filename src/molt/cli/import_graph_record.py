@@ -16,6 +16,7 @@ from molt.backend_protocol_generated import (
     ProgramProjectionGroup,
     ProgramSourceLayout,
     ProgramSpliceInput,
+    SourceKey,
 )
 from molt.compilation_target import Target, target_name
 from molt.cli import module_graph_cache as codec
@@ -83,7 +84,8 @@ from molt.compiler_analysis.python_string_facts import (
 from molt.target_python import TargetPythonVersion, _parse_source_for_target
 
 _MAX_BYTES = 16 * 1024 * 1024
-_SCHEMA = 10
+_MAX_OWNER_SOURCE_BYTES = 1024 * 1024
+_SCHEMA = 11
 _KIND = "import-graph"
 _T = TypeVar("_T")
 
@@ -342,9 +344,29 @@ class _RecordedQueryContext:
 def _redirects(raw: object, locations: _ReplayLocations) -> ImportRedirects:
     value = _map(raw)
 
-    def writer(item: object) -> ImportWriter:
+    def writers(item: object) -> Iterable[ImportWriter]:
         row = _map(item)
-        return ImportWriter(locations.site(_text(row["site"])), _text(row["construct"]))
+        if set(row) != {"site", "construct", "source_sites", "unanchored"}:
+            raise ValueError("invalid import redirect writer")
+        site, construct = _text(row["site"]), _text(row["construct"])
+        sources = _list(row["source_sites"])
+        unanchored = _bool(row["unanchored"])
+        if unanchored:
+            yield ImportWriter(locations.site(site), construct)
+        if sources:
+            module, _, line = site.rpartition(":")
+            if not module or not line.isascii() or not line.isdecimal():
+                raise ValueError("invalid import redirect source site")
+            for raw_source in sources:
+                source = decode_python_source_key(raw_source)
+                if source[0] == 0 or str(source[0]) != line:
+                    raise ValueError("mismatched import redirect source site")
+                current = locations.key(module, source)
+                yield ImportWriter(
+                    f"{module}:{current[0]}", construct, (current,), unanchored=False
+                )
+        elif not unanchored:
+            raise ValueError("missing import redirect source site")
 
     def bound(item: object) -> PythonStringBound:
         row = _map(item)
@@ -356,32 +378,39 @@ def _redirects(raw: object, locations: _ReplayLocations) -> ImportRedirects:
         return None if item is None else item if isinstance(item, str) else bound(item)
 
     return import_redirects(
-        global_writers=tuple(writer(row) for row in _list(value["global_writers"])),
-        key_writers=tuple(
-            (_text(_list(row)[0]), writer(_list(row)[1]))
-            for row in _list(value["key_writers"])
+        global_writers=(
+            writer for row in _list(value["global_writers"]) for writer in writers(row)
         ),
-        bound_writers=tuple(
-            (bound(_list(row)[0]), writer(_list(row)[1]))
-            for row in _list(value["bound_writers"])
+        key_writers=(
+            (_text(name), writer)
+            for name, evidence in map(_list, _list(value["key_writers"]))
+            for writer in writers(evidence)
         ),
-        guarded=tuple(
-            (key(_list(row)[0]), writer(_list(row)[1]), _texts(_list(row)[2]))
-            for row in _list(value["guarded"])
+        bound_writers=(
+            (bound(limit), writer)
+            for limit, evidence in map(_list, _list(value["bound_writers"]))
+            for writer in writers(evidence)
         ),
-        spec_writers=tuple(
-            (
-                None if _list(row)[0] is None else _text(_list(row)[0]),
-                writer(_list(row)[1]),
-            )
-            for row in _list(value["spec_writers"])
+        guarded=(
+            (key(name), writer, _texts(initialized))
+            for name, evidence, initialized in map(_list, _list(value["guarded"]))
+            for writer in writers(evidence)
         ),
-        spec_member_stores=tuple(
-            writer(row) for row in _list(value["spec_member_stores"])
+        spec_writers=(
+            (None if name is None else _text(name), writer)
+            for name, evidence in map(_list, _list(value["spec_writers"]))
+            for writer in writers(evidence)
+        ),
+        spec_member_stores=(
+            writer
+            for row in _list(value["spec_member_stores"])
+            for writer in writers(row)
         ),
         escaped=None if value["escaped"] is None else _texts(value["escaped"]),
-        import_hook_writers=tuple(
-            writer(row) for row in _list(value["import_hook_writers"])
+        import_hook_writers=(
+            writer
+            for row in _list(value["import_hook_writers"])
+            for writer in writers(row)
         ),
     )
 
@@ -417,6 +446,14 @@ class ImportGraphContext:
     def measure(self, stage: _ImportGraphStage) -> AbstractContextManager[None]:
         diagnostics = self.scan_diagnostics
         return nullcontext() if diagnostics is None else diagnostics.graph_stage(stage)
+
+    def retains_owner_source(self, path: Path, size: int) -> bool:
+        assert self.entry.image_scope is not None
+        return (
+            size <= _MAX_OWNER_SOURCE_BYTES
+            and path.is_relative_to(self.entry.image_scope.project_root)
+            and not path.is_relative_to(self.stdlib_root)
+        )
 
     def payload(self) -> dict[str, object]:
         assert self.entry.image_scope is not None
@@ -600,6 +637,7 @@ def _publish_import_graph(
     *,
     retained_publications: Sequence[list[str]] = (),
     retained_layouts: Mapping[str, object] | None = None,
+    edited_snapshots: Mapping[Path, PythonSourceSnapshot] | None = None,
 ) -> None:
     if plan.native_artifact_plan.artifacts:
         return
@@ -745,8 +783,12 @@ def _publish_import_graph(
         # Replay already admitted these immutable encoded layouts. Reuse the
         # existing bytes when publishing the changed observation rows.
         packed = retained_layouts.get(sha)
+        snapshot = (
+            None if edited_snapshots is None else edited_snapshots.get(source.path)
+        )
         if sha not in source_lines:
-            snapshot = PythonSourceSnapshot.capture(source.path)
+            if snapshot is None:
+                snapshot = PythonSourceSnapshot.capture(source.path)
             if snapshot.sha256 != sha:
                 raise PythonSourceChangedError(
                     f"source changed before graph publication: {source.path}"
@@ -775,6 +817,18 @@ def _publish_import_graph(
             source_lines[sha] = lines or _source_line_identity(
                 snapshot, context.target_python
             )
+        if (
+            snapshot is not None
+            and context.retains_owner_source(snapshot.path, len(snapshot.content))
+            and snapshot.utf8_file
+        ):
+            # The graph already names these bytes by their source SHA. No
+            # separate index or source-generation authority is necessary.
+            if snapshot.sha256 != sha:
+                raise PythonSourceChangedError(
+                    f"source changed before graph publication: {source.path}"
+                )
+            frontend_record_files().put_blob(snapshot.content)
         lines = source_lines[sha]
         if lines is not None and packed is None:
             packed = lines.record()
@@ -916,7 +970,12 @@ def _publish_import_graph(
         ),
         None,
     )
-    _store_import_graph(key, plan, payload, manifest, entry)
+    provider_generations = {
+        _provider_generation_key(key, source.path, source.sha256)
+        for source in sources.rows
+        if context.retains_owner_source(source.path, source.size)
+    }
+    _store_import_graph(key, plan, payload, manifest, entry, provider_generations)
 
 
 def _source_generation_key(
@@ -937,6 +996,12 @@ def _source_generation_key(
 
 def _entry_generation_key(context_key: str, entry: str) -> str:
     return record_digest(_bytes(("graph-entry-generation-v1", context_key, entry)))
+
+
+def _provider_generation_key(context_key: str, path: Path, source: str) -> str:
+    return record_digest(
+        _bytes(("graph-provider-generation-v1", context_key, str(path), source))
+    )
 
 
 _REPLAY_REFUSALS = (
@@ -965,6 +1030,7 @@ def _store_import_graph(
     payload: Mapping[str, object],
     manifest: str,
     entry: str | None,
+    provider_generations: set[str],
 ) -> None:
     encoded = _bytes(payload)
     if len(encoded) <= _MAX_BYTES:
@@ -974,6 +1040,8 @@ def _store_import_graph(
             records.link(_KIND, manifest, key)
             if entry is not None:
                 records.link(_KIND, _entry_generation_key(key, entry), key)
+            for provider in sorted(provider_generations):
+                records.link(_KIND, provider, key)
             # The checked graph is a complete stage product. Commit its index
             # before lowering or codegen can fail or interrupt the operation.
             records.save()
@@ -985,6 +1053,10 @@ def _record_producer(context: ImportGraphContext) -> str:
     (HF-900: a producer change replayed stale reflection facts)."""
     frontend = _frontend_semantic_tooling_fingerprint()
     return f"{frontend}:{context.syntax_facts_table().producer_fingerprint()}"
+
+
+def _source_key(key: SourceKey) -> PythonSourceKey:
+    return key.line, key.col, key.end_line, key.end_col, key.kind
 
 
 def _replay(
@@ -1102,9 +1174,12 @@ def _replay(
     for source in query_sources:
         if source.path not in snapshots:
             snapshots[source.path] = PythonSourceSnapshot.capture(source.path)
-    if latest and any(
-        snapshots[source.path].sha256 != source.sha256 for source in query_sources
-    ):
+    edited_snapshots = {
+        source.path: snapshots[source.path]
+        for source in query_sources
+        if snapshots[source.path].sha256 != source.sha256
+    }
+    if latest and edited_snapshots:
         manifest = _source_generation_key(
             key,
             ((source.path, snapshots[source.path].sha256) for source in query_sources),
@@ -1112,6 +1187,17 @@ def _replay(
         recovered = historical(manifest)
         if recovered is not None:
             return recovered
+        # A withdrawal changes the source-set manifest. The restored
+        # provider can nominate an older graph, which still must validate
+        # its complete source and topology reads under the current input.
+        if len(edited_snapshots) == 1:
+            (snapshot,) = edited_snapshots.values()
+            if context.retains_owner_source(snapshot.path, len(snapshot.content)):
+                recovered = historical(
+                    _provider_generation_key(key, snapshot.path, snapshot.sha256)
+                )
+                if recovered is not None:
+                    return recovered
     recorded_lines = _map(value["source_lines"])
     source_lines = dict(
         zip(
@@ -1129,16 +1215,24 @@ def _replay(
     files: dict[tuple[str, str], ProgramSpliceInput] = {}
     for source in query_sources:
         snapshot = snapshots[source.path]
+        prior_path = None
+        if (
+            snapshot.sha256 != source.sha256
+            and len(snapshot.content) <= _MAX_OWNER_SOURCE_BYTES
+            and context.retains_owner_source(source.path, source.size)
+        ):
+            prior_path = str(frontend_record_files().blob_path(source.sha256))
         if (
             snapshot.utf8_file
-            and len(snapshot.content) > source.size
             and source.sha256 != snapshot.sha256
+            and (len(snapshot.content) > source.size or prior_path is not None)
         ):
             files[source.sha256, snapshot.sha256] = ProgramSpliceInput(
                 path=str(source.path),
                 source=snapshot.sha256,
                 prior=source.sha256,
                 prior_size=source.size,
+                prior_path=prior_path,
             )
     table = context.syntax_facts
     splices = (
@@ -1177,27 +1271,49 @@ def _replay(
             mapped = {
                 line: line + shift if line >= splice.prior_suffix else line
                 for line in old.lines
+                if line < splice.start or line >= splice.prior_suffix
             }
             # Both generations' retained parser nodes matched in Rust. The
             # comparison maps current physical positions to the prior logical
             # slots. New coordinates have no slot and reject any producer.
-            translation = PythonSourceLocations(mapped)
+            retained_keys: dict[PythonSourceKey, PythonSourceKey] = {}
+            compared_keys: dict[PythonSourceKey, PythonSourceKey] = {}
+            coordinates = (
+                () if splice.owner is None else (splice.owner, *splice.subexpressions)
+            )
+            prior_locations = old.locations()
+            for coordinate in coordinates:
+                before = _source_key(coordinate.prior)
+                after = _source_key(coordinate.current)
+                if before in retained_keys or after in compared_keys:
+                    return None
+                retained_keys[before] = after
+                compared_keys[after] = prior_locations.key(before)
+            translation = PythonSourceLocations(
+                mapped, key_overrides=retained_keys or None
+            )
             comparison_locations[pair] = PythonSourceLocations(
-                {mapped[line]: i for i, line in enumerate(old.lines, 1)},
+                {
+                    mapped[line]: i
+                    for i, line in enumerate(old.lines, 1)
+                    if line in mapped
+                },
                 {
                     mapped[line]: cols
                     for line, cols in zip(old.lines, old.columns, strict=True)
+                    if line in mapped
                 },
+                key_overrides=compared_keys or None,
             )
             added_release_sites[pair] = frozenset(
-                (k.line, k.col, k.end_line, k.end_col, k.kind)
-                for k in splice.release_sites
+                map(_source_key, splice.release_sites)
             )
         prior = locations.by_module.setdefault(source.module, translation)
         if (
             prior.slots != translation.slots
             or prior.columns != translation.columns
             or prior.target_columns != translation.target_columns
+            or prior.key_overrides != translation.key_overrides
         ):
             return None
         owner = (source.module, source.path)
@@ -1604,6 +1720,7 @@ def _replay(
                     source_lines,
                     retained_publications=retained_publications,
                     retained_layouts=recorded_lines,
+                    edited_snapshots=edited_snapshots,
                 )
         except OSError:
             # The admitted plan remains usable when a cache write fails.

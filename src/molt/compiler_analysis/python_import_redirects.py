@@ -33,11 +33,12 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from typing import TypeVar
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
     CANONICAL_IMPORT_IDENTITIES,
 )
-
+from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.compiler_analysis.python_string_facts import PythonStringBound
 
 _CANONICAL_IMPORT_NAMES = tuple(sorted(CANONICAL_IMPORT_IDENTITIES))
@@ -47,10 +48,13 @@ _CANONICAL_IMPORT_NAMES = tuple(sorted(CANONICAL_IMPORT_IDENTITIES))
 class ImportWriter:
     """One site that may change what an import yields: ``site`` is
     ``module:line`` and ``construct`` says what it does. Diagnostics print
-    it; no consumer parses it."""
+    it. Typed source sites let graph replay reattach each witness; a writer
+    with any unanchored witness still needs its original line."""
 
     site: str
     construct: str
+    source_sites: tuple[PythonSourceKey, ...] = ()
+    unanchored: bool = True
 
     def __str__(self) -> str:
         return f"{self.construct} at {self.site}"
@@ -68,7 +72,32 @@ def _ancestors(module: str) -> Iterable[str]:
 
 
 def _first(writers: Iterable[ImportWriter]) -> tuple[ImportWriter, ...]:
-    return tuple(sorted(set(writers)))
+    by_diagnostic: dict[tuple[str, str], ImportWriter] = {}
+    for writer in writers:
+        key = (writer.site, writer.construct)
+        prior = by_diagnostic.setdefault(key, writer)
+        if prior != writer:
+            by_diagnostic[key] = ImportWriter(
+                writer.site,
+                writer.construct,
+                tuple(sorted(set(prior.source_sites).union(writer.source_sites))),
+                prior.unanchored or writer.unanchored,
+            )
+    return tuple(sorted(by_diagnostic.values()))
+
+
+_Scope = TypeVar("_Scope")
+
+
+def _scoped_writers(
+    rows: Iterable[tuple[_Scope, ImportWriter]],
+) -> Iterable[tuple[_Scope, ImportWriter]]:
+    by_scope: dict[_Scope, list[ImportWriter]] = {}
+    for scope, writer in rows:
+        by_scope.setdefault(scope, []).append(writer)
+    for scope, writers in by_scope.items():
+        for writer in _first(writers):
+            yield scope, writer
 
 
 # A guarded import: its module name (or bound, or None), its handler site and
@@ -221,12 +250,26 @@ def import_redirects(
     """The one constructor that sorts every part, so equal facts compare equal."""
     return ImportRedirects(
         _first(global_writers),
-        tuple(sorted(set(key_writers))),
-        tuple(sorted(set(bound_writers))),
+        tuple(sorted(_scoped_writers(key_writers))),
+        tuple(sorted(_scoped_writers(bound_writers))),
         tuple(
-            sorted(set(guarded), key=lambda row: (_guard_order(row[0]), row[1], row[2]))
+            sorted(
+                (
+                    (key, writer, initialized)
+                    for (key, initialized), writer in _scoped_writers(
+                        ((key, initialized), writer)
+                        for key, writer, initialized in guarded
+                    )
+                ),
+                key=lambda row: (_guard_order(row[0]), row[1], row[2]),
+            )
         ),
-        tuple(sorted(set(spec_writers), key=lambda row: (row[0] or "", row[1]))),
+        tuple(
+            sorted(
+                _scoped_writers(spec_writers),
+                key=lambda row: (row[0] or "", row[1]),
+            )
+        ),
         _first(spec_member_stores),
         None if escaped is None else tuple(sorted(set(escaped))),
         _first(import_hook_writers),
