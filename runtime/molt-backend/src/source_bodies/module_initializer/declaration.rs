@@ -483,6 +483,7 @@ impl Emitter<'_> {
                 locations: table,
             },
             [none.clone(), none],
+            None,
             location,
         )?;
         set.s_value = Some("__annotate__".into());
