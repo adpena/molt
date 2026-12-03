@@ -1425,3 +1425,27 @@ description = "The final uncaught built-in integer sys.exit(4) supplies process 
 model = "formal/lean/MoltPython/Spec/ProcessExit.lean"
 checker = "formal/tests/check_python_exit_spec.py"
 next = "Run the exact native subprocess and compare its actual exit status; integer conversion, stderr formatting and flush failures are separate controls."
+
+[[fixtures]]
+path = "tests/differential/basic/async_anext_default_future.py"
+sha256 = "7b96cfe805b185dbb1f7b587da18725b6a1070ae50522ad0169e556ac13b3c22"
+
+[[fixtures.observations]]
+id = "builtin.anext-default-await-stop-boundary"
+reference_operation = "builtin.async_iterator_boundaries"
+description = "A default handles StopAsyncIteration from driving the returned awaitable, but not the synchronous StopAsyncIteration raised while acquiring it. The fixture does not qualify all wrapper, exception-context, or descriptor paths."
+model = "formal/lean/MoltPython/Spec/AsyncIterationBoundary.lean"
+checker = "formal/tests/check_python_async_iterator_boundaries.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev; compare the derived-stop and anext-call-error observations."
+
+[[fixtures]]
+path = "tests/differential/basic/compare_edges.py"
+sha256 = "bd46ddf0a0cec3a59261af634f53fb5e9d8f1abac61644beb014c75fb88a8dd8"
+
+[[fixtures.observations]]
+id = "comparison.exact-int-chain-operand-order"
+reference_operation = "expression.compare_trace"
+description = "Evaluate the middle integer operand only once and in order; skip the last operand when the first comparison is false. The fixture's mixed numeric and identity cases are separate."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_expr_spec.py"
+next = "Replay the exact chained-comparison subset in compiled native and Wasm; overloaded rich outcomes and error classes are separate checks."

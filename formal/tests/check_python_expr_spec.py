@@ -80,6 +80,8 @@ def comparison_trace_cases():
         return literal(v), repr(v)
 
     yield ["<", "<="], [val(1), val(2), val(2)]
+    yield ["<", "<"], [val(1), val(2), val(3)]
+    yield ["<", "<"], [val(10), val(2), val(3)]
     yield ["<", "<"], [val(2), val(1), stop]
     yield ["<", "<", "<"], [val(1), val(2), val(0), stop]
     yield ["<", "<"], [val(1), val(2), stop]
@@ -341,6 +343,7 @@ def main():
         outcomes = read_reply(executable, "expression.compare_trace",
                               run(trace_inputs, "expression.compare_trace"), len(trace_inputs))
         compare_rows(executable, "expression.compare_trace", trace_inputs, trace_expected, outcomes)
+        trace_outcomes = outcomes
         malformed = {"ops": ["<"], "operands": []}
         require_equal(executable, "expression.compare_trace", malformed, 2,
                       run([malformed], "expression.compare_trace").returncode, kind="protocol_error")
@@ -353,6 +356,8 @@ def main():
             molt_python / "Values.lean", molt_python / "Syntax.lean",
             molt_python / "Spec/IntDivMod.lean",
         ]
+        record_reference_pass(executable, "expression.compare_trace", trace_inputs,
+                              trace_expected, trace_outcomes, expression_sources)
         bool_inputs, bool_expected = [], []
         for op, operands in boolean_trace_cases():
             labels = [f"operand-{i}" for i in range(len(operands))]
