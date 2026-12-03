@@ -2208,3 +2208,13 @@ when appropriate and consumes a later input only if the first input
 stopped and the strict probe pulls an extra item. The oracle also checks
 that Python 3.12–3.13 do not expose `map.__setstate__`. These are separate
 reference, runtime-host and compiled-guest evidence cells.
+
+`builtin.filter_protocol` covers lazy filter setup, ordered pulls, predicate
+calls and truth checks across repeated advances. The truthiness route for
+`None` and exact `bool` inspects the item itself. Another predicate's
+result is truth-tested, but the original item is returned. Returned
+`None` and exhaustion remain separate. Failed acquisition retains the
+original error, and a failed predicate or truth conversion consumes
+the current item without latching the filter. The model shares
+`NextProtocol.observe` for original errors and explicit defaults. It
+does not model pickling, subtype admission, or allocation behavior.

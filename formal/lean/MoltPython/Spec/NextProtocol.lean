@@ -6,7 +6,7 @@ namespace MoltPython.Spec.NextProtocol
 set_option autoImplicit false
 open Lean
 
-private inductive Step where
+inductive Step where
   | item (witness : String)
   | cleanEnd
   | stop (className : String) (witness : String)
@@ -16,7 +16,7 @@ private inductive Step where
 
 private abbrev Trace := List String
 
-private def observe (default : Bool) : Step → List String
+def observe (default : Bool) : Step → List String
   | .item witness => ["return", witness]
   | .cleanEnd => if default then ["return", "default"] else ["raise", "StopIteration", "empty"]
   | .stop name witness => if default then ["return", "default"] else ["raise", name, witness]

@@ -74,6 +74,7 @@ def main() -> None:
                          "check_python_parallel_map.py",
                          "check_python_parallel_map_resume.py",
                          "check_python_parallel_map_reentrant.py",
+                         "check_python_filter_protocol.py",
                          "check_python_parallel_map_state.py",
                          "check_python_callable_iterator.py",
                          "check_python_next_protocol.py",

@@ -4,6 +4,7 @@ import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.RangeProtocol
 import MoltPython.Spec.CallableIterator
 import MoltPython.Spec.NextProtocol
+import MoltPython.Spec.FilterProtocol
 import MoltPython.Spec.IntConversion
 import MoltPython.Spec.EnumerateProtocol
 import MoltPython.Spec.ReverseSequence
@@ -76,6 +77,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_map_resume" => args.getObjValAs? (List Json) "inputs" >>= parallelMapResumeOutputs
     | "builtin.parallel_map_reentrant" => args.getObjValAs? (List Json) "inputs" >>= parallelMapReentrantOutputs
     | "builtin.next_protocol" => args.getObjValAs? (List Json) "inputs" >>= NextProtocol.outputs
+    | "builtin.filter_protocol" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.outputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
     | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs
