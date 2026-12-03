@@ -2012,3 +2012,23 @@ list changes, all rich-comparison dispatch cases, or finalization during
 reference retirement. See CPython's [3.12 list methods](https://github.com/python/cpython/blob/v3.12.16/Objects/listobject.c#L2601)
 and [3.15 list methods](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L3346).
 Reference parity does not establish native or Wasm guest parity.
+
+### Dictionary construction from keys
+
+`dict.fromkeys_custody` identifies when an exact dictionary or set can
+supply a cached hash to the dictionary actually returned by construction.
+Python 3.12 requires an empty exact result. In 3.13 and later, even a
+nonempty exact dictionary returned from a subclass constructor can
+reuse exact-source hashes. It remains the same dictionary and retains
+its existing entries and iteration order. A result subtype instead
+receives each key through its store override, including duplicates.
+The generic iterable path does not ask for a length hint.
+
+The checker reuses two observation functions from the existing
+[differential witness](../tests/differential/basic/call_argument_expansion_custody.py);
+it does not add a second guest fixture. This model concerns hash
+provenance and choice of insertion path, not table capacity, mutable
+source/target aliasing, or complete cleanup after errors. See
+[CPython 3.12](https://github.com/python/cpython/blob/v3.12.16/Objects/dictobject.c#L2256)
+and [CPython 3.15](https://github.com/python/cpython/blob/v3.15.2/Objects/dictobject.c#L3417).
+Native and Wasm parity remain independently unverified.

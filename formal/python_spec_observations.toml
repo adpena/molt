@@ -112,6 +112,14 @@ model = "formal/lean/MoltPython/Spec/PositionalExpansion.lean"
 checker = "formal/tests/check_python_positional_spec.py"
 next = "Confirm the single-star tuple conversion rule in native and Wasm, independently from iterator destruction."
 
+[[fixtures.observations]]
+id = "dict.fromkeys-hash-provenance-and-constructor-result"
+description = "Only an admitted exact source and constructed exact result use cached hashes; a subtype gets every occurrence through its override with no length hint."
+model = "formal/lean/MoltPython/Spec/DictFromKeys.lean"
+checker = "formal/tests/check_python_dict_fromkeys.py"
+reference_operation = "dict.fromkeys_custody"
+next = "Run the existing guest witness on compiled native and Wasm; separately specify failure custody and aliasing between source and constructed result."
+
 [[fixtures]]
 path = "tests/differential/basic/args_kwargs_eval_order.py"
 sha256 = "d89448a2899c6e7e7d43454c96eee6b5be5ff29567d9ba4d5fdd18f4c47225ef"

@@ -84,6 +84,7 @@ def main() -> None:
                          "check_python_tuple_hash_custody.py",
                          "check_python_str_join_custody.py",
                          "check_python_list_search_custody.py",
+                         "check_python_dict_fromkeys.py",
                          "check_python_range_protocol.py",
                          "check_python_range_slice.py",
                          "check_python_range_index.py",
