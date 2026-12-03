@@ -48,7 +48,7 @@ version = "1.0.103"
 default-features = false
 
 [dependencies.cranelift-codegen]
-version = "0.137.0"
+version = "0.138.0"
 features = [
     "unwind",
     "std",
@@ -89,7 +89,7 @@ default-features = false
 version = "0.13.5"
 
 [dev-dependencies.cranelift-codegen]
-version = "0.137.0"
+version = "0.138.0"
 features = [
     "unwind",
     "x86",
