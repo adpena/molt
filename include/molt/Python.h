@@ -1006,8 +1006,6 @@ static inline Py_UCS4 PyUnicode_READ_CHAR(PyObject *value, Py_ssize_t index) {
         || ((Py_UCS4)(ch)) == (Py_UCS4)'\n' || ((Py_UCS4)(ch)) == (Py_UCS4)'\r' \
         || ((Py_UCS4)(ch)) == (Py_UCS4)'\f' || ((Py_UCS4)(ch)) == (Py_UCS4)'\v')
 
-extern Py_ssize_t PyUnicode_GetLength(PyObject *value);
-
 extern PyObject *PyUnicode_AsUTF8String(PyObject *value);
 
 extern PyObject *PyUnicode_AsASCIIString(PyObject *value);
@@ -1017,7 +1015,6 @@ extern PyObject *PyUnicode_AsLatin1String(PyObject *value);
 #define PyUnicode_1BYTE_KIND 1
 #define PyUnicode_2BYTE_KIND 2
 #define PyUnicode_4BYTE_KIND 4
-extern int PyUnicode_IS_ASCII(PyObject *value);
 #define PyUnicode_READ(kind, data, index) \
     ((kind) == 1 ? (Py_UCS4)((const Py_UCS1 *)(data))[(index)] : \
      (kind) == 2 ? (Py_UCS4)((const Py_UCS2 *)(data))[(index)] : \
@@ -2304,12 +2301,6 @@ extern void PyUnicode_InternInPlace(PyObject **p);
 /* ========================================================================
  * Call convenience helpers
  * ======================================================================== */
-
-/* ========================================================================
- * Unicode macro aliases
- * ======================================================================== */
-
-#define PyUnicode_GET_LENGTH(op) PyUnicode_GetLength((PyObject *)(op))
 
 /* ========================================================================
  * Additional memory helpers (aliases)

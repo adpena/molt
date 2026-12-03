@@ -26,6 +26,12 @@ extern PyObject * PyObject_Bytes(PyObject *object);
 extern PyObject * PyObject_Format(PyObject *object, PyObject *spec);
 extern PyObject * PyObject_Dir(PyObject *object);
 
+extern Py_ssize_t PyUnicode_GetLength(PyObject *object);
+extern int PyUnicode_IS_ASCII(PyObject *object);
+/* CPython inquiry macros also accept pointers to concrete Unicode objects. */
+#define PyUnicode_GET_LENGTH(object) PyUnicode_GetLength((PyObject *)(object))
+#define PyUnicode_IS_ASCII(object) PyUnicode_IS_ASCII((PyObject *)(object))
+
 extern PyTypeObject *_Py_TYPE(PyObject *object);
 #ifdef MOLT_EXTENSION_HOST_ABI
 #define _Py_TYPE ((PyTypeObject *(*)(PyObject *))_molt_host_abi_symbol("_Py_TYPE"))
