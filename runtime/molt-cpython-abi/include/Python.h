@@ -785,7 +785,6 @@ extern PyObject    *PyUnicode_AsUTF8String        (PyObject *op);
 extern PyObject    *PyUnicode_AsASCIIString       (PyObject *op);
 extern PyObject    *PyUnicode_AsLatin1String      (PyObject *op);
 extern const char  *PyUnicode_AsUTF8AndSize       (PyObject *op, Py_ssize_t *size);
-extern Py_ssize_t   PyUnicode_GetLength           (PyObject *op);
 extern int          PyUnicode_Check               (PyObject *op);
 extern int          PyUnicode_CompareWithASCIIString(PyObject *op, const char *s);
 extern PyObject    *PyUnicode_FromKindAndData     (int kind, const void *buffer, Py_ssize_t size);
@@ -805,7 +804,6 @@ extern PyObject    *PyUnicode_DecodeUTF8          (const char *s, Py_ssize_t siz
 extern PyObject    *PyUnicode_DecodeLatin1        (const char *s, Py_ssize_t size, const char *errors);
 extern PyObject    *PyUnicode_DecodeASCII         (const char *s, Py_ssize_t size, const char *errors);
 extern PyObject    *PyUnicode_DecodeUTF16         (const char *s, Py_ssize_t size, const char *errors, int *byteorder);
-extern int          PyUnicode_IS_ASCII            (PyObject *op);
 extern PyObject    *PyUnicode_FromOrdinal         (int ordinal);
 extern PyObject    *PyUnicode_FromEncodedObject   (PyObject *obj, const char *encoding, const char *errors);
 extern PyObject    *PyUnicode_AsEncodedString     (PyObject *unicode, const char *encoding, const char *errors);
@@ -815,7 +813,6 @@ extern void         PyUnicode_InternInPlace       (PyObject **p);
 extern PyObject    *PyUnicode_InternFromString    (const char *s);
 extern Py_UCS4      PyUnicode_ReadChar            (PyObject *unicode, Py_ssize_t index);
 
-#define PyUnicode_GET_LENGTH(op) PyUnicode_GetLength(op)
 extern int PyUnicode_CheckExact(PyObject *op);
 #define PyUnicode_1BYTE_KIND 1
 #define PyUnicode_2BYTE_KIND 2

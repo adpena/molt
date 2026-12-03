@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import sys
+from threading import Event, current_thread, main_thread
 import time
 from types import SimpleNamespace
 from typing import Literal
@@ -18,6 +20,7 @@ from molt.cargo_execution_policy import (
     memory_bounded_cargo_jobs,
 )
 from molt.cli import cargo_execution as CARGO_EXEC
+from molt.file_locks import _FileLockHandle
 from molt.process_environment import ProcessEnvironment
 from molt.process_model import pid_alive
 
@@ -181,11 +184,13 @@ def test_wasm_preparation_checks_host_profile_locks_and_joint_memory(
 
 
 @pytest.mark.usefixtures("no_ambient_guard_caps")
-@pytest.mark.parametrize("mode", ["parallel", "serialized", "busy", "interrupt"])
+@pytest.mark.parametrize(
+    "mode", ["parallel", "serialized", "busy", "busy-serial", "interrupt"]
+)
 def test_wasm_preparation_owns_real_overlapping_children(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    mode: Literal["parallel", "serialized", "busy", "interrupt"],
+    mode: Literal["parallel", "serialized", "busy", "busy-serial", "interrupt"],
 ) -> None:
     gib = 1024**3
     monkeypatch.setattr(
@@ -236,12 +241,9 @@ if sys.argv[3] in {"parallel", "interrupt"}:
         assert started.is_file(), "compiler must start before runtime materialization"
         if mode == "interrupt":
             raise KeyboardInterrupt
-        with CARGO_EXEC._build_slot() as slot:
-            if mode == "parallel":
-                assert slot == 1
-            prepared = CARGO_EXEC._run_resolved_cargo_plan(
-                runtime, timeout=8, json_output=True, label="fixture runtime"
-            )
+        prepared = CARGO_EXEC._run_resolved_cargo_plan(
+            runtime, timeout=8, json_output=True, label="fixture runtime"
+        )
         assert prepared.returncode == 0
 
     def build_compiler() -> CARGO_EXEC.CargoExecutionResult:
@@ -250,20 +252,45 @@ if sys.argv[3] in {"parallel", "interrupt"}:
             timeout=15,
             json_output=True,
             label="fixture compiler",
-            preparation=CARGO_EXEC._CargoPreparation(runtime, prepare_runtime),
+            preparation=None
+            if mode == "busy-serial"
+            else CARGO_EXEC._CargoPreparation(runtime, prepare_runtime),
         )
 
     if mode == "interrupt":
         with pytest.raises(KeyboardInterrupt):
             build_compiler()
     else:
-        if mode == "busy":
-            with CARGO_EXEC._build_slot() as first, CARGO_EXEC._build_slot() as second:
-                assert (first, second) == (0, 1)
+        if mode in {"busy", "busy-serial"}:
+            held = Event()
+            queued = Event()
+            try_acquire = CARGO_EXEC._try_acquire_file_lock
+
+            def observe_acquire(path: Path) -> _FileLockHandle | None:
+                lease = try_acquire(path)
+                if lease is None and current_thread() is main_thread():
+                    queued.set()
+                return lease
+
+            def hold_slots() -> None:
+                with (
+                    CARGO_EXEC._build_slot() as first,
+                    CARGO_EXEC._build_slot() as second,
+                ):
+                    assert (first, second) == (0, 1)
+                    held.set()
+                    assert queued.wait(8), "ordinary compiler must wait for a slot"
+                    assert not started.exists(), "compiler ran without a slot"
+
+            monkeypatch.setattr(CARGO_EXEC, "_try_acquire_file_lock", observe_acquire)
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                contending = worker.submit(hold_slots)
+                assert held.wait(8)
                 assert build_compiler().returncode == 0
+                contending.result()
         else:
             assert build_compiler().returncode == 0
-        if mode in {"serialized", "busy"}:
+        if mode in {"serialized", "busy", "busy-serial"}:
             assert not finished.is_file()
             prepare_runtime()
         assert finished.is_file()

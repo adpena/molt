@@ -3,7 +3,7 @@ use crate::stdlib_modules::{is_user_owned_function, partition_user_owned_functio
 #[cfg(feature = "native-backend")]
 use crate::tir::drop_phase::ArchiveTerminalLeaf;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
-use molt_ir::ir::FunctionIrContractDigest;
+use molt_ir::ir::ResolvedFunctionIrContract;
 #[cfg(feature = "native-backend")]
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
@@ -731,7 +731,7 @@ pub struct NativeBackendModuleContext {
 #[cfg(feature = "native-backend")]
 #[derive(Clone, Copy, Default)]
 pub struct NativeSourceFunction {
-    pub contract: Option<FunctionIrContractDigest>,
+    pub contract: Option<ResolvedFunctionIrContract>,
     pub(super) unsplittable_at: Option<usize>,
 }
 

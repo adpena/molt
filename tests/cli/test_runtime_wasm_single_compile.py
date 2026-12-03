@@ -24,7 +24,6 @@ from molt.cli.runtime_wasm_validation import (
     RuntimeWasmAdmissionReport,
 )
 
-from contextlib import nullcontext
 
 import hashlib
 import json
@@ -1295,7 +1294,6 @@ def test_runtime_wasm_producer_preserves_actual_cargo_plan_at_executor(
         raise AtExecutor
 
     monkeypatch.setattr(runtime_wasm_build_support, "_run_resolved_cargo_plan", execute)
-    monkeypatch.setattr(runtime_wasm_build_support, "_build_slot", nullcontext)
     root = _compiler_root()
     generator_environment = {
         **os.environ,

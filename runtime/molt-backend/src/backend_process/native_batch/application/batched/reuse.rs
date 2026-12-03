@@ -70,7 +70,10 @@ impl ApplicationPlanRecord {
                 source_facts
                     .as_ref()
                     .and_then(|rows| rows[index].contract)
-                    .map_or_else(|| FunctionIrContractDigest::of(function, &table), Ok)
+                    .map_or_else(
+                        || FunctionIrContractDigest::of(function, &table),
+                        |contract| Ok(contract.portable()),
+                    )
                     .map(|digest| *digest.as_bytes())
             })
             .collect::<Result<Vec<_>, _>>()

@@ -1409,9 +1409,16 @@ pub(crate) fn molt_importlib_import_transaction_attached_body(
 
 /// The frame's `__import__` when it is not the original (CPython
 /// `import_name`): `Ok(None)` when it is the builtin, owned otherwise.
-fn statement_import_hook(py: &PyToken<'_>, frame_globals: u64) -> Result<Option<u64>, u64> {
-    let builtins = crate::builtins::frames::frame_effective_builtins_bits(py, frame_globals)
-        .map_err(|()| MoltObject::none().bits())?;
+fn statement_import_hook(py: &PyToken<'_>) -> Result<Option<u64>, u64> {
+    let builtins = match crate::builtins::frames::frame_stack_active_builtins() {
+        // Functions capture the mapping. A later assignment to
+        // globals["__builtins__"] changes which mapping new functions capture.
+        Some(bits) => bits,
+        None => {
+            crate::builtins::frames::frame_effective_builtins_bits(py, MoltObject::none().bits())
+                .map_err(|()| MoltObject::none().bits())?
+        }
+    };
     let key = crate::NameId::DunderImport.bits(py);
     if key == 0 {
         return Err(MoltObject::none().bits());
@@ -1453,14 +1460,7 @@ pub(crate) fn molt_importlib_import_statement_attached_body(
     level_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let frame_globals = ExceptionValue::adopt(
-            py,
-            crate::builtins::frames::molt_globals_builtin_attached_body(py),
-        );
-        if exception_pending(py) {
-            return MoltObject::none().bits();
-        }
-        let hook = match statement_import_hook(py, frame_globals.bits()) {
+        let hook = match statement_import_hook(py) {
             Ok(None) => {
                 return molt_importlib_import_transaction_attached_body(
                     py,
@@ -1474,6 +1474,13 @@ pub(crate) fn molt_importlib_import_statement_attached_body(
             Ok(Some(hook)) => ExceptionValue::adopt(py, hook),
             Err(error) => return error,
         };
+        let frame_globals = ExceptionValue::adopt(
+            py,
+            crate::builtins::frames::molt_globals_builtin_attached_body(py),
+        );
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
         let frame_locals = if crate::builtins::frames::frame_stack_active_code_is_optimized() {
             ExceptionValue::adopt(py, MoltObject::none().bits())
         } else {

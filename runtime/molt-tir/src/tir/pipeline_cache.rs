@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use crate::FunctionIR;
 
 use molt_ir::content_digest::CompilationCacheKey;
-use molt_ir::ir::FunctionIrContractDigest;
+use molt_ir::ir::ResolvedFunctionIrContract;
 
 use super::cache::{CompilationCache, CompilationCacheWriteError};
 use super::drop_phase::{ArchiveTerminalLeaf, LocalTirAnswer};
@@ -136,6 +136,8 @@ impl CachedTirCustody {
 pub struct TirPipelineRun {
     pub cached_tir: CachedTirCustody,
     pub uncached_count: usize,
+    /// Authored-source hits that did not run the native phi writer.
+    pub skipped_native_preparations: usize,
 }
 
 /// Where the persistent TIR cache lives.
@@ -154,9 +156,9 @@ pub enum TirCacheLocation {
 }
 
 pub struct TirPipelineRunOptions<'a> {
-    /// Known contracts in the input document's row order. A preparation
-    /// that rewrites the body always computes its new contract.
-    pub source_contracts: Option<&'a [Option<FunctionIrContractDigest>]>,
+    /// Known contracts in the input document's row order. A prepared key
+    /// recomputes the contract if its preparation rewrites the input.
+    pub source_contracts: Option<&'a [Option<ResolvedFunctionIrContract>]>,
     pub target_info: TargetInfo,
     pub cache_flavor: TirPipelineCacheFlavor,
     pub cache: TirCacheLocation,
@@ -200,7 +202,7 @@ impl<'a> PreparedTirFunction<'a> {
         source: &'a FunctionIR,
         table: &molt_ir::FunctionTable,
         cache_prefix: &CompilationCacheKey,
-        source_contract: Option<FunctionIrContractDigest>,
+        source_contract: Option<ResolvedFunctionIrContract>,
         preprocess_before_lowering: &F,
     ) -> Self
     where
@@ -216,7 +218,7 @@ impl<'a> PreparedTirFunction<'a> {
             && std::ptr::eq(*borrowed, source)
         {
             let mut key = cache_prefix.clone();
-            key.precomputed_digest_field(b"function-ir-contract", contract.as_bytes());
+            contract.add_to_key(&mut key);
             key.finish_hex()
         } else {
             function_content_hash(&function, table, cache_prefix)
@@ -261,7 +263,7 @@ fn preparation_key_prefix(
     cache_flavor: TirPipelineCacheFlavor,
     target_contract: &str,
 ) -> CompilationCacheKey {
-    let mut key = CompilationCacheKey::new(b"molt-cached-tir-prepared-function-key-v1");
+    let mut key = CompilationCacheKey::new(b"molt-cached-tir-prepared-function-key-v2");
     key.field(b"pipeline-semantic-epoch", TIR_PIPELINE_SEMANTIC_EPOCH);
     key.field(b"cache-flavor", cache_flavor.cache_discriminant());
     key.field(b"target-contract", target_contract.as_bytes());
@@ -274,10 +276,9 @@ fn function_content_hash(
     prefix: &CompilationCacheKey,
 ) -> String {
     let mut key = prefix.clone();
-    key.digest_field(b"function-ir-contract", |writer| {
-        crate::write_function_ir_contract(func_ir, table, writer)
-    })
-    .expect("digest-backed FunctionIR contract serialization cannot fail");
+    ResolvedFunctionIrContract::of(func_ir, table)
+        .expect("digest-backed FunctionIR contract serialization cannot fail")
+        .add_to_key(&mut key);
     key.finish_hex()
 }
 
@@ -625,10 +626,61 @@ pub fn trace_tir_function_stage(name: &str, stage: &str, simple_ops: usize) {
     }
 }
 
+/// Native local preparation has no program reads. In particular, it cannot
+/// observe whether a referenced provider is a body or an external declaration.
+pub fn preprocess_native_tir_input(function: &mut Cow<'_, FunctionIR>) {
+    if function
+        .ops
+        .iter()
+        .any(|op| op.kind == molt_ir::OpKind::Phi)
+    {
+        crate::ir_rewrites::rewrite_phi_to_store_load(&mut function.to_mut().ops);
+        trace_tir_function_stage(&function.name, "after_phi_rewrite", function.ops.len());
+    }
+}
+
 pub fn run_cached_tir_pipeline<F>(
     functions: &[FunctionIR],
     options: TirPipelineRunOptions<'_>,
     preprocess_before_lowering: F,
+) -> TirPipelineRun
+where
+    F: Fn(&mut Cow<'_, FunctionIR>) + Sync,
+{
+    run_cached_tir_pipeline_with_preparation(
+        functions,
+        options,
+        preprocess_before_lowering,
+        PreparationKey::Prepared,
+    )
+}
+
+/// Admit a local answer under the original source contract before executing
+/// native preparation. The domain is specific to the canonical phi rewrite.
+/// A client-supplied preparation cannot publish or read these answers.
+pub fn run_cached_native_archive_tir_pipeline(
+    functions: &[FunctionIR],
+    options: TirPipelineRunOptions<'_>,
+) -> TirPipelineRun {
+    run_cached_tir_pipeline_with_preparation(
+        functions,
+        options,
+        preprocess_native_tir_input,
+        PreparationKey::NativeAuthored,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreparationKey {
+    Prepared,
+    NativeAuthored,
+}
+
+fn run_cached_tir_pipeline_with_preparation<F>(
+    functions: &[FunctionIR],
+    options: TirPipelineRunOptions<'_>,
+    preprocess_before_lowering: F,
+    preparation_key: PreparationKey,
 ) -> TirPipelineRun
 where
     F: Fn(&mut Cow<'_, FunctionIR>) + Sync,
@@ -647,6 +699,9 @@ where
     };
     let retain_local_inputs =
         options.retain_archive_local_inputs && cache_reuse_allowed && tir_cache.is_some();
+    let defer_native_preparation = preparation_key == PreparationKey::NativeAuthored
+        && cache_reuse_allowed
+        && tir_cache.is_some();
     cached_tir_custody.archive_local_inputs = retain_local_inputs.then(BTreeMap::new);
     // The document table: digests and cached bodies name callees by symbol,
     // and restore relocates them to this document's ids (I5).
@@ -671,6 +726,7 @@ where
         })
         .collect();
     let mut uncached_count = 0usize;
+    let mut skipped_native_preparations = 0usize;
     if !work_items.is_empty() {
         let work_batches = partition_work_items_with_limits(
             work_items,
@@ -685,6 +741,18 @@ where
         if retain_local_inputs {
             cache_prefix.field(b"archive-local-answer", b"summary-v1");
         }
+        if defer_native_preparation {
+            cache_prefix.field(
+                b"authored-source-preparation",
+                b"native-phi-to-store-load-v1",
+            );
+        }
+        let prepare_at_lookup: &(dyn Fn(&mut Cow<'_, FunctionIR>) + Sync) =
+            if defer_native_preparation {
+                &|_| {}
+            } else {
+                &preprocess_before_lowering
+            };
         // Pool workers serve concurrent compiles, so each work item runs
         // under its own compile's backend request scope.
         let request = backend_env::carry();
@@ -703,7 +771,7 @@ where
                                 options
                                     .source_contracts
                                     .and_then(|rows| rows[work_item.index]),
-                                &preprocess_before_lowering,
+                                prepare_at_lookup,
                             ),
                         })
                     })
@@ -768,6 +836,7 @@ where
             for prepared in inputs {
                 let index = prepared.index;
                 if let Some((cached_tir_func, local_answer)) = cached_bodies.next().flatten() {
+                    skipped_native_preparations += usize::from(defer_native_preparation);
                     let func_ir = &functions[index];
                     assert_eq!(
                         func_ir.return_abi, cached_tir_func.return_abi,
@@ -791,8 +860,13 @@ where
                         options.resource_plan.threads
                     );
                 } else {
+                    let input_stage = if defer_native_preparation {
+                        "source"
+                    } else {
+                        "prepared"
+                    };
                     eprintln!(
-                        "{prefix}: TIR wave {}/{} ({} uncached / {} prepared functions, {} prepared ops / budget {})",
+                        "{prefix}: TIR wave {}/{} ({} uncached / {} {input_stage} functions, {} {input_stage} ops / budget {})",
                         batch_idx + 1,
                         batch_count,
                         misses.len(),
@@ -805,8 +879,11 @@ where
             let results: Vec<_> = tir_pool.install(|| {
                 misses
                     .into_par_iter()
-                    .map(|input| {
+                    .map(|mut input| {
                         request.enter(|| {
+                            if defer_native_preparation {
+                                preprocess_native_tir_input(&mut input.prepared_function.function);
+                            }
                             let output = optimize_tir_input(
                                 input,
                                 &cached_tir_custody.target_info,
@@ -879,6 +956,7 @@ where
     TirPipelineRun {
         cached_tir: cached_tir_custody,
         uncached_count,
+        skipped_native_preparations,
     }
 }
 
@@ -1204,7 +1282,7 @@ mod tests {
         ]
     }
 
-    fn projection_test_options(cache_dir: &std::path::Path) -> TirPipelineRunOptions<'static> {
+    fn projection_test_options<'a>(cache_dir: &std::path::Path) -> TirPipelineRunOptions<'a> {
         TirPipelineRunOptions {
             source_contracts: None,
             target_info: TargetInfo::native_release_fast(),
@@ -1349,6 +1427,98 @@ mod tests {
         let fresh = run(&source, &cache_dir.join("fresh"));
         assert_eq!(fresh.uncached_count, 2);
         assert_eq!(edited_bytes, cached_body_bytes(&fresh));
+        let _ = std::fs::remove_dir_all(cache_dir);
+    }
+
+    #[test]
+    fn native_archive_admits_source_before_phi_rewrite_and_rebinds_optional_provider() {
+        let cache_dir = std::env::temp_dir().join(format!(
+            "molt-tir-native-authored-preparation-{}",
+            std::process::id(),
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let provider_name = molt_ir::runtime_fn_generated::RuntimeFn::Len.symbol();
+        let caller: FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": "caller", "params": ["flag", "left", "right"], "return_abi": "value",
+            "ops": [
+                {"kind": "if", "args": ["flag"]}, {"kind": "else"}, {"kind": "end_if"},
+                {"kind": "phi", "args": ["left", "right"], "out": "merged"},
+                {"kind": "call", "s_value": provider_name, "args": ["merged"], "out": "result"},
+                {"kind": "ret", "args": ["result"]}
+            ]
+        }))
+        .unwrap();
+        let provider: FunctionIR = serde_json::from_value(serde_json::json!({
+            "name": provider_name, "params": ["value"], "return_abi": "value",
+            "ops": [
+                {"kind": "const", "value": 7, "out": "number"},
+                {"kind": "ret", "args": ["number"]}
+            ]
+        }))
+        .unwrap();
+
+        let run_case = |mut functions: Vec<FunctionIR>, misses, skipped, bound| {
+            molt_ir::function_table::resolve_function_references(&mut functions).unwrap();
+            let table = molt_ir::FunctionTable::of(&functions);
+            let contracts: Vec<_> = functions
+                .iter()
+                .map(|row| Some(ResolvedFunctionIrContract::of(row, &table).unwrap()))
+                .collect();
+            let mut options = projection_test_options(&cache_dir);
+            options.cache_flavor = TirPipelineCacheFlavor::Native;
+            options.source_contracts = Some(&contracts);
+            let warm = run_cached_native_archive_tir_pipeline(&functions, options);
+            assert_eq!(warm.uncached_count, misses);
+            assert_eq!(warm.skipped_native_preparations, skipped);
+            let warm_caller = &warm.cached_tir.optimized_tir_by_name["caller"];
+            assert_eq!(
+                warm_caller
+                    .blocks
+                    .values()
+                    .flat_map(|block| &block.ops)
+                    .any(|op| {
+                        op.callee
+                            .is_some_and(|callee| table.symbol(callee) == provider_name)
+                    }),
+                bound
+            );
+            // Run the original eager phi writer in an empty directory for
+            // every transition, so the comparison cannot hit either variant.
+            let fresh_dir = cache_dir.join("fresh");
+            let _ = std::fs::remove_dir_all(&fresh_dir);
+            let mut options = projection_test_options(&fresh_dir);
+            options.cache_flavor = TirPipelineCacheFlavor::Native;
+            let fresh = run_cached_tir_pipeline(&functions, options, preprocess_native_tir_input);
+            assert_eq!(fresh.uncached_count, functions.len());
+            for (name, warm_body) in &warm.cached_tir.optimized_tir_by_name {
+                let fresh_body = &fresh.cached_tir.optimized_tir_by_name[name];
+                let wire =
+                    |body| super::super::serialize::serialize_tir_function(body, &table).unwrap();
+                assert_eq!(wire(warm_body), wire(fresh_body), "{name}");
+            }
+            contracts[functions
+                .iter()
+                .position(|row| row.name == "caller")
+                .unwrap()]
+            .unwrap()
+        };
+
+        let absent = run_case(vec![caller.clone()], 1, 0, false);
+        let present = run_case(vec![caller.clone(), provider.clone()], 2, 0, true);
+        assert_eq!(absent.portable(), present.portable());
+        assert_ne!(absent, present);
+        assert_eq!(
+            run_case(vec![provider.clone(), caller.clone()], 0, 2, true),
+            present
+        );
+
+        let mut changed_provider = provider;
+        changed_provider.ops[0].value = Some(9);
+        assert_eq!(
+            run_case(vec![caller.clone(), changed_provider], 1, 1, true),
+            present
+        );
+        assert_eq!(run_case(vec![caller], 0, 1, false), absent);
         let _ = std::fs::remove_dir_all(cache_dir);
     }
 
@@ -2249,7 +2419,7 @@ mod tests {
         assert_eq!(
             preprocessing_calls.load(Ordering::Relaxed),
             3,
-            "preparation must run before every lookup so hits and misses use the same identity"
+            "custom preparation must precede every lookup"
         );
         for (tir_dump, tir_stats) in [(true, false), (false, true)] {
             let mut diagnostic_options = options(&cache_dir);
@@ -2379,7 +2549,7 @@ mod tests {
             ..FunctionIR::default()
         };
         let contracts_table = FunctionTable::of(&[source.clone(), callee.clone()]);
-        let contract = FunctionIrContractDigest::of(&source, &contracts_table).unwrap();
+        let contract = ResolvedFunctionIrContract::of(&source, &contracts_table).unwrap();
         let mut relocated = source;
         relocated.ops[0].callee = Some(FunctionId::from_index(0));
         let table = FunctionTable::of(&[callee, relocated.clone()]);

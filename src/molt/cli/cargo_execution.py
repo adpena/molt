@@ -394,18 +394,23 @@ def _run_resolved_cargo_plan(
     progress_label: str | None = None,
     preparation: _CargoPreparation | None = None,
 ) -> CargoExecutionResult:
-    """Execute one attested plan without changing its tools or environment."""
+    """Execute an attested Cargo plan under the shared build-slot budget."""
     status = (
         None
         if json_output
         else (f"{progress_label or label} ({plan.cargo_profile}, {plan.target})")
     )
     with _progress.subprocess_status(status, announce=True) as keepalive_label:
-        plan.verify()
 
         def run_timed_attempt(
             cancellation_requested: Callable[[], bool] | None = None,
+            on_verified: Callable[[], None] | None = None,
         ) -> tuple[subprocess.CompletedProcess[Any], float]:
+            # Both launch paths own a slot before attesting inputs. A wait for
+            # capacity does not consume the child process's deadline.
+            plan.verify()
+            if on_verified is not None:
+                on_verified()
             started = time.perf_counter()
             build = _run_cargo_attempt(
                 list(plan.command),
@@ -419,11 +424,15 @@ def _run_resolved_cargo_plan(
             )
             return build, time.perf_counter() - started
 
+        def run_serial_attempt() -> tuple[subprocess.CompletedProcess[Any], float]:
+            with _build_slot():
+                return run_timed_attempt()
+
         if preparation is None or not _cargo_plans_can_overlap(plan, preparation.plan):
-            build, duration = run_timed_attempt()
+            build, duration = run_serial_attempt()
         else:
             # Keep signal handling and runtime publication on the owning thread.
-            # The worker executes just the compiler's already verified Cargo plan.
+            # The worker verifies and executes only the compiler's Cargo plan.
             if tempfile_runner is not None:
                 raise ValueError(
                     "Overlapping Cargo requires a cancellable command runner"
@@ -437,14 +446,16 @@ def _run_resolved_cargo_plan(
             ):
                 try:
                     with _build_slot(wait=False) as slot:
-                        admitted.set_result(slot is not None)
-                        if slot is not None:
-                            return run_background_attempt(cancelled.is_set)
+                        if slot is None:
+                            admitted.set_result(False)
+                            return None
+                        return run_background_attempt(
+                            cancelled.is_set, lambda: admitted.set_result(True)
+                        )
                 except BaseException as exc:
                     if not admitted.done():
                         admitted.set_exception(exc)
                     raise
-                return None
 
             with ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="molt-cargo"
@@ -463,7 +474,7 @@ def _run_resolved_cargo_plan(
                                 f"Parallel compiler Cargo failed: {worker_error}"
                             )
                     raise
-            build, duration = run_timed_attempt() if result is None else result
+            build, duration = run_serial_attempt() if result is None else result
     wrappers = cargo_compiler_wrappers(plan.environment)
     wrapper = wrappers[0][1] if wrappers else None
     attempt = _cargo_attempt(
