@@ -2,6 +2,7 @@
 """Purpose: differential coverage for import sys modules override."""
 
 import importlib
+import math
 import sys
 import types
 
@@ -12,3 +13,11 @@ sys.modules["molt_temp_mod"] = mod
 
 molt_temp_mod = importlib.import_module("molt_temp_mod")
 print(molt_temp_mod.VALUE)
+
+interpreter_modules = sys.modules
+try:
+    del sys.modules
+    assert __import__("math") is math
+    assert not hasattr(sys, "modules")
+finally:
+    sys.modules = interpreter_modules

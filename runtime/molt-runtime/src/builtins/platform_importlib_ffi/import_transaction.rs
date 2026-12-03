@@ -1372,20 +1372,16 @@ pub(crate) fn molt_importlib_import_transaction_attached_body(
             Err(err) => return err,
         };
         trace_importlib_transaction(_py, &name, &resolved, globals_bits, fromlist_bits, level);
-        let modules_bits = match importlib_runtime_modules_bits(_py) {
-            Ok(bits) => bits,
-            Err(err) => return err,
+        // The builtin starts with the interpreter dictionary. It must not
+        // observe or republish the public sys.modules attribute on a cache hit.
+        let Some(modules_bits) = crate::builtins::module_table::module_dictionary(_py) else {
+            return MoltObject::none().bits();
         };
-        let Some(modules_ptr) = obj_from_bits(modules_bits).as_ptr() else {
-            if !obj_from_bits(modules_bits).is_none() {
-                dec_ref_bits(_py, modules_bits);
-            }
-            return importlib_modules_runtime_error(_py);
-        };
-        let out = match importlib_import_resolved_transaction(
+        let modules = ExceptionValue::pin(_py, modules_bits);
+        match importlib_import_resolved_transaction(
             _py,
             &resolved,
-            modules_ptr,
+            ptr_from_bits(modules.bits()),
             ImportlibTransactionReturn::Dunder {
                 requested_name: &name,
                 level,
@@ -1393,17 +1389,8 @@ pub(crate) fn molt_importlib_import_transaction_attached_body(
             },
         ) {
             Ok(bits) => bits,
-            Err(err) => {
-                if !obj_from_bits(modules_bits).is_none() {
-                    dec_ref_bits(_py, modules_bits);
-                }
-                return err;
-            }
-        };
-        if !obj_from_bits(modules_bits).is_none() {
-            dec_ref_bits(_py, modules_bits);
+            Err(err) => err,
         }
-        out
     })
 }
 

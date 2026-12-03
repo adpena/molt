@@ -90,6 +90,31 @@ would duplicate those obligations without demonstrated benefit.
   Mutable metadata never chooses the execution lock or initializer identity. This completion step is cold and adds one ordinary pop and reinsertion;
   it does not run on a cached import. Public importlib loader reads of the
   `sys.modules` attribute remain distinct from interpreter dictionary C access.
+The Rust builtin entry now takes its initial dictionary directly from the
+interpreter. Native, LLVM and Wasm compiled controls match CPython 3.15.2 for
+the captured hook and for a warm builtin hit after deleting `sys.modules`.
+The full public-loader cutover still needs the following observations.
+
+- Builtin import probes the interpreter dictionary before entering the public
+  loader. An owned, initialized hit returns from that dictionary after the
+  target's required revalidation. A miss or tombstone enters the public loader.
+  If metadata callbacks invalidate the first observation on a target that
+  revalidates, continue in the public loader rather than replaying the builtin
+  probe. Absolute dotted return selection repeats ordinary builtin import for
+  the root. Relative dotted return selection reads the interpreter dictionary.
+  [CPython 3.15.2 `PyImport_ImportModuleLevelObject`](https://github.com/python/cpython/blob/v3.15.2/Python/import.c#L3996).
+- The public loader reads the live `sys.modules` attribute at the points required
+  by importlib. Rebinding that attribute does not replace the interpreter
+  dictionary. Deleting it leaves an initialized builtin hit valid and makes a
+  public lookup raise `AttributeError`. A rebound mapping owns its `.get`,
+  membership, item and mutation protocol. Keep the returned value owned across
+  metadata observation and perform the target-specific public reread where
+  required. In the pinned versions, a custom `.get` that rebinds `sys.modules`
+  returns its original observation on 3.12. The 3.13–3.15 reread can return the
+  replacement. The oracle also covers missing attributes and interpreter
+  tombstone delegation.
+  [CPython 3.15.2 `_find_and_load`](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py#L1302).
+
 - Recursive/foreign imports use the initializer transaction and the single
   all-name execution lock/wait graph. A visible recursive partial is returned from the dictionary. Deletion
   during initialization admits a fresh same-thread initializer; the existing
@@ -111,9 +136,9 @@ would duplicate those obligations without demonstrated benefit.
   its ordinary pop and pending-error ownership.
 - `PyImport_GetModuleDict` borrows the interpreter dictionary through the
   required `RuntimeHooks.import_module_dict_borrowed` field (ABI 74), including
-  before sys bootstrap. Public `sys.modules` attribute rebinding/deletion does
-  not retarget C-API or compiled imports; `PySys_GetObject` still reads the
-  current sys attribute with its existing exception policy.
+  before sys bootstrap. Public `sys.modules` attribute rebinding and deletion
+  leave that dictionary in place. `PySys_GetObject` still reads the current
+  sys attribute with its existing exception policy.
 - The native compiled loader now enters that same explicit body execution;
   its displaced-cache/import/dictionary-copy lane is removed. Fresh spec loads
   preseed the exact target and join the existing registered ordinary initializer
