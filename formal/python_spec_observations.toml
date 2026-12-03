@@ -1077,3 +1077,11 @@ model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
 checker = "formal/tests/check_python_fspath.py"
 reference_operation = "stdlib.fspath"
 next = "Run the actual native and Wasm fixture. Check open and FileIO publication, filesystem encoders and capability policy separately."
+
+[[fixtures.observations]]
+id = "io.open-and-fileio-name-opener-custody"
+description = "Open publishes and passes the resolved path; FileIO uses the original path object. Conversion failure or pathname closefd rejection skips the opener; a failed opener does not publish a stream."
+model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
+checker = "formal/tests/check_python_open_path_custody.py"
+reference_operation = "stdlib.open_path_custody"
+next = "Verify the runtime adapters and compiled targets; treat descriptor ownership, buffering, text mode and capability denial as distinct obligations."

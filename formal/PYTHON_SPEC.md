@@ -2090,3 +2090,14 @@ wrong-result controls. The production Rust boundary is
 `runtime/molt-runtime/src/builtins/io_path_utils.rs::fspath_bits_with_flavor`.
 This is not proof of Rust, guest stdlib, filesystem decoding, path admission,
 or `open`/`FileIO` name publication.
+
+`stdlib.open_path_custody` reuses path conversion for a valid binary-mode
+pathname and native Python-style opener. `open` uses the resolved name;
+direct `FileIO` uses the caller's original object. Conversion failures and
+pathname `closefd=False` prevent invocation. A callback exception survives
+unchanged; an invalid result is retired before reporting TypeError, and
+no stream is published. See CPython
+[`_io.open`](https://github.com/python/cpython/blob/v3.15.2/Modules/_io/_iomodule.c)
+and [`FileIO`](https://github.com/python/cpython/blob/v3.15.2/Modules/_io/fileio.c).
+This check does not model file-descriptor ownership, buffered/text wrappers,
+platform decoding or capability policy.

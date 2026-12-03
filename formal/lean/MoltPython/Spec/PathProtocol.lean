@@ -105,4 +105,80 @@ private def row (j : Json) : Except String Json := do
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM row
 
+
+/-! Opening a path with a valid binary mode consumes the conversion result
+    above. This does not model descriptor creation or platform policy. -/
+
+private inductive Constructor where
+  | openBuiltin | fileIO
+  deriving DecidableEq
+
+private inductive NameOrigin where
+  | resolved | supplied
+  deriving DecidableEq
+
+private def Constructor.origin : Constructor → NameOrigin
+  | .openBuiltin => .resolved
+  | .fileIO => .supplied
+
+private def NameOrigin.label : NameOrigin → String
+  | .resolved => "resolved"
+  | .supplied => "supplied"
+
+private inductive Opener where
+  | none | raises | wrongType
+  deriving DecidableEq
+
+private def openPath (minor : Nat) (ctor : Constructor) (operand : Input) (closefd : Bool)
+    (opener : Opener) : List String × List String :=
+  let (events, outcome) := convert minor operand
+  match outcome with
+  | .propagated exc => (events, ["raise", exc, "path"])
+  | .error message => (events, ["raise", "TypeError", message])
+  | .owned _ =>
+    if !closefd then (events, ["raise", "ValueError", "Cannot use closefd=False with file name"])
+    else
+      let source := match operand with
+        | .direct _ => "direct"
+        | .object .. => ctor.origin.label
+      match opener with
+      | .none => (events, ["name", source])
+      | .raises => (events ++ ["opener:" ++ source], ["raise", "RuntimeError", "opener"])
+      | .wrongType => (events ++ ["opener:" ++ source, "retired"], ["raise", "TypeError", "expected integer from opener"])
+
+private theorem failed_conversion_skips_opener (minor : Nat) (ctor : Constructor)
+    (closefd : Bool) (opener : Opener) (name : String) :
+    openPath minor ctor (.object name (.method false (.raised "RuntimeError"))) closefd opener =
+      (["callback"], ["raise", "RuntimeError", "path"]) := rfl
+
+private theorem rejected_closefd_skips_opener (minor : Nat) (ctor : Constructor)
+    (kind : Flavor) (opener : Opener) :
+    openPath minor ctor (.direct kind) false opener =
+      ([], ["raise", "ValueError", "Cannot use closefd=False with file name"]) := rfl
+
+private def openRow (j : Json) : Except String Json := do
+  let minor ← j.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let ctor ← match ← j.getObjValAs? String "constructor" with
+    | "open" => pure Constructor.openBuiltin
+    | "FileIO" => pure Constructor.fileIO
+    | _ => throw "unknown constructor"
+  let kind ← j.getObjValAs? String "value" >>= flavor
+  let input ← match ← j.getObjValAs? String "path" with
+    | "direct" => pure (Input.direct kind)
+    | "wrapped" => pure (Input.object "PathOperand" (.method false (.path kind)))
+    | "path-raises" => pure (Input.object "PathOperand" (.method false (.raised "RuntimeError")))
+    | _ => throw "unknown path input"
+  let opener ← match ← j.getObjValAs? String "opener" with
+    | "none" => pure Opener.none
+    | "raises" => pure Opener.raises
+    | "wrong-type" => pure Opener.wrongType
+    | _ => throw "unknown opener outcome"
+  let closefd ← j.getObjValAs? Bool "closefd"
+  let (events, result) := openPath minor ctor input closefd opener
+  return Json.arr #[toJson events, toJson result]
+
+def openOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM openRow
+
 end MoltPython.Spec.PathProtocol
