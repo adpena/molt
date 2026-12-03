@@ -94,6 +94,7 @@ private def response (args : Json) : Except String Json := do
     | "stdlib.fspath" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.outputs
     | "stdlib.open_path_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.openOutputs
     | "stdlib.fd_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.descriptorOutputs
+    | "stdlib.directory_error_fields" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.directoryErrorOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs

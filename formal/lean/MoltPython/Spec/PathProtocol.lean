@@ -113,6 +113,11 @@ private inductive Constructor where
   | openBuiltin | fileIO
   deriving DecidableEq
 
+private def parseConstructor : String → Except String Constructor
+  | "open" => pure .openBuiltin
+  | "FileIO" => pure .fileIO
+  | _ => throw "unknown constructor"
+
 private inductive NameOrigin where
   | resolved | supplied
   deriving DecidableEq
@@ -159,10 +164,7 @@ private theorem rejected_closefd_skips_opener (minor : Nat) (ctor : Constructor)
 private def openRow (j : Json) : Except String Json := do
   let minor ← j.getObjValAs? Nat "minor"
   if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
-  let ctor ← match ← j.getObjValAs? String "constructor" with
-    | "open" => pure Constructor.openBuiltin
-    | "FileIO" => pure Constructor.fileIO
-    | _ => throw "unknown constructor"
+  let ctor ← j.getObjValAs? String "constructor" >>= parseConstructor
   let kind ← j.getObjValAs? String "value" >>= flavor
   let input ← match ← j.getObjValAs? String "path" with
     | "direct" => pure (Input.direct kind)
@@ -225,8 +227,7 @@ private theorem borrowedDescriptorSurvivesWrapperFailure :
 private def descriptorRow (j : Json) : Except String Json := do
   let minor ← j.getObjValAs? Nat "minor"
   if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
-  let ctor ← j.getObjValAs? String "constructor"
-  if !["open", "FileIO"].contains ctor then throw "unknown constructor"
+  let ctor ← j.getObjValAs? String "constructor" >>= parseConstructor
   let origin ← match ← j.getObjValAs? String "origin" with
     | "caller" => pure DescriptorOrigin.caller
     | "opener" => pure DescriptorOrigin.opener
@@ -236,7 +237,7 @@ private def descriptorRow (j : Json) : Except String Json := do
     | "invalid-mode" => pure DescriptorPhase.invalidMode
     | "directory" => pure DescriptorPhase.rawDirectoryError
     | "encoding" =>
-      if ctor == "open" then pure DescriptorPhase.wrapperEncodingError
+      if ctor == .openBuiltin then pure DescriptorPhase.wrapperEncodingError
       else throw "FileIO has no text wrapper"
     | _ => throw "unknown lifecycle phase"
   let observed := descriptorCustody origin (← j.getObjValAs? Bool "closefd") phase
@@ -244,5 +245,44 @@ private def descriptorRow (j : Json) : Except String Json := do
 
 def descriptorOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM descriptorRow
+
+
+private inductive DirectoryInput where
+  | descriptor | directPath | pathLike
+  deriving DecidableEq
+
+private def directoryFilenameOrigin (ctor : Constructor) : DirectoryInput → NameOrigin
+  | .pathLike => ctor.origin
+  | _ => .supplied
+
+private theorem directory_pathlike_uses_stream_name_policy (ctor : Constructor) :
+    directoryFilenameOrigin ctor .pathLike = ctor.origin := rfl
+
+private def directoryFields (j : Json) : Except String Json := do
+  let minor ← j.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let ctor ← j.getObjValAs? String "constructor" >>= parseConstructor
+  let input ← match ← j.getObjValAs? String "input" with
+    | "descriptor" => pure DirectoryInput.descriptor
+    | "direct" => pure DirectoryInput.directPath
+    | "pathlike" => pure DirectoryInput.pathLike
+    | _ => throw "unknown directory input"
+  let origin := directoryFilenameOrigin ctor input
+  let filenameType ← match input with
+    | .descriptor => pure "int"
+    | _ => do
+      let pathFlavor ← j.getObjValAs? String "flavor" >>= flavor
+      if input == .pathLike && origin == .supplied then pure "pathlike"
+      else pure pathFlavor.typeName
+  return Json.mkObj [
+    ("error", toJson (descriptorCustody .caller true .rawDirectoryError).status),
+    ("errno", toJson "EISDIR"),
+    ("filename_origin", toJson origin.label),
+    ("filename_type", toJson filenameType),
+    ("filename2", Json.null),
+    ("args_length", toJson (2 : Nat))]
+
+def directoryErrorOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM directoryFields
 
 end MoltPython.Spec.PathProtocol

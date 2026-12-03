@@ -2111,3 +2111,11 @@ its descriptor only if the stream owns it. Invalid mode or a pathname with
 descriptor liveness and exception classes on disposable files, not just
 the declared `closefd` flag. It does not model filesystem capabilities,
 bad-descriptor races or general buffering.
+
+`stdlib.directory_error_fields` reuses the same constructor name policy
+for the POSIX `IsADirectoryError` payload. `open` keeps the resolved
+PathLike result; direct `FileIO` keeps the supplied PathLike object.
+Both retain the exact supplied integer, string or bytes for direct inputs.
+The checker compares errno symbol, object identity and the absence of a
+second filename separately from the two stored exception arguments. This
+does not model arbitrary `OSError` construction or Windows behavior.
