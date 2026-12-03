@@ -221,6 +221,8 @@ pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> Relea
 pub struct ReleaseObservabilityOutcome {
     /// Planned allocations now marked release-unobservable.
     pub marked: usize,
+    /// Bodies acquiring one or more release proofs during this run.
+    pub(crate) written: molt_ir::FunctionSet,
     /// One line per planned allocation left observable, naming why.
     pub refusals: Vec<String>,
 }
@@ -282,7 +284,7 @@ pub fn run(
     let facts = analyze(module, registry);
     let verdicts = quiet_classes(&facts, class_fields);
     let mut outcome = ReleaseObservabilityOutcome::default();
-    for func in &mut module.functions {
+    for (&id, func) in module.ids.iter().zip(&mut module.functions) {
         for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
             let Some(class) = allocation_class(op) else {
                 continue;
@@ -300,6 +302,7 @@ pub fn run(
                 Some(Ok(())) => {
                     op.mark_proof(ProofKind::ReleaseUnobservable);
                     outcome.marked += 1;
+                    outcome.written.insert(id);
                 }
                 Some(Err(reason)) => outcome.refusals.push(format!("{}: {reason}", func.name)),
                 None => outcome.refusals.push(format!(
@@ -312,11 +315,55 @@ pub fn run(
     // A tuple or dict cannot be weakly referenced, so only a global
     // lifetime observer makes its release observable.
     if facts.every_class.is_none() {
-        for func in &mut module.functions {
-            outcome.marked += mark_quiet_containers(func);
+        for (&id, func) in module.ids.iter().zip(&mut module.functions) {
+            let marked = mark_quiet_containers(func);
+            outcome.marked += marked;
+            if marked > 0 {
+                outcome.written.insert(id);
+            }
         }
     }
     outcome
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+    use molt_ir::ir::{FunctionIR, OpIR};
+
+    #[test]
+    fn a_new_external_observer_changes_the_release_answer_without_editing_its_reader() {
+        let source = FunctionIR {
+            name: "reader".into(),
+            return_abi: molt_ir::FunctionReturnAbi::Value,
+            ops: vec![
+                OpIR {
+                    out: Some("tuple".into()),
+                    ..OpIR::new(molt_ir::OpKind::TupleNew)
+                },
+                OpIR {
+                    args: Some(vec!["tuple".into()]),
+                    ..OpIR::new(molt_ir::OpKind::Ret)
+                },
+            ],
+            ..Default::default()
+        };
+        let body = crate::tir::lower_from_simple::lower_to_tir(&source);
+        let reader = molt_ir::FunctionId::from_index(0);
+        let mut closed = TirModule::with_own_table("closed", vec![body.clone()]);
+        let outcome = run(&mut closed, None, &Default::default());
+        assert_eq!(outcome.marked, 1);
+        assert_eq!(outcome.written.iter().collect::<Vec<_>>(), [reader]);
+
+        let table = molt_ir::FunctionTable::from_rows([
+            ("reader", FunctionRowKind::Body),
+            ("observer", FunctionRowKind::Extern),
+        ]);
+        let mut open = TirModule::from_document("open", table, vec![(reader, body)]);
+        let outcome = run(&mut open, None, &Default::default());
+        assert_eq!(outcome.marked, 0);
+        assert!(outcome.written.is_empty());
+    }
 }
 
 /// Mark every fresh tuple and dict of `func` whose release runs no code:

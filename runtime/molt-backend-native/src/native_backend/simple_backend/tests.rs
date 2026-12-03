@@ -1000,6 +1000,7 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
             target_info: target_info.clone(),
             cache_flavor: crate::tir::pipeline_cache::TirPipelineCacheFlavor::Native,
             cache: crate::tir::pipeline_cache::TirCacheLocation::Directory(cache_dir.clone()),
+            retain_archive_local_inputs: false,
             process_externs: false,
             tir_dump: false,
             tir_stats: false,

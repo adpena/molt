@@ -370,19 +370,22 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let mut open = rows.clone();
     slot.init_once = false;
     open[1].1.blocks.get_mut(&entry).unwrap().ops[0].set_global_slot(Some(&slot));
-    assert_eq!(bind_captured_calls(&mut open), 0);
+    assert!(bind_captured_calls(&mut open).is_empty());
     let mut different_custody = rows.clone();
     different_custody[0]
         .1
         .set_parameter_custody(&[Borrowed, Transferred]);
-    assert_eq!(bind_captured_calls(&mut different_custody), 0);
+    assert!(bind_captured_calls(&mut different_custody).is_empty());
     let mut guarded = rows.clone();
     let guarded_call = &mut guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1];
     guarded_call.origin = Some(OpKind::CallGuarded);
     guarded_call.callee = Some(FunctionId(1));
-    assert_eq!(bind_captured_calls(&mut guarded), 0);
+    assert!(bind_captured_calls(&mut guarded).is_empty());
     guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1].callee = Some(FunctionId(0));
-    assert_eq!(bind_captured_calls(&mut guarded), 1);
+    assert_eq!(
+        bind_captured_calls(&mut guarded).iter().collect::<Vec<_>>(),
+        [FunctionId(1)]
+    );
     let guarded_body = &guarded[1].1;
     molt_ir::tir::verify::verify_function(guarded_body).unwrap();
     molt_ir::tir::verify::verify_operation_shapes(guarded_body).unwrap();
@@ -398,7 +401,10 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
         1
     );
 
-    assert_eq!(bind_captured_calls(&mut rows), 1);
+    assert_eq!(
+        bind_captured_calls(&mut rows).iter().collect::<Vec<_>>(),
+        [FunctionId(1)]
+    );
     let body = &rows[1].1;
     molt_ir::tir::verify::verify_function(body).unwrap();
     molt_ir::tir::verify::verify_operation_shapes(body).unwrap();

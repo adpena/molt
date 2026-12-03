@@ -8,7 +8,7 @@ use molt_ir::tir::blocks::BlockId;
 use molt_ir::tir::function::TirFunction;
 use molt_ir::tir::ops::{OpCode, TirOp};
 use molt_ir::tir::values::ValueId;
-use molt_ir::{FunctionId, OpKind};
+use molt_ir::{FunctionId, FunctionSet, OpKind};
 use std::fmt::Write as _;
 
 use super::expand;
@@ -86,7 +86,7 @@ fn fixed_entry(
     Ok((sources, custody))
 }
 
-pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
+pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
     let mut report =
         (backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")).then(String::new);
     let mut planned = Vec::new();
@@ -198,7 +198,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
         eprint!("{report}");
         let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", report);
     }
-    let count = planned.len();
+    let mut written = FunctionSet::default();
     for Binding {
         caller,
         block,
@@ -209,6 +209,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
     } in planned
     {
         let body = &mut rows[caller].1;
+        written.insert(FunctionId::from_index(caller));
         if sources
             .iter()
             .all(|s| matches!(s, ParameterSource::Supplied(_)))
@@ -223,5 +224,5 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> usize {
             expand::expand(body, block, index, target, &sources, &entry);
         }
     }
-    count
+    written
 }

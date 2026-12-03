@@ -836,6 +836,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
                     cache: crate::tir::pipeline_cache::TirCacheLocation::Directory(
                         cache_dir.join(format!("{mode:?}")),
                     ),
+                    retain_archive_local_inputs: false,
                     process_externs: false,
                     tir_dump: false,
                     tir_stats: false,

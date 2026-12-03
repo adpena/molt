@@ -74,6 +74,8 @@ impl SimpleBackend {
                 target_info: target,
                 cache_flavor,
                 cache: self.tir_cache.clone(),
+                retain_archive_local_inputs: self.program_scope
+                    == NativeProgramScope::ApplicationArchive,
                 process_externs: false,
                 tir_dump: env_setting(BackendEnv::TIR_DUMP).as_deref() == Some("1"),
                 tir_stats: env_setting(BackendEnv::TIR_OPT_STATS).as_deref() == Some("1"),
@@ -83,6 +85,11 @@ impl SimpleBackend {
             preprocess_backend_tir_input,
         )
         .cached_tir;
+        cached.retain_archive_local_inputs(|name| {
+            self.module_context
+                .as_ref()
+                .is_some_and(|context| context.function_linkage_abi(name).is_some())
+        });
         mark("cached TIR pipeline", ir.functions.len());
 
         // Cranelift caps the size of bodies after mid-end expansion and thus
@@ -125,12 +132,13 @@ impl SimpleBackend {
         );
         mark("module pipeline", ir.functions.len());
         typed.append_clone_rows(&mut ir.functions);
-        let mut finalized = NativeFinalFunctions::from_final_tir(
+        let mut finalized = NativeFinalFunctions::from_final_tir_with_archive_leaves(
             SimpleIR {
                 functions: std::mem::take(&mut ir.functions),
                 profile: ir.profile.take(),
             },
             typed.functions,
+            typed.archive_leaves,
         );
         finalized.admit_checked_clone_returns(&typed.clones);
         finalized
