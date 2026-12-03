@@ -197,6 +197,7 @@ private def response (args : Json) : Except String Json := do
     | "import.from_bindings" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bindingOutputs
     | "import.body_rollback" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bodyRollbackOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
+    | "import.statement_hook" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.StatementHook.outputs
     | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs

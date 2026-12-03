@@ -129,6 +129,7 @@ def main() -> None:
                          "check_python_import_from_metadata.py",
                          "check_python_import_from_resolution.py",
                          "check_python_import_from_bindings.py",
+                         "check_python_import_statement_hook.py",
                          "check_python_import_body_rollback.py",
                          "check_python_with_special_lookup.py",
                          "check_frame_home_receipt.py",

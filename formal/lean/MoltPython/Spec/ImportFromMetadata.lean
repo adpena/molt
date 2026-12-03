@@ -231,4 +231,73 @@ end BodyRollback
 def bodyRollbackOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM BodyRollback.probe
 
+namespace StatementHook
+
+private inductive Mapping where
+  | first | second
+  deriving DecidableEq
+
+private inductive Hook where
+  | original | custom (name : String) | missing
+
+private structure State where
+  current : Mapping
+  first : Hook
+  second : Hook
+
+private def hookAt (state : State) (mapping : Mapping) : Hook :=
+  match mapping with
+  | .first => state.first
+  | .second => state.second
+
+private def rebind (s : State) (mapping : Mapping) : State :=
+  { s with current := mapping }
+
+private def rewriteSecond (s : State) (hook : Hook) : State :=
+  { s with second := hook }
+
+private theorem rebind_preserves_captured_hook (s : State) (new captured : Mapping) :
+    hookAt (rebind s new) captured = hookAt s captured := by
+  cases captured <;> rfl
+
+private theorem rewrite_mutates_second_only (s : State) (hook : Hook) :
+    hookAt (rewriteSecond s hook) .first = hookAt s .first ∧
+    hookAt (rewriteSecond s hook) .second = hook := by
+  constructor <;> rfl
+
+private def observe (s : State) (captured : Mapping) (fromImport : Bool) : Json :=
+  let fromlist := if fromImport then toJson ["sep"] else Json.null
+  match hookAt s captured with
+  | .original => Json.arr #[toJson "returned", toJson "original", toJson ([] : List Json)]
+  | .missing =>
+    Json.arr #[toJson "raised", toJson "ImportError", toJson ([] : List Json)]
+  | .custom name =>
+    let call := Json.arr #[toJson name, toJson "os", toJson true, toJson true, fromlist, toJson (0 : Nat)]
+    Json.arr #[toJson "returned", toJson name, toJson [call]]
+
+private def probe (row : Json) : Except String Json := do
+  let fromImport ← row.getObjValAs? Bool "from_import"
+  let mutation ← row.getObjValAs? String "mutation"
+  let first : State := ⟨.first, .custom "old", .custom "new"⟩
+  let previousCapture := first.current
+  let rebound := rebind first .second
+  let newCapture := rebound.current
+  let restored := rebind rebound .first
+  let changed ← match mutation with
+    | "replace" => pure (rewriteSecond restored (.custom "updated"))
+    | "delete" => pure (rewriteSecond restored .missing)
+    | "restore" => pure (rewriteSecond restored .original)
+    | _ => throw "unknown captured import hook mutation"
+  return toJson [
+    observe restored previousCapture fromImport,
+    observe restored newCapture fromImport,
+    observe changed previousCapture fromImport,
+    observe changed newCapture fromImport
+  ]
+
+def outputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM probe
+
+end StatementHook
+
 end MoltPython.Spec.ImportFromMetadata
