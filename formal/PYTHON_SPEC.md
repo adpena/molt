@@ -1859,6 +1859,13 @@ A nonawaitable returned by `anext` fails at await, with a diagnostic change
 from 3.14. The fixture covers these phases, messages and selected traces
 against actual CPython. It does not prove arbitrary scheduler behavior
 or asynchronous iteration in compiled Molt programs.
+For a loop, an exception while admitting the result of `__anext__` through
+`__await__` becomes a contextual TypeError whose cause and context are the
+original exception. This phase differs from both the `__anext__` call and
+driving its admitted awaitable, where StopAsyncIteration ends the loop.
+The "admission" observations check all three phases and the cause/context
+identity, including a StopAsyncIteration that must not terminate normally.
+
 
 ### Forward sequence iterator state
 

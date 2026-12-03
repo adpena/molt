@@ -77,6 +77,49 @@ private def loopObservation (minor : Nat) (scenario : String) : Except String Js
   | "sync-stop" | "await-stop" => pure (.arr #[toJson "result",toJson "end"])
   | _ => throw "unknown async for scenario"
 
+private def invalidNextResult (name cause detail : String) : Json :=
+  .arr #[toJson "TypeError",
+    toJson ("'async for' received an invalid object from __anext__: " ++ name),
+    raised cause detail, toJson true]
+
+private def admissionObservation (minor : Nat) (scenario : String) : Except String Json := do
+  let ended : Json := .arr #[toJson "result", toJson "end"]
+  let (event, trace) ← match scenario with
+    | "admission-stop" => pure (invalidNextResult "A" "StopAsyncIteration" "admission sentinel",
+        ["anext", "await-lookup"])
+    | "admission-lookup" => pure (invalidNextResult "A" "LookupError" "admission err",
+        ["anext", "await-lookup"])
+    | "anext-stop" => pure (ended, ["anext"])
+    | "drive-stop" => pure (ended, ["anext", "await-lookup", "drive"])
+    | "nonawaitable" =>
+      let message := if minor >= 14 then "'int' object can't be awaited"
+        else "object int can't be used in 'await' expression"
+      pure (invalidNextResult "int" "TypeError" message, ["anext"])
+    | "bad-await-result" =>
+      let message := if minor >= 15 then "A.__await__() must return an iterator, not int"
+        else "__await__() returned non-iterator of type 'int'"
+      pure (invalidNextResult "A" "TypeError" message, ["anext", "await-lookup"])
+    | _ => throw "unknown async loop await admission"
+  return .arr #[event, toJson (trace : List String)]
+
+private theorem admission_stop_is_not_loop_exhaustion (minor : Nat) :
+    admissionObservation minor "admission-stop" ≠ admissionObservation minor "drive-stop" := by
+  let rejected : Json := .arr #[
+    invalidNextResult "A" "StopAsyncIteration" "admission sentinel",
+    toJson (["anext", "await-lookup"] : List String)]
+  let ended : Json := .arr #[
+    .arr #[toJson "result", toJson "end"],
+    toJson (["anext", "await-lookup", "drive"] : List String)]
+  change (Except.ok rejected : Except String Json) ≠ .ok ended
+  intro h
+  let eventArity : Except String Json → Nat := fun x =>
+    match x with
+    | .ok (.arr a) =>
+      match (a[0]? : Option Json) with | some (Json.arr e) => e.size | _ => 0
+    | _ => 0
+  have differs : eventArity (.ok rejected) ≠ eventArity (.ok ended) := by decide
+  exact differs (congrArg eventArity h)
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let route ← row.getObjValAs? String "route"
@@ -87,6 +130,7 @@ private def observe (row : Json) : Except String Json := do
     let qualified ← row.getObjValAs? Bool "qualified"
     callIterator minor scenario qualified
   | "loop" => loopObservation minor scenario
+  | "admission" => admissionObservation minor scenario
   | "anext" =>
     let useDefault ← row.getObjValAs? Bool "default"
     let (result, awaited) := callNext minor useDefault (← parseAdvance scenario)

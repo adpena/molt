@@ -18,10 +18,11 @@ def main():
     n = sys.version_info.minor
     script = Path(__file__).resolve()
     fixtures = [script.with_name(f) for f in
-                ("async_iterator_boundary_reference.py", "async_for_boundary_reference.py")]
+                ("async_iterator_boundary_reference.py", "async_for_boundary_reference.py",
+                 "async_for_await_admission_reference.py")]
     op = "builtin.async_iterator_boundaries"
     rows, expected = [], []
-    for fixture, mode in zip(fixtures, ("aiter", "loop")):
+    for fixture, mode in zip(fixtures, ("aiter", "loop", "admission")):
         capture = io.StringIO()
         with contextlib.redirect_stdout(capture):
             runpy.run_path(str(fixture), run_name="__main__")
@@ -33,7 +34,7 @@ def main():
                 expected.append(values[1:])
             else:
                 rows.append({"minor": n, "route": mode, "case": scenario, "qualified": False})
-                expected.append(values if mode == "aiter" else values[0])
+                expected.append(values[0] if mode == "loop" else values)
     # Scope names are a CPython-versioned observation, not a normalization.
     capture = io.StringIO()
     with contextlib.redirect_stdout(capture):
