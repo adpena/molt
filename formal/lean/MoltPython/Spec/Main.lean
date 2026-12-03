@@ -3,6 +3,7 @@ import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.RangeProtocol
 import MoltPython.Spec.CallableIterator
+import MoltPython.Spec.AsyncIterationBoundary
 import MoltPython.Spec.NextProtocol
 import MoltPython.Spec.FilterProtocol
 import MoltPython.Spec.IntConversion
@@ -84,6 +85,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.filter_reduction" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.reductionOutputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.callable_iterator_reduce" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.reductionOutputs
+    | "builtin.async_iterator_boundaries" => args.getObjValAs? (List Json) "inputs" >>= AsyncIterationBoundary.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
     | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs
     | "builtin.enumerate_reduction" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.reductionOutputs

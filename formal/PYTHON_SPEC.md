@@ -1846,6 +1846,20 @@ crossings, wide counters, original source errors, and the versioned
 descriptor signature. They do not cover pickle bytes or compiled parity.
 
 
+### Async iteration boundaries
+
+`builtin.async_iterator_boundaries` separates `aiter()` from `async for`
+errors and the call to `anext()` from awaiting the value it returns.
+A returned type with an explicitly None `__anext__` slot can pass acquisition,
+but invoking that slot still fails. A default only catches StopAsyncIteration
+raised while awaiting, whereas an async loop can finish on synchronous or
+asynchronous StopAsyncIteration from the next operation. CPython 3.15 changes
+the builtin bad iterator result message; the loop diagnostics are separate.
+A nonawaitable returned by `anext` fails at await, with a diagnostic change
+from 3.14. The fixture covers these phases, messages and selected traces
+against actual CPython. It does not prove arbitrary scheduler behavior
+or asynchronous iteration in compiled Molt programs.
+
 ### Forward sequence iterator state
 
 `builtin.forward_sequence_state` covers the old sequence fallback for
