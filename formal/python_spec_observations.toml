@@ -358,6 +358,14 @@ checker = "formal/tests/check_python_context_token.py"
 next = "Check compiled iterator snapshot results; physical retention and release are separate."
 
 [[fixtures.observations]]
+id = "contextvars.same-context-reentry-and-retry"
+reference_operation = "state.context_run"
+description = "Reentering the same active snapshot raises RuntimeError, then two sequential runs both succeed and read the saved binding."
+model = "formal/lean/MoltPython/Spec/ContextRun.lean"
+checker = "formal/tests/check_python_context_run.py"
+next = "Verify retry behavior on compiled native and Wasm; identity of the active exception is separate."
+
+[[fixtures.observations]]
 id = "contextvars.mapping-lookup-and-reentrant-equality"
 description = "Distinguish mapping defaults from variable defaults and compare values through reentrant callbacks."
 next = "Model lookup and callback observations separately from immutable traversal."
