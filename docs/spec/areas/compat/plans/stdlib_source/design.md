@@ -147,6 +147,32 @@ accelerator needs a named provider and recipe under the C-API authority.
 upstream source identity, tuple results, a mutable scheme table and exact
 output.
 
+### CPython source conformance
+
+Use `config/cpython_regrtest_sources.toml` as the common pin for upstream
+providers, `Lib/test` cases and the CPython reference build. Reuse the existing
+regrtest harness for admitted cases. For provider boundaries, compile exact
+upstream Python bytes through the ordinary Molt CLI and execute standalone
+native and linked WASM artifacts. Capture selected source, initialization,
+exit and exception behavior, and exact output for deterministic observables.
+Run independent builds with the same input seal to test artifact determinism.
+Running one artifact at multiple hash seeds tests guest behavior.
+
+On Molt `a9752f919e0a`, the unmodified CPython 3.14.10 `urllib.parse`
+fixture matched 107 reference bytes on native and linked WASM at hash seeds
+1 and 43. The unmodified CPython 3.15.2 provider built on both targets and
+failed at import on the missing `sentinel` builtin. This is a versioned
+runtime primitive under [PEP 661](https://peps.python.org/pep-0661/).
+Its acceptance includes the upstream `test_builtin` sentinel cases and a
+rerun of the provider witness. These runs selected the sources from a project
+root. The installed-provider proof has its own source-admission receipt.
+
+The stock CPython 3.15.2 interpreter built from the same pin on macOS arm64.
+It passed all six upstream sentinel cases and matched the `urllib` oracle at
+both seeds. Use the stock C toolchain where a source-built interpreter helps
+check an oracle. Use the extension producer to test C source against Molt's
+SDK. Interpreter portability and the Molt extension ABI have separate receipts.
+
 ### First implementation boundary
 
 HF-820 can land source capture and selection independently of V1-07's
