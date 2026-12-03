@@ -251,11 +251,13 @@ impl SimpleBackend {
         ir: SimpleIR,
         backend: NativeCodegenBackend,
     ) -> Result<CompileOutput, molt_ir::ir_schema::FunctionOpShapeDiagnostic> {
-        // The backend's first read of a program: resolve the callees of a
-        // hand-built document; a decoded one passes through (HF-847, D2).
         let mut ir = ir;
-        ir.resolve_function_references()
-            .unwrap_or_else(|error| panic!("native SimpleIR decode failed: {error}"));
+        // Single linked Wasm objects and source constituents can receive a
+        // projected document with the complete program's frozen linkage.
+        if !self.skip_shared_stdlib_partition || self.module_context.is_none() {
+            ir.resolve_function_references()
+                .unwrap_or_else(|error| panic!("native SimpleIR decode failed: {error}"));
+        }
         self.admit_program(&ir)?;
         Ok(self.compile_selected(ir, backend))
     }

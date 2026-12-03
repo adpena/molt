@@ -17,9 +17,9 @@ use super::*;
 use crate::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use crate::tir::pipeline_cache::request_parallel_map;
 use molt_ir::backend_environment as backend_env;
-use molt_ir::ir::FunctionIrContractDigest;
+use molt_ir::ir::ResolvedFunctionIrContract;
 
-const KEY_DOMAIN: &[u8] = b"molt-native-linkage-carriers-key-v1";
+const KEY_DOMAIN: &[u8] = b"molt-native-linkage-carriers-key-v2";
 const MAGIC: &[u8] = b"MOLT:NATIVE-LINKAGE-CARRIERS:v1\0";
 
 /// The TIR-derived half of a `NativeFunctionLinkageAbi`. The source signature
@@ -35,7 +35,8 @@ pub(in crate::native_backend::simple_backend) struct LinkageCarrierRows {
     pub(in crate::native_backend::simple_backend) rows: Vec<LinkageCarriers>,
     /// Rows served by the cache rather than computed.
     pub(in crate::native_backend::simple_backend) reused: usize,
-    pub(in crate::native_backend::simple_backend) contracts: Option<Vec<FunctionIrContractDigest>>,
+    pub(in crate::native_backend::simple_backend) contracts:
+        Option<Vec<ResolvedFunctionIrContract>>,
 }
 
 impl LinkageCarriers {
@@ -59,9 +60,9 @@ impl LinkageCarriers {
     }
 }
 
-fn cache_key(contract: &FunctionIrContractDigest) -> String {
+fn cache_key(contract: &ResolvedFunctionIrContract) -> String {
     let mut key = molt_ir::content_digest::CompilationCacheKey::new(KEY_DOMAIN);
-    key.precomputed_digest_field(b"function-ir-contract", contract.as_bytes());
+    contract.add_to_key(&mut key);
     key.finish_hex()
 }
 
@@ -81,7 +82,7 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
         };
     };
     let contracts = request_parallel_map(functions, |function| {
-        FunctionIrContractDigest::of(function, table)
+        ResolvedFunctionIrContract::of(function, table)
             .expect("digest-backed FunctionIR contract serialization cannot fail")
     });
     let keys = contracts.iter().map(cache_key).collect::<Vec<_>>();

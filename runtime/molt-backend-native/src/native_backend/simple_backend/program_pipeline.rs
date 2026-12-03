@@ -1,10 +1,10 @@
 use super::backend_selection::NativeCodegenBackend;
-use super::compile_driver::NativeCodegenProgram;
+use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
 use super::*;
 use molt_ir::OpKind;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
-use molt_ir::ir::FunctionIrContractDigest;
-use molt_tir::ir_rewrites::rewrite_phi_to_store_load;
+use molt_ir::ir::ResolvedFunctionIrContract;
+pub(super) use molt_tir::tir::pipeline_cache::preprocess_native_tir_input as preprocess_backend_tir_input;
 use std::fmt::Write as _;
 
 #[cfg(feature = "native-backend")]
@@ -35,7 +35,7 @@ impl SimpleBackend {
     fn prepare_final_tir(
         &mut self,
         ir: &mut SimpleIR,
-        source_contracts: Option<&[Option<FunctionIrContractDigest>]>,
+        source_contracts: Option<&[Option<ResolvedFunctionIrContract>]>,
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
         mark: &mut impl FnMut(&str, usize),
@@ -43,8 +43,8 @@ impl SimpleBackend {
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
             TirPipelineRunOptions, partition_cached_functions_before_drops,
-            run_cached_tir_pipeline, run_owned_module_pipeline_from_cached_tir,
-            tir_optimization_resource_plan,
+            run_cached_native_archive_tir_pipeline, run_cached_tir_pipeline,
+            run_owned_module_pipeline_from_cached_tir, tir_optimization_resource_plan,
         };
         use crate::tir::target_info::TargetInfo;
 
@@ -67,24 +67,31 @@ impl SimpleBackend {
                 )
             }
         };
-        let mut cached = run_cached_tir_pipeline(
-            &ir.functions,
-            TirPipelineRunOptions {
-                source_contracts,
-                target_info: target,
-                cache_flavor,
-                cache: self.tir_cache.clone(),
-                retain_archive_local_inputs: self.program_scope
-                    == NativeProgramScope::ApplicationArchive,
-                process_externs: false,
-                tir_dump: env_setting(BackendEnv::TIR_DUMP).as_deref() == Some("1"),
-                tir_stats: env_setting(BackendEnv::TIR_OPT_STATS).as_deref() == Some("1"),
-                progress_prefix: Some(progress),
-                resource_plan: tir_optimization_resource_plan(),
-            },
-            preprocess_backend_tir_input,
-        )
-        .cached_tir;
+        let application_archive = self.program_scope == NativeProgramScope::ApplicationArchive;
+        let options = TirPipelineRunOptions {
+            source_contracts,
+            target_info: target,
+            cache_flavor,
+            cache: self.tir_cache.clone(),
+            retain_archive_local_inputs: application_archive,
+            process_externs: false,
+            tir_dump: env_setting(BackendEnv::TIR_DUMP).as_deref() == Some("1"),
+            tir_stats: env_setting(BackendEnv::TIR_OPT_STATS).as_deref() == Some("1"),
+            progress_prefix: Some(progress),
+            resource_plan: tir_optimization_resource_plan(),
+        };
+        let run = if application_archive {
+            run_cached_native_archive_tir_pipeline(&ir.functions, options)
+        } else {
+            run_cached_tir_pipeline(&ir.functions, options, preprocess_backend_tir_input)
+        };
+        if application_archive && backend_timing_enabled() {
+            eprintln!(
+                "MOLT_BACKEND_TIMING: native source preparation skipped for {} local TIR hits",
+                run.skipped_native_preparations
+            );
+        }
+        let mut cached = run.cached_tir;
         cached.retain_archive_local_inputs(|name| {
             self.module_context
                 .as_ref()
@@ -381,17 +388,6 @@ pub(super) fn rewritten_ir_text(function: &crate::tir::TirFunction) -> String {
         let _ = writeln!(dump, "{idx:04}: {:?}", op);
     }
     dump
-}
-
-pub(super) fn preprocess_backend_tir_input(tmp_func: &mut std::borrow::Cow<'_, FunctionIR>) {
-    if tmp_func.ops.iter().any(|op| op.kind == OpKind::Phi) {
-        rewrite_phi_to_store_load(&mut tmp_func.to_mut().ops);
-        crate::tir::pipeline_cache::trace_tir_function_stage(
-            &tmp_func.name,
-            "after_phi_rewrite",
-            tmp_func.ops.len(),
-        );
-    }
 }
 
 #[cfg(test)]

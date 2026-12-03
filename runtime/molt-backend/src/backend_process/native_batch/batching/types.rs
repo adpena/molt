@@ -2,7 +2,6 @@ use std::io::BufRead as _;
 use std::{collections::BTreeSet, io, path::PathBuf};
 
 use molt_backend::{ModuleRegistryIR, NativeBackendModuleContext, SimpleIR};
-use serde::Deserialize as _;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
 
@@ -46,7 +45,8 @@ pub(crate) enum NativeBatchInput {
 
 // The serialized terminal envelope already has a unique key. Route it to the
 // typed decoder as the map arrives, so a large byte array never lives in Serde's
-// untagged intermediate tree. Source jobs keep the regular SimpleIR validator.
+// untagged intermediate tree. Source jobs validate the projected document
+// without publishing new whole-program callable-cell facts in a worker.
 impl<'de> serde::Deserialize<'de> for NativeBatchInput {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct JobInput;
@@ -67,7 +67,10 @@ impl<'de> serde::Deserialize<'de> for NativeBatchInput {
                     return Ok(NativeBatchInput::Terminal { terminal });
                 }
                 let source =
-                    SimpleIR::deserialize(MapAccessDeserializer::new(WithFirstKey { first, map }))?;
+                    SimpleIR::deserialize_projected(MapAccessDeserializer::new(WithFirstKey {
+                        first,
+                        map,
+                    }))?;
                 Ok(NativeBatchInput::Source(source))
             }
         }
