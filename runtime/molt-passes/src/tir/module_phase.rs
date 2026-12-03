@@ -264,7 +264,39 @@ pub fn run_module_pipeline(
         None,
         audit_start.elapsed().as_millis(),
     );
-    let summaries = ModuleSummaries::compute(module, &call_graph);
+    let summaries = if let Some(cache) = finalization_cache.as_deref_mut() {
+        let pre_summary_writes = flow
+            .changed
+            .iter()
+            .chain(&elided)
+            .copied()
+            .chain(release.written.iter())
+            .chain(tee_written.iter())
+            .map(|id| module.table.symbol(id));
+        cache.record_preterminal_writes(
+            bound_functions
+                .iter()
+                .map(String::as_str)
+                .chain(pre_summary_writes),
+        );
+        let mut local_summaries = 0;
+        let summaries = ModuleSummaries::compute_with_local(module, &call_graph, |func| {
+            let summary = cache.take_local_summary(func, &module.table);
+            local_summaries += usize::from(summary.is_some());
+            summary
+        });
+        if local_summaries != 0
+            && backend_env::var(BackendEnv::MOLT_BACKEND_TIMING).as_deref() == Ok("1")
+        {
+            eprintln!(
+                "MOLT_BACKEND_TIMING: IP summaries used {local_summaries} local body facts for {} functions",
+                module.functions.len()
+            );
+        }
+        summaries
+    } else {
+        ModuleSummaries::compute(module, &call_graph)
+    };
     emit_module_stage_audit(
         "after-initial-summaries",
         module,
@@ -411,17 +443,7 @@ pub fn run_module_pipeline(
         changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
     }
     if let Some(cache) = finalization_cache.as_deref_mut() {
-        let proof_writes = release
-            .written
-            .iter()
-            .chain(tee_written.iter())
-            .map(|id| module.table.symbol(id));
-        cache.record_preterminal_writes(
-            changed_functions
-                .iter()
-                .map(String::as_str)
-                .chain(proof_writes),
-        );
+        cache.record_preterminal_writes(changed_functions.iter().map(String::as_str));
     }
     let drop_changed =
         super::drop_phase::finalize_module_drops(module, tti, linkage, finalization_cache);

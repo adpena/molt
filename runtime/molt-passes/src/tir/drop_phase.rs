@@ -60,6 +60,7 @@ use super::function::{TirFunction, TirModule};
 use super::ops::AttrValue;
 use super::passes::drop_insertion::DROP_INSERTED_ATTR;
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
+use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::content_digest::CompilationCacheKey;
@@ -194,7 +195,7 @@ pub struct FinalizationCache<'a> {
     key_prefix: CompilationCacheKey,
     // Names have frozen archive linkage. A module writer revokes only the
     // local digest, since the freshly encoded body can still qualify the hit.
-    archive_inputs: Option<BTreeMap<String, Option<LocalTirAnswerDigest>>>,
+    archive_inputs: Option<BTreeMap<String, Option<LocalTirAnswer>>>,
     archive_wire_budget: usize,
     archive_leaves: BTreeMap<FunctionId, ArchiveTerminalLeaf>,
 }
@@ -240,16 +241,25 @@ impl ArchiveTerminalLeaf {
     }
 }
 
-/// Identity of an admitted canonical local-TIR wire body. The archive may
-/// carry it into the terminal key only while no intervening writer changes
-/// that row's portable body.
-#[derive(Clone, Copy)]
-pub struct LocalTirAnswerDigest([u8; 32]);
+/// An admitted canonical local-TIR wire body and its local summary. Module
+/// writers revoke this answer for the rows they change.
+pub struct LocalTirAnswer {
+    digest: [u8; 32],
+    summary: Option<LocalFunctionSummary>,
+}
 
-impl LocalTirAnswerDigest {
+impl LocalTirAnswer {
     pub fn of_wire(wire: &[u8]) -> Self {
         use sha2::{Digest, Sha256};
-        Self(Sha256::digest(wire).into())
+        Self {
+            digest: Sha256::digest(wire).into(),
+            summary: None,
+        }
+    }
+
+    pub fn with_summary(mut self, summary: LocalFunctionSummary) -> Self {
+        self.summary = Some(summary);
+        self
     }
 }
 
@@ -261,7 +271,7 @@ impl<'a> FinalizationCache<'a> {
     pub fn with_inputs(
         store: &'a mut super::cache::CompilationCache,
         target_contract: &str,
-        archive_inputs: Option<BTreeMap<String, LocalTirAnswerDigest>>,
+        archive_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
     ) -> Self {
         let mut key_prefix = CompilationCacheKey::new(if archive_inputs.is_some() {
             b"molt-terminal-tir-archive-v2"
@@ -310,6 +320,21 @@ impl<'a> FinalizationCache<'a> {
         std::mem::take(&mut self.archive_leaves)
     }
 
+    pub(in crate::tir) fn take_local_summary(
+        &mut self,
+        func: &TirFunction,
+        table: &FunctionTable,
+    ) -> Option<LocalFunctionSummary> {
+        let answer = self
+            .archive_inputs
+            .as_mut()?
+            .get_mut(&func.name)?
+            .as_mut()?;
+        let summary = answer.summary.take()?;
+        debug_assert_eq!(summary, LocalFunctionSummary::of_body(func, table));
+        Some(summary)
+    }
+
     fn key(&self, func: &TirFunction, table: &FunctionTable, calls: &FinalizationCalls) -> String {
         let mut key = self.key_prefix.clone();
         let encode = || {
@@ -317,13 +342,13 @@ impl<'a> FinalizationCache<'a> {
                 .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"))
         };
         if let Some(inputs) = self.archive_inputs.as_ref() {
-            let digest = if let Some(digest) = inputs.get(&func.name).copied().flatten() {
-                debug_assert_eq!(digest.0, LocalTirAnswerDigest::of_wire(&encode()).0);
-                digest
+            let digest = if let Some(Some(answer)) = inputs.get(&func.name) {
+                debug_assert_eq!(answer.digest, LocalTirAnswer::of_wire(&encode()).digest);
+                answer.digest
             } else {
-                LocalTirAnswerDigest::of_wire(&encode())
+                LocalTirAnswer::of_wire(&encode()).digest
             };
-            key.precomputed_digest_field(b"preterminal-body", &digest.0);
+            key.precomputed_digest_field(b"preterminal-body", &digest);
         } else {
             key.field(b"preterminal-body", &encode());
         }
@@ -1251,7 +1276,7 @@ mod tests {
         let mut body = super::super::lower_from_simple::lower_to_tir(&source);
         let table = FunctionTable::of(std::slice::from_ref(&source));
         let wire = super::super::serialize::serialize_tir_function(&body, &table).unwrap();
-        let digest = LocalTirAnswerDigest::of_wire(&wire);
+        let digest = LocalTirAnswer::of_wire(&wire);
         let calls = FinalizationCalls::default();
         let mut cache = FinalizationCache::with_inputs(
             &mut store,
@@ -1566,7 +1591,7 @@ mod tests {
                 .map(|body| {
                     let wire =
                         super::super::serialize::serialize_tir_function(body, &table).unwrap();
-                    (body.name.clone(), LocalTirAnswerDigest::of_wire(&wire))
+                    (body.name.clone(), LocalTirAnswer::of_wire(&wire))
                 })
                 .collect()
         });
