@@ -2140,3 +2140,14 @@ processing. This checks a bounded custom `derive` contract, not arbitrary
 subclass behavior. See [PEP 654](https://peps.python.org/pep-0654/) and
 [PEP 678](https://peps.python.org/pep-0678/), plus CPython's
 `exceptiongroup_subset` in `Objects/exceptions.c`.
+
+`context.exitstack_registration` checks explicit registration and ownership
+transfer separately from exception-aware `with` cleanup. Both registration
+methods return the same supplied callable. A plain callback receives saved
+arguments and its return value is ignored. `pop_all()` makes a fresh
+instance of the stack's type, transfers callbacks without running them,
+and leaves the source unchanged if construction fails. Closing drains
+callbacks in last-in-first-out order, including a callback registered
+during that drain. An already emptied stack stays empty on repeat close.
+See [Python contextlib](https://docs.python.org/3.15/library/contextlib.html)
+and the supported versions' `Lib/contextlib.py`.

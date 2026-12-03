@@ -187,6 +187,7 @@ private def response (args : Json) : Except String Json := do
     | "pattern.class_attributes" => args.getObjValAs? (List Json) "inputs" >>= classPatternOutputs
     | "sequence.starred_unpack" => args.getObjValAs? (List Json) "inputs" >>= starredUnpackOutputs
     | "compiler.field_receipt" => args.getObjValAs? (List Json) "inputs" >>= fieldReceiptOutputs
+    | "context.exitstack_registration" => args.getObjValAs? (List Json) "inputs" >>= exitStackRegistrationOutputs
     | "context.manager_stack" => args.getObjValAs? (List Json) "inputs" >>= managerStackOutputs
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs

@@ -48,6 +48,7 @@ def main() -> None:
                          "check_python_except_star_dispatch.py",
                          "check_python_except_star_selectors.py",
                          "check_python_context_protocol.py",
+                         "check_python_exitstack_registration.py",
                          "check_python_context_nesting.py",
                          "check_python_async_context.py",
                          "check_python_async_context_cancel.py",

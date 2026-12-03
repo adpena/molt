@@ -397,4 +397,63 @@ def asyncContextCancelOutputs (inputs : List Lean.Json) : Except String (List Le
 def asyncContextTaskCancelOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM (probeContextCancel .task)
 
+
+/-! ExitStack's explicit registration and transfer protocol. This does not
+re-model the exception-aware with-statement or manager-stack exit rules. -/
+private inductive TransferMode where
+  | noPop | base | subclass | failingSubclass
+  deriving DecidableEq
+
+private inductive RegisteredExit where
+  | plain (pushesNew : Bool) | pushed | reentrant
+
+private def drainRegistered : Nat → List RegisteredExit → List String
+  | 0, _ => []
+  | _ + 1, [] => []
+  | fuel + 1, .plain pushesNew :: rest =>
+    "plain/arguments" :: drainRegistered fuel
+      (if pushesNew then .reentrant :: rest else rest)
+  | fuel + 1, .pushed :: rest => "exit/no-exception" :: drainRegistered fuel rest
+  | fuel + 1, .reentrant :: rest => "reentrant" :: drainRegistered fuel rest
+
+private def transferRegistered (mode : TransferMode) (registered : List RegisteredExit) :
+    List RegisteredExit × List RegisteredExit × List String :=
+  match mode with
+  | .noPop => (registered, [], ["no-transfer"])
+  | .base => ([], registered, ["pop/base"])
+  | .subclass => ([], registered, ["subclass/init", "pop/subclass"])
+  | .failingSubclass => (registered, [], ["subclass/init", "pop/same-exception"])
+
+private theorem failed_pop_preserves_source (entries : List RegisteredExit) :
+    (transferRegistered .failingSubclass entries).1 = entries := rfl
+
+private theorem successful_pop_transfers_without_draining (entries : List RegisteredExit) :
+    transferRegistered .subclass entries = ([], entries, ["subclass/init", "pop/subclass"]) := rfl
+
+private theorem reentrant_registration_precedes_earlier_exit :
+    drainRegistered 4 [.plain true, .pushed] =
+      ["plain/arguments", "reentrant", "exit/no-exception"] := rfl
+
+private def probeExitStackRegistration (row : Lean.Json) : Except String Lean.Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let tag ← row.getObjValAs? String "mode"
+  let mode ← match tag with
+    | "no-pop" => pure TransferMode.noPop
+    | "base" => pure .base
+    | "subclass" => pure .subclass
+    | "failing-subclass" => pure .failingSubclass
+    | _ => throw "unknown ExitStack transfer mode"
+  let reentrant ← row.getObjValAs? Bool "reentrant"
+  let initial := if mode == .subclass || mode == .failingSubclass then ["subclass/init"] else []
+  let (source, target, transfer) := transferRegistered mode [.plain reentrant, .pushed]
+  let trace := initial ++ ["push/same", "callback/same"] ++ transfer ++
+    ["close/source"] ++ drainRegistered 4 source ++
+    (if mode == .base || mode == .subclass then ["close/target"] ++ drainRegistered 4 target else []) ++
+    ["close/again"]
+  return Lean.toJson trace
+
+def exitStackRegistrationOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeExitStackRegistration
+
 end MoltPython.Spec

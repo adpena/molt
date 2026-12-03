@@ -1137,3 +1137,15 @@ model = "formal/lean/MoltPython/Spec/ExceptionNotes.lean"
 checker = "formal/tests/check_python_exception_notes.py"
 reference_operation = "exception.notes_custody"
 next = "Check actual compiled targets, and separately verify traceback rendering and ExceptionGroup derivation."
+
+[[fixtures]]
+path = "tests/differential/stdlib/contextlib_exitstack.py"
+sha256 = "7f7b68d0e2cd5431875fb46a62a4d4fb922348b38b53edb6593d4adcf2e37496"
+
+[[fixtures.observations]]
+id = "context.exitstack-entered-manager-lifo"
+description = "The existing fixture enters two managers and observes their reverse cleanup order."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_exitstack_registration.py"
+reference_operation = "context.exitstack_registration"
+next = "The fixture maps only to the LIFO aspect. The separate executable checker observes callable identity, transfer, failure and reentrant registration; verify them on the compiled runtime."
