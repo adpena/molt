@@ -1824,6 +1824,18 @@ result tuples keep their values, without modeling heap reuse or
 proving the fused product path equivalent. CPython authority is
 `Objects/enumobject.c` (`enum_new_impl`, `enum_next`).
 
+
+`builtin.enumerate_reduction` captures the actual enumerate class, the
+same acquired source iterator, and the current next index. Unlike zip,
+each reduction creates a new argument tuple. Reduction does not pull
+or acquire the source again. Reconstructing from a recipe calls the
+source's iterator protocol once. When that returns the same iterator,
+the two wrappers share source progress but advance their own counters.
+The executable cases compare exact and subclass constructors, signed-word
+crossings, wide counters, original source errors, and the versioned
+descriptor signature. They do not cover pickle bytes or compiled parity.
+
+
 ### Reverse sequence protocol
 
 `builtin.reverse_sequence` checks that `reversed(x)` returns the explicit

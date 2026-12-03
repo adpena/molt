@@ -84,6 +84,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
     | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs
+    | "builtin.enumerate_reduction" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.reductionOutputs
     | "builtin.reverse_sequence" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.outputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs

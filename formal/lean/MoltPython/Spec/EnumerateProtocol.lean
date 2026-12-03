@@ -92,4 +92,51 @@ private def observe (row : Json) : Except String Json := do
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
 
+/-- The recipe captures the next index and the existing source identity.
+    A replay shares source progress, not the wrapper's counter. -/
+private def resumePair (indexes : Int × Int) (original : Bool) (pull : Pull) :
+    (Int × Int) × Result :=
+  if original then
+    let (next, output) := advance indexes.1 pull
+    ((next, indexes.2), output)
+  else
+    let (next, output) := advance indexes.2 pull
+    ((indexes.1, next), output)
+
+private theorem replay_preserves_original_index (indexes : Int × Int) (pull : Pull) :
+    (resumePair indexes false pull).1.1 = indexes.1 := rfl
+
+private theorem original_preserves_replay_index (indexes : Int × Int) (pull : Pull) :
+    (resumePair indexes true pull).1.2 = indexes.2 := rfl
+
+private def observeReduction (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let index ← row.getObjValAs? Int "index"
+  let subclass ← row.getObjValAs? Bool "subclass"
+  if ![12, 13, 14, 15].contains minor then
+    throw "unsupported enumerate reduction observation"
+  let warmup ← (← row.getObjValAs? (List Json) "warmup").mapM parsePull
+  let pulls ← (← row.getObjValAs? (List Json) "schedule").mapM fun event => do
+    let original ← event.getObjValAs? Bool "original"
+    return (original, ← parsePull event)
+  let (atReplay, warmupOutput) := warmup.foldl (fun (n, out) pull =>
+    let (next, result) := advance n pull
+    (next, encode result :: out)) (index, [])
+  let (final, outputs) := pulls.foldl (fun (counters, out) (original, pull) =>
+    let (next, result) := resumePair counters original pull
+    (next, encode result :: out)) ((atReplay, atReplay), [])
+  let shape := Json.arr #[
+    toJson (if subclass then "subclass" else "enumerate"),
+    toJson (2 : Nat), toJson (2 : Nat), toJson true, toJson false]
+  return Json.mkObj [
+    ("shape", shape), ("before", toJson index), ("atReplay", toJson atReplay),
+    ("warmup", toJson warmupOutput.reverse), ("steps", toJson outputs.reverse),
+    ("after", toJson [final.1, final.2]),
+    ("trace", toJson (["iter"] ++ warmup.map (fun _ => "next") ++
+      ["iter"] ++ pulls.map (fun _ => "next"))),
+    ("signature", if minor == 12 then Json.null else toJson "($self, /)")]
+
+def reductionOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM observeReduction
+
 end MoltPython.Spec.EnumerateProtocol
