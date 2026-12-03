@@ -1163,16 +1163,19 @@ def test_release_source_python_admits_dependencies_without_site_startup(
     dependencies.mkdir()
     ambient = tmp_path / "ambient"
     ambient.mkdir()
-    (dependencies / "selected_dependency.py").write_text("value = 42\n")
-    (dependencies / "exec-on-site.pth").write_text(
-        "import sys; sys.exit('unexpected site startup')\n"
+    (dependencies / "selected_dependency.py").write_text(
+        "value = 42\n", encoding="utf-8"
     )
-    (ambient / "ambient_dependency.py").write_text("value = 0\n")
+    (dependencies / "exec-on-site.pth").write_text(
+        "import sys; sys.exit('unexpected site startup')\n", encoding="utf-8"
+    )
+    (ambient / "ambient_dependency.py").write_text("value = 0\n", encoding="utf-8")
     (source / "main.py").write_text(
         "import importlib.util\n"
         "from selected_dependency import value\n"
         "assert importlib.util.find_spec('ambient_dependency') is None\n"
-        "print(value)\n"
+        "print(value)\n",
+        encoding="utf-8",
     )
     monkeypatch.setattr(
         git_source_snapshot.sysconfig, "get_path", lambda _: dependencies
