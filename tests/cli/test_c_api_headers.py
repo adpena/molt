@@ -178,6 +178,45 @@ int probe(void) { return (int)sizeof(PyObject); }
 
 
 @pytest.mark.parametrize("transport", ["source-linked", "source-host", "abi-linked"])
+def test_unicode_inquiries_accept_concrete_extension_pointers(
+    tmp_path: Path, transport: str
+) -> None:
+    clang = shutil.which("clang")
+    if clang is None:
+        pytest.skip("clang is required for C-API header compilation")
+    root = Path(__file__).resolve().parents[2]
+    header = "Python.h" if transport == "abi-linked" else "molt/Python.h"
+    probe = tmp_path / "unicode_inquiries.c"
+    probe.write_text(
+        f"#include <{header}>\n"
+        + (
+            "typedef PyUnicodeObject ExtensionUnicode;\n"
+            if transport == "abi-linked"
+            else "typedef struct ExtensionUnicode ExtensionUnicode;\n"
+        )
+        + "Py_ssize_t probe(ExtensionUnicode *value) {\n"
+        "    return PyUnicode_GET_LENGTH(value) + PyUnicode_IS_ASCII(value);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    includes = _source_extension_include_dirs_for_abi_tier(
+        molt_root=root,
+        abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+    )
+    command = [clang, "-std=c11", "-Werror=incompatible-pointer-types"]
+    command.extend(f"-I{path}" for path in includes)
+    if transport == "source-host":
+        command.append("-DMOLT_EXTENSION_HOST_ABI")
+    result = run_cli_test_process(
+        [*command, "-fsyntax-only", str(probe)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("transport", ["source-linked", "source-host", "abi-linked"])
 @pytest.mark.parametrize(
     ("selector", "diagnostic"),
     [
