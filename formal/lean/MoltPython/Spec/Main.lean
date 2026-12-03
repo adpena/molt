@@ -185,6 +185,7 @@ private def response (args : Json) : Except String Json := do
     | "buffer.release_origin" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.originOutputs
     | "buffer.acquire" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.acquireOutputs
     | "buffer.strided_write" => args.getObjValAs? (List Json) "inputs" >>= BufferGeometry.outputs
+    | "buffer.view_values" => args.getObjValAs? (List Json) "inputs" >>= BufferGeometry.viewValuesOutputs
     | "tir.frame_home_receipt" => args.getObjValAs? (List Json) "inputs" >>= FrameHomeReceipt.outputs
     | "import.from_resolution" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.resolutionOutputs
     | "import.from_bindings" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bindingOutputs

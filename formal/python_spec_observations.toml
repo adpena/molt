@@ -1197,3 +1197,15 @@ model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
 checker = "formal/tests/check_python_dict_update.py"
 reference_operation = "dict.update_admission"
 next = "The checker isolates fresh keys acquisition and partial mutation; verify adapter scopes and actual compiled output separately."
+
+[[fixtures]]
+path = "tests/differential/basic/rich_comparison_value_custody.py"
+sha256 = "57b6eb66f5039dc804e3107ecbd51216edb3cf6e28394af260a6496872345413"
+
+[[fixtures.observations]]
+id = "buffer.exact-integer-view-values"
+description = "The buffer-wide observation compares signed and unsigned wide integers as typed elements without a floating conversion."
+model = "formal/lean/MoltPython/Spec/BufferGeometry.lean"
+checker = "formal/tests/check_python_buffer_strided_write.py"
+reference_operation = "buffer.view_values"
+next = "Run the exact compiled fixture on both targets; this observation does not classify floating comparison, NaN identity, release, or the entire fixture."

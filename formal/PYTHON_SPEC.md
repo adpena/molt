@@ -1257,6 +1257,15 @@ versions, not arbitrary exporter code or compiled Molt behavior. See
 [CPython's slice unpacking](https://github.com/python/cpython/blob/v3.15.2/Objects/sliceobject.c)
 and [memoryview slice creation](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L2696-L2704).
 
+`buffer.view_values` reuses the same slice positions to compare logical shapes
+and typed elements rather than raw storage bytes. The executable domain covers
+live integer views with formats B, b, H, q and Q, one-byte bytes elements with
+format c, and bounded contiguous rank-two B views. One-dimensional containment
+checks a typed element, not a byte subsequence. Floating formats, released
+views, indirect buffers, arbitrary exporters and native extension ABI behavior
+are outside these cases. The reference is the [CPython memoryview
+implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c).
+
 When every modeled destination byte is disjoint from every source byte, the
 same module proves streaming agrees with a snapshot. That is an optimization
 obligation, not a claim that Rust currently uses it. Before using it for native

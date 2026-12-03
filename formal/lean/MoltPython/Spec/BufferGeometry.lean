@@ -128,4 +128,73 @@ private def probe (row : Json) : Except String Json := do
     toJson (gather (if alias then after else external) src)]
 
 def outputs (inputs : List Json) : Except String (List Json) := inputs.mapM probe
+
+/-! Bounded typed-view value operations share the same slice positions as
+strided writes. The leaf is a Python integer or a one-byte Python bytes
+object, not a comparison of the backing memory representation. -/
+private inductive ViewAtom where
+  | integer (value : Int)
+  | character (byte : Int)
+  deriving DecidableEq
+
+private structure LogicalView where
+  shape : List Nat
+  atoms : List ViewAtom
+
+private def decodeLogicalView (row : Json) : Except String LogicalView := do
+  let format ← row.getObjValAs? String "format"
+  let items ← row.getObjValAs? (List Int) "items"
+  let shape ← row.getObjValAs? (List Nat) "shape"
+  let slice ← decode (← row.getObjVal? "slice")
+  let admissible := match format with
+    | "B" | "c" => fun n => 0 ≤ n && n ≤ 255
+    | "b" => fun n => -128 ≤ n && n ≤ 127
+    | "H" => fun n => 0 ≤ n && n ≤ 65535
+    | "q" => fun n => -9223372036854775808 ≤ n && n ≤ 9223372036854775807
+    | "Q" => fun n => 0 ≤ n && n ≤ 18446744073709551615
+    | _ => fun _ => false
+  if !["B", "c", "b", "H", "q", "Q"].contains format ||
+      items.length > 12 || !(items.all admissible) then
+    throw "unsupported view format, element or extent"
+  let atoms := items.map (if format == "c" then ViewAtom.character else ViewAtom.integer)
+  if shape.isEmpty then
+    let sites := positions items.length slice
+    return ⟨[sites.length], sites.filterMap fun index => atoms[index]?⟩
+  else
+    let [height, width] := shape | throw "only a bounded rank-two cast is modeled"
+    if format != "B" || height == 0 || width == 0 || height * width != items.length ||
+        slice.start.isSome || slice.stop.isSome || slice.step != 1 then
+      throw "unsupported rank-two cast geometry"
+    return ⟨shape, atoms⟩
+
+private def viewValuesEqual (left right : LogicalView) : Bool :=
+  left.shape == right.shape && decide (left.atoms = right.atoms)
+
+private theorem different_shape_never_compares_equal (left right : LogicalView)
+    (h : left.shape ≠ right.shape) : viewValuesEqual left right = false := by
+  simp [viewValuesEqual, h]
+
+private def viewValuesProbe (row : Json) : Except String Json := do
+  let kind ← row.getObjValAs? String "kind"
+  let left ← decodeLogicalView (← row.getObjVal? "view")
+  if kind == "compare" then
+    let right ← decodeLogicalView (← row.getObjVal? "other")
+    let equal := viewValuesEqual left right
+    return toJson [equal, !equal]
+  else if kind == "contains" then
+    if left.shape.length != 1 then throw "only one-dimensional containment is modeled"
+    let needle ← row.getObjVal? "needle"
+    let needleKind ← needle.getObjValAs? String "kind"
+    let value ← needle.getObjValAs? Int "value"
+    let atom ← match needleKind with
+      | "integer" => pure (ViewAtom.integer value)
+      | "character" =>
+        if value < 0 || value > 255 then throw "character must be one byte"
+        else pure (ViewAtom.character value)
+      | _ => throw "unknown view needle"
+    return toJson (left.atoms.any fun item => decide (item = atom))
+  else throw "unknown view value operation"
+
+def viewValuesOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM viewValuesProbe
 end MoltPython.Spec.BufferGeometry
