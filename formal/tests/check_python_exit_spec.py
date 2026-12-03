@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply
+from conformance_evidence import compare_rows, read_reply, record_reference_pass
 
 GLOBAL = """
 class Held:
@@ -129,6 +129,7 @@ sys.exit({argument})
 def result_probes():
     requests = [
         (None, "noValue"),
+        (4, {"code": {"status": 4}}),
         (7, {"code": {"status": 7}}),
         ("requested stop", {"message": {"text": "requested stop"}}),
     ]
@@ -163,7 +164,14 @@ def check(executable, operation, cases):
                            encoding="utf-8")
         result = subprocess.run([executable, request], capture_output=True, text=True, timeout=20)
         actual = read_reply(executable, operation, result, len(inputs))
-        compare_rows(executable, operation, inputs, [subprocess_result(code) for code, _ in cases], actual)
+        expected = [subprocess_result(code) for code, _ in cases]
+        compare_rows(executable, operation, inputs, expected, actual)
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(executable, operation, inputs, expected, actual, [
+        script, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "ProcessExit.lean",
+    ])
     print(f"{len(inputs)} {operation} traces matched CPython {sys.version.split()[0]}")
 
 

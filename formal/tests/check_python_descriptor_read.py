@@ -15,7 +15,10 @@ from class_annotation_reference import cases as class_annotation_cases, observe 
 from descriptor_write_reference import observe_write, write_cases
 
 
-CLASS_REFERENCE_SOURCES = {
+REFERENCE_SOURCES = {
+    "object.descriptor_read": ("descriptor_reference.py", "DescriptorRead.lean"),
+    "object.class_descriptor_read": ("descriptor_reference.py", "DescriptorRead.lean"),
+    "object.descriptor_write": ("descriptor_write_reference.py", "DescriptorRead.lean"),
     "object.class_hooks": ("class_hook_reference.py", "ClassHooks.lean", "CallBinding.lean"),
     "object.class_bases": ("class_bases_reference.py", "ClassBases.lean"),
     "object.class_cell": ("class_cell_reference.py", "ClassCell.lean"),
@@ -39,12 +42,15 @@ def check(checker, op, rows, oracle, malformed):
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
-    if op in CLASS_REFERENCE_SOURCES:
+    if op in REFERENCE_SOURCES:
         script = Path(__file__).resolve()
         spec = script.parents[1] / "lean/MoltPython/Spec"
-        reference, *models = CLASS_REFERENCE_SOURCES[op]
+        reference, *models = REFERENCE_SOURCES[op]
+        references = [script.with_name(reference)]
+        if op == "object.descriptor_write":
+            references.append(script.with_name("descriptor_reference.py"))
         record_reference_pass(checker, op, rows, expected, reply, [
-            script, script.with_name(reference), script.with_name("conformance_evidence.py"),
+            script, *references, script.with_name("conformance_evidence.py"),
             spec / "Main.lean", *(spec / model for model in models),
         ])
     print(f"{len(rows)} {op} traces matched CPython {sys.version.split()[0]}; "

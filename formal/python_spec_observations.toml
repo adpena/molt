@@ -407,7 +407,8 @@ sha256 = "02d476e1793b4067126440be3de3536a5911ba2594221a131931992f6ca1eaf8"
 
 [[fixtures.observations]]
 id = "object.metaclass-descriptor-read-precedence"
-description = "Prefer a class attribute to a metaclass nondata descriptor; observe the separate stronger metaclass data descriptor rule."
+reference_operation = "object.class_descriptor_read"
+description = "A plain class attribute wins over a non-data metaclass descriptor of the same name. The fixture does not exercise a data metaclass descriptor."
 model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Verify compiled runtime and native guards without merging this with instance-field semantics."
@@ -1376,3 +1377,51 @@ description = "For built-in integers, dividing the signed 64-bit minimum by nega
 model = "formal/lean/MoltPython/Spec/IntDivMod.lean"
 checker = "formal/tests/check_python_spec.py"
 next = "Run this fixture on native and Wasm. The reference does not establish the compiled narrow/wide lowering or error diagnostics."
+
+[[fixtures]]
+path = "tests/differential/basic/descriptor_data_nondata_precedence.py"
+sha256 = "9d3a4ff3c10c72c7a6369c653c0bfb4b855647c29ebfde8e73480eba0276c791"
+
+[[fixtures.observations]]
+id = "object.descriptor-data-vs-instance-read"
+reference_operation = "object.descriptor_read"
+description = "An instance dictionary entry shadows a non-data descriptor, while a data descriptor wins over an instance entry of the same name. No descriptor callback identity or mutation claim."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev."
+
+[[fixtures]]
+path = "tests/differential/basic/descriptor_delete.py"
+sha256 = "b3c592500a2207948fa70f989e2aae46c1849074f72fd625fbf2aa3559805bce"
+
+[[fixtures.observations]]
+id = "object.descriptor-delete-dispatch"
+reference_operation = "object.descriptor_write"
+description = "Deleting WithDesc.d invokes the class descriptor's delete hook without requiring an instance dictionary entry of that name. The hook's separate marker effect is visible; this association does not cover property or callable-descriptor cases."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev and compare the first output line."
+
+[[fixtures]]
+path = "tests/differential/stdlib/atexit_register_builtin_callables.py"
+sha256 = "8612ef798ef6c1288ac469066bab3e0304697c7553ad8bc011c67de2aa33ed82"
+
+[[fixtures.observations]]
+id = "process.atexit-reverse-mixed-registration"
+reference_operation = "process.exit"
+description = "After normal main completion the most recently registered surviving print callback emits first; then all three earlier surviving print callbacks run. The fixture tests more than this association, including builtin reference retention."
+model = "formal/lean/MoltPython/Spec/ProcessExit.lean"
+checker = "formal/tests/check_python_exit_spec.py"
+next = "Run the exact fixture on native and compare normal completion. Unregister semantics, equal registration, and immediate exits are not this link."
+
+[[fixtures]]
+path = "tests/differential/stdlib/sys_exit_code_and_args.py"
+sha256 = "6dd551f8c913799a5f396418ed26481e2ea9fc4088c72c311970ce1c8ec9d863"
+
+[[fixtures.observations]]
+id = "process.systemexit-exact-int-status"
+reference_operation = "process.exit_result"
+description = "The final uncaught built-in integer sys.exit(4) supplies process status 4, with no stderr cleanup diagnostic. The earlier handled exception construction cases are not part of this association."
+model = "formal/lean/MoltPython/Spec/ProcessExit.lean"
+checker = "formal/tests/check_python_exit_spec.py"
+next = "Run the exact native subprocess and compare its actual exit status; integer conversion, stderr formatting and flush failures are separate controls."
