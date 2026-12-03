@@ -465,7 +465,7 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
     ) -> None:
         name = MoltValue(self.next_var(), type_hint="str")
         self.emit(MoltOp(kind="CONST_STR", args=[class_name], result=name))
-        self._emit_intrinsic_call(
+        self._emit_runtime_call(
             "molt_class_verify_cell", [name, cell, result], type_hint="None"
         )
 

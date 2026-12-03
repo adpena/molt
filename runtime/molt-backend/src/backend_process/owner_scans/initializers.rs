@@ -202,7 +202,7 @@ impl OwnerSession {
         for row in &request.modules {
             let module = &row.context;
             let input = &row.source;
-            if !names.insert(&module.module)
+            if !names.insert(module.module.clone())
                 || !is_sha256(&input.key)
                 || !input.support_roots.is_empty()
                 || input

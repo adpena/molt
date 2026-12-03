@@ -25,7 +25,11 @@ pub(super) fn admit(
 fn tree(bytes: &[u8], target: TargetMinor) -> Option<Tree> {
     let text = std::str::from_utf8(bytes).ok()?;
     let parsed = parse_module(text, target).ok()?;
-    Some(lower::lower_module(parsed.parsed.syntax(), text))
+    Some(lower::lower_module(
+        parsed.parsed.syntax(),
+        text,
+        parsed.target,
+    ))
 }
 
 fn read_source(path: &str, limit: usize, digest: &str) -> Option<Vec<u8>> {
