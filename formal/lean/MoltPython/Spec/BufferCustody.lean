@@ -162,13 +162,13 @@ private def originProbe (row : Json) : Except String Json := do
   let owner ← row.getObjValAs? String "owner"
   let mode ← row.getObjValAs? String "supplied"
   if !["bytearray", "array", "view"].contains owner ||
-      !["origin", "constructor", "foreign", "slice", "clone", "not-view",
-        "already-released", "wrong-owner"].contains mode then
+      !["origin", "constructor", "foreign", "foreign-constructor", "slice", "clone",
+        "not-view", "already-released", "wrong-owner"].contains mode then
     throw "unsupported direct buffer release scenario"
   let direct : View := ⟨0, none, 0⟩
   let receiver := if mode == "wrong-owner" then 1 else 0
-  let exporter := if mode == "foreign" || (owner == "view" && mode == "constructor")
-    then 1 else 0
+  let exporter := if ["foreign", "foreign-constructor"].contains mode ||
+      (owner == "view" && mode == "constructor") then 1 else 0
   let supplied := if ["origin", "already-released", "wrong-owner"].contains mode then direct
     else ⟨1, none, if mode == "slice" then 1 else 0⟩
   let views := [direct, supplied]

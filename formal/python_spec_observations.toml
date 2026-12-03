@@ -66,10 +66,11 @@ sha256 = "36f12a3a48c161261970f54c09c009e7bccd679e60f343179f7ee484df5974c5"
 
 [[fixtures.observations]]
 id = "bool.operand-selection"
-description = "Return the selected operand and skip unreached operand effects."
-model = "formal/lean/MoltPython/Semantics/EvalExpr.lean"
+reference_operation = "expression.bool_trace"
+description = "A decisive built-in bool is returned by and/or, skipping the right-hand side effect. The fixture does not instrument truth-test callbacks."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
 checker = "formal/tests/check_python_expr_spec.py"
-next = "Run the guarded product pilot on admitted targets."
+next = "Replay the same source at linux-x86_64-py315-cpython-language-gil-native-dev; truth-hook effects need a separate witness."
 
 [[fixtures]]
 path = "tests/differential/basic/pep570_posonly_args.py"
@@ -913,6 +914,14 @@ checker = "formal/tests/check_python_bytes_join.py"
 reference_operation = "builtin.bytes_join_custody"
 next = "Verify compiled native and Wasm, and extend the existing buffer model to separately scoped failure cleanup with multiple acquired exporters."
 
+[[fixtures.observations]]
+id = "array.direct-buffer-release-provenance"
+description = "The built-in array release accepts its own directly acquired live buffer and raises ValueError for a separately constructed view of foreign bytes; the fixture does not check reads after direct release."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_buffer_release_origin.py"
+reference_operation = "buffer.release_origin"
+next = "Run the existing compiled array observations on native and Wasm. Other exporters, alias lifetimes and retention are separate checks."
+
 [[fixtures]]
 path = "tests/differential/basic/class_inline_construction.py"
 sha256 = "77ee688fdfa7825818ceee73715682bea61578560d425d30693c1d318c3a68ca"
@@ -1289,3 +1298,27 @@ description = "A live weak proxy forwards a plain field read and an immediate bo
 model = "formal/lean/MoltPython/Spec/WeakrefObservation.lean"
 checker = "formal/tests/check_python_weakref_proxy.py"
 next = "Run the same existing fixture at linux-x86_64-py315-cpython-language-gil-native-dev; dead proxy access, hash and mixed comparison require a separate fixture and product receipt."
+
+[[fixtures]]
+path = "tests/differential/basic/compare_rich_result_passthrough.py"
+sha256 = "f11941a3b1f0e3b5143d2268b63cfd62d6308c08a86075d0334277cd3496e01e"
+
+[[fixtures.observations]]
+id = "compare.rich-chain-truth-and-result-selection"
+reference_operation = "expression.rich_compare"
+description = "Only the first rich result is truth-tested in chain_true and chain_false, preserving the selected final or short-circuit result. Operand evaluation order and dispatch fallback are not claimed."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_expr_spec.py"
+next = "Replay the same source at linux-x86_64-py315-cpython-language-gil-native-dev."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_suppress_in_finally.py"
+sha256 = "a903e75405da1da5f802a9bf66054ea0017e8db4a4a951fbec30ab9c42a4a5cc"
+
+[[fixtures.observations]]
+id = "finally.raise-from-none-keeps-context"
+reference_operation = "control.finally_exception"
+description = "A fresh raise from None in finally keeps the pending exception as context, leaves cause None and suppresses context display. The fixture does not directly inspect active exception identity."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_finally_spec.py"
+next = "Replay the same source at linux-x86_64-py315-cpython-language-gil-native-dev."

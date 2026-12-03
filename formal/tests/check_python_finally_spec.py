@@ -9,7 +9,7 @@ import tempfile
 import warnings
 from pathlib import Path
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
 def token(kind: str, payload: str | None = None) -> dict[str, str]:
@@ -258,8 +258,8 @@ def main() -> None:
             [checker, request], capture_output=True, text=True, timeout=20, check=False,
         )
         outcomes = read_reply(checker, "control.finally_exception", result, len(link_inputs))
-        compare_rows(checker, "control.finally_exception", link_inputs,
-                     [cpython_exception(case) for case in link_inputs], outcomes)
+        link_expected = [cpython_exception(case) for case in link_inputs]
+        compare_rows(checker, "control.finally_exception", link_inputs, link_expected, outcomes)
         invalid = {"ambient": None, "pending": None, "cleanup": {"kind": "reraise"}}
         request.write_text(json.dumps({
             "version": 1, "operation": "control.finally_exception", "inputs": [invalid],
@@ -267,6 +267,14 @@ def main() -> None:
         rejected = subprocess.run([checker, request], capture_output=True, timeout=20)
         require_equal(checker, "control.finally_exception", invalid, 2,
                       rejected.returncode, kind="protocol_error")
+        script = Path(__file__).resolve()
+        spec = script.parents[1] / "lean/MoltPython/Spec"
+        record_reference_pass(checker, "control.finally_exception", link_inputs,
+                              link_expected, outcomes, [
+                                  script, script.with_name("conformance_evidence.py"),
+                                  spec / "Main.lean", spec / "ControlProtocol.lean",
+                                  spec / "CellStore.lean", spec / "StatementExit.lean",
+                              ])
         activation_cases = list(itertools.product([None, "caller1"], [None, "caller2"], [False, True]))
         activation_inputs = [activation_events(*case) for case in activation_cases]
         request.write_text(json.dumps({

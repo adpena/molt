@@ -8,7 +8,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
 def node(tag, **fields):
@@ -344,6 +344,15 @@ def main():
         malformed = {"ops": ["<"], "operands": []}
         require_equal(executable, "expression.compare_trace", malformed, 2,
                       run([malformed], "expression.compare_trace").returncode, kind="protocol_error")
+        script = Path(__file__).resolve()
+        molt_python = script.parents[1] / "lean/MoltPython"
+        expression_sources = [
+            script, script.with_name("conformance_evidence.py"),
+            molt_python / "Spec/Main.lean", molt_python / "Spec/ExpressionProtocol.lean",
+            molt_python / "Semantics/EvalExpr.lean", molt_python / "Env.lean",
+            molt_python / "Values.lean", molt_python / "Syntax.lean",
+            molt_python / "Spec/IntDivMod.lean",
+        ]
         bool_inputs, bool_expected = [], []
         for op, operands in boolean_trace_cases():
             labels = [f"operand-{i}" for i in range(len(operands))]
@@ -358,6 +367,8 @@ def main():
         malformed = {"op": "and", "operands": []}
         require_equal(executable, "expression.bool_trace", malformed, 2,
                       run([malformed], "expression.bool_trace").returncode, kind="protocol_error")
+        record_reference_pass(executable, "expression.bool_trace", bool_inputs,
+                              bool_expected, outcomes, expression_sources)
         flow_inputs, flow_expected = [], []
         for tree, scripts in nested_boolean_cases():
             control, syntax = flow_expression(tree)
@@ -400,6 +411,8 @@ def main():
         malformed = dict(rich_inputs[0], results=[])
         require_equal(executable, "expression.rich_compare", malformed, 2,
                       run([malformed], "expression.rich_compare").returncode, kind="protocol_error")
+        record_reference_pass(executable, "expression.rich_compare", rich_inputs,
+                              rich_expected, outcomes, expression_sources)
     print(f"CPython {sys.version.split()[0]}: {len(rich_expected)} rich comparison traces")
     print(f"CPython {sys.version.split()[0]}: {len(flow_expected)} nested Boolean traces")
     print(f"CPython {sys.version.split()[0]}: {len(bool_expected)} Boolean evaluation and truth traces")

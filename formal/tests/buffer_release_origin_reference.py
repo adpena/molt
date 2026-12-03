@@ -7,8 +7,8 @@ def cases():
     return (dict(owner=owner, supplied=supplied)
             for owner, supplied in product(
                 ("bytearray", "array", "view"),
-                ("origin", "constructor", "foreign", "slice", "clone", "not-view",
-                 "already-released", "wrong-owner")))
+                ("origin", "constructor", "foreign", "foreign-constructor", "slice",
+                 "clone", "not-view", "already-released", "wrong-owner")))
 
 
 def make(kind):
@@ -34,6 +34,9 @@ def observe(row):
         supplied = other.__buffer__(0)
     elif mode == "constructor":
         supplied = memoryview(owner)
+    elif mode == "foreign-constructor":
+        # The payload is identical. Only exporter identity differs.
+        supplied = memoryview(b"abc")
     elif mode == "slice":
         supplied = direct[1:]
     elif mode == "clone":
