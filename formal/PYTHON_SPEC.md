@@ -2332,6 +2332,26 @@ without the extra lookup; it does not change the separate keyword protocol.
 See [PEP 584](https://peps.python.org/pep-0584/) and CPython
 `Objects/dictobject.c` (`dict_update_arg`, `dict_merge`).
 
+`dict.union_admission` composes the same storage and mapping cases for
+binary `dict | dict`, with one watched dictionary operand at a time.
+Copying the left operand selects storage or a mapping-only path without
+the first positional lookup. Merging the right operand uses positional
+update admission, even if an inherited iterator then allows storage.
+For a dict subclass with an overridden iterator, an original
+`AttributeError` fetching `keys` propagates from the left copy but selects
+sequence-of-pairs fallback on the right. Once the right mapping is
+admitted, loss of its `keys` attribute on the second lookup is an error,
+not a fallback. Successful operations produce a fresh exact dict; its
+order preserves earlier key positions and its values use the last
+successful write. Source dictionaries stay unchanged in these bounded
+cases. The operation does not specify reflected slot dispatch, arbitrary
+mappings, or public mutation via reentrant callbacks. See [PEP 584] and
+CPython [`Objects/dictobject.c`][cpython-union] (`_PyDict_Or`,
+`anydict_copy_untracked`, `dict_update_arg`).
+
+[PEP 584]: https://peps.python.org/pep-0584/
+[cpython-union]: https://github.com/python/cpython/blob/v3.15.2/Objects/dictobject.c
+
 
 `builtin.next_protocol` specifies a bounded public `next` call without
 iterator acquisition. Only the type's `__next__` slot participates; neither

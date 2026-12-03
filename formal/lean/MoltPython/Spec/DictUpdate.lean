@@ -12,12 +12,13 @@ private inductive Destination where
   deriving DecidableEq
 
 private inductive Stop where
-  | userError | missingAfterAdmission | badPair
+  | userError | missingAfterAdmission | originalMissing | badPair
 
 private inductive Source where
   | firstError | secondError | secondMissing
   | keyError | itemError | mapping | pairs | badPairs
   | exactDict | subclassStorage | subclassMissing | subclassError | subclassIterator
+  | iteratorMissing
   deriving DecidableEq
 
 private inductive Key where
@@ -48,20 +49,24 @@ private def failure (stop : Stop) : List String :=
   match stop with
   | .userError => ["raise", "RuntimeError", "same"]
   | .missingAfterAdmission => ["raise", "AttributeError", "missing"]
+  | .originalMissing => ["raise", "AttributeError", "same"]
   | .badPair => ["raise", "ValueError", "dictionary update sequence element #1 has length 1; 2 is required"]
 
 private def sourceUpdate (mode : Source) (strict : Bool := false) : List String × Entries × Option Stop :=
   let admitted := if strict then ["lookup0"] else ["lookup0", "lookup1"]
   let names := admitted ++ ["call", "key-x", "key-y"]
+  let succeeded : List String × Entries × Option Stop := (names ++ ["get-x", "get-y"], [keyed "x" 2, keyed "y" 2], none)
   match mode with
   | .firstError => (["lookup0"], [], some .userError)
-  | .secondError => (admitted, [], some .userError)
-  | .secondMissing => (admitted, [], some .missingAfterAdmission)
+  | .secondError => if strict then succeeded else (admitted, [], some .userError)
+  | .secondMissing => if strict then succeeded else (admitted, [], some .missingAfterAdmission)
   | .keyError => (admitted ++ ["call", "key-x"], [], some .userError)
   | .itemError => (names ++ ["get-x", "get-y"], [keyed "x" 2], some .userError)
-  | .mapping | .subclassIterator =>
-    (names ++ ["get-x", "get-y"], [keyed "x" 2, keyed "y" 2], none)
+  | .mapping | .subclassIterator => succeeded
   | .pairs => (["lookup0", "pair-x", "pair-y"], [keyed "x" 2, keyed "y" 3], none)
+  | .iteratorMissing =>
+    if strict then (["lookup0"], [], some .originalMissing)
+    else (["lookup0", "pair-x", "pair-y"], [keyed "x" 2, keyed "y" 3], none)
   | .badPairs => (["lookup0", "pair-x", "pair-y"], [keyed "x" 2], some .badPair)
   | .exactDict => ([], stored, none)
   | .subclassStorage => (if strict then [] else ["lookup0"], stored, none)
@@ -127,4 +132,41 @@ private def row (j : Json) : Except String Json := do
   return Json.arr #[toJson events, entriesJson visible, toJson result, newRows]
 
 def outputs (inputs : List Json) : Except String (List Json) := inputs.mapM row
+private def unionScenario : String → Except String Source
+  | "iterator-missing" => pure .iteratorMissing
+  | shape => do
+    let mode ← scenario shape
+    if [.mapping, .pairs, .badPairs].contains mode then
+      throw "binary dictionary union requires a covered dictionary operand"
+    return mode
+
+private def unionSource (mode : Source) (sourceOnLeft : Bool) :=
+  sourceUpdate mode sourceOnLeft
+
+private theorem left_copy_preserves_missing_keys_but_right_update_iterates :
+    unionSource .iteratorMissing true = (["lookup0"], [], some .originalMissing) ∧
+      unionSource .iteratorMissing false =
+        (["lookup0", "pair-x", "pair-y"], [keyed "x" 2, keyed "y" 3], none) :=
+  ⟨rfl, rfl⟩
+
+/-- Binary union works in a new destination. Only the left copy skips the
+    positional source-admission lookup; if it fails no right merge runs. -/
+private def unionRow (j : Json) : Except String Json := do
+  let minor ← j.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let mode ← j.getObjValAs? String "source" >>= unionScenario
+  let side ← j.getObjValAs? String "side"
+  if !["left", "right"].contains side then throw "unknown dictionary union source side"
+  let sourceOnLeft := side == "left"
+  let (events, inserted, failed) := unionSource mode sourceOnLeft
+  let plain : Entries := [(.pair "x" 2, 1), keyed "left" 0, keyed "x" 0]
+  let writes := if sourceOnLeft then inserted ++ plain else plain ++ inserted
+  let result := match failed with
+    | some stop => failure stop
+    | none => ["return", "new-exact-dict"]
+  let newRows := if failed.isNone then entriesJson (writes.foldl writeEntry []) else Json.null
+  return Json.arr #[toJson events, entriesJson stored, entriesJson plain, toJson result, newRows]
+
+def unionOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM unionRow
+
 end MoltPython.Spec.DictUpdate
