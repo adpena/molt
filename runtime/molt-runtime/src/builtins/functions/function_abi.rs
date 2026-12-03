@@ -1213,7 +1213,7 @@ unsafe fn prepare_function_metadata_code(
     func_ptr: *mut u8,
     code_bits: u64,
     signature: Option<crate::object::layout::PreparedCodeSignature>,
-    lexical: Option<(u64, u64, crate::object::layout::CodeExecutionKind)>,
+    lexical: Option<FunctionLexicalMetadata>,
     declaration: [u64; 2],
 ) -> Result<crate::object::layout::PreparedFunctionCode, ()> {
     unsafe {
@@ -1222,9 +1222,13 @@ unsafe fn prepare_function_metadata_code(
         )?
         .with_declaration_metadata(py, declaration[0], declaration[1])?;
         match lexical {
-            Some((freevars, cellvars, kind)) => {
-                prepared.with_lexical_metadata(py, freevars, cellvars, kind)
-            }
+            Some(metadata) => prepared.with_lexical_metadata(
+                py,
+                metadata.freevars,
+                metadata.cellvars,
+                metadata.kind,
+                metadata.protocol_flags,
+            ),
             None => Ok(prepared),
         }
     }
@@ -1253,6 +1257,14 @@ unsafe fn publish_function_metadata_code(
     }
 }
 
+#[derive(Clone, Copy)]
+struct FunctionLexicalMetadata {
+    freevars: u64,
+    cellvars: u64,
+    kind: crate::object::layout::CodeExecutionKind,
+    protocol_flags: Option<u64>,
+}
+
 /// Borrowed input views share one initializer regardless of the transport ABI.
 /// The caller keeps every edge alive across attribute writes and publication.
 struct FunctionMetadata {
@@ -1267,7 +1279,7 @@ struct FunctionMetadata {
     defaults_bits: u64,
     kwdefaults_bits: u64,
     doc_bits: u64,
-    lexical: Option<(u64, u64, crate::object::layout::CodeExecutionKind)>,
+    lexical: Option<FunctionLexicalMetadata>,
 }
 
 fn function_metadata_target(py: &PyToken<'_>, func_bits: u64) -> Option<*mut u8> {
@@ -1336,9 +1348,9 @@ fn initialize_function_metadata(
     };
 
     let code_ptr = if obj_from_bits(code_bits).is_none() {
-        if lexical
-            .is_some_and(|(_, _, kind)| kind != crate::object::layout::CodeExecutionKind::Direct)
-        {
+        if lexical.is_some_and(|metadata| {
+            metadata.kind != crate::object::layout::CodeExecutionKind::Direct
+        }) {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
@@ -1390,9 +1402,14 @@ fn initialize_function_metadata(
     }
 
     if code_ptr.is_none()
-        && let Some((freevars, cellvars, _)) = lexical
+        && let Some(metadata) = lexical
         && unsafe {
-            crate::object::layout::validate_code_lexical_metadata(_py, None, freevars, cellvars)
+            crate::object::layout::validate_code_lexical_metadata(
+                _py,
+                None,
+                metadata.freevars,
+                metadata.cellvars,
+            )
         }
         .is_err()
     {
@@ -1572,7 +1589,12 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
                 defaults_bits: metadata[8],
                 kwdefaults_bits: metadata[9],
                 doc_bits: metadata[10],
-                lexical: Some((metadata[12], metadata[13], execution_kind)),
+                lexical: Some(FunctionLexicalMetadata {
+                    freevars: metadata[12],
+                    cellvars: metadata[13],
+                    kind: execution_kind,
+                    protocol_flags: None,
+                }),
             },
             code_bits,
             bind_kind_bits,

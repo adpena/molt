@@ -1,7 +1,7 @@
 //! Materialize a source callable's static facts only when its code slot is empty.
 
 use super::{
-    FunctionMetadata,
+    FunctionLexicalMetadata, FunctionMetadata,
     declaration_wire_generated::{Declaration, Names},
     function_metadata_target, function_set_globals_from_module_name, initialize_function_metadata,
     set_function_declaration_attributes,
@@ -73,7 +73,7 @@ impl Declaration<'_> {
     ) -> Option<Owned<'a, 'py>> {
         let filename = own_ptr(py, alloc_string(py, self.filename))?;
         let names = self.code_names.allocate(py)?;
-        let code = own_ptr(
+        own_ptr(
             py,
             alloc_code_obj(
                 py,
@@ -87,8 +87,10 @@ impl Declaration<'_> {
                 u64::from(self.posonly),
                 u64::from(self.keyword_only),
             ),
-        )?;
-        let code_ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
+        )
+    }
+
+    fn protocol_flags(&self) -> u64 {
         let mut flags = if self.future_annotations {
             CO_FUTURE_ANNOTATIONS
         } else {
@@ -100,11 +102,7 @@ impl Declaration<'_> {
         if self.has_docstring {
             flags |= CO_HAS_DOCSTRING;
         }
-        // Creating the code happens before its first external edge, so the
-        // complete execution policy can be published here without ambiguity.
-        unsafe { code_publish_policy(code_ptr, self.execution, flags) }
-            .expect("fresh compiled code");
-        Some(code)
+        flags
     }
 
     fn create_namespace_code<'a, 'py>(
@@ -138,6 +136,8 @@ impl Declaration<'_> {
             code_set_scope_kind(ptr, scope);
             code_publish_declaration_metadata(py, ptr, qualname.bits(), MoltObject::none().bits())
                 .ok()?;
+            code_publish_policy(ptr, self.execution, self.protocol_flags())
+                .expect("fresh namespace code");
         }
         Some(code)
     }
@@ -209,7 +209,12 @@ impl Declaration<'_> {
                 defaults_bits: defaults,
                 kwdefaults_bits: keyword_defaults,
                 doc_bits: doc.as_ref().map_or(none, Owned::bits),
-                lexical: Some((freevars.bits(), cellvars.bits(), self.execution)),
+                lexical: Some(FunctionLexicalMetadata {
+                    freevars: freevars.bits(),
+                    cellvars: cellvars.bits(),
+                    kind: self.execution,
+                    protocol_flags: Some(self.protocol_flags()),
+                }),
             },
             code.bits(),
             none,

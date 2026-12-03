@@ -953,7 +953,7 @@ pub(crate) unsafe fn prepare_function_code_bits(
             code: None,
             signature: None,
             lexical: None,
-            execution_kind: None,
+            code_policy: None,
             declaration: None,
         };
         if let Some(code_ptr) = obj_from_bits(bits).as_ptr()
@@ -1000,7 +1000,7 @@ pub(crate) struct PreparedFunctionCode {
     code: Option<(*mut u8, CodeCallableIdentity)>,
     signature: Option<PreparedCodeSignature>,
     lexical: Option<[u64; 2]>,
-    execution_kind: Option<CodeExecutionKind>,
+    code_policy: Option<(CodeExecutionKind, u64)>,
     declaration: Option<PreparedCodeDeclaration>,
 }
 
@@ -1034,6 +1034,7 @@ impl PreparedFunctionCode {
         freevars: u64,
         cellvars: u64,
         kind: CodeExecutionKind,
+        protocol_flags: Option<u64>,
     ) -> Result<Self, ()> {
         unsafe {
             let (ptr, _) = self.code.expect("lexical metadata requires a code object");
@@ -1046,8 +1047,18 @@ impl PreparedFunctionCode {
                 );
                 return Err(());
             }
+            let published_flags = code_protocol_flags(ptr);
+            let flags = protocol_flags.unwrap_or(published_flags);
+            if code_published_execution_kind(ptr).is_some() && flags != published_flags {
+                crate::raise_exception::<u64>(
+                    py,
+                    BuiltinExc::TypeError,
+                    "code protocol flags are already published",
+                );
+                return Err(());
+            }
             self.lexical = Some([freevars, cellvars]);
-            self.execution_kind = Some(kind);
+            self.code_policy = Some((kind, flags));
             Ok(self)
         }
     }
@@ -1075,9 +1086,9 @@ impl PreparedFunctionCode {
                     displaced_lexical =
                         publish_code_lexical_metadata_deferred(py, code_ptr, lexical);
                 }
-                if let Some(kind) = self.execution_kind {
-                    code_publish_execution_kind(code_ptr, kind)
-                        .expect("prepared code execution kind remains valid without callbacks");
+                if let Some((kind, flags)) = self.code_policy {
+                    code_publish_policy(code_ptr, kind, flags)
+                        .expect("prepared code policy remains valid without callbacks");
                 }
                 code_publish_callable_identity_unchecked(code_ptr, identity);
             }
