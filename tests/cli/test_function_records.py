@@ -4,6 +4,7 @@ from dataclasses import fields
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 from typing import Any
@@ -669,7 +670,11 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         read_module_initializer(
             tmp_path, request, result, source, target_minor=12, platform="darwin"
         )
+    before = path.stat()
     path.write_text("value = 8\n", encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    edited = path.stat()
+    assert (edited.st_size, edited.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
     new_key = hashlib.sha256(path.read_bytes()).hexdigest()
     new_request = msgspec.structs.replace(
         request, source=msgspec.structs.replace(request.source, key=new_key)

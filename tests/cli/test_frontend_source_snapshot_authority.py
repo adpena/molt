@@ -1045,7 +1045,7 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
     from molt.cli import frontend_pipeline
 
     source = tmp_path / "dependency.py"
-    content = b"VALUE = 1\n"
+    content = b"if True:\n    VALUE = 1\n"
     source.write_bytes(content)
     snapshot = PythonSourceSnapshot.capture(source)
     graph = {"dependency": source}
@@ -1075,7 +1075,7 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
         assert captured.content == content
         seen.append(captured)
         before = path.stat()
-        path.write_bytes(b"VALUE = 2\n")
+        path.write_bytes(b"if True:\n    VALUE = 2\n")
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         if syntax_stub:
             raise SyntaxError("invalid captured source")

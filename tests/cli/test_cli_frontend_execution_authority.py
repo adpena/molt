@@ -252,7 +252,11 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
         json_output=True,
     )
     assert issue is None
-    assert totals == counts
+    assert totals == {
+        **counts,
+        "python_module_initializers": 1,
+        "python_modules_visited": 1,
+    }
     cached_totals: Counter[str] = Counter()
     cached_state = _FrontendIntegrationState(functions=[], known_classes={})
     from molt.cli.models import _FrontendModuleResultTimings
@@ -280,6 +284,7 @@ def test_parallel_persistence_seeds_follow_parent_received_body_owners(
     assert cached_totals == {
         "cached_modules": 1,
         "cached_bodies": counts["python_bodies"],
+        "python_module_initializers": 1,
     }
     assert state.module_lowering_inputs == {"m": context}
     assert all(
