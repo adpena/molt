@@ -36,9 +36,9 @@ binding two-job, 6/24/48 GiB limits, timeouts and isolated spinning-loop procedu
    qualified source-rebuilt extension or a Rust provider with thin Python glue. A
    Molt-authored Python rewrite of a Python module is a defect: a second semantics that drifts (2026-11-09 audit: 142 rewrites and 261 stubs;
    `asyncio/__init__.py` is 2,153 Molt lines where CPython ships 47).
-2. **Part of the program.** Whole-program analysis spans user code and the stdlib: dead code
-   is removed at function, class and attribute granularity, stdlib functions are specialized to
-   their call sites' types, and inlining crosses the boundary.
+2. **Part of the program.** Whole-program reachability spans user code and the stdlib. It keeps
+   unreachable providers and members out of the build. Cross-module inlining and typed
+   specialization consume the same facts when correctness and cost justify additional work.
 3. **Summaries, not reanalysis.** Each module gets a content-addressed interprocedural summary
    (effects, return types, written globals and attributes, init purity). Whole-program analysis
    reads summaries, so a no-change rebuild stays at the Cargo, Go and uv bar.
@@ -51,8 +51,9 @@ binding two-job, 6/24/48 GiB limits, timeouts and isolated spinning-loop procedu
 6. **Static binding.** An intrinsic is bound by typed id, never by name. A simple operation (len
    of an exact list, isinstance on an exact type) is a late-TIR expansion every backend inlines; a
    runtime call is kept for real work.
-7. **Two tiers, one source.** Development builds link prebuilt, content-addressed generic stdlib
-   objects; release builds specialize the whole program. Both read the same summaries.
+7. **One source, reusable objects.** Development and release builds use the same summaries and
+   can link qualified generic objects. Release profiles can specialize selected reachable bodies
+   under measured cost bounds. Full-program stdlib specialization remains a longer-term goal.
 8. **Imports resolve at compile time.** A module object exists at run time only where the program
    reflects on it; module namespaces are static cells.
 

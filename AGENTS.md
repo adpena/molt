@@ -60,11 +60,11 @@ from development load. Add process only for a measured bottleneck.
   extensions and correct C-API/ABI. No substitute NumPy/SciPy or other package reimplementations;
   forks/patches are maintained, provenance-pinned repairs for upstream defects.
 - Never rewrite Python in Python: compile CPython's pinned Python stdlib sources, patched only
-  where the verified subset requires; C modules/hot paths use Rust intrinsics and thin Python glue.
-  The stdlib participates in whole-program pruning, specialization and inlining, not a prebuilt
-  library. Per-module summaries preserve rebuild speed; pure bodies initialize an immortal image
-  heap at build time; target facts are constants. The exact plan is
-  `docs/spec/areas/compat/plans/stdlib_lowering_plan.md`, “Closed-world stdlib (architecture)”.
+  where the verified subset requires. C providers use qualified source-built extensions or Rust
+  intrinsics with thin Python glue. Use sealed summaries and qualified generic objects on demand.
+  Preserve whole-program reachability and make specialization, cross-module inlining and image
+  initialization earn their cost through proof and measurement. Target facts are constants. Follow
+  “Closed-world stdlib (architecture)” in `docs/spec/areas/compat/plans/stdlib_lowering_plan.md`.
 - Preserve deterministic CPython behavior by default while designing for free-threaded/GIL-less
   execution. State support as matrices over OS, architecture, ABI, Python version, concurrency,
   backend, profile and optimization level. Gate on demonstrated capability/correctness/performance,
