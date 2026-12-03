@@ -485,7 +485,13 @@ class ImportLoweringMixin(GeneratorMixinBase):
                 self.emit(MoltOp(kind="CONST_NONE", args=[], result=globals_val))
             locals_val = MoltValue(self.next_var(), type_hint="None")
             self.emit(MoltOp(kind="CONST_NONE", args=[], result=locals_val))
-            fromlist_val = self._emit_import_fromlist(fromlist_names)
+            # IMPORT_NAME passes None to a replacement __import__ when the
+            # statement has no fromlist. A nonempty fromlist is a tuple.
+            fromlist_val = (
+                self._emit_import_fromlist(fromlist_names)
+                if fromlist_names
+                else self._emit_const_value(None)
+            )
             level_val = MoltValue(self.next_var(), type_hint="int")
             self.emit(MoltOp(kind="CONST", args=[level], result=level_val))
             args = [name_val, globals_val, locals_val, fromlist_val, level_val]

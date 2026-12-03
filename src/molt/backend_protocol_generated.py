@@ -91,6 +91,8 @@ class ModuleNamesFacts(
     universe: tuple[str, ...]
     # Sorted module symbols that are assigned, imported or define a namespace.
     initializer_bindings: tuple[str, ...]
+    # An import can write names absent from the initializer's lexical symbols.
+    has_star_import: bool
     # The first line whose string literal names the isolate spawn intrinsic.
     isolate_spawn_line: int | None
     # Sorted by source key, then name.

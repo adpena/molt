@@ -126,12 +126,7 @@ pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
     let mut star_import_origins: Vec<SourceKey> = tree
         .walk(Tree::ROOT)
         .into_iter()
-        .filter_map(|node| match tree.node(node) {
-            Node::ImportFrom { names, .. } => Some(names.clone()),
-            _ => None,
-        })
-        .flatten()
-        .filter(|&alias| matches!(tree.node(alias), Node::Alias { name, .. } if &**name == "*"))
+        .filter_map(|node| tree.star_import_alias(node))
         .map(|alias| tree.source_key(alias))
         .collect();
     star_import_origins.sort();

@@ -98,6 +98,8 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) universe: Vec<String>,
     /// Sorted module symbols that are assigned, imported or define a namespace.
     pub(crate) initializer_bindings: Vec<String>,
+    /// An import can write names absent from the initializer's lexical symbols.
+    pub(crate) has_star_import: bool,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Sorted by source key, then name.

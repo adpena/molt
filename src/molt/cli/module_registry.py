@@ -309,6 +309,8 @@ class ModuleRegistryEntry:
     globals: tuple[str, ...] = ()
     # No code can change what ``import name`` yields (MODULE_FLAG_FIXED).
     fixed: bool = False
+    # Source/namespace proof for compiler fromlist lowering, outside the blob.
+    import_path_probe_observable: bool = False
 
     def __post_init__(self) -> None:
         if not _valid_global_layout(self.globals):
@@ -382,6 +384,7 @@ class ModuleRegistryRow:
     globals: tuple[str, ...] = ()
     # Index into ``RUNTIME_ROOTS`` when the runtime imports this row.
     runtime_root: int | None = None
+    import_path_probe_observable: bool = False
 
     @property
     def leaf_attr(self) -> str:
@@ -404,18 +407,20 @@ class ModuleRegistry:
         row_id = self.id_of(name)
         return None if row_id is None else self.rows[row_id]
 
+    def _terminal_row(self, row: ModuleRegistryRow) -> ModuleRegistryRow:
+        while row.alias_target is not None:
+            row = self.rows[row.alias_target]
+        return row
+
     def ensure_lane_id(self, name: str) -> int | None:
         """The row id when ``molt_module_ensure(id)`` can fully own this
         import: the row (after alias resolution) must carry an init lane.
         Rows without one keep the dynamic import lane so the importlib
         fallback ladder (runtime-root spec imports) is preserved."""
-        row_id = self.id_of(name)
-        if row_id is None:
+        row = self.row_of(name)
+        if row is None:
             return None
-        terminal = self.rows[row_id]
-        while terminal.alias_target is not None:
-            terminal = self.rows[terminal.alias_target]
-        return row_id if terminal.init_symbol else None
+        return row.id if self._terminal_row(row).init_symbol else None
 
     def closed_import_id(self, name: str) -> int | None:
         """The row id when an import of ``name`` may take the closed lowering
@@ -425,6 +430,18 @@ class ModuleRegistry:
         if row_id is None or not self.rows[row_id].flags & MODULE_FLAG_FIXED:
             return None
         return row_id
+
+    def requires_fromlist_path_probe(self, name: str) -> bool:
+        """Whether eliding the probe could change the result or skip a hook."""
+        row = self.row_of(name)
+        if row is None:
+            return True
+        terminal = self._terminal_row(row)
+        return (
+            bool(terminal.flags & MODULE_FLAG_PACKAGE)
+            or row.import_path_probe_observable
+            or terminal.import_path_probe_observable
+        )
 
     @property
     def digest16_hex(self) -> str:
@@ -634,6 +651,8 @@ def build_module_registry(
     id_by_name = {name: idx for idx, name in enumerate(ordered_names)}
 
     # Alias targets must exist and terminate (no alias-of-alias cycles).
+    # A write reached through any spelling can affect the shared module.
+    alias_path_probes: set[str] = set()
     for name, entry in by_name.items():
         if entry.kind != "alias":
             continue
@@ -647,6 +666,8 @@ def build_module_registry(
                     "the compiled closure"
                 )
             if target.kind != "alias":
+                if entry.import_path_probe_observable:
+                    alias_path_probes.add(cursor)
                 break
             if cursor in seen:
                 raise ValueError(f"alias cycle through module '{cursor}'")
@@ -692,6 +713,9 @@ def build_module_registry(
                 globals=entry.globals,
                 runtime_root=(
                     RUNTIME_ROOTS.index(name) if name in RUNTIME_ROOTS else None
+                ),
+                import_path_probe_observable=(
+                    entry.import_path_probe_observable or name in alias_path_probes
                 ),
             )
         )

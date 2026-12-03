@@ -314,6 +314,7 @@ class SourceModuleNames:
     initializer_bindings: frozenset[str]
     isolate_spawn_line: int | None
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
+    has_star_import: bool
 
 
 def python_namespace_binding_policy[P: PythonBindingFlowPolicy](

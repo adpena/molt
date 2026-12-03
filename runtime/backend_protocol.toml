@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 13
+version = 14
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -122,6 +122,7 @@ doc = "A module's namespace declarations (`SourceModuleNames`)."
 fields = [
   { name = "universe", type = "[str]", doc = "Sorted names the module's own code can reach in its namespace by spelling." },
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
+  { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
   { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
   { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },

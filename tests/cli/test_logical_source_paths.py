@@ -193,9 +193,9 @@ def test_module_registry_origins_are_the_reported_paths(
         module_order=order,
         runtime_import_dispatch_roots=set(order),
         native_module_init_specs=(),
-        generated_native_init_modules=(),
         spawn_enabled=False,
         global_layouts={},
+        module_namespace_facts={},
         import_redirects=NO_IMPORT_REDIRECTS,
     )
     origins = {row.name: row.origin for row in registry.rows}
