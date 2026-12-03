@@ -1473,3 +1473,15 @@ description = "In run(False), the cleanup raise replaces RuntimeError with OSErr
 model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_finally_spec.py"
 next = "Verify the same context type on compiled native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/basic/async_with_instance_callable.py"
+sha256 = "8ea6a3497038c01d5df59abe0d8040cb3698518630e185cc7c0296c454ce186e"
+
+[[fixtures.observations]]
+id = "async-with.entry-special-lookup-ignores-instance"
+reference_operation = "context.special_lookup"
+description = "The class-defined __aenter__ is selected despite the competing instance callable. This fixture's exit hooks return the same outcome, so no exit selection or entry/exit lookup order is claimed."
+model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
+checker = "formal/tests/check_python_with_special_lookup.py"
+next = "Replay the same async fixture as compiled native and Wasm; use a separate distinguishing exit-hook witness."
