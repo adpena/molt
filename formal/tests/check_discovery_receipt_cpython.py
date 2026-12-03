@@ -207,6 +207,46 @@ def main():
         )
         assert early_source == late_source and early_request != late_request
 
+        # Regular package contenders select an initialization path instead
+        # of merging namespace portions. Keep both packages and their
+        # branch-specific imports in the same frozen source manifest.
+        regular_sources = {
+            "early/molt_order_probe/__init__.py": "import molt_order_left\n",
+            "late/molt_order_probe/__init__.py": "import molt_order_right\n",
+            "early/molt_order_left.py": "",
+            "late/molt_order_right.py": "",
+        }
+        for name, body in regular_sources.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+            ids[name] = len(ids) + 1
+        early_regular = [
+            ("early/molt_order_probe/__init__.py", "entry.py"),
+            ("early/molt_order_left.py", "early/molt_order_probe/__init__.py"),
+        ]
+        late_regular = [
+            ("late/molt_order_probe/__init__.py", "entry.py"),
+            ("late/molt_order_right.py", "late/molt_order_probe/__init__.py"),
+        ]
+        regular_import = "import molt_order_probe\n"
+        early_source, early_request = check(
+            "early regular package root first", regular_import,
+            [[parent, node] for node, parent in early_regular], [],
+            base + early_regular, base + late_regular,
+        )
+        late_source, late_request = check(
+            "late regular package root first", regular_import,
+            [[parent, node] for node, parent in late_regular], [],
+            base + late_regular, base + early_regular, search_roots=("late", "early"),
+        )
+        assert early_source == late_source and early_request != late_request
+        assert check(
+            "regular package root order restores first result", regular_import,
+            [[parent, node] for node, parent in early_regular], [],
+            base + early_regular, base + late_regular,
+        ) == (early_source, early_request)
+
         # Same source, same module set, same receipt; one lost dependency.
         ids["early/c.py"] = len(ids) + 1
         (root / "early/a.py").write_text("import c\n", encoding="utf-8")
