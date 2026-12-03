@@ -944,7 +944,7 @@ def rust_link_artifact_selection(
 def cargo_invocation_for_envelope(
     envelope: Mapping[str, object],
 ) -> CargoInvocation | None:
-    """Distinguish a Cargo payload from a Python driver declaring Cargo children."""
+    """Distinguish a Cargo payload from an admitted driver with Cargo children."""
     delegated = envelope.get("delegated")
     cargo = delegated if isinstance(delegated, Mapping) else envelope
     argv = cargo.get("argv")
@@ -952,11 +952,16 @@ def cargo_invocation_for_envelope(
         raise ValueError("Cargo policy requires admitted executable argv")
     if _basename(str(argv[0])) in {"cargo", "cargo.exe"}:
         return parse_cargo_invocation(argv)
-    if "cargo" in envelope.get("toolchains", []) and isinstance(
-        cargo.get("python"), Mapping
-    ):
-        return None
-    raise ValueError("Cargo policy requires a Cargo payload or declared Python driver")
+    if "cargo" in envelope.get("toolchains", []):
+        if isinstance(cargo.get("python"), Mapping):
+            return None
+        if (
+            envelope.get("kind") == "proof-plan"
+            and "formal.lean.boxed-words" in envelope.get("proof_plan_command_ids", [])
+            and argv == ["lean", "--run", "checks/RunBoxedWords.lean"]
+        ):
+            return None
+    raise ValueError("Cargo policy requires a Cargo payload or declared driver")
 
 
 def runtime_gate_arguments(
@@ -2015,8 +2020,8 @@ def _bind_output_root_declaration(
         return
     invocation = cargo_invocation_for_envelope(envelope)
     if invocation is None:
-        # Declared Python drivers inherit the same leased Cargo output family.
-        # Their argv is Python's; it must not be parsed as a Cargo invocation.
+        # Declared drivers inherit the leased Cargo output family. Their own
+        # argv is separate from the Cargo invocation they supervise.
         envelope["cargo_output_root"] = dict(declaration)
         return
     if (

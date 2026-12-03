@@ -57,14 +57,14 @@ class CargoOutputEnvironment:
         if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
             raise ValueError("Cargo output policy has no admitted argv")
         invocation = command_admission.cargo_invocation_for_envelope(envelope)
-        # A declared Python driver can build documentation as a descendant.
+        # A declared driver can build documentation as a descendant.
         # Bind the complete output-variable family instead of guessing its argv.
         if invocation is None:
             return cls(
                 documentation=True,
                 cache_domain=cache_domain,
                 external_placement=external_placement,
-                python_driver="cargo" in envelope.get("toolchains", []),
+                python_driver=isinstance(envelope.get("python"), Mapping),
             )
         policy = cls.for_invocation(invocation)
         if external_placement and any(

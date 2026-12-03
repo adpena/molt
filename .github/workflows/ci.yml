@@ -73,7 +73,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: proof-receipt-repository-policy
-          path: proof-receipts/repository_policy.json
+          path: |
+            proof-receipts/repository_policy.json
+            proof-receipts/evidence/e4/*.json
           if-no-files-found: error
 
       # Main-tier rows write the four source-addressed E4 release criterion
@@ -188,6 +190,7 @@ jobs:
           path: |
             proof-receipts/repository_tests.json
             proof-receipts/evidence/repository-docs-tests
+          include-hidden-files: true
           if-no-files-found: error
 
       - name: Summarize guarded command hotspots
@@ -244,6 +247,7 @@ jobs:
           path: |
             proof-receipts/repository_dev_tests.json
             proof-receipts/evidence/repository-dev-tool-tests
+          include-hidden-files: true
           if-no-files-found: error
 
       - name: Summarize guarded command hotspots

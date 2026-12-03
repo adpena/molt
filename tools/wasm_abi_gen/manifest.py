@@ -1509,7 +1509,7 @@ def _rust_export_signatures(
         ):
             continue
         text = _read_runtime_rust_source(path)
-        if text is None:
+        if text is None or "molt_" not in text:
             continue
         for function in functions(text):
             name = function.name

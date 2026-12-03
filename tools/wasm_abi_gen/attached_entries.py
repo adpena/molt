@@ -24,8 +24,10 @@ def exported_macro_symbols(root: Path) -> set[str]:
         and "test" not in p.stem
         and "tests" not in p.parts
     ]
-    producers = set()
+    producers: set[str] = set()
     for text in sources:
+        if "macro_rules!" not in text or "attached_symbol!" not in text:
+            continue
         code = mask_rust_comments_and_strings(text)
         ends = _rust_delimiter_ends(code)
         for match in re.finditer(r"\bmacro_rules!\s+(\w+)\s*\{", code):
@@ -36,13 +38,21 @@ def exported_macro_symbols(root: Path) -> set[str]:
                 and "attached_symbol!" in body
             ):
                 producers.add(match[1])
-    symbols = set()
+    symbols: set[str] = set()
+    if not producers:
+        return symbols
+    names = "|".join(re.escape(name) for name in sorted(producers))
+    invocations = re.compile(rf"(?:{names})!")
+    invocation_args = re.compile(rf"\b(?:{names})!\s*\(")
     for text in sources:
+        # The full match runs on masked source, where comments between ! and
+        # ( become whitespace. Only the contiguous producer name is required
+        # here to discard files that cannot contribute an invocation.
+        if "molt_" not in text or invocations.search(text) is None:
+            continue
         code = mask_rust_comments_and_strings(text)
         ends = _rust_delimiter_ends(code)
-        for match in re.finditer(r"\b(\w+)!\s*\(", code):
-            if match[1] not in producers:
-                continue
+        for match in invocation_args.finditer(code):
             opening = match.end() - 1
             symbols.update(
                 re.findall(r'"((?:__)?molt_\w+)"', text[opening : ends[opening]])
@@ -150,6 +160,8 @@ def typed_bodies(root: Path) -> Iterator[tuple[Path, str, RustFunction]]:
         ):
             continue
         text = path.read_text(encoding="utf-8")
+        if BODY_SUFFIX not in text:
+            continue
         for f in functions(text):
             if f.name.endswith(BODY_SUFFIX):
                 yield path, text, f
@@ -158,6 +170,7 @@ def typed_bodies(root: Path) -> Iterator[tuple[Path, str, RustFunction]]:
 def render_attached_entries(data: dict, root: Path) -> dict[Path, str]:
     from tools.wasm_abi_gen.execution_context import context_suffix
 
+    suffix = context_suffix(data)
     public = set(
         re.findall(
             r"\b(molt_\w+)\s*\(",
@@ -202,7 +215,7 @@ def render_attached_entries(data: dict, root: Path) -> dict[Path, str]:
             census_names.setdefault(name, len(census_names))
             lines += [
                 attrs,
-                f'#[unsafe(export_name = "{name}{context_suffix(data)}")]\n',
+                f'#[unsafe(export_name = "{name}{suffix}")]\n',
                 "#[allow(clippy::missing_safety_doc)]\n",
                 f'pub unsafe extern "C" fn {name}({signature}){result} {{\n',
                 f"    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::{name});\n",

@@ -13,6 +13,7 @@ import pytest
 
 from molt.checkout_state import GC_STAMP
 from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+from molt.uv_environment import pinned_python
 from tests.test_molt_dev import _git as git_process
 from tools import checkout_maintenance as worker
 from tools import checkout_maintenance_launch as maintenance
@@ -50,7 +51,7 @@ def published_source(tmp_path, monkeypatch):
         "config/policy.toml": "",
         "pyproject.toml": "[project]\nname='fixture'\nversion='0'\n",
         "uv.lock": "version=1\n",
-        ".python-version": "3.12\n",
+        ".python-version": pinned_python(Path(__file__).resolve().parents[2]) + "\n",
     }.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
