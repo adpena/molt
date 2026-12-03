@@ -13,6 +13,7 @@ import MoltPython.Spec.SumCompensated
 import MoltPython.Spec.RoundDispatch
 import MoltPython.Spec.HashDispatch
 import MoltPython.Spec.TupleHashCustody
+import MoltPython.Spec.StringJoin
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
@@ -76,6 +77,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.round_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.outputs
     | "builtin.hash_dispatch" => args.getObjValAs? (List Json) "inputs" >>= HashDispatch.outputs
     | "builtin.tuple_hash_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleHashCustody.outputs
+    | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs

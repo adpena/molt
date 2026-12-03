@@ -1972,3 +1972,24 @@ safety, or mutation through extension APIs. See
 [CPython tuple recycling](https://github.com/python/cpython/blob/v3.15.2/Include/internal/pycore_tuple.h#L42-L57),
 [enumerate](https://github.com/python/cpython/blob/v3.15.2/Objects/enumobject.c#L226),
 and [zip](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L3299).
+
+### String join after iterable materialization
+
+`builtin.str_join_custody` models the completion boundary of `str.join`,
+not a second iterable materializer. A generic iterator is drained before
+any yielded element is rejected as a non-string. A later exception from
+iteration therefore retains its identity even after a bad element has
+been yielded. Once materialization succeeds, the first non-string owns
+the indexed diagnostic. Accepted string subclasses contribute their
+content without a `__str__` call and do not survive as the result type.
+The exact singleton probe checks the original object is returned.
+The tests use non-ASCII data and an empty or nonempty separator.
+
+The existing fast materialization model owns iterator acquisition and
+hint error semantics. This slice does not prove string size limits,
+concurrency, or guest behavior. See CPython's
+[Unicode join](https://github.com/python/cpython/blob/v3.15.2/Objects/unicodeobject.c)
+and [fast sequence acquisition](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+Molt's Python path uses the shared materializer; its native extension
+`PyUnicode_Join` has a separate sequence-size/index path. Guest and
+native extension parity are independent obligations.

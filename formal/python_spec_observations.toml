@@ -1013,3 +1013,15 @@ model = "formal/lean/MoltPython/Spec/TupleHashCustody.lean"
 checker = "formal/tests/check_python_tuple_hash_custody.py"
 reference_operation = "builtin.tuple_hash_custody"
 next = "Verify compiled native and Wasm hash values and callbacks across the refill. Result-tuple identity reuse is a CPython implementation observation; only require identity of Molt paths that promise reuse."
+
+[[fixtures]]
+path = "tests/differential/basic/str_join_iterator_custody.py"
+sha256 = "8c461dbafa8451f81990777da4e2f13a0b08c7a11d654a552bb7312bf37eea48"
+
+[[fixtures.observations]]
+id = "str.join-materialization-before-type-validation"
+description = "Join drains the input first, preserves a later iterator exception, and otherwise reports the first non-string index. An admitted subclass contributes original content without coercion."
+model = "formal/lean/MoltPython/Spec/StringJoin.lean"
+checker = "formal/tests/check_python_str_join_custody.py"
+reference_operation = "builtin.str_join_custody"
+next = "Check actual compiled native and Wasm; test native PyUnicode_Join separately because it uses a distinct sequence protocol path."
