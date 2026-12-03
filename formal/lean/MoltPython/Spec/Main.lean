@@ -16,6 +16,7 @@ import MoltPython.Spec.TupleHashCustody
 import MoltPython.Spec.StringJoin
 import MoltPython.Spec.ListSearchCustody
 import MoltPython.Spec.DictFromKeys
+import MoltPython.Spec.SetDisjointness
 import MoltPython.Spec.ControlProtocol
 import MoltPython.Spec.ListProtocol
 import MoltPython.Spec.CellProtocol
@@ -82,6 +83,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
     | "list.search_custody" => args.getObjValAs? (List Json) "inputs" >>= ListSearchCustody.outputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
+    | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs

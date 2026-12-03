@@ -2032,3 +2032,22 @@ source/target aliasing, or complete cleanup after errors. See
 [CPython 3.12](https://github.com/python/cpython/blob/v3.12.16/Objects/dictobject.c#L2256)
 and [CPython 3.15](https://github.com/python/cpython/blob/v3.15.2/Objects/dictobject.c#L3417).
 Native and Wasm parity remain independently unverified.
+
+### Set disjointness and iterator termination
+
+`set.disjointness` models the decision between exact-set probing and
+ordinary iteration. If both operands are the very same object, only its
+size matters. Exact set or frozenset inputs supply stored hashes and
+use the shorter operand as the source, which can reverse the observed
+equality call. Ties keep the original receiver as the lookup target.
+A subtype on the right is not admitted to that shortcut and can control
+its iteration.
+
+The generic path does not request a length hint. It stops pulling
+immediately after an overlap or a failing hash/equality callback. A
+failure from the next pull remains observable if no overlap has been
+found; even an empty receiver does not suppress a supplied key's hash
+failure. This model checks selected callbacks and exception identity,
+not detailed hash table probe order, concurrent mutation or release
+of iterator-owned objects. See [CPython's disjointness protocol](https://github.com/python/cpython/blob/v3.15.2/Objects/setobject.c#L1911).
+Compiled native and Wasm results require separate witnesses.

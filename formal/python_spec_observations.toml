@@ -1045,3 +1045,15 @@ model = "formal/lean/MoltPython/Spec/ListSearchCustody.lean"
 checker = "formal/tests/check_python_list_search_custody.py"
 reference_operation = "list.search_custody"
 next = "Run compiled native and Wasm observations. Add separately scoped evidence for bound-conversion effects and destruction when an item has no other owner."
+
+[[fixtures]]
+path = "tests/differential/basic/set_isdisjoint_custody.py"
+sha256 = "13831c260bbd95d2c40de3eb47ae595e14ad48c4d95059b8726c7c89c0166995"
+
+[[fixtures.observations]]
+id = "set.disjointness-exact-cache-or-iterator-custody"
+description = "Reuse hashes and select exact probe direction; otherwise fetch incrementally and preserve the first lookup hit or iteration, hash, or comparison error."
+model = "formal/lean/MoltPython/Spec/SetDisjointness.lean"
+checker = "formal/tests/check_python_set_disjointness.py"
+reference_operation = "set.disjointness"
+next = "Verify compiled native and Wasm and project separately scoped iterator-finalization cases."

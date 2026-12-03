@@ -1,0 +1,81 @@
+import Lean.Data.Json
+
+namespace MoltPython.Spec.SetDisjointness
+open Lean
+
+inductive Outcome where
+  | disjoint | intersects | failure
+  deriving DecidableEq
+
+inductive Compare where
+  | hit | miss | throws
+  deriving DecidableEq
+
+/-- The caller may supply a stored hash only when the other operand is an
+exact set. On ties, keep the receiver as the lookup target. -/
+def scanReceiver (receiverCount otherCount : Nat) : Bool :=
+  decide (receiverCount < otherCount)
+
+theorem ties_probe_receiver (size : Nat) : scanReceiver size size = false := by
+  simp [scanReceiver]
+
+inductive Step where
+  | candidate (name : String) (compare : Compare)
+  | hashError (name : String)
+  | endIteration | nextError
+  deriving DecidableEq
+
+/-- A generic operand delivers one value at a time. A successful probe or a
+failure must not read the unconsumed suffix, even when the receiver is empty. -/
+def walk : List Step → List String × Outcome
+  | [] => ([], .disjoint)
+  | .endIteration :: _ => (["tail"], .disjoint)
+  | .nextError :: _ => (["tail"], .failure)
+  | .hashError name :: _ => (["pull", "hash:" ++ name], .failure)
+  | .candidate name result :: rest =>
+    let here := ["pull", "hash:" ++ name, "eq:left:" ++ name]
+    match result with
+    | .hit => (here, .intersects)
+    | .throws => (here, .failure)
+    | .miss => let (events, out) := walk rest; (here ++ events, out)
+
+theorem successful_probe_leaves_tail (name : String) (tail : List Step) :
+    walk (.candidate name .hit :: tail) = walk [.candidate name .hit] := rfl
+
+theorem hash_error_does_not_probe (name : String) (tail : List Step) :
+    walk (.hashError name :: tail) = (["pull", "hash:" ++ name], .failure) := rfl
+
+private def exactProbe (left right : Nat) (rightKey : String) (matched : Bool) :
+    List String × Outcome :=
+  let eq := if scanReceiver left right then "eq:" ++ rightKey ++ ":left" else "eq:left:" ++ rightKey
+  ([eq], if matched then .intersects else .disjoint)
+
+private def tagged (start : String) (trail : List Step) : List String × Outcome :=
+  let (events, result) := walk trail
+  (start :: events, result)
+
+private def observe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  let name ← row.getObjValAs? String "case"
+  let (events, result) : List String × Outcome ← match name with
+  | "same" => pure ([], .intersects)
+  | "same_empty" => pure ([], .disjoint)
+  | "left_larger" => pure (exactProbe 2 1 "right" true)
+  | "right_larger" => pure (exactProbe 1 2 "right" true)
+  | "exact_miss" => pure (exactProbe 1 1 "unequal" false)
+  | "hit" => pure (tagged "iter" [.candidate "right" .hit, .nextError])
+  | "iterator_failure" => pure (tagged "iter" [.candidate "unequal" .miss, .nextError])
+  | "empty_hash_failure" => pure (tagged "iter" [.hashError "bad", .endIteration])
+  | "equality_failure" => pure (tagged "iter" [.candidate "right" .throws, .nextError])
+  | "subtype" => pure (tagged "subtype" [.candidate "unequal" .miss, .endIteration])
+  | _ => throw "unsupported disjointness scenario"
+  let tail := match result with
+    | .disjoint => Json.arr #[toJson "return", toJson true]
+    | .intersects => Json.arr #[toJson "return", toJson false]
+    | .failure => Json.arr #[toJson "failure", toJson true]
+  return Json.arr #[toJson events, tail]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
+
+end MoltPython.Spec.SetDisjointness
