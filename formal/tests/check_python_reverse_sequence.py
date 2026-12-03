@@ -9,6 +9,121 @@ import tempfile
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
+
+def observe_state(row):
+    trace = []
+    failure = LookupError("length failure")
+
+    class Sequence:
+        size = 3 if row["phase"] == "full" else 0 if row["phase"] in ("empty", "after-stop") else 1
+        fail_length = False
+        fail_item = False
+
+        def __len__(self):
+            trace.append("len")
+            if self.fail_length:
+                raise failure
+            return self.size
+
+        def __getitem__(self, index):
+            trace.append(f"get:{index}")
+            if self.fail_item:
+                raise RuntimeError("item failure")
+            return index
+
+    class Derived(reversed):
+        pass
+
+    class IntSubclass(int):
+        def __index__(self):
+            trace.append("unexpected-index")
+            return 0
+
+    class IndexOnly:
+        def __index__(self):
+            trace.append("unexpected-index")
+            return row["index"]
+
+    source = Sequence()
+    typ = Derived if row["subclass"] else reversed
+    cursor = typ(source)
+    if row["phase"] in ("after-last-item", "after-stop"):
+        next(cursor, None)
+    elif row["phase"] == "after-fault":
+        source.fail_item = True
+        try:
+            next(cursor)
+        except RuntimeError:
+            pass
+        source.fail_item = False
+    trace.clear()
+
+    def recipe():
+        r = cursor.__reduce__()
+        assert r[0] is typ and len(r[1]) == 1
+        t = "subclass" if r[0] is Derived else r[0].__name__
+        if len(r) == 3 and r[1][0] is source:
+            return [t, "source", r[2]]
+        assert len(r) == 2 and type(r[1][0]) is tuple and r[1][0] == ()
+        return [t, "empty-tuple", None]
+
+    before = recipe()
+    source.size = row["length"]
+    source.fail_length = row["fail_length"]
+    mode, index = row["state"], row["index"]
+    value = {"integer": lambda: index, "subclass": lambda: IntSubclass(index),
+             "bool": lambda: bool(index), "index-only": IndexOnly, "other": object}[mode]()
+    try:
+        assert cursor.__setstate__(value) is None
+        outcome = "none"
+    except (TypeError, OverflowError, LookupError, ValueError) as error:
+        if isinstance(error, LookupError):
+            assert error is failure
+        outcome = type(error).__name__
+    events, trace[:] = trace[:], []
+    after = recipe()
+    result = next(cursor, "end")
+    return [before, events, outcome, after, trace[:], result, recipe(),
+            reversed.__reduce__.__text_signature__, reversed.__setstate__.__text_signature__]
+
+
+def verify_state(checker, script, sources):
+    from itertools import product
+    import struct
+
+    op = "builtin.reverse_sequence_state"
+    width = struct.calcsize("n") * 8
+    rows = [
+        dict(minor=sys.version_info.minor, width=width, subclass=subclass, phase=phase,
+             state=mode, index=index, length=length, fail_length=fail)
+        for subclass, phase, (mode, index), (length, fail) in product(
+            (False, True), ("full", "empty", "after-last-item", "after-stop", "after-fault"),
+            (("integer", -100), ("integer", 1), ("integer", 500),
+             ("integer", 1 << (width - 1)), ("integer", -(1 << (width - 1)) - 1),
+             ("subclass", 2), ("bool", 1), ("index-only", 2), ("other", 0)),
+            ((4, False), (0, False), (-1, False), (3, True)))
+    ]
+    expected = [observe_state(row) for row in rows]
+    with tempfile.TemporaryDirectory(prefix="molt-reverse-state-") as d:
+        request = Path(d) / "request.json"
+
+        def run(data):
+            request.write_text(json.dumps({"version": 1, "operation": op, "inputs": data}),
+                               encoding="utf-8")
+            return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
+
+        actual = read_reply(checker, op, run(rows), len(rows))
+        compare_rows(checker, op, rows, expected, actual)
+        for key, value in (("width", 16), ("state", "callback-only"), ("phase", "released-maybe")):
+            row = dict(rows[0], **{key: value})
+            require_equal(checker, op, row, 2, run([row]).returncode, kind="protocol_error")
+    record_reference_pass(checker, op, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"), sources / "Main.lean",
+        sources / "ReverseSequence.lean",
+    ])
+    print(f"{len(rows)} reverse sequence state observations matched CPython {sys.version.split()[0]}")
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_reverse_sequence.py /path/to/python_spec")
@@ -44,6 +159,7 @@ def main():
           f"CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 
+    verify_state(checker, script, spec_sources)
 
 if __name__ == "__main__":
     main()

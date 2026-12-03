@@ -83,4 +83,79 @@ private def observe (row : Json) : Except String Json := do
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
 
+/-- Before 3.14 the state/reduction gate is custody of the source, not the
+    signed index. From 3.14, a negative cursor is already inert. -/
+private def stateActive (minor : Nat) (c : Cursor) : Bool :=
+  if minor < 14 then c.holdsSource else c.position.isSome
+
+private def restoreCursor (minor : Nat) (c : Cursor) (requested : Int)
+    (length : Except String Nat) : Cursor × List String × String :=
+  if !stateActive minor c then (c, [], "none")
+  else match length with
+    | .error reason => (c, ["len"], reason)
+    | .ok n =>
+      let upper : Int := (n : Int) - 1
+      let clipped := max (-1) (min requested upper)
+      (⟨if clipped < 0 then none else some clipped.toNat, c.holdsSource⟩,
+        ["len"], "none")
+
+private theorem released_cursor_cannot_restore (minor : Nat) (value : Int)
+    (length : Except String Nat) :
+    restoreCursor minor ⟨none, false⟩ value length = (⟨none, false⟩, [], "none") := by
+  simp [restoreCursor, stateActive]
+
+private theorem positionless_cursor_cannot_restore_modern (minor : Nat) (held : Bool)
+    (h : ¬minor < 14) (value : Int) (length : Except String Nat) :
+    restoreCursor minor ⟨none, held⟩ value length = (⟨none, held⟩, [], "none") := by
+  simp [restoreCursor, stateActive, h]
+
+private theorem legacy_held_empty_can_restore :
+    restoreCursor 13 ⟨none, true⟩ 1 (.ok 3) = (⟨some 1, true⟩, ["len"], "none") := rfl
+
+private def recipe (minor : Nat) (subclass : Bool) (c : Cursor) : Json :=
+  let kind := if subclass then "subclass" else "reversed"
+  if stateActive minor c then
+    let index : Int := match c.position with | some n => n | none => -1
+    .arr #[toJson kind, toJson "source", toJson index]
+  else
+    .arr #[toJson kind, toJson "empty-tuple", Json.null]
+
+private def observeState (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let width ← row.getObjValAs? Nat "width"
+  let subclass ← row.getObjValAs? Bool "subclass"
+  let phase ← row.getObjValAs? String "phase"
+  let mode ← row.getObjValAs? String "state"
+  let index ← row.getObjValAs? Int "index"
+  let len ← row.getObjValAs? Int "length"
+  let failLen ← row.getObjValAs? Bool "fail_length"
+  if ![12, 13, 14, 15].contains minor || ![32, 64].contains width then
+    throw "unsupported reverse state coordinate"
+  let before : Cursor ← match phase with
+    | "full" => pure ⟨some 2, true⟩
+    | "empty" => pure ⟨none, true⟩
+    | "after-last-item" => pure (advance ⟨some 0, true⟩ .item).1
+    | "after-stop" => pure (advance ⟨none, true⟩ .item).1
+    | "after-fault" => pure (advance ⟨some 0, true⟩ .fail).1
+    | _ => throw "unknown reverse state phase"
+  let accepted : Except String Int ← match mode with
+    | "integer" | "subclass" => pure (.ok index)
+    | "bool" => pure (.ok (if index == 0 then 0 else 1))
+    | "index-only" | "other" => pure (.error "TypeError")
+    | _ => throw "unknown reverse state operand"
+  let front : Except String Nat := if failLen then .error "LookupError"
+    else if len < 0 then .error "ValueError" else .ok len.toNat
+  let limit : Int := (2 : Int) ^ (width - 1)
+  let (after, events, outcome) := match accepted with
+    | .error e => (before, [], e)
+    | .ok n => if n < -limit || n ≥ limit then (before, [], "OverflowError")
+        else restoreCursor minor before n front
+  let (advanced, event, value) := advance after .item
+  return .arr #[recipe minor subclass before, toJson events, toJson outcome,
+    recipe minor subclass after, toJson event, value, recipe minor subclass advanced,
+    if minor == 12 then Json.null else toJson "($self, /)",
+    if minor == 12 then Json.null else toJson "($self, object, /)"]
+
+def stateOutputs (rows : List Json) : Except String (List Json) := rows.mapM observeState
+
 end MoltPython.Spec.ReverseSequence

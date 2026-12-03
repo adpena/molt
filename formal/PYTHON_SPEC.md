@@ -1851,6 +1851,23 @@ authority is CPython `Objects/enumobject.c` (`reversed_new_impl`,
 `reversed_next`, `reversed_len`). Built-in list/range specializations,
 heap retirement and pickling are distinct proof obligations.
 
+`builtin.reverse_sequence_state` observes generic sequence reversal
+reduction and restoration. Python 3.12–3.13 use custody of the source:
+an unread empty cursor (or the position immediately after the last
+successful item) can be restored before a subsequent terminal pull.
+Python 3.14–3.15 use the negative position instead, so these cursors
+already reduce as empty and do not consult length on a valid restore.
+Every version validates the signed state first, accepts integers
+(including int subclasses) without invoking an index-only hook, and
+leaves the position unchanged on a failed length check. A released
+cursor cannot be restored. The executable checks exact and trivial
+subclass constructors, recipe shapes and source identity, size clamping,
+and callback order. CPython runs use 64-bit processes; the 32-bit
+admission bound in the model isn't an actual 32-bit runtime receipt.
+This is not coverage of specialized list/dict iterators, full pickle
+bytes, or compiled native/Wasm parity.
+
+
 ### Find the next unclassified behavior
 
 Run `python3 formal/tests/python_spec_triage.py --json` with the newest
