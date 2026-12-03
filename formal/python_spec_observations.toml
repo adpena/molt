@@ -1240,6 +1240,14 @@ path = "tests/differential/basic/rich_comparison_value_custody.py"
 sha256 = "57b6eb66f5039dc804e3107ecbd51216edb3cf6e28394af260a6496872345413"
 
 [[fixtures.observations]]
+id = "dict.items-membership-shape-and-operand-order"
+reference_operation = "dict.items_membership"
+description = "An items view rejects a list pair and singleton tuple and compares the stored value before the requested value."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_items_membership.py"
+next = "Verify this projection on native and Wasm. Add separate fixture observations for tuple subclasses, identity shortcut, and reentrant comparison custody."
+
+[[fixtures.observations]]
 id = "buffer.exact-integer-view-values"
 description = "The buffer-wide observation compares signed and unsigned wide integers as typed elements without a floating conversion."
 model = "formal/lean/MoltPython/Spec/BufferGeometry.lean"

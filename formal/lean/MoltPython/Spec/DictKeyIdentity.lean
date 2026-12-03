@@ -401,4 +401,91 @@ private def viewRefresh (actions : Json) : Except String Json := do
 def viewRefreshOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM viewRefresh
 
+namespace ItemMembership
+
+private inductive Shape where
+  | pair | tupleSubclassPair | malformed
+  deriving DecidableEq
+
+private inductive Relation where
+  | missing | identical | distinct
+  deriving DecidableEq
+
+private inductive Comparison where
+  | truth (holds : Bool) | raised
+
+private inductive Event where
+  | compareStored | observeClear | coerceTruth | releaseStored
+  deriving DecidableEq, Repr
+
+private def admitted : Shape → Bool
+  | .malformed => false
+  | _ => true
+
+/-- Bounded present-value membership observation: the stored value's
+    equality callback drops the dictionary's owning reference. The lookup
+    result remains held through coercion of a normal comparison result. We
+    omit release on the raising trace because its traceback can retain it. -/
+private def observe (shape : Shape) (relation : Relation) (comparison : Comparison) :
+    Option Bool × List Event :=
+  if !admitted shape then (some false, []) else
+    match relation with
+    | .missing => (some false, [])
+    | .identical => (some true, [])
+    | .distinct =>
+      match comparison with
+      | .truth holds => (some holds, [.compareStored, .observeClear, .coerceTruth, .releaseStored])
+      | .raised => (none, [.compareStored, .observeClear])
+
+private theorem malformed_never_compares (relation : Relation) (comparison : Comparison) :
+    observe .malformed relation comparison = (some false, []) := rfl
+
+private theorem miss_never_compares (comparison : Comparison) :
+    observe .pair .missing comparison = (some false, []) := rfl
+
+private theorem identical_value_never_compares (comparison : Comparison) :
+    observe .tupleSubclassPair .identical comparison = (some true, []) := rfl
+
+private theorem same_physical_shape (relation : Relation) (comparison : Comparison) :
+    observe .tupleSubclassPair relation comparison = observe .pair relation comparison := rfl
+
+private theorem normal_comparison_releases_after_coercion (holds : Bool) :
+    observe .pair .distinct (.truth holds) =
+      (some holds, [.compareStored, .observeClear, .coerceTruth, .releaseStored]) := rfl
+
+private def eventName : Event → String
+  | .compareStored => "compare"
+  | .observeClear => "after-clear"
+  | .coerceTruth => "truth"
+  | .releaseStored => "release"
+
+private def probe (row : Json) : Except String Json := do
+  let shape ← match ← row.getObjValAs? String "shape" with
+    | "pair" => .ok Shape.pair
+    | "tuple-subclass" => .ok Shape.tupleSubclassPair
+    | "list" | "singleton" => .ok Shape.malformed
+    | _ => .error "unknown item membership query shape"
+  let relation ← match ← row.getObjValAs? String "relation" with
+    | "missing" => .ok Relation.missing
+    | "identical" => .ok Relation.identical
+    | "distinct" => .ok Relation.distinct
+    | _ => .error "unknown item membership value relation"
+  let comparison ← match ← row.getObjValAs? String "outcome" with
+    | "true" => .ok (Comparison.truth true)
+    | "false" => .ok (Comparison.truth false)
+    | "raise" => .ok Comparison.raised
+    | _ => .error "unknown item membership comparison outcome"
+  let (answer, events) := observe shape relation comparison
+  let outcome := match answer with
+    | .some holds => Json.arr #[toJson "returned", toJson holds]
+    | .none => Json.arr #[toJson "raised", toJson true]
+  let encode (e : Event) :=
+    Json.arr #[toJson (eventName e), toJson (if e = .compareStored then [(1 : Nat)] else [])]
+  return Json.arr #[outcome, toJson (events.map encode)]
+
+def outputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM probe
+
+end ItemMembership
+
 end MoltPython.Spec.DictKeyIdentity
