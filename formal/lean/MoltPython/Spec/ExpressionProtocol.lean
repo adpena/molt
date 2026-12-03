@@ -494,13 +494,13 @@ def mapStateProbe (row : Json) : Except String Json := do
 
 /-- The detailed mismatch is determined by the first and final attempted
     pulls, not by declared source lengths or a preflight length check. -/
-private def mismatchText (sources : List Source) (fault : Position)
+private def mismatchText (consumer : String) (sources : List Source) (fault : Position)
     (positions : List Position) : String :=
   let first := positions.headD (0, 0)
   let last := positions.getLastD first
   let longer := pull (sources[first.1]?.getD first) first.2 fault == .exhausted
   let comparison := if last.1 <= 1 then "argument 1" else s!"arguments 1-{last.1}"
-  s!"map() argument {last.1 + 1} is {if longer then "longer" else "shorter"} than {comparison}"
+  s!"{consumer}() argument {last.1 + 1} is {if longer then "longer" else "shorter"} than {comparison}"
 
 /-- Advance only where a pull produced an owned element, including a
     discarded partial row and the first extra item consumed by a tail probe. -/
@@ -530,7 +530,7 @@ private def resumeMap (strict : Bool) (sources : List Source) (fault : Position)
         else (observed, toJson ["return", toString ((items.map (fun (item : Position) => item.2 + 1)).sum)])
       | .stop => (pulls, raised "StopIteration" "")
       | .fault => (pulls, raised "LookupError" "same-input")
-      | .mismatch => (pulls, raised "ValueError" (mismatchText sources fault positions))
+      | .mismatch => (pulls, raised "ValueError" (mismatchText "map" sources fault positions))
     .arr #[toJson trace, outcome] ::
       resumeMap strict sources fault callback fuel (commitCursors sources fault cursors positions)
 
@@ -590,9 +590,52 @@ def mapReentrantProbe (row : Json) : Except String Json := do
   let outcome : Json := match result with
     | .stop => if useDefault then toJson ["return", "default"]
       else toJson ["StopIteration", "same-stop"]
-    | .mismatch => toJson ["ValueError", mismatchText sources fault positions]
+    | .mismatch => toJson ["ValueError", mismatchText "map" sources fault positions]
     | _ => Json.null
   return .arr #[toJson true, toJson trace, outcome, toJson (cursors[1 - stopping]?.getD 0)]
+
+/-- The zip reduction borrows the cached iterator tuple itself. The
+    restore and post-callback policy rules are shared with map. -/
+def zipStateProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let initial ← row.getObjValAs? Bool "initial"
+  let setter ← row.getObjValAs? String "setter"
+  let changed ← row.getObjValAs? (Option Bool) "reentrant"
+  let stopping ← row.getObjValAs? Nat "stopping"
+  let useDefault ← row.getObjValAs? Bool "default"
+  if ![12, 13, 14, 15].contains minor || stopping > 1 ||
+      !["skip", "true", "false", "error"].contains setter then
+    throw "unsupported zip state observation"
+  let conversion := if setter == "true" then some true
+    else if setter == "false" then some false else none
+  let strict := restorePolicy initial conversion
+  let sources := (if stopping == 0 then [0, 1] else [1, 0]).zipIdx.map
+    fun (n, i) => (i, n)
+  let focus := (stopping, 0)
+  let fault := (2, 0)
+  let (positions, result) := roundAt (policyAfter strict focus (changed.getD strict))
+    true (fun _ => 0) fault sources
+  let after := restorePolicy strict changed
+  let trace := positions.flatMap fun (i, step) =>
+    let event := Json.arr #[toJson "pull", toJson i]
+    if (i, step) == focus then match changed with
+      | some flag => [event, Json.arr #[toJson "setstate", toJson flag]]
+      | none => [event]
+    else [event]
+  let reducer (flag : Bool) :=
+    Json.arr #[toJson (if flag then (3 : Nat) else 2), toJson true, toJson true, toJson flag]
+  let setup := if setter == "skip" then []
+    else [Json.arr #[toJson "truth"]]
+  let setterOutcome := if setter == "error" then "same-error"
+    else if setter == "skip" then "skipped" else "none"
+  let cursors := commitCursors sources fault [0, 0] positions
+  let outcome : Json := match result with
+    | .stop => if useDefault then toJson ["return", "default"]
+      else toJson ["StopIteration", "same-stop"]
+    | .mismatch => toJson ["ValueError", mismatchText "zip" sources fault positions]
+    | _ => Json.null
+  return .arr #[reducer initial, toJson setup, toJson setterOutcome, reducer strict,
+    toJson trace, outcome, reducer after, toJson true, toJson (cursors[1 - stopping]?.getD 0)]
 
 end ParallelZip
 
@@ -610,5 +653,8 @@ def parallelMapResumeOutputs (inputs : List Json) : Except String (List Json) :=
 
 def parallelMapReentrantOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.mapReentrantProbe
+
+def parallelZipStateOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.zipStateProbe
 
 end MoltPython.Spec

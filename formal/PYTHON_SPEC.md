@@ -2228,3 +2228,15 @@ alternates between the two filters after ordinary results and callback
 exceptions. It also checks versioned descriptor text signatures. This
 is the reduction protocol, not a claim about the complete pickle format
 or compiled runtime parity.
+
+`builtin.parallel_zip_state` checks state restoration and callback
+continuation against the shared lockstep round. A zip reducer returns
+the very same input iterator tuple across calls, including after a
+failed pull; it does not synthesize a new tuple containing equivalent
+iterators or expose the cached result tuple. The third item appears only
+for strict mode. State conversion is truth-tested once, preserves a
+raised error, and does not replace the previous policy on failure. An
+input can update strictness while producing its terminal exception; the
+policy sampled after that pull controls probing or exhaustion. The
+witness separates recipe identity, observed callback order, exceptions,
+and remaining input position. It does not establish compiled parity.
