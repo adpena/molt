@@ -1346,7 +1346,9 @@ def test_closed_from_import_uses_early_namespace_proof_for_path_probe() -> None:
         native_module_init_specs=tuple(
             _ExternalNativeModuleInitSpec(
                 module=module,
-                module_attr_exports=(_ExternalNativeModuleAttrPublishSpec("ext", attr),),
+                module_attr_exports=(
+                    _ExternalNativeModuleAttrPublishSpec("ext", attr),
+                ),
             )
             for module, attr in (
                 ("native_path", "__path__"),

@@ -2735,7 +2735,9 @@ def _prepare_backend_ir(
             if rewrite_issue is not None:
                 return None, fail(rewrite_issue, json_output, command="build")
         binding_diagnostics.extend(
-            lower_import_names(functions, module_registry, integration_state.import_redirects)
+            lower_import_names(
+                functions, module_registry, integration_state.import_redirects
+            )
         )
     else:
         binding_diagnostics.extend(
