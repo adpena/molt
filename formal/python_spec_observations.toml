@@ -1065,3 +1065,15 @@ model = "formal/lean/MoltPython/Spec/SetDisjointness.lean"
 checker = "formal/tests/check_python_set_disjointness.py"
 reference_operation = "set.disjointness"
 next = "Verify compiled native and Wasm and project separately scoped iterator-finalization cases."
+
+[[fixtures]]
+path = "tests/differential/stdlib/pathlib_joinpath_fspath.py"
+sha256 = "deab2d78eafedacc60ddecaaf7b66a888a4fa344b52918c1bd96a2e555f04e98"
+
+[[fixtures.observations]]
+id = "os.fspath-special-binding-and-result-custody"
+description = "Direct strings and bytes bypass lookup. Special lookup failures are normalized, callback exceptions retain identity, and the path result is returned without coercion or a second conversion."
+model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
+checker = "formal/tests/check_python_fspath.py"
+reference_operation = "stdlib.fspath"
+next = "Run the actual native and Wasm fixture. Check open and FileIO publication, filesystem encoders and capability policy separately."

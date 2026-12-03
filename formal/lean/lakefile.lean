@@ -103,6 +103,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.FrameHomeReceipt,
              `MoltPython.Spec.DictKeyIdentity,
              `MoltPython.Spec.BufferCustody,
+             `MoltPython.Spec.PathProtocol,
              `MoltPython.Spec.SliceGeometry,
              `MoltPython.Spec.BufferGeometry,
              `MoltPython.Spec.FieldReceipt,

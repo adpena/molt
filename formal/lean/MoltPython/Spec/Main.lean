@@ -48,6 +48,7 @@ import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.FrameHomeReceipt
 import MoltPython.Spec.DictKeyIdentity
 import MoltPython.Spec.BufferCustody
+import MoltPython.Spec.PathProtocol
 import MoltPython.Spec.BufferGeometry
 import MoltPython.Spec.FieldReceipt
 
@@ -90,6 +91,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.bytes_membership" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.membershipOutputs
     | "builtin.bytes_construction" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.constructionOutputs
     | "builtin.bytes_join_custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.joinOutputs
+    | "stdlib.fspath" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.outputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs

@@ -127,6 +127,7 @@ def main() -> None:
                          "check_python_bytes_membership.py",
                          "check_python_bytes_construction.py",
                          "check_python_bytes_join.py",
+                         "check_python_fspath.py",
                          "check_python_buffer_strided_write.py",
                          "check_python_optional_attribute.py",
                          "check_python_attribute_fallback_capture.py",

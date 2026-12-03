@@ -2071,3 +2071,22 @@ shared iterator-materialization or buffer model, nor verify concurrent
 mutation, overflow, or compiled guests. Sources:
 [CPython bytewise join](https://github.com/python/cpython/blob/v3.15.2/Objects/stringlib/join.h)
 and [Python buffer callbacks](https://peps.python.org/pep-0688/).
+
+### Filesystem path conversion
+
+`stdlib.fspath` models the [PEP 519](https://peps.python.org/pep-0519/)
+conversion boundary. It consumes observations from type-level binding and
+the callback, not a second implementation of descriptors. Direct text and
+bytes bypass dispatch, including subclasses. Callback results keep identity
+and cannot request a recursive conversion. Failed descriptor binding is
+normalized to an operand TypeError, but a callback failure keeps its identity.
+The `None` method marker is callable-invalid on 3.12 and treated as missing on
+3.13 through 3.15, as checked against pinned CPython releases and
+[PyOS_FSPath](https://github.com/python/cpython/blob/v3.15.2/Modules/posixmodule.c).
+
+The same-byte `pathlib_joinpath_fspath.py` fixture establishes the observations;
+the checker adds direct and returned subclass, overlapping lookup/call and
+wrong-result controls. The production Rust boundary is
+`runtime/molt-runtime/src/builtins/io_path_utils.rs::fspath_bits_with_flavor`.
+This is not proof of Rust, guest stdlib, filesystem decoding, path admission,
+or `open`/`FileIO` name publication.
