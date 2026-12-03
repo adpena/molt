@@ -326,14 +326,15 @@ impl Emitter<'_> {
             make.args = Some(vec![closure]);
             make
         } else {
-            OpIR::new(OpKind::FuncNew)
+            let mut make = OpIR::new(OpKind::FuncNew);
+            make.direct_shape = signature.direct_shape();
+            make
         };
         make.s_value = Some(symbol.to_owned());
         make.value = Some(
             i64::try_from(signature.parameter_count())
                 .map_err(|_| BodyRefusal::DeclarationLayout)?,
         );
-        make.direct_shape = signature.direct_shape();
         make.cold_mut().python_signature = Some(signature);
         let function = self.value(make, position).name;
         self.check(self.exception_label);

@@ -485,7 +485,7 @@ mod tests {
         let bytes = fixture();
         for (index, value) in [
             (16, 4),    // unknown execution kind
-            (17, 4),    // unknown flag
+            (17, 128),  // unknown flag
             (18, 255),  // invalid required string length
             (22, 255),  // invalid WTF-8
             (24, 255),  // invalid qualified name length
