@@ -262,6 +262,14 @@ model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_except_star_naked.py"
 next = "Verify the exact compiled fixture. The model covers the naked wrapper observation, not all custom group behavior in this fixture."
 
+[[fixtures.observations]]
+id = "exception.group-whole-match-preserves-root"
+reference_operation = "exception.group_partition"
+description = "For the ordinary built-in nested group, subgroup(BaseExceptionGroup) and the matching half of split(Exception) return the original root by identity. This observation does not cover KeyError selectors, predicate traversal, custom derive, or metadata custody."
+model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
+checker = "formal/tests/check_python_exception_group.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev and compare the full match identity output."
+
 [[fixtures]]
 path = "tests/differential/basic/with_target_store_recovery.py"
 sha256 = "b3809f8a7844fc4ce403b87a0c050fb6db8f3c2c8e1de551540af6554e3d4fed"
@@ -1356,3 +1364,15 @@ description = "The first set-name hook deletes the second attribute, but the sna
 model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev and compare the hook-order projection."
+
+[[fixtures]]
+path = "tests/differential/basic/int_full_width_floordiv_intmin.py"
+sha256 = "fcbed83ded56d06d66fda80f5d54587d2f464857999302d45a5711ff72758a13"
+
+[[fixtures.observations]]
+id = "int.divmod-signed-word-minimum"
+reference_operation = "int.divmod"
+description = "For built-in integers, dividing the signed 64-bit minimum by negative one gives a quotient beyond signed 64-bit range and an exact zero remainder, including through divmod."
+model = "formal/lean/MoltPython/Spec/IntDivMod.lean"
+checker = "formal/tests/check_python_spec.py"
+next = "Run this fixture on native and Wasm. The reference does not establish the compiled narrow/wide lowering or error diagnostics."

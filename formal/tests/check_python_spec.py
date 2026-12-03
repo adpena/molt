@@ -8,7 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from conformance_evidence import compare_rows, read_reply, read_sccp_reply, require_equal
+from conformance_evidence import (
+    compare_rows, read_reply, read_sccp_reply, record_reference_pass, require_equal,
+)
 
 
 def oracle(a: int, b: int) -> dict:
@@ -181,6 +183,12 @@ def main() -> None:
             invalid = {k: v for k, v in wrong.items() if k != "inputs"}
             require_equal(checker, "int.divmod", invalid, 2,
                           run(wrong).returncode, kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, "int.divmod", inputs, expected, outputs, [
+        script, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "IntDivMod.lean",
+    ])
     print(f"{len(inputs)} exact-int cases matched CPython {sys.version.split()[0]}; 2 invalid requests rejected")
 
     if args.sccp:

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "exception.group_partition"
 KINDS = {t.__name__: t for t in (
@@ -107,11 +107,18 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         actual = read_reply(checker, OP, run(inputs), len(inputs))
-        compare_rows(checker, OP, inputs, [observe(case) for case in inputs], actual)
+        expected = [observe(case) for case in inputs]
+        compare_rows(checker, OP, inputs, expected, actual)
         for changes in ({"mode": "other"}, {"operation": "cut"}, {"match": "RuntimeError"},
                         {"tree": group("empty")}, {"tree": "v0"}, {"tree": group("root", "unknown")}):
             invalid = dict(inputs[0], **changes)
             require_equal(checker, OP, invalid, 2, run([invalid]).returncode, kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, OP, inputs, expected, actual, [
+        script, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "ExceptionGroup.lean",
+    ])
     print(f"{len(inputs)} exception-group partition traces matched CPython {sys.version.split()[0]}; "
           "6 invalid requests rejected")
 
