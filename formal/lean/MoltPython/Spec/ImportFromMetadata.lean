@@ -301,3 +301,39 @@ def outputs (inputs : List Json) : Except String (List Json) :=
 end StatementHook
 
 end MoltPython.Spec.ImportFromMetadata
+
+namespace MoltPython.Spec.ImportFromMetadata
+open Lean
+
+private def exposedRegistryResult (retained exposed : String) : String :=
+  match exposed with
+  | "same" => if retained == "live" then "original" else "ModuleNotFoundError"
+  | "deleted" | "none" => "AttributeError"
+  | "shadow" => "shadow"
+  | _ => "ModuleNotFoundError"
+
+private def absoluteRegistryResult (byBuiltin : Bool) (retained exposed : String) : String :=
+  if byBuiltin && retained == "live" then "original"
+  else exposedRegistryResult retained exposed
+
+private theorem builtin_live_registry_ignores_visible_replacement (exposed : String) :
+    absoluteRegistryResult true "live" exposed = "original" := rfl
+
+private theorem builtin_miss_consults_visible_registry (exposed : String) :
+    absoluteRegistryResult true "absent" exposed =
+      absoluteRegistryResult false "absent" exposed := rfl
+
+/-- Selects the registry for an absolute cached import with the default import
+hook, and no finder for a missing synthetic name. Does not model arbitrary
+mapping callbacks or module initialization. -/
+def registryOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let retained ← row.getObjValAs? String "retained"
+    let exposed ← row.getObjValAs? String "exposed"
+    let api ← row.getObjValAs? String "api"
+    if !["absent", "blocked", "live"].contains retained ||
+        !["same", "deleted", "empty", "shadow", "blocked", "none"].contains exposed ||
+        !["builtin", "importlib"].contains api then throw "unmodeled import registry coordinate"
+    return toJson (absoluteRegistryResult (api == "builtin") retained exposed)
+
+end MoltPython.Spec.ImportFromMetadata

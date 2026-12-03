@@ -2424,3 +2424,20 @@ The authority is pinned CPython `Objects/listobject.c` (generic extension) and
 failure, exact-container shortcuts, or specialized/native receiver storage.
 Lean/CPython agreement is not Molt product conformance; attached and compiled
 product observations for this scenario remain separate.
+
+### Registry selection for cached absolute imports
+
+`import.registry_selection` contrasts the default builtin `__import__` with
+`importlib.import_module` for an absolute synthetic name. A live module entry
+in the retained interpreter registry is returned by the builtin even when
+the exposed `sys.modules` attribute has been deleted or replaced. On a
+missing or None entry in that retained registry, the builtin falls through to
+the exposed registry, which `importlib.import_module` consults directly.
+This is pinned CPython behavior, not a proposal to enlarge Molt's supported
+subset. The current product fixture's deleted-attribute cached import is a
+narrower observation. The model excludes arbitrary mapping hooks, custom
+import hooks, module execution and concurrent imports.
+
+Reference authorities: CPython `Python/import.c` (default import path and
+interpreter registry) and `Lib/importlib/_bootstrap.py`
+(`_gcd_import`/`_find_and_load`).
