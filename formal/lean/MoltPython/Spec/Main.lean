@@ -82,6 +82,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.filter_protocol" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.outputs
     | "builtin.filter_reduction" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.reductionOutputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
+    | "builtin.callable_iterator_reduce" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.reductionOutputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
     | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs
     | "builtin.enumerate_reduction" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.reductionOutputs

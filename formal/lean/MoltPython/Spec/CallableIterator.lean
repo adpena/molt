@@ -83,4 +83,56 @@ private def observe (row : Json) : Except String Json := do
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
 
+inductive ConstructorLookup where
+  | builtin | replaced | reenterStop | missing | fail
+  deriving DecidableEq
+
+/-- The constructor is resolved before inspecting the held callable/sentinel.
+    A lookup callback may itself retire the iterator. -/
+private def reduce (live : Bool) (lookup : ConstructorLookup) : Bool × Json × List String :=
+  let recipe (name : String) (held : Bool) :=
+    .arr #[toJson name, toJson (if held then "producer-sentinel" else "empty-tuple")]
+  match lookup with
+  | .builtin => (live, recipe "iter" live, [])
+  | .replaced => (live, recipe "replacement" live, ["lookup"])
+  | .missing => (live, toJson "AttributeError", ["lookup"])
+  | .fail => (live, toJson "ValueError", ["lookup"])
+  | .reenterStop =>
+    let step := advance live .stop .identity
+    (step.live, recipe "replacement" step.live, ["lookup"] ++ step.trace)
+
+private theorem reducer_uses_post_lookup_custody :
+    reduce true .reenterStop =
+      (false, .arr #[toJson "replacement", toJson "empty-tuple"], ["lookup", "produce"]) := rfl
+
+private theorem stable_reduction_never_advances (live : Bool) :
+    (reduce live .builtin).1 = live ∧ (reduce live .builtin).2.2 = [] := ⟨rfl, rfl⟩
+
+private def observeReduction (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let phase ← row.getObjValAs? String "phase"
+  let lookup ← row.getObjValAs? String "lookup"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let live ← match phase with
+    | "fresh" | "none-sentinel" => pure true
+    | "item" => pure (advance true .value .unequal).live
+    | "producer-stop" => pure (advance true .stop .identity).live
+    | "producer-fail" => pure (advance true .fail .identity).live
+    | "equal" => pure (advance true .value .equal).live
+    | "comparison-stop" => pure (advance true .value .stop).live
+    | "comparison-fail" => pure (advance true .value .fail).live
+    | _ => throw "unknown callable reduction phase"
+  let lookup : ConstructorLookup ← match lookup with
+    | "builtin" => pure .builtin
+    | "replaced" => pure .replaced
+    | "retire" => pure .reenterStop
+    | "missing" => pure .missing
+    | "raise" => pure .fail
+    | _ => throw "unknown reducer constructor lookup"
+  let (after, result, trace) := reduce live lookup
+  return .arr #[result, toJson trace, toJson after,
+    if minor == 12 then Json.null else toJson "($self, /)"]
+
+def reductionOutputs (rows : List Json) : Except String (List Json) := rows.mapM observeReduction
+
 end MoltPython.Spec.CallableIterator

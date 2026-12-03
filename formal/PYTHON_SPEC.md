@@ -1793,6 +1793,16 @@ Authority: CPython `Objects/iterobject.c` (`calliter_iternext`) and
 `Objects/object.c` (`PyObject_RichCompareBool`); Molt's corresponding
 transition is `call_iter_next` in the shared runtime.
 
+`builtin.callable_iterator_reduce` uses that same transition when user code
+reenters during lookup of `iter` in the current builtins mapping. The
+recipe retains the exact callable and sentinel objects only if the iterator
+still holds them after lookup. A retired iterator's recipe supplies an empty
+tuple. The mapping may replace `iter` with a noncallable value, omit it
+(`AttributeError`), or raise its own exception; the recipe does not silently
+fall back or call the constructor. Python `None` is a valid held sentinel,
+not a terminal marker. The proof and reference constrain reducer behavior,
+not arbitrary pickle bytes or compiled target parity.
+
 ### Implicit integer conversion
 
 `builtin.int_conversion` specifies callback selection for one-argument
