@@ -573,7 +573,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     )
 
     path = tmp_path / "fixture.py"
-    path.write_text("value = 7\n")
+    path.write_text("value = 7\n", encoding="utf-8")
     old_source_key = hashlib.sha256(path.read_bytes()).hexdigest()
     context = ProgramInitializerContext(
         module="fixture",
@@ -669,7 +669,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         read_module_initializer(
             tmp_path, request, result, source, target_minor=12, platform="darwin"
         )
-    path.write_text("value = 8\n")
+    path.write_text("value = 8\n", encoding="utf-8")
     new_key = hashlib.sha256(path.read_bytes()).hexdigest()
     new_request = msgspec.structs.replace(
         request, source=msgspec.structs.replace(request.source, key=new_key)
