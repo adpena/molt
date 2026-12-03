@@ -1538,3 +1538,15 @@ description = "Observe nearest-even half ties, sign handling, a finite dividend 
 model = "formal/lean/MoltPython/Spec/MathRemainder.lean"
 checker = "formal/tests/check_python_math_remainder.py"
 next = "Verify exact compiled native and Wasm remainder outputs; cover subnormal boundaries independently."
+
+[[fixtures]]
+path = "tests/differential/basic/finalizer_container_clear.py"
+sha256 = "034bef9aa4f6f5bb2c25687eb37898cae9641bb25dbe0b06f73daa3efbfbe044"
+
+[[fixtures.observations]]
+id = "list.clear-publishes-before-subclass-finalizer"
+reference_operation = "list.clear_publication"
+description = "An explicit built-in clear on a list subclass exposes length zero to the last-owner finalizer, preserves the receiver slot, and retains the reentrant append. Separate pop, cycle, and class reassignment observations are not linked here."
+model = "formal/lean/MoltPython/Spec/ListProtocol.lean"
+checker = "formal/tests/check_python_list_clear_publication.py"
+next = "Verify the same subclass slot and reentrant append in compiled native and Wasm."

@@ -43,6 +43,17 @@ theorem copies_keep_references (heap : ListStore) (location : Nat) (items : List
       (heap.alloc items).2.read (heap.alloc items).1 = some items := by
   simp [copy, existsAt, read_alloc]
 
+/-- Publish empty item storage at the same list location. -/
+def clear (heap : ListStore) (location : Nat) : Option ListStore :=
+  (heap.read location).map fun _ => heap.set location []
+
+theorem clear_observed_by_alias (heap : ListStore) (location : Nat)
+    (items : List ListItem) (existsAt : heap.read location = some items) :
+    (heap.clear location).bind (·.read location) = some [] := by
+  have h : location < heap.length := List.getElem?_eq_some_iff.mp existsAt |>.choose
+  rw [clear, existsAt]
+  simp [read, h]
+
 theorem append_observed_by_alias (heap : ListStore) (location : Nat)
     (items : List ListItem) (item : ListItem) (existsAt : heap.read location = some items) :
     (heap.append location item).bind (·.read location) = some (items ++ [item]) := by

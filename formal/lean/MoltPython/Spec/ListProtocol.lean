@@ -144,4 +144,33 @@ private def sliceHeapProbe (row : Json) : Except String Json := do
 def sliceHeapOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM sliceHeapProbe
 
+private def clearSlot (slot : Bool) : Json :=
+  if slot then toJson "live" else .null
+
+private def clearCheckpoint (when : String) (events : List Json)
+    (visible : List String) (slot : Bool) : Json :=
+  .arr #[toJson when, toJson events, toJson visible, clearSlot slot]
+
+private def clearPublicationProbe (row : Json) : Except String Json := do
+  let slot ← row.getObjValAs? Bool "subclass"
+  let held ← row.getObjValAs? Bool "held"
+  let append ← row.getObjValAs? Bool "append"
+  let occupied ← row.getObjValAs? Bool "occupied"
+  if held && !occupied then throw "no victim to hold"
+  let (loc, heap) := ListStore.alloc [] (if occupied then [.ref 1] else [])
+  let some cleared := heap.clear loc | throw "missing receiver"
+  let some elements := cleared.read loc | throw "missing destination"
+  let visible := elements.map fun _ => "prior"
+  let (observed, final) := ListSliceOwnership.releaseLastOwner visible append
+  let callback := Json.arr #[toJson observed.length, clearSlot slot]
+  let atClear := if occupied && !held then [callback] else []
+  let atRelease := if occupied then [callback] else []
+  return toJson [
+    clearCheckpoint "clear" atClear (if occupied && !held then final else visible) slot,
+    clearCheckpoint "release" atRelease (if occupied then final else visible) slot,
+  ]
+
+def listClearPublicationOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM clearPublicationProbe
+
 end MoltPython.Spec
