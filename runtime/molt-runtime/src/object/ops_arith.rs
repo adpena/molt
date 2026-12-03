@@ -1700,22 +1700,6 @@ fn mod_inverse_i128(_py: &PyToken<'_>, value: i128, modulus: i128) -> Option<i12
     }
 }
 
-fn mod_pow_bigint(base: &BigInt, exp: u64, modulus: &BigInt) -> BigInt {
-    let mut result = BigInt::from(1);
-    let mut base_val = base.mod_floor(modulus);
-    let mut exp_val = exp;
-    while exp_val > 0 {
-        if (exp_val & 1) != 0 {
-            result = (result * &base_val).mod_floor(modulus);
-        }
-        exp_val >>= 1;
-        if exp_val > 0 {
-            base_val = (&base_val * &base_val).mod_floor(modulus);
-        }
-    }
-    result
-}
-
 fn egcd_bigint(a: BigInt, b: BigInt) -> (BigInt, BigInt, BigInt) {
     if b.is_zero() {
         return (a, BigInt::from(1), BigInt::from(0));
@@ -2093,19 +2077,9 @@ fn modular_power_impl(_py: &PyToken<'_>, a: u64, b: u64, m: u64) -> u64 {
                     "base is not invertible for the given modulus",
                 );
             };
-            let inv_mod = inv.mod_floor(&modulus);
-            let neg_exp = -exp;
-            if neg_exp.to_u64().is_none() {
-                return raise_exception::<_>(_py, BuiltinExc::OverflowError, "exponent too large");
-            }
-            let exp_u64 = neg_exp.to_u64().unwrap();
-            mod_pow_bigint(&inv_mod, exp_u64, &modulus)
+            inv.modpow(&(-exp), &modulus)
         } else {
-            if exp.to_u64().is_none() {
-                return raise_exception::<_>(_py, BuiltinExc::OverflowError, "exponent too large");
-            }
-            let exp_u64 = exp.to_u64().unwrap();
-            mod_pow_bigint(&base, exp_u64, &modulus)
+            base.modpow(&exp, &modulus)
         };
         if let Some(i) = bigint_to_inline(&result) {
             return MoltObject::from_int(i).bits();
@@ -2410,7 +2384,7 @@ fn bit_or_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
                     // Skip the dict fast-path so __or__/__ror__ can run.
                     // (Exact dict stays on the optimized union path.)
                 } else {
-                    return native_slots::dict_or_slot(_py.attached_context(), a, b);
+                    return native_slots::dict_binary_exact(_py, a, b);
                 }
             }
         }
@@ -3774,3 +3748,61 @@ pub(crate) fn molt_inplace_matmul_attached_body(_py: &crate::PyToken<'_>, a: u64
 }
 
 include!("../attached_exports_generated/object/ops_arith.rs");
+
+#[cfg(test)]
+mod formal_modular_power_witness {
+    use super::*;
+
+    #[test]
+    fn modular_power_accepts_wide_exponents_and_normalizes_residues() {
+        let _guard = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            let wide = BigInt::from(1u8) << 64usize;
+            let wide_modulus = BigInt::from(1u8) << 80usize;
+            let rows = [
+                (3, wide.clone(), BigInt::from(7), BigInt::from(4)),
+                (3, -&wide, BigInt::from(7), BigInt::from(2)),
+                (
+                    3,
+                    (BigInt::from(1u8) << 80usize) + 1u8,
+                    BigInt::from(-7),
+                    BigInt::from(-2),
+                ),
+                (0, -&wide, BigInt::from(1), BigInt::from(0)),
+                (7, BigInt::from(0), -&wide_modulus, -&wide_modulus + 1u8),
+                (3, BigInt::from(i64::MIN), BigInt::from(7), BigInt::from(4)),
+            ];
+            let mut outcomes = Vec::new();
+            let mut expected = Vec::new();
+            for (base, exponent, modulus, want) in rows {
+                let exp = int_bits_from_bigint(py, exponent);
+                let modulus = int_bits_from_bigint(py, modulus);
+                let result =
+                    molt_pow_mod_attached_body(py, MoltObject::from_int(base).bits(), exp, modulus);
+                expected.push(Ok(want));
+                if exception_pending(py) {
+                    let error = crate::molt_exception_last_pending_attached_body(py);
+                    let overflow = crate::builtins::exceptions::exception_matches_kind(
+                        py,
+                        error,
+                        BuiltinExc::OverflowError,
+                    );
+                    outcomes.push(Err(if overflow {
+                        "OverflowError"
+                    } else {
+                        "other error"
+                    }));
+                    crate::molt_exception_clear_attached_body(py);
+                    dec_ref_bits(py, error);
+                } else {
+                    let value = crate::builtins::numbers::index_bigint_integral_bits(result);
+                    outcomes.push(value.ok_or("noninteger return"));
+                }
+                for bits in [result, exp, modulus] {
+                    dec_ref_bits(py, bits);
+                }
+            }
+            assert_eq!(outcomes, expected);
+        });
+    }
+}

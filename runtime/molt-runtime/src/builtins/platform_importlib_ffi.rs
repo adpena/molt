@@ -4,10 +4,9 @@ pub(crate) use bootstrap_loader::{
     molt_importlib_extension_loader_create_module_attached_body,
     molt_importlib_extension_loader_payload_attached_body,
 };
+pub(crate) use import_transaction::molt_importlib_import_module_attached_body;
 #[cfg(test)]
-pub(crate) use import_transaction::{
-    molt_importlib_import_module_attached_body, molt_importlib_import_transaction_attached_body,
-};
+pub(crate) use import_transaction::molt_importlib_import_transaction_attached_body;
 #[cfg(test)]
 pub(crate) use payloads::molt_importlib_frozen_payload_attached_body;
 #[cfg(test)]

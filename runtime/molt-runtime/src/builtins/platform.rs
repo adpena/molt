@@ -8,6 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::Value as JsonValue;
 
 use crate::audit::{AuditArgs, AuditDecision, AuditEvent, audit_capability_decision, audit_emit};
+use crate::builtins::exceptions::ExceptionValue;
 use crate::builtins::modules::{ExecutionMetadata, execute_compiled_module, sys_modules_dict_bits};
 use crate::object::ops_sys::runtime_target_minor;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -1509,34 +1510,201 @@ enum ImportlibColdParentPolicy {
     NonNoneAndInitializingParent,
 }
 
+// Unlike the interpreter-store reader used by bootstrap and the C API,
+// this is a Python attribute lookup and must not repair a deleted binding.
+fn importlib_public_modules<'a, 'py>(py: &'a PyToken<'py>) -> Result<ExceptionValue<'a, 'py>, u64> {
+    let sys = importlib_system_module(py)?;
+    let name = crate::NameId::Modules.bits(py);
+    let none = MoltObject::none().bits();
+    if name == 0 {
+        return Err(none);
+    }
+    crate::builtins::attributes::get_attr_name(py, sys.bits(), name)
+        .map(|bits| ExceptionValue::adopt(py, bits))
+        .map_err(|()| none)
+}
+
+fn importlib_public_dict_ptr(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
+    obj_from_bits(bits)
+        .as_ptr()
+        .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_DICT)
+        .filter(|_| crate::type_of_bits(py, bits) == crate::builtin_classes(py).dict)
+}
+
+fn importlib_public_get<'a, 'py>(
+    py: &'a PyToken<'py>,
+    modules: u64,
+    key: u64,
+    with_default: bool,
+) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
+    if let Some(ptr) = importlib_public_dict_ptr(py, modules) {
+        let bits = importlib_dict_get_string_key_bits(py, ptr, key)?;
+        return Ok(bits
+            .or_else(|| (!with_default).then(|| MoltObject::none().bits()))
+            .map(|value| ExceptionValue::pin(py, value)));
+    }
+    let none = MoltObject::none().bits();
+    let name = crate::NameId::Get.bits(py);
+    if name == 0 {
+        return Err(none);
+    }
+    let get = ExceptionValue::adopt(
+        py,
+        crate::builtins::attributes::get_attr_name(py, modules, name).map_err(|()| none)?,
+    );
+    let missing = crate::missing_bits(py);
+    let value = ExceptionValue::adopt(py, unsafe {
+        if with_default {
+            call_callable2(py, get.bits(), key, missing)
+        } else {
+            call_callable1(py, get.bits(), key)
+        }
+    });
+    if exception_pending(py) {
+        return Err(none);
+    }
+    Ok((!with_default || value.bits() != missing).then_some(value))
+}
+
+#[derive(Clone, Copy)]
+enum ImportlibColdRegistry {
+    Retained(*mut u8),
+    Public,
+}
+
+impl ImportlibColdRegistry {
+    fn get<'a, 'py>(
+        self,
+        py: &'a PyToken<'py>,
+        key: u64,
+        with_default: bool,
+    ) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
+        match self {
+            Self::Retained(ptr) => importlib_dict_get_string_key_bits(py, ptr, key)
+                .map(|value| value.map(|bits| ExceptionValue::pin(py, bits))),
+            Self::Public => {
+                let current = importlib_public_modules(py)?;
+                importlib_public_get(py, current.bits(), key, with_default)
+            }
+        }
+    }
+
+    fn contains(self, py: &PyToken<'_>, key: u64) -> Result<bool, u64> {
+        if let Self::Retained(ptr) = self {
+            return importlib_dict_get_string_key_bits(py, ptr, key).map(|value| value.is_some());
+        }
+        let current = importlib_public_modules(py)?;
+        if let Some(ptr) = importlib_public_dict_ptr(py, current.bits()) {
+            return importlib_dict_get_string_key_bits(py, ptr, key).map(|value| value.is_some());
+        }
+        let result = ExceptionValue::adopt(
+            py,
+            crate::object::ops::molt_contains_attached_body(py, current.bits(), key),
+        );
+        if exception_pending(py) {
+            return Err(MoltObject::none().bits());
+        }
+        crate::object::ops::truth_value(py, obj_from_bits(result.bits()))
+            .map_err(|()| MoltObject::none().bits())
+    }
+
+    fn item<'a, 'py>(self, py: &'a PyToken<'py>, key: u64) -> Result<ExceptionValue<'a, 'py>, u64> {
+        let live;
+        let ptr = match self {
+            Self::Retained(ptr) => ptr,
+            Self::Public => {
+                live = importlib_public_modules(py)?;
+                if let Some(ptr) = importlib_public_dict_ptr(py, live.bits()) {
+                    ptr
+                } else {
+                    let value = ExceptionValue::adopt(
+                        py,
+                        crate::object::ops::molt_getitem_method_attached_body(py, live.bits(), key),
+                    );
+                    if exception_pending(py) {
+                        return Err(MoltObject::none().bits());
+                    }
+                    return Ok(value);
+                }
+            }
+        };
+        importlib_dict_get_string_key_bits(py, ptr, key)?
+            .map(|bits| ExceptionValue::pin(py, bits))
+            .ok_or_else(|| crate::builtins::exceptions::raise_key_error_with_key::<u64>(py, key))
+    }
+}
+
+fn importlib_cold_storage<'a, 'py>(
+    py: &'a PyToken<'py>,
+    registry: ImportlibColdRegistry,
+) -> Result<(Option<ExceptionValue<'a, 'py>>, *mut u8), u64> {
+    if let ImportlibColdRegistry::Retained(ptr) = registry {
+        return Ok((None, ptr));
+    }
+    let live = importlib_public_modules(py)?;
+    if let Some(ptr) = obj_from_bits(live.bits())
+        .as_ptr()
+        .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_DICT)
+    {
+        return Ok((Some(live), ptr));
+    }
+    // No stored value from this legacy fallback participates in public
+    // admission. Adapting cold transaction mutations to the general mapping
+    // protocol is a distinct change.
+    let retained = ExceptionValue::adopt(py, importlib_runtime_modules_bits(py)?);
+    let ptr = ptr_from_bits(retained.bits());
+    Ok((Some(retained), ptr))
+}
+
 fn importlib_import_via_spec(
     _py: &PyToken<'_>,
     resolved: &str,
     resolved_bits: u64,
-    modules_ptr: *mut u8,
+    registry: ImportlibColdRegistry,
     import_mode: ImportlibImportMode,
 ) -> Result<Option<u64>, u64> {
     let resolved_key = crate::builtins::module_table::ModuleKey::of(resolved);
-    let _execution =
+    let execution =
         match crate::builtins::module_table::ModuleExecutionGuard::acquire(_py, resolved_key) {
             Ok(guard) => guard,
             Err(failure) => return Err(failure.into_exception(_py, resolved_key)),
         };
-    if let Some(existing_bits) =
-        importlib_dict_get_string_key_bits(_py, modules_ptr, resolved_bits)?
-    {
-        if obj_from_bits(existing_bits).is_none() {
+    let existing = registry.get(_py, resolved_bits, true)?;
+    if let Some(existing) = existing {
+        drop(execution);
+        if matches!(registry, ImportlibColdRegistry::Public)
+            && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+        {
+            crate::builtins::module_table::wait_for_module_execution(_py, resolved_key)?;
+        }
+        if obj_from_bits(existing.bits()).is_none() {
             return Err(crate::builtins::exceptions::raise_module_not_found(
                 _py,
                 format!("import of {resolved} halted; None in sys.modules").as_bytes(),
                 resolved_bits,
             ));
         }
-        inc_ref_bits(_py, existing_bits);
-        return Ok(Some(existing_bits));
+        return Ok(Some(existing.into_bits()));
     }
 
-    use crate::builtins::exceptions::ExceptionValue;
+    importlib_import_via_spec_locked(
+        _py,
+        resolved,
+        resolved_bits,
+        registry,
+        import_mode,
+        execution,
+    )
+}
+
+fn importlib_import_via_spec_locked(
+    _py: &PyToken<'_>,
+    resolved: &str,
+    resolved_bits: u64,
+    registry: ImportlibColdRegistry,
+    import_mode: ImportlibImportMode,
+    _execution: crate::builtins::module_table::ModuleExecutionGuard,
+) -> Result<Option<u64>, u64> {
     // The admitted target authority owns version selection. Pinned 3.12 uses
     // membership; pinned 3.13/3.14 add a parent wait and non-None rechecks.
     let cold_parent_policy = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
@@ -1558,6 +1726,23 @@ fn importlib_import_via_spec(
             let Some(_depth) = crate::state::recursion::RecursionGuard::enter(_py) else {
                 return Err(MoltObject::none().bits());
             };
+            if matches!(registry, ImportlibColdRegistry::Public)
+                && matches!(import_mode, ImportlibImportMode::Python)
+            {
+                let imported = ExceptionValue::adopt(
+                    _py,
+                    molt_importlib_import_module_attached_body(
+                        _py,
+                        parent_key.bits(),
+                        MoltObject::none().bits(),
+                    ),
+                );
+                if exception_pending(_py) {
+                    return Err(MoltObject::none().bits());
+                }
+                drop(imported);
+                return Ok(());
+            }
             let return_plan = match import_mode {
                 ImportlibImportMode::Python => ImportlibTransactionReturn::Leaf,
                 ImportlibImportMode::Builtin => ImportlibTransactionReturn::Dunder {
@@ -1566,33 +1751,40 @@ fn importlib_import_via_spec(
                     fromlist_bits: MoltObject::none().bits(),
                 },
             };
+            let (_store, parent_modules) = match registry {
+                ImportlibColdRegistry::Retained(ptr) => (None, ptr),
+                ImportlibColdRegistry::Public => {
+                    let store = ExceptionValue::adopt(_py, importlib_runtime_modules_bits(_py)?);
+                    let ptr = ptr_from_bits(store.bits());
+                    (Some(store), ptr)
+                }
+            };
             let imported = ExceptionValue::adopt(
                 _py,
-                importlib_import_resolved_transaction(_py, parent_name, modules_ptr, return_plan)?,
+                importlib_import_resolved_transaction(
+                    _py,
+                    parent_name,
+                    parent_modules,
+                    return_plan,
+                )?,
             );
             drop(imported);
             Ok(())
         };
-        // Parent admission belongs to this locked cold miss. A cached leaf
-        // never observes its parents, and a present None parent is not absent.
-        if importlib_dict_get_string_key_bits(_py, modules_ptr, parent_key.bits())?.is_none() {
+        if !registry.contains(_py, parent_key.bits())? {
             import_parent()?;
         }
         // Parent execution and return-owner retirement may publish the child.
-        // 3.12 returns even None; 3.13/3.14 continue loading when it is None.
-        if let Some(existing_bits) =
-            importlib_dict_get_string_key_bits(_py, modules_ptr, resolved_bits)?
-            && (matches!(cold_parent_policy, ImportlibColdParentPolicy::Membership)
-                || !obj_from_bits(existing_bits).is_none())
+        if matches!(cold_parent_policy, ImportlibColdParentPolicy::Membership) {
+            if registry.contains(_py, resolved_bits)? {
+                return Ok(Some(registry.item(_py, resolved_bits)?.into_bits()));
+            }
+        } else if let Some(existing) = registry.get(_py, resolved_bits, false)?
+            && !obj_from_bits(existing.bits()).is_none()
         {
-            inc_ref_bits(_py, existing_bits);
-            return Ok(Some(existing_bits));
+            return Ok(Some(existing.into_bits()));
         }
-        let parent = importlib_dict_get_string_key_bits(_py, modules_ptr, parent_key.bits())?
-            .ok_or_else(|| {
-                crate::builtins::exceptions::raise_key_error_with_key::<u64>(_py, parent_key.bits())
-            })?;
-        let parent = ExceptionValue::pin(_py, parent);
+        let parent = registry.item(_py, parent_key.bits())?;
         let key = crate::NameId::DunderPath.bits(_py);
         if key == 0 {
             return Err(MoltObject::none().bits());
@@ -1680,12 +1872,10 @@ fn importlib_import_via_spec(
             }
             // Path/spec/flag callbacks can publish the child even when the
             // parent is not initializing. This second check is unconditional.
-            if let Some(existing_bits) =
-                importlib_dict_get_string_key_bits(_py, modules_ptr, resolved_bits)?
-                && !obj_from_bits(existing_bits).is_none()
+            if let Some(existing) = registry.get(_py, resolved_bits, false)?
+                && !obj_from_bits(existing.bits()).is_none()
             {
-                inc_ref_bits(_py, existing_bits);
-                return Ok(Some(existing_bits));
+                return Ok(Some(existing.into_bits()));
             }
         }
         (Some(parent), Some(parent_spec), Some(path))
@@ -1706,6 +1896,9 @@ fn importlib_import_via_spec(
     }
     importlib_enforce_extension_spec_object_boundary(_py, resolved, spec_bits)?;
 
+    // Finders execute arbitrary Python and may rebind sys.modules. Select
+    // storage again before the existing create/execute/rollback transaction.
+    let (_execution_storage, modules_ptr) = importlib_cold_storage(_py, registry)?;
     let result = importlib_spec_execution_transaction(
         _py,
         resolved,
@@ -1721,7 +1914,7 @@ fn importlib_import_via_spec(
     // This branch executed a fresh spec. Cache hits and explicit loader/reload
     // transactions never reach its parent-publication operation.
     if let Err(error) =
-        importlib_bind_submodule_on_parent(_py, resolved, out_bits, modules_ptr, parent_owner)
+        importlib_bind_submodule_on_parent(_py, resolved, out_bits, registry, parent_owner)
     {
         dec_ref_bits(_py, out_bits);
         return Err(error);
@@ -2206,7 +2399,7 @@ fn importlib_bind_submodule_on_parent(
     _py: &PyToken<'_>,
     resolved: &str,
     module_bits: u64,
-    modules_ptr: *mut u8,
+    registry: ImportlibColdRegistry,
     previous_parent: Option<crate::builtins::exceptions::ExceptionValue<'_, '_>>,
 ) -> Result<(), u64> {
     let Some((parent_name, child_name)) = resolved.rsplit_once('.') else {
@@ -2218,11 +2411,7 @@ fn importlib_bind_submodule_on_parent(
 
     use crate::builtins::exceptions::ExceptionValue;
     let parent_key = ExceptionValue::adopt(_py, alloc_str_bits(_py, parent_name)?);
-    let parent_bits = importlib_dict_get_string_key_bits(_py, modules_ptr, parent_key.bits())?
-        .ok_or_else(|| {
-            crate::builtins::exceptions::raise_key_error_with_key::<u64>(_py, parent_key.bits())
-        })?;
-    let parent_owner = ExceptionValue::pin(_py, parent_bits);
+    let parent_owner = registry.item(_py, parent_key.bits())?;
     // Python's parent_module reassignment acquires the fresh cache owner before
     // retiring the earlier observation; its finalizer may mutate the cache.
     drop(previous_parent);

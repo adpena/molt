@@ -361,6 +361,39 @@ pub(crate) fn molt_list_extend_attached_body(
                 if object_type_id(list_ptr) != TYPE_ID_LIST {
                     return MoltObject::none().bits();
                 }
+                if list_bits == other_bits {
+                    // Python 3.13 made self-extension a storage repeat, including subclasses.
+                    // Read the live list here: list.__init__ may have retired items that
+                    // repopulated the list before returning from clear.
+                    if super::ops_sys::runtime_target_at_least(_py, 3, 13) {
+                        let _ = crate::object::list_mutation::repeat(_py, list_ptr, 2);
+                        return MoltObject::none().bits();
+                    }
+                    if !crate::object::iterable::builtin_receiver(_py, list_ptr) {
+                        // Python 3.12 runs PySequence_Fast for a self alias. Keep
+                        // iteration and hint effects, but append only after success.
+                        let Some(sequence) = crate::object::iterable::materialize_sequence(
+                            _py,
+                            other_bits,
+                            "argument must be iterable",
+                        ) else {
+                            return MoltObject::none().bits();
+                        };
+                        let Some(sequence_ptr) = obj_from_bits(sequence.bits()).as_ptr() else {
+                            return MoltObject::none().bits();
+                        };
+                        if let Some(items) = crate::object::seq_access::snapshot(
+                            _py,
+                            sequence_ptr,
+                            "list extension snapshot allocation failed",
+                        ) {
+                            let _ = crate::object::list_mutation::extend_from_slice(
+                                _py, list_ptr, &items,
+                            );
+                        }
+                        return MoltObject::none().bits();
+                    }
+                }
                 let other_obj = obj_from_bits(other_bits);
                 if let Some(other_ptr) = other_obj.as_ptr()
                     && crate::object::iterable::builtin_receiver(_py, other_ptr)

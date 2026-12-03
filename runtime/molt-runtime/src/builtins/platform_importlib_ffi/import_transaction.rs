@@ -379,26 +379,15 @@ pub(super) fn importlib_import_module_impl(
     package_bits: u64,
 ) -> Result<u64, u64> {
     let resolved = importlib_import_module_resolved_name(_py, name_bits, package_bits)?;
-    let modules_bits = importlib_runtime_modules_bits(_py)?;
-    let Some(modules_ptr) = obj_from_bits(modules_bits).as_ptr() else {
-        if !obj_from_bits(modules_bits).is_none() {
-            dec_ref_bits(_py, modules_bits);
-        }
-        return Err(importlib_modules_runtime_error(_py));
-    };
-
-    // Cache precedence and provider/dependency provenance are resolved once by
-    // the shared import attempt after the transaction's public-cache lookup.
-    let out = importlib_import_resolved_transaction(
-        _py,
-        &resolved,
-        modules_ptr,
-        ImportlibTransactionReturn::Leaf,
-    );
-    if !obj_from_bits(modules_bits).is_none() {
-        dec_ref_bits(_py, modules_bits);
+    let key = ExceptionValue::adopt(_py, alloc_str_bits(_py, &resolved)?);
+    let attempt =
+        importlib_import_public_attempt(_py, &resolved, key.bits(), ImportlibImportMode::Python);
+    let result = importlib_finish_attempt(_py, key.bits(), attempt);
+    if exception_pending(_py) {
+        dec_ref_bits(_py, result);
+        return Err(MoltObject::none().bits());
     }
-    out
+    Ok(result)
 }
 
 pub(crate) fn molt_importlib_import_module_attached_body(
@@ -713,6 +702,81 @@ impl ImportlibImportMode {
     }
 }
 
+fn importlib_import_public_attempt(
+    py: &PyToken<'_>,
+    resolved: &str,
+    key: u64,
+    cold_mode: ImportlibImportMode,
+) -> Result<crate::builtins::modules::ModuleImportOutcome, u64> {
+    use crate::builtins::module_table::{CachedModuleOutcome, ModuleImportPolicy, ModuleKey};
+    use crate::builtins::modules::ModuleImportOutcome;
+
+    let observed = {
+        let modules = importlib_public_modules(py)?;
+        importlib_public_get(py, modules.bits(), key, true)?
+    };
+    let reread = |name: u64, with_default: bool| {
+        let live = importlib_public_modules(py)?;
+        importlib_public_get(py, live.bits(), name, with_default)
+    };
+    let retry = || {
+        let Some(_depth) = crate::state::recursion::RecursionGuard::enter(py) else {
+            return Err(MoltObject::none().bits());
+        };
+        importlib_import_public_attempt(py, resolved, key, cold_mode)
+    };
+    if let Some(observed) = observed {
+        // Match _find_and_load's None result only after the target's public
+        // revalidation. The second warm get intentionally omits the sentinel.
+        if obj_from_bits(observed.bits()).is_none() {
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
+                && reread(key, false)?.as_ref().map(ExceptionValue::bits) != Some(observed.bits())
+            {
+                return retry();
+            }
+            return Err(importlib_none_in_modules_error(py, resolved, key));
+        }
+        // Unlike the lock-reread miss, a warm identity mismatch recursively
+        // imports while the first Python module local is still alive.
+        let mut warm_retry_owner = None;
+        let outcome = crate::builtins::module_table::resolve_cached_module_with(
+            py,
+            crate::builtins::module_table::CachedModuleObservation {
+                module: ModuleKey::of(resolved),
+                name_bits: Some(key),
+                value: observed,
+                policy: ModuleImportPolicy::Python,
+            },
+            |value| warm_retry_owner = Some(value),
+            |guard| {
+                let registry = ImportlibColdRegistry::Public;
+                let found = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                    // 3.15 splits the wait from the new loader admission.
+                    drop(guard);
+                    importlib_import_via_spec(py, resolved, key, registry, cold_mode)?
+                } else {
+                    importlib_import_via_spec_locked(py, resolved, key, registry, cold_mode, guard)?
+                };
+                Ok(found.map_or(CachedModuleOutcome::Missing, CachedModuleOutcome::Return))
+            },
+            reread,
+        )?;
+        return match outcome {
+            CachedModuleOutcome::Return(value) => Ok(ModuleImportOutcome::Imported(value)),
+            CachedModuleOutcome::Missing => Ok(ModuleImportOutcome::Missing {
+                diagnostic_name: resolved.to_owned(),
+            }),
+            CachedModuleOutcome::Reload => {
+                let result = retry();
+                drop(warm_retry_owner);
+                result
+            }
+        };
+    }
+
+    importlib_import_cold_attempt(py, resolved, key, ImportlibColdRegistry::Public, cold_mode)
+}
+
 pub(crate) fn importlib_import_resolved_attempt(
     _py: &PyToken<'_>,
     resolved: &str,
@@ -720,57 +784,105 @@ pub(crate) fn importlib_import_resolved_attempt(
     modules_ptr: *mut u8,
     import_mode: ImportlibImportMode,
 ) -> Result<crate::builtins::modules::ModuleImportOutcome, u64> {
-    use crate::builtins::modules::ModuleImportOutcome;
+    use crate::builtins::modules::{ModuleImportOutcome, interpreter_sys_module};
     let cached_bits = importlib_dict_get_raw_key_bits(_py, modules_ptr, resolved_key_bits)?;
     if let Some(cached_bits) = cached_bits {
         if obj_from_bits(cached_bits).is_none() {
-            return Err(importlib_none_in_modules_error(
-                _py,
-                resolved,
-                resolved_key_bits,
-            ));
-        }
-        // Keep the actual caller dictionary and one owned observation through
-        // metadata callbacks; only the selected policy may require a refresh.
-        inc_ref_bits(_py, cached_bits);
-        match crate::builtins::module_table::resolve_cached_module(
-            _py,
-            crate::builtins::module_table::ModuleKey::of(resolved),
-            Some(resolved_key_bits),
-            MoltObject::from_ptr(modules_ptr).bits(),
-            cached_bits,
-            import_mode.cache_policy(),
-        ) {
-            Ok(crate::builtins::module_table::CachedModuleOutcome::Return(bits)) => {
-                return Ok(ModuleImportOutcome::Imported(bits));
-            }
-            Ok(crate::builtins::module_table::CachedModuleOutcome::Missing) => {
-                unreachable!("ordinary import reloads")
-            }
-            Ok(crate::builtins::module_table::CachedModuleOutcome::Reload) => {
-                // Re-enter existing importer/recursion admission once, rather
-                // than spinning on user metadata that replaces its own entry.
-                let Some(_depth) = crate::builtins::module_table::enter_import_recursion(_py)
-                else {
-                    return Err(MoltObject::none().bits());
-                };
-                return importlib_import_resolved_attempt(
+            if matches!(import_mode, ImportlibImportMode::Python)
+                || interpreter_sys_module(_py).is_none()
+            {
+                return Err(importlib_none_in_modules_error(
                     _py,
                     resolved,
                     resolved_key_bits,
-                    modules_ptr,
-                    import_mode,
-                );
+                ));
             }
-            Err(error) => return Err(error),
+        } else {
+            inc_ref_bits(_py, cached_bits);
+            match crate::builtins::module_table::resolve_cached_module(
+                _py,
+                crate::builtins::module_table::ModuleKey::of(resolved),
+                Some(resolved_key_bits),
+                MoltObject::from_ptr(modules_ptr).bits(),
+                cached_bits,
+                import_mode.cache_policy(),
+            ) {
+                Ok(crate::builtins::module_table::CachedModuleOutcome::Return(bits)) => {
+                    return Ok(ModuleImportOutcome::Imported(bits));
+                }
+                Ok(crate::builtins::module_table::CachedModuleOutcome::Missing) => {
+                    unreachable!("ordinary import reloads")
+                }
+                Ok(crate::builtins::module_table::CachedModuleOutcome::Reload) => {
+                    if matches!(import_mode, ImportlibImportMode::Python)
+                        || interpreter_sys_module(_py).is_none()
+                    {
+                        // Explicit dictionary and bootstrap callers retain
+                        // their own dictionary and recursion admission.
+                        let Some(_depth) =
+                            crate::builtins::module_table::enter_import_recursion(_py)
+                        else {
+                            return Err(MoltObject::none().bits());
+                        };
+                        return importlib_import_resolved_attempt(
+                            _py,
+                            resolved,
+                            resolved_key_bits,
+                            modules_ptr,
+                            import_mode,
+                        );
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
+    if matches!(import_mode, ImportlibImportMode::Builtin) && interpreter_sys_module(_py).is_some()
+    {
+        return importlib_import_public_attempt(_py, resolved, resolved_key_bits, import_mode);
+    }
 
-    match importlib_import_via_spec(_py, resolved, resolved_key_bits, modules_ptr, import_mode)? {
+    importlib_import_cold_attempt(
+        _py,
+        resolved,
+        resolved_key_bits,
+        ImportlibColdRegistry::Retained(modules_ptr),
+        import_mode,
+    )
+}
+
+fn importlib_import_cold_attempt(
+    py: &PyToken<'_>,
+    resolved: &str,
+    key: u64,
+    registry: ImportlibColdRegistry,
+    mode: ImportlibImportMode,
+) -> Result<crate::builtins::modules::ModuleImportOutcome, u64> {
+    use crate::builtins::modules::ModuleImportOutcome;
+    match importlib_import_via_spec(py, resolved, key, registry, mode)? {
         Some(bits) => Ok(ModuleImportOutcome::Imported(bits)),
         None => Ok(ModuleImportOutcome::Missing {
             diagnostic_name: resolved.to_owned(),
         }),
+    }
+}
+
+fn importlib_finish_attempt(
+    py: &PyToken<'_>,
+    name: u64,
+    attempt: Result<crate::builtins::modules::ModuleImportOutcome, u64>,
+) -> u64 {
+    use crate::builtins::modules::ModuleImportOutcome;
+    match attempt {
+        Ok(ModuleImportOutcome::Imported(bits)) => bits,
+        Ok(ModuleImportOutcome::Missing { diagnostic_name }) => {
+            crate::builtins::exceptions::raise_module_not_found(
+                py,
+                format!("No module named '{diagnostic_name}'").as_bytes(),
+                name,
+            )
+        }
+        Err(error) => error,
     }
 }
 
@@ -781,17 +893,11 @@ pub(super) fn importlib_import_resolved_module(
     modules: *mut u8,
     import_mode: ImportlibImportMode,
 ) -> u64 {
-    match importlib_import_resolved_attempt(py, resolved, name, modules, import_mode) {
-        Ok(crate::builtins::modules::ModuleImportOutcome::Imported(bits)) => bits,
-        Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. }) => {
-            crate::builtins::exceptions::raise_module_not_found(
-                py,
-                format!("No module named '{resolved}'").as_bytes(),
-                name,
-            )
-        }
-        Err(error) => error,
-    }
+    importlib_finish_attempt(
+        py,
+        name,
+        importlib_import_resolved_attempt(py, resolved, name, modules, import_mode),
+    )
 }
 
 pub(super) fn importlib_transaction_package_from_globals(

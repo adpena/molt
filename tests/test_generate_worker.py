@@ -4,11 +4,11 @@ from tests.wasm_execution_manifest import write_wasm_execution_manifest
 from tests.wasm_execution_manifest import (
     EMPTY_WASM_MODULE,
     split_wasm_execution_manifest,
+    split_worker_embedded_manifest,
 )
 
 from tests.process_guard_common import run_guarded_test_process
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -531,16 +531,6 @@ def test_static_browser_host_fd_write_preserves_tmp_file_bytes() -> None:
     assert "if (fdNum !== 1 && fdNum !== 2) {" in content
 
 
-def _split_worker_manifest(source: str) -> dict:
-    match = re.search(
-        r"^const deploymentManifest = requireMoltDeploymentManifest\(JSON.parse\((.*)\)\);$",
-        source,
-        re.MULTILINE,
-    )
-    assert match is not None
-    return json.loads(json.loads(match[1]))
-
-
 def test_generate_split_worker_maps_runtime_imports_to_runtime_exports() -> None:
     from molt.cli.wasm import _generate_split_worker_js
 
@@ -561,7 +551,7 @@ def test_generate_split_worker_maps_runtime_imports_to_runtime_exports() -> None
         shared_memory_initial_pages=8,
         shared_table_initial=16,
     )
-    manifest = _split_worker_manifest(content)
+    manifest = split_worker_embedded_manifest(content)
     assert manifest["abi"]["runtime_imports"]["export_names"] == expected
     assert "runtime_execution_abis" not in manifest["abi"]["runtime_imports"]
     assert (
@@ -986,7 +976,7 @@ def test_cpython_abi_runtime_imports_use_runtime_export_signatures() -> None:
         shared_memory_initial_pages=1,
         shared_table_initial=8192,
     )
-    exports = _split_worker_manifest(worker_js)["abi"]["runtime_imports"][
+    exports = split_worker_embedded_manifest(worker_js)["abi"]["runtime_imports"][
         "export_names"
     ]
     assert exports["PyArg_ParseTuple"] == "molt_PyArg_ParseTuple"

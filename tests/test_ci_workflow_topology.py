@@ -2630,6 +2630,37 @@ def test_ci_rust_consumers_share_compiled_artifact_cache(
     assert not any("rust-cache@" in step.get("uses", "") for step in steps)
 
 
+def test_native_integration_provisions_target_cpython_before_proofs() -> None:
+    steps = yaml.safe_load(_read(".github/workflows/ci.yml"))["jobs"][
+        "native-integration"
+    ]["steps"]
+    (setup,) = [
+        step for step in steps if step.get("uses") == "./.github/actions/setup-project"
+    ]
+    # CLI compare resolves the default target's exact CPython reference,
+    # which can differ from the repository Python used to run the proof.
+    assert "if" not in setup
+    assert setup["with"].get("target-pythons") == "true"
+    assert setup["with"].get("sync") == "true"
+    proof = next(
+        step
+        for step in steps
+        if "--run-family native_integration" in step.get("run", "")
+    )
+    assert steps.index(setup) < steps.index(proof)
+
+    action = yaml.safe_load(_read(".github/actions/setup-project/action.yml"))
+    action_steps = action["runs"]["steps"]
+    normalize = next(step for step in action_steps if step.get("id") == "inputs")
+    assert normalize["env"]["INPUT_TARGET_PYTHONS"] == "${{ inputs.target-pythons }}"
+    install = next(
+        step
+        for step in action_steps
+        if step.get("name") == "Install supported target CPython lines"
+    )
+    assert install["if"] == "steps.inputs.outputs.target-pythons == 'true'"
+
+
 def test_portability_image_donor_resolves_groups_after_verified_python() -> None:
     steps = yaml.safe_load(_read(".github/workflows/ci.yml"))["jobs"][
         "platform-portability"

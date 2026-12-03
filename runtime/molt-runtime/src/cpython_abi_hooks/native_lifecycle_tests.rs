@@ -1621,3 +1621,178 @@ fn structsequence_c_headers_preserve_static_heap_hidden_and_name_contracts() {
         }
     });
 }
+
+thread_local! {
+    // (observed physical length, iterator admissions, pulls, fail after one)
+    static LIST_ALIAS_C_TRACE: std::cell::Cell<(isize, usize, usize, bool)> =
+        const { std::cell::Cell::new((-1, 0, 0, false)) };
+}
+
+unsafe extern "C" fn list_alias_c_iter(receiver: *mut PyObject) -> *mut PyObject {
+    let len = unsafe { molt_cpython_abi::api::sequences::PyList_Size(receiver) };
+    LIST_ALIAS_C_TRACE.with(|trace| {
+        let (_, admits, pulls, fail) = trace.get();
+        trace.set((len, admits + 1, pulls, fail));
+    });
+    unsafe { object::Py_NewRef(receiver) }
+}
+
+unsafe extern "C" fn list_alias_c_next(_receiver: *mut PyObject) -> *mut PyObject {
+    let (pulls, fail) = LIST_ALIAS_C_TRACE.with(|trace| {
+        let (len, admits, pulls, fail) = trace.get();
+        trace.set((len, admits, pulls + 1, fail));
+        (pulls, fail)
+    });
+    if pulls == 0 {
+        return unsafe { numbers::PyLong_FromLong(53) };
+    }
+    if fail {
+        unsafe {
+            errors::PyErr_SetString(
+                (&raw mut PyExc_ValueError).cast(),
+                c"after first item".as_ptr(),
+            );
+        }
+    }
+    ptr::null_mut()
+}
+
+#[test]
+fn native_list_abi_self_alias_follows_target_python() {
+    use molt_cpython_abi::api::{abstract_sequence, sequences};
+    use molt_cpython_abi::type_slots::{Py_tp_iter, Py_tp_iternext};
+
+    let transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        for minor in [12, 13, 14, 15] {
+            transaction.with_target_python_minor(py, minor, || {
+                let mut slots = [
+                    PyType_Slot {
+                        slot: Py_tp_iter,
+                        pfunc: list_alias_c_iter as *const () as *mut c_void,
+                    },
+                    PyType_Slot {
+                        slot: Py_tp_iternext,
+                        pfunc: list_alias_c_next as *const () as *mut c_void,
+                    },
+                    PyType_Slot {
+                        slot: 0,
+                        pfunc: ptr::null_mut(),
+                    },
+                ];
+                let mut spec = PyType_Spec {
+                    name: c"lifecycle.NativeListAlias".as_ptr(),
+                    basicsize: 0,
+                    itemsize: 0,
+                    flags: PyType_Spec::flags_from_tp_flags(Py_TPFLAGS_DEFAULT),
+                    slots: slots.as_mut_ptr(),
+                };
+                let class = refcount::OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
+                    &raw mut spec,
+                    (&raw mut PyList_Type).cast(),
+                ));
+                assert!(!class.as_ptr().is_null());
+                let make = |n| {
+                    let value = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
+                        class.as_ptr().cast(),
+                        0,
+                    ));
+                    let item = refcount::OwnedPyObject::from_owned(numbers::PyLong_FromLong(n));
+                    assert!(!value.as_ptr().is_null() && !item.as_ptr().is_null());
+                    assert_eq!(sequences::PyList_Append(value.as_ptr(), item.as_ptr()), 0);
+                    assert_eq!(sequences::PyList_Check(value.as_ptr()), 1);
+                    assert_eq!(sequences::PyList_CheckExact(value.as_ptr()), 0);
+                    value
+                };
+                for (alias, fail) in [(true, false), (true, true), (false, false), (false, true)] {
+                    let left = make(9);
+                    let right = (!alias).then(|| make(11));
+                    let source = right.as_ref().unwrap_or(&left).as_ptr();
+                    LIST_ALIAS_C_TRACE.set((-1, 0, 0, fail));
+                    let success = if minor == 12 {
+                        let result = refcount::OwnedPyObject::from_owned(
+                            abstract_sequence::_PyList_Extend(left.as_ptr(), source),
+                        );
+                        !result.as_ptr().is_null()
+                    } else {
+                        sequences::PyList_Extend(left.as_ptr(), source) == 0
+                    };
+                    let has_error = !errors::PyErr_Occurred().is_null();
+                    let value_error = has_error
+                        && errors::PyErr_ExceptionMatches((&raw mut PyExc_ValueError).cast()) != 0;
+                    if has_error {
+                        errors::PyErr_Clear();
+                    }
+                    let len = sequences::PyList_Size(left.as_ptr());
+                    assert!(len >= 0);
+                    let backing = (0..len)
+                        .map(|i| {
+                            numbers::PyLong_AsLong(sequences::PyList_GetItem(left.as_ptr(), i))
+                        })
+                        .collect::<Vec<_>>();
+                    let modern_alias = alias && minor >= 13;
+                    let expected_error = fail && !modern_alias;
+                    let expected_list = if modern_alias {
+                        vec![9, 9]
+                    } else if alias && fail {
+                        vec![9]
+                    } else {
+                        vec![9, 53]
+                    };
+                    let expected_trace = if modern_alias {
+                        (-1, 0, 0, fail)
+                    } else {
+                        (1, if alias { 2 } else { 1 }, 2, fail)
+                    };
+                    assert_eq!(
+                        (
+                            success,
+                            has_error,
+                            value_error,
+                            LIST_ALIAS_C_TRACE.get(),
+                            backing
+                        ),
+                        (
+                            !expected_error,
+                            expected_error,
+                            expected_error,
+                            expected_trace,
+                            expected_list
+                        ),
+                        "target 3.{minor}, alias={alias}, fail={fail}",
+                    );
+                }
+
+                // Other ABI entry points that own the same Fast materialization
+                // must also drain the second iterator, regardless of target.
+                let source = make(11);
+                LIST_ALIAS_C_TRACE.set((-1, 0, 0, false));
+                let materialized =
+                    refcount::OwnedPyObject::from_owned(abstract_sequence::PySequence_Fast(
+                        source.as_ptr(),
+                        c"expected iterable".as_ptr(),
+                    ));
+                assert!(!materialized.as_ptr().is_null());
+                assert_eq!(sequences::PyList_Size(materialized.as_ptr()), 1);
+                assert_eq!(
+                    numbers::PyLong_AsLong(sequences::PyList_GetItem(materialized.as_ptr(), 0)),
+                    53,
+                );
+                assert_eq!(LIST_ALIAS_C_TRACE.get(), (1, 2, 2, false));
+
+                let left = make(9);
+                LIST_ALIAS_C_TRACE.set((-1, 0, 0, false));
+                assert_eq!(
+                    sequences::PyList_SetSlice(left.as_ptr(), 0, 1, source.as_ptr()),
+                    0
+                );
+                assert_eq!(sequences::PyList_Size(left.as_ptr()), 1);
+                assert_eq!(
+                    numbers::PyLong_AsLong(sequences::PyList_GetItem(left.as_ptr(), 0)),
+                    53
+                );
+                assert_eq!(LIST_ALIAS_C_TRACE.get(), (1, 2, 2, false));
+            });
+        }
+    });
+}
