@@ -135,6 +135,7 @@ private def response (args : Json) : Except String Json := do
     | "comprehension.materialized" => args.getObjValAs? (List Json) "inputs" >>= comprehensionOutputs
     | "comprehension.generator" => args.getObjValAs? (List Json) "inputs" >>= generatorExpressionOutputs
     | "builtin.truth_reduction" => args.getObjValAs? (List Json) "inputs" >>= TruthReduction.outputs
+    | "list.extend_protocol" => args.getObjValAs? (List Json) "inputs" >>= listExtendOutputs
     | "comprehension.chain" => args.getObjValAs? (List Json) "inputs" >>= comprehensionChainOutputs
     | "generator.control" => args.getObjValAs? (List Json) "inputs" >>= generatorControlOutputs
     | "generator.delegation" => args.getObjValAs? (List Json) "inputs" >>= generatorDelegationOutputs

@@ -174,3 +174,52 @@ def listClearPublicationOutputs (inputs : List Json) : Except String (List Json)
   inputs.mapM clearPublicationProbe
 
 end MoltPython.Spec
+
+namespace MoltPython.Spec
+open Lean
+
+private def extendEvent (name : String) (visible : List Nat) : Json :=
+  Json.arr #[toJson name, toJson visible]
+
+private def extendFinish (events : Array Json) (outcome : String)
+    (visible : List Nat) : Json :=
+  Json.arr #[.arr events, toJson outcome, toJson visible]
+
+private def extendPulls (actions : List String) (index : Nat) (visible : List Nat)
+    (events : Array Json) : Json :=
+  let events := events.push (extendEvent "next" visible)
+  match actions with
+  | [] | "stop" :: _ => extendFinish events "none" visible
+  | "error" :: _ => extendFinish events "same-error" visible
+  | "clear" :: rest => extendPulls rest (index+1) [index] events
+  | _ :: rest => extendPulls rest (index+1) (visible ++ [index]) events
+
+private theorem extend_does_not_read_after_stop (tail : List String) (index : Nat)
+    (visible : List Nat) (events : Array Json) :
+    extendPulls ("stop" :: tail) index visible events =
+      extendPulls [] index visible events := rfl
+
+private theorem extend_keeps_committed_prefix_on_error (index : Nat)
+    (visible : List Nat) (events : Array Json) :
+    extendPulls ["error"] index visible events =
+      extendFinish (events.push (extendEvent "next" visible)) "same-error" visible := rfl
+
+/-- Generic list.extend observes the source hint after acquiring the iterator
+and publishes each append before the next pull. Allocation is not modeled. -/
+def listExtendOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let entry ← row.getObjValAs? String "entry"
+    let hint ← row.getObjValAs? String "hint"
+    let pulls ← row.getObjValAs? (List String) "pulls"
+    if !["plain", "error"].contains entry ||
+        !["plain", "clear", "error", "type-error"].contains hint ||
+        !pulls.all (fun action => ["yield", "clear", "stop", "error"].contains action) then
+      throw "unmodeled list extension protocol"
+    let visible := [90]
+    let events := #[extendEvent "iter" visible]
+    if entry == "error" then return extendFinish events "same-error" visible
+    let events := events.push (extendEvent "hint" visible)
+    if hint == "error" then return extendFinish events "same-error" visible
+    extendPulls pulls 0 (if hint == "clear" then [] else visible) events |> pure
+
+end MoltPython.Spec

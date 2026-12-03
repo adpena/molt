@@ -2407,3 +2407,20 @@ reclassify an unrelated source exception. The executable witness checks
 both result owners, both old/new policies, original exception identity,
 and the default-value boundary across four interpreter versions. It
 does not prove a compiled finalizer or all garbage collection behavior.
+
+### Generic list extension across callbacks
+
+`list.extend_protocol` models the generic iterable path of `list.extend`.
+Acquire the iterator before consulting the original iterable's length hint. A
+`TypeError` from calling the hint selects the default; another exception exits
+before the first pull. A successful pull appends to the current receiver before
+the next pull. Callback mutations survive, as do already committed appends when
+a later pull raises. StopIteration ends the operation without another pull.
+
+The reference checker uses distinct source and iterator objects and checks
+callback order, receiver contents at each callback, and exception identity.
+The authority is pinned CPython `Objects/listobject.c` (generic extension) and
+`Objects/abstract.c` (`PyObject_LengthHint`). It does not model allocation
+failure, exact-container shortcuts, or specialized/native receiver storage.
+Lean/CPython agreement is not Molt product conformance; attached and compiled
+product observations for this scenario remain separate.
