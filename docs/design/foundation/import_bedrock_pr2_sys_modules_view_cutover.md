@@ -93,6 +93,9 @@ would duplicate those obligations without demonstrated benefit.
 The Rust builtin entry now takes its initial dictionary directly from the
 interpreter. Native, LLVM and Wasm compiled controls match CPython 3.15.2 for
 the captured hook and for a warm builtin hit after deleting `sys.modules`.
+Interpreter dictionary reads also leave that deletion intact. Bootstrap writes
+the public attribute when it initializes the canonical `sys` namespace, using
+the dictionary already selected for module publication.
 The full public-loader cutover still needs the following observations.
 
 - Builtin import probes the interpreter dictionary before entering the public
