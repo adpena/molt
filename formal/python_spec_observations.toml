@@ -1209,3 +1209,47 @@ model = "formal/lean/MoltPython/Spec/BufferGeometry.lean"
 checker = "formal/tests/check_python_buffer_strided_write.py"
 reference_operation = "buffer.view_values"
 next = "Run the exact compiled fixture on both targets; this observation does not classify floating comparison, NaN identity, release, or the entire fixture."
+
+[[fixtures]]
+path = "tests/differential/basic/match_guard_capture_order.py"
+sha256 = "0af3951208097fbe433e43d441e831d427427e2e32f71cd59c6d179447ae7e5f"
+
+[[fixtures.observations]]
+id = "pattern.capture-visible-after-false-guard"
+reference_operation = "pattern.capture_publication"
+description = "A successful mapping capture is bound before its false guard and remains visible in the fallback case."
+model = "formal/lean/MoltPython/Spec/CellProtocol.lean"
+checker = "formal/tests/check_python_match_capture.py"
+next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; add a separate OR/finalizer reentry fixture before claiming those effects."
+
+[[fixtures.observations]]
+id = "pattern.mapping-two-required-keys"
+reference_operation = "pattern.mapping_keys"
+description = "The exact-dict two-key pattern obtains its required values, including the value published to the guard capture."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_mapping_match.py"
+next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; dotted-key order, mapping admission, duplicate keys and custom getter effects need an independent product fixture."
+
+[[fixtures]]
+path = "tests/differential/basic/match_class_positional_kw_order.py"
+sha256 = "0808e6132ec4a08e0c38d17e948234216c448a0aaaccf7e607e929adfc8d3605"
+
+[[fixtures.observations]]
+id = "pattern.class-attribute-duplicate-rejection"
+reference_operation = "pattern.class_attributes"
+description = "A mixed positional/keyword class pattern matches distinct attributes and rejects a name duplicated by the positional mapping with TypeError."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_class_pattern.py"
+next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; attribute callback ordering and tuple custody require their own witnesses."
+
+[[fixtures]]
+path = "tests/differential/basic/match_mapping_rest.py"
+sha256 = "847743b951d46cf8b1590470a9eef1150fa37f105c2a291a5244e035404a37d1"
+
+[[fixtures.observations]]
+id = "pattern.mapping-rest-success-and-miss"
+reference_operation = "pattern.mapping_rest"
+description = "The exact-dict rest contains unmatched entries after a successful literal match; the mismatching literal falls through."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_mapping_rest.py"
+next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; sorted output does not test insertion order or custom copy/delete behavior."
