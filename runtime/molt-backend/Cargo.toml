@@ -17,6 +17,7 @@ build-inputs = [
 
 [dependencies]
 molt-artifact-publish = { path = "../molt-artifact-publish" }
+molt-codegen-abi = { path = "../molt-codegen-abi" }
 molt-discovery = { path = "../molt-discovery" }
 molt-ir = { path = "../molt-ir" }
 molt-passes = { path = "../molt-passes" }
@@ -36,7 +37,6 @@ ciborium = { version = "0.2", optional = true }
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read", "write", "std"] }
-molt-codegen-abi = { path = "../molt-codegen-abi" }
 # Re-import molt-tir with the test-util feature so molt-backend's own tests can
 # reach the crate-private accessor seams (representation-plan / tir-cache /
 # value-range) that molt-tir exposes only under #[cfg(any(test, feature = "test-util"))].
