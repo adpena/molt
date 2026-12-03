@@ -346,7 +346,10 @@ private def probeTail (cursor : Nat → Nat) (fault : Position) :
     | .failure => ([position], .fault)
     | .value _ => ([position], .mismatch)
 
-private def roundAt (strict atStart : Bool) (cursor : Nat → Nat) (fault : Position) :
+-- Strictness belongs to the observation after an exhausting pull. A map
+-- callback can change it; callers with immutable policy supply a constant.
+private def roundAt (strictAfter : Position → Bool) (atStart : Bool)
+    (cursor : Nat → Nat) (fault : Position) :
     List Source → List Position × Round
   | [] => ([], .row [])
   | source :: tail =>
@@ -355,20 +358,20 @@ private def roundAt (strict atStart : Bool) (cursor : Nat → Nat) (fault : Posi
     match pull source step fault with
     | .failure => ([position], .fault)
     | .exhausted =>
-      if !strict then ([position], .stop)
+      if !strictAfter position then ([position], .stop)
       else if atStart then
         let (probes, state) := probeTail cursor fault tail
         (position :: probes, state)
       else ([position], .mismatch)
     | .value item =>
-      let (later, state) := roundAt strict false cursor fault tail
+      let (later, state) := roundAt strictAfter false cursor fault tail
       (position :: later, match state with
         | .row values => .row (item :: values)
         | _ => state)
 
 private def round (strict atStart : Bool) (step : Nat) (fault : Position)
     (sources : List Source) : List Position × Round :=
-  roundAt strict atStart (fun _ => step) fault sources
+  roundAt (fun _ => strict) atStart (fun _ => step) fault sources
 
 private theorem nonstrict_exhaustion_skips_tail (source : Source) (tail : List Source)
     (atStart : Bool) (step : Nat) (fault : Position)
@@ -516,7 +519,7 @@ private def resumeMap (strict : Bool) (sources : List Source) (fault : Position)
     (callback : String) : Nat → List Nat → List Json
   | 0, _ => []
   | fuel + 1, cursors =>
-    let (positions, result) := roundAt strict true (fun i => cursors[i]?.getD 0) fault sources
+    let (positions, result) := roundAt (fun _ => strict) true (fun i => cursors[i]?.getD 0) fault sources
     let pulls := positions.map fun (i, n) => toJson ["next", toString i, toString n]
     let raised (name detail : String) := toJson ["raise", name, detail]
     let (trace, outcome) := match result with
@@ -552,6 +555,45 @@ def mapResumeProbe (row : Json) : Except String Json := do
   let attempts := resumeMap (keyword == "true") sources (bad, when) callback 4 [0, 0, 0]
   return .arr #[toJson (truth ++ acquires), toJson attempts, Json.null]
 
+private def policyAfter (initial : Bool) (changed : Position) (nextPolicy : Bool)
+    (pulled : Position) : Bool :=
+  if pulled == changed then nextPolicy else initial
+
+private theorem reentrant_first_stop_rechecks_policy :
+    (roundAt (policyAfter false (0, 0) true) true (fun _ => 0) (2, 0)
+      [(0, 0), (1, 1)]).1 = [(0, 0), (1, 0)] ∧
+    (roundAt (policyAfter true (0, 0) false) true (fun _ => 0) (2, 0)
+      [(0, 0), (1, 1)]).1 = [(0, 0)] := by
+  exact ⟨rfl, rfl⟩
+
+def mapReentrantProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let initial ← row.getObjValAs? Bool "initial"
+  let updated ← row.getObjValAs? Bool "updated"
+  let stopping ← row.getObjValAs? Nat "stopping"
+  let useDefault ← row.getObjValAs? Bool "default"
+  if minor < 12 || minor > 15 || stopping > 1 then
+    throw "unsupported reentrant map observation"
+  if minor < 14 then
+    return .arr #[toJson false, toJson ([] : List Json), Json.null, Json.null]
+  let sources := (if stopping == 0 then [0, 1] else [1, 0]).zipIdx.map
+    fun (n, i) => (i, n)
+  let changed := (stopping, 0)
+  let fault := (2, 0)
+  let (positions, result) := roundAt (policyAfter initial changed updated) true
+    (fun _ => 0) fault sources
+  let trace := positions.flatMap fun (i, n) =>
+    let event := Json.arr #[toJson "pull", toJson i]
+    if (i, n) == changed then [event, Json.arr #[toJson "setstate", toJson updated]]
+    else [event]
+  let cursors := commitCursors sources fault [0, 0] positions
+  let outcome : Json := match result with
+    | .stop => if useDefault then toJson ["return", "default"]
+      else toJson ["StopIteration", "same-stop"]
+    | .mismatch => toJson ["ValueError", mismatchText sources fault positions]
+    | _ => Json.null
+  return .arr #[toJson true, toJson trace, outcome, toJson (cursors[1 - stopping]?.getD 0)]
+
 end ParallelZip
 
 def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
@@ -565,5 +607,8 @@ def parallelMapStateOutputs (inputs : List Json) : Except String (List Json) :=
 
 def parallelMapResumeOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.mapResumeProbe
+
+def parallelMapReentrantOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.mapReentrantProbe
 
 end MoltPython.Spec

@@ -2198,3 +2198,13 @@ a later call starts from the physical remaining cursors. Versioned
 `strict` admission, original callback exceptions, exact shorter/longer
 messages, and the absence of callback execution on incomplete rows are
 checked separately. This is reference coverage, not a runtime or guest pass.
+
+`builtin.parallel_map_reentrant` covers state changes made by an input
+iterator during `next`. On Python 3.14–3.15, the input can change the map's
+strictness and then raise `StopIteration`. The shared round uses the policy
+after that callback. A non-strict map preserves the raised exception's
+identity or returns the explicit default. A strict map raises a mismatch
+when appropriate and consumes a later input only if the first input
+stopped and the strict probe pulls an extra item. The oracle also checks
+that Python 3.12–3.13 do not expose `map.__setstate__`. These are separate
+reference, runtime-host and compiled-guest evidence cells.
