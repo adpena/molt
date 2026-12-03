@@ -18,7 +18,7 @@ def recording_import(name, globals=None, locals=None, fromlist=(), level=0):
         frame_locals = (
             "none" if locals is None else ("globals" if locals is globals else "dict")
         )
-        calls.append((name, frame_locals, tuple(fromlist or ()), level))
+        calls.append((name, frame_locals, fromlist, level))
     return _original(name, globals, locals, fromlist, level)
 
 
