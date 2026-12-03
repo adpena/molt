@@ -161,7 +161,7 @@ def test_pyinit_payload_feeds_the_runtime_transaction_not_the_raw_symbol(
     (pyinit,) = (
         abi for abi in gen.load_schema().abis if abi.lowering == "pyinit_module"
     )
-    assert pyinit.fixed_arity == 1
+    assert pyinit.fixed_arity == 3
     assert (pyinit.browser_params, pyinit.wasm_params, pyinit.native_params) == (
         (),
         (),
@@ -174,7 +174,7 @@ def test_pyinit_payload_feeds_the_runtime_transaction_not_the_raw_symbol(
     for label, current, drifted in (
         (
             "zero_payload",
-            f"{pyinit_header}fixed_arity = 1",
+            f"{pyinit_header}fixed_arity = 3",
             f"{pyinit_header}fixed_arity = 0",
         ),
         (

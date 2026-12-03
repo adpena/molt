@@ -2514,7 +2514,7 @@ fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction(
         "direct_symbol",
         "molt.pyinit_module_v1",
         Some(symbol),
-        &["module_name"],
+        &["module_name", "spec", "module"],
     );
 
     let output = SimpleBackend::new().compile(ir);
@@ -2531,7 +2531,7 @@ fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction(
 }
 
 #[test]
-fn native_pyinit_transfers_initializer_address_and_module_name_to_runtime_transaction() {
+fn native_pyinit_transfers_initializer_address_and_operands_to_runtime_transaction() {
     let _runtime = super::enter_full_runtime_fixture();
     const SYMBOL: &str = "PyInit__native_execution_probe";
     const RAW_MODULE_POINTER: usize = 0x5EED_0040;
@@ -2542,11 +2542,13 @@ fn native_pyinit_transfers_initializer_address_and_module_name_to_runtime_transa
         "direct_symbol",
         "molt.pyinit_module_v1",
         Some(SYMBOL),
-        &["module_name"],
+        &["module_name", "spec", "module"],
     );
     let output = SimpleBackend::new().compile(ir);
-    // `native_callable_program` binds the payload to the boxed integer 1.
+    // Independently recognizable payloads witness each argument position.
     let module_name_bits = molt_codegen_abi::box_int_bits(1) as u64;
+    let spec_bits = molt_codegen_abi::box_int_bits(2) as u64;
+    let module_bits = molt_codegen_abi::box_int_bits(3) as u64;
     let provider_source = format!(
         r#"#![no_std]
 use core::sync::atomic::{{AtomicU64, Ordering}};
@@ -2625,14 +2627,15 @@ pub extern "C" fn {SYMBOL}() -> *mut u8 {{
     {RAW_MODULE_POINTER}usize as *mut u8
 }}
 #[export_name = "molt_cpython_abi_run_static_extension_init@EXECUTION_SUFFIX@"]
-pub extern "C" fn attached_molt_cpython_abi_run_static_extension_init(_context: u64, _arg0: u64, _arg1: u64) -> u64 {{
-    assert_eq!(_context, fixed_execution_context(), "wrong attached context");
-    molt_cpython_abi_run_static_extension_init(_arg0, _arg1)
-}}
-pub fn molt_cpython_abi_run_static_extension_init(init_addr: u64, module_name_bits: u64) -> u64 {{
+pub extern "C" fn attached_molt_cpython_abi_run_static_extension_init(
+    context: u64, init_addr: u64, name: u64, spec: u64, module: u64,
+) -> u64 {{
+    assert_eq!(context, fixed_execution_context(), "wrong attached context");
     TRANSACTIONS.fetch_add(1, Ordering::SeqCst);
     if init_addr != {SYMBOL} as usize as u64 {{ FAILURE.store(1, Ordering::SeqCst); return 0; }}
-    if module_name_bits != {module_name_bits}u64 {{ FAILURE.store(2, Ordering::SeqCst); return 0; }}
+    if (name, spec, module) != ({module_name_bits}u64, {spec_bits}u64, {module_bits}u64) {{
+        FAILURE.store(2, Ordering::SeqCst); return 0;
+    }}
     let init: extern "C" fn() -> *mut u8 = unsafe {{ core::mem::transmute(init_addr as usize) }};
     if init() as usize != {RAW_MODULE_POINTER}usize {{ FAILURE.store(3, Ordering::SeqCst); return 0; }}
     {OWNED_MODULE}u64
@@ -2701,7 +2704,7 @@ fn native_direct_symbol_rejects_missing_symbol() {
         "direct_symbol",
         "molt.pyinit_module_v1",
         None,
-        &["module_name"],
+        &["module_name", "spec", "module"],
     );
     let _ = SimpleBackend::new().compile(ir);
 }
@@ -2714,7 +2717,7 @@ fn native_direct_symbol_rejects_empty_symbol() {
         "direct_symbol",
         "molt.pyinit_module_v1",
         Some(""),
-        &["module_name"],
+        &["module_name", "spec", "module"],
     );
     let _ = SimpleBackend::new().compile(ir);
 }

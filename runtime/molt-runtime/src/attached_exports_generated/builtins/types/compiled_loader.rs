@@ -67,15 +67,15 @@ pub unsafe extern "C" fn molt_importlib_compiled_loader(__context: u64) -> u64 {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_compiled_loader_create_module(
     __context: u64,
-    _self_bits: u64,
-    _spec_bits: u64,
+    self_bits: u64,
+    spec_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_importlib_compiled_loader_create_module,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_compiled_loader_create_module_attached_body(_py, _self_bits, _spec_bits)
+    molt_importlib_compiled_loader_create_module_attached_body(_py, self_bits, spec_bits)
 }
 #[unsafe(export_name = "molt_importlib_compiled_loader_exec_module__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

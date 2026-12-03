@@ -5,13 +5,21 @@ pub unsafe extern "C" fn molt_cpython_abi_run_static_extension_init(
     __context: u64,
     init_address: u64,
     name_bits: u64,
+    spec_bits: u64,
+    module_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_cpython_abi_run_static_extension_init,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_cpython_abi_run_static_extension_init_attached_body(_py, init_address, name_bits)
+    molt_cpython_abi_run_static_extension_init_attached_body(
+        _py,
+        init_address,
+        name_bits,
+        spec_bits,
+        module_bits,
+    )
 }
 #[unsafe(export_name = "molt_native_forward_f32__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

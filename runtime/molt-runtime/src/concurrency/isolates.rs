@@ -2385,6 +2385,8 @@ mod bootstrap_failure_tests {
                                 _py,
                                 0,
                                 MoltObject::none().bits(),
+                                MoltObject::none().bits(),
+                                MoltObject::none().bits(),
                             );
                         let (prepare_runtime_error, prepare_message) = pending_runtime_error(_py);
                         let _ = molt_exception_clear_attached_body(_py);

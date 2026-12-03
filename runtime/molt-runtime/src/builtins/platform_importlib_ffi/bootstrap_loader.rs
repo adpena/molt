@@ -380,6 +380,14 @@ pub(in crate::builtins::platform) fn importlib_exec_extension_impl(
     // Compiler-admitted application modules are independent of their source
     // or extension-shaped origin. The immutable build catalog is the sole
     // body authority; only a catalog miss enters the genuine dynamic loader.
+    if let Some(extension) = crate::builtins::module_table::compiled_extension(module_name) {
+        extension.exec(_py, module_bits);
+        return if exception_pending(_py) {
+            Err(MoltObject::none().bits())
+        } else {
+            Ok(())
+        };
+    }
     if importlib_try_exec_compiled_module(_py, module_bits, module_name)? {
         return Ok(());
     }
@@ -471,6 +479,9 @@ pub(crate) fn molt_importlib_extension_loader_create_module_attached_body(
             Ok(value) => value,
             Err(bits) => return bits,
         };
+        if let Some(extension) = crate::builtins::module_table::compiled_extension(&module_name) {
+            return extension.create(_py, _spec_bits);
+        }
         // A compiler-admitted extension-shaped module has its own in-place
         // execution contract; creating a second native module would split it.
         if crate::builtins::module_table::module_execution_target_has_body(&module_name)

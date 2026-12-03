@@ -971,6 +971,7 @@ pub(crate) fn register_module_capi_with_callbacks(
             handle_slots: None,
             module_state_size: size,
             exec_started: false,
+            static_extension: None,
             callbacks,
             callback_depth: 0,
             clear_active: false,
@@ -1000,9 +1001,55 @@ pub(crate) fn molt_module_capi_get_def_attached_body(
     })
 }
 
+pub(crate) fn record_static_extension_module(
+    py: &crate::PyToken<'_>,
+    module: MoltHandle,
+    provider: ExtensionImportIdentity,
+    exports_started: bool,
+) -> bool {
+    let Some(ptr) = obj_from_bits(module).as_ptr() else {
+        return false;
+    };
+    let mut state = c_api_module_state(py);
+    let Some(metadata) = state.metadata.get_mut(&module_ptr_key(ptr)) else {
+        return false;
+    };
+    let static_extension = metadata
+        .static_extension
+        .get_or_insert_with(|| StaticExtensionModule {
+            provider: provider.clone(),
+            exports_started,
+        });
+    if static_extension.provider != provider {
+        return false;
+    }
+    static_extension.exports_started |= exports_started;
+    true
+}
+
+pub(crate) fn begin_static_extension_exec(
+    py: &crate::PyToken<'_>,
+    module: MoltHandle,
+    provider: &ExtensionImportIdentity,
+) -> Option<bool> {
+    let ptr = obj_from_bits(module).as_ptr()?;
+    let mut state = c_api_module_state(py);
+    let static_extension = state
+        .metadata
+        .get_mut(&module_ptr_key(ptr))?
+        .static_extension
+        .as_mut()?;
+    if &static_extension.provider != provider {
+        return None;
+    }
+    Some(!std::mem::replace(
+        &mut static_extension.exports_started,
+        true,
+    ))
+}
+
 /// Importlib's once-entered check is distinct from PyModule_ExecDef, whose
 /// direct C callers may deliberately run execution slots more than once.
-#[cfg(any(test, all(feature = "cext_loader", not(target_arch = "wasm32"))))]
 pub(crate) fn module_exec_started(module_bits: MoltHandle) -> bool {
     crate::with_gil_entry_nopanic!(_py, {
         let Some(module_ptr) = obj_from_bits(module_bits).as_ptr() else {

@@ -78,7 +78,7 @@ fn object_call_calls_the_extension_symbol_with_molt_values() {
 
 #[test]
 fn pyinit_passes_the_raw_initializer_address_to_the_runtime() {
-    let ir = lower_native_call(NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1, "PyInit_ext", 1);
+    let ir = lower_native_call(NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1, "PyInit_ext", 3);
     let pointer = if cfg!(target_pointer_width = "64") {
         "i64"
     } else {

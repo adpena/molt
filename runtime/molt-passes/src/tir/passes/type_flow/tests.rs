@@ -1797,6 +1797,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         let mut registry = ModuleRegistryIR {
             rows: vec![ModuleRegistryRowIR {
                 name: "m".into(),
+                extension: false,
                 init_symbol: Some("init".into()),
                 static_cells: Some(9),
             }],

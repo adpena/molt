@@ -86,17 +86,19 @@ fn object_call_becomes_a_direct_native_call_of_its_symbol() {
 
 #[test]
 fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
-    for (abi, runtime) in [
+    for (abi, runtime, arguments) in [
         (
             NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
             RuntimeFn::CpythonAbiRunStaticExtensionInit,
+            3,
         ),
         (
             NATIVE_CALLABLE_ABI_FORWARD_F32_V1,
             RuntimeFn::NativeForwardF32,
+            1,
         ),
     ] {
-        let (mut func, result) = native_call(abi, "PyInit_ext", 1);
+        let (mut func, result) = native_call(abi, "PyInit_ext", arguments);
         assert!(super::run(&mut func).total_changes() > 0);
         crate::tir::verify::verify_function(&func).expect("expanded function verifies");
         let [address, call] = entry_ops(&func) else {
@@ -109,7 +111,10 @@ fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
         assert_eq!(func.value_types[&address.results[0]], TirType::I64);
         assert_eq!(call.opcode, OpCode::CallRuntime, "{abi}");
         assert_eq!(call.runtime, Some(runtime), "{abi}");
-        assert_eq!(call.operands, vec![address.results[0], ValueId(0)]);
+        let operands = std::iter::once(address.results[0])
+            .chain((0..arguments as u32).map(ValueId))
+            .collect::<Vec<_>>();
+        assert_eq!(call.operands, operands);
         assert_eq!(call.results, vec![result]);
         assert_no_invoke_ffi_metadata(call);
     }
