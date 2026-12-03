@@ -1,8 +1,10 @@
 # The compiler pipeline moves from Python to Rust
 
-Status: decided 2026-11-28 (integrator, under the owner's grant of architecture decisions). First
-phase in flight: discovery and binding analysis (HF-938). This document owns the decision, the
-boundary and the order; each phase's design lives with its finding.
+Status as of 2026-12-03. The integrator accepted the architecture on 2026-11-28. Public main
+`4fc623e19fcc` carries the admitted Rust discovery and binding reuse slice (HF-938).
+Public main `db23eff1b68d` carries opaque Rust callable
+operations through Python module and program assembly. Whole-module Rust lowering (HF-981) and
+the Rust CLI driver (HF-982) remain open. This document owns the decision, boundary and order.
 
 ## Why
 
@@ -213,17 +215,63 @@ array's operation kinds and symbol references. Required captures, location
 tables shared by multiple activations, and program transforms that rewrite the
 body use the editable representation.
 
-Native LLVM and linked Pure Wasm matched the 231-byte CPython callback fixture.
-On the public base `dbe5084255`, the ordinary textwrap application matched
-108 bytes on a cold build and 111 bytes after a width edit on both targets.
+Public merge `db23eff1b68d` landed after the managed merged-tree gates. Its
+qualification on the `dbe5084255` base matched the 231-byte CPython callback
+fixture on native LLVM and linked Pure Wasm. An ordinary textwrap application
+matched 108 bytes cold and 111 bytes after a width edit on both targets.
 All four textwrap builds carried 38 Rust operation arrays containing 585
 operations through final program assembly with zero Python operation-dictionary
-decodes. The 181-module SQLGlot replay published all 776 Rust source bodies and
+decodes. Native cold still emitted 500 bodies in Python.
+
+The separate 181-module SQLGlot source replay published 776 Rust bodies and
 14,656 operations without decoding their operation arrays. Every Rust function
-record matched the previous source replay byte for byte. Python still emitted
-6,232 bodies, including 181 module initializers and 516 module chunks, and
-visited 226,108 nodes. Matched wall time, CPU, and memory through the public
-build command remain open.
+record matched the previous source replay byte for byte. Python emitted 6,232
+bodies and 1,334,801 operations and made 226,108 visitor calls. Its 181 module
+initializers and 516 chunks accounted for 494,915 operations and 45,253,254
+of 110,409,047 total retained Python body bytes. The CLI still performs Python
+module lowering, assembles the program, and orchestrates backend work.
+Matched cold and edit CLI wall time, CPU and peak memory remain open for the
+whole-module migration.
+
+Public main `e1f4b1db9b47` consumes source namespace facts to plan the registry before any
+lowering worker. A from-import of a fixed provider preserves its path probe
+when a package, `__path__` binding, PEP 562 hook, star import or incompletely
+analyzed alias can make the probe observable. The Rust declaration response
+carries the star-import fact. The registry no longer scans emitted operation
+dictionaries to detect path stores. Its native and linked Pure Wasm PEP 562
+witness on the `db23eff1b68d` base matched the same 849 CPython bytes on both
+targets, including one path callback for an already-bound member. Both builds
+still published 91 Python bodies, including all 11 module initializers and
+11 chunks. The emitted initializer and chunk operations numbered 6,428
+for native and 6,421 for Wasm. Both builds carried 7 Rust callable bodies
+and 112 operations without opening the operation arrays in Python.
+
+The Rust module emitter can read the registry's sorted namespace layout and
+retain symbolic global slots until placement. An ordered initializer records
+the exact import site decisions and global indices it uses, including a
+missing slot. A held body can retain its digest after an unrelated provider
+addition. A changed import decision or consumed index requires rebuilding the
+body. Whole-module qualification must also carry the declaration's code-slot
+identity and preserve static cells and proven calls. The ordinary CLI admits
+complete literal initializers from the retained Rust source revision. Native
+Cranelift and linked Pure Wasm, both targeting Python 3.15, match the 36-byte
+CPython mutation fixture. The provider's 81 Rust operations reach the backend
+as their original encoded array, with zero Python operation opens and zero
+source reparses in both cold builds. Python visits seven other initializers.
+A trailing comment edit preserves the provider's semantic body digest and
+each target's executable bytes. The unchanged build acquires the provider once
+in the Rust producer from persisted syntax facts. Inserting an unsupported
+conditional into the same provider restores its Python owner and preserves
+guest output. Removing the provider withdraws its body and yields the same
+import failure path as CPython.
+
+A control that requires a static-cell rewrite opens the array once and withdraws
+the original seed. The source revision and execution inputs are separate from
+the neutral function digest. The compiler needs one typed initializer effect
+and binding authority for both the continuing legacy producers and the
+Rust-owned modules. Final assembly can fill the existing
+addressed program with held Rust bodies and place both sets of symbolic
+references under the same program ordering.
 
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
@@ -507,8 +555,9 @@ Work on translating code into Rust with language models, and on Python analyzers
   the old producer is wrong, keep the old observation alongside a CPython witness, the corrected
   expectation, and the affected product test.
 - **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
-  94.8% compile errors when repository context is missing. Port leaf types first and the solver
-  last, with each unit's callers and callees in view and the compiler in the loop.
+  94.8% compile errors when repository context is missing. Implement dependencies in order,
+  with callers and callees in view. Deliver a complete exercised source owner and remove its
+  legacy compiler path when the owner passes the product checks.
 - **Design, not transliteration.** ty (Salsa queries over a per-module semantic index) and pytype
   (one file at a time against its dependencies' `.pyi` summaries) show the target structure:
   per-module results computed from source and dependency summaries. The Rust code is written to
@@ -527,6 +576,89 @@ defect is corrected to CPython's behavior, not reproduced.
 | Discovery and binding analysis | HF-938, HF-926, HF-285, HF-226, HF-181, HF-693, HF-700, HF-791, HF-841, HF-900, HF-901, HF-971 |
 | Frontend lowering (HF-981) | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
 | No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
+
+### Whole-module lowering and code generation
+
+Use the settled `ProgramSource` as the owner of source coordinates, lexical storage,
+scope graphs and declaration identities. Lower a module as a unit with its published
+declarations, ordered initializer, module and class frames, and reachable activation
+bodies. The declaration query fixes symbols, signature and cell layout before the
+initializer and bodies consume them. Import and namespace analysis supplies the proved
+facts for each read. `ImportedFunctionPublication` records possible normal-exit value
+origins and its outstanding obligations. While an obligation remains, the read retains
+the runtime namespace and initialization protocol. This includes imports of partially
+initialized modules and failed providers that may be retried.
+
+Precompiled standard-library code follows the same rule. Code and checked import
+summaries can be shared by content. A mutable Python object created by an initializer
+belongs to that interpreter's initialized namespace. The pinned upstream
+`urllib.parse` witness appends a scheme to `uses_netloc` and checks `urlunsplit`
+before the append, during the change, and after restoration. This exercises a
+different dependency from the byte identity of the precompiled function.
+
+Use the resident compiler request that already holds the admitted source revision.
+Publish sealed function records into `molt_ir::addressed_program::AddressedProgram`,
+with existing code slot and module registry bindings. For an admitted module this
+replaces `store_body_record` and its source callable companion, Python
+`SourceBodyPublication.read`, the Python module visitor and assembly sidecar, and the
+body encoding through `FunctionWireSeed` and `BackendIrProgram.write`. Keep the typed
+function value for its first verifier and codegen consumers. Persist a body only where
+the existing addressed store needs it. Python orchestration can carry the ordered
+identity of those results while it still launches builds. A mixed program attaches
+its other bodies through the existing addressed function contract. The destination
+owns program order, code slots and the registry. It admits compiler-owned bodies
+by digest in one batch, then moves the typed operations into that order. Module
+initializers and declarations publish the existing code-location table and frame
+binding. The compiled declaration schema generates the Rust producer and the runtime
+reader so they share layout and execution tags.
+
+Before an initializer adopts the new owner, carry the same import-site decisions
+that currently select fixed registry slots, the default transaction and a live
+`__import__` lookup. Retain the runtime protocol for relative imports and sites
+with unresolved effects. Fixed imported children still initialize before the
+parent is bound, and package `from` imports prepare the whole fromlist before
+reading any members. Preserve the existing refusal diagnostics for unsupported
+source, with the same locations and applicable binding evidence.
+
+Frontend preparation computes `global_layouts` from declaration and namespace
+facts. The successor's ordinary build uses that layout, the source closure and
+the admitted native specs to construct the registry once before lowering.
+The registry derives package fromlist path probes from source namespace facts and
+active native exports. Native-provider body ownership passes its existing publication
+checks during assembly. Carry those results into the Rust owner through the
+declaration and source-effect queries. Fixed import bodies retain site decisions about their
+consumed registry rows. Unrelated registry edits preserve the body digest.
+A fixed row's symbolic identity belongs in the function body. Its dense ID
+belongs in final program assembly.
+
+Run local verification and reusable codegen planning from sealed body and declaration
+dependencies when they are available. The current `_run_tir_materialization` collects
+every frontend result before `_prepare_backend_ir`, preventing this work from starting
+on an already complete module. Link target selection, dense slot assignment and
+rewrites that actually depend on the final program keep their respective program
+dependencies. A module's runtime initializer and every operation that can call into
+Python retain source order. Compiler work order can vary while publication order,
+code identities and artifacts are derived deterministically from their inputs.
+
+Record the source closures and exact lowering work removed on the five-import
+compile and edit, a class-heavy SQLGlot workload, and a withheld workload with
+different execution features. Compare ordinary native LLVM and linked Pure Wasm to
+the pinned CPython results. Exercise changes to a declaration read, a same-shaped
+binding and an import cycle, compare each edited artifact with a clean build, and
+repeat independent builds under different compiler scheduling or hash seeds.
+Measure the cold and edit CLI wall time, retained body rows and bytes, and Python
+initializers, chunks, bodies and operation materializations. Track per-module
+refusals and verify the existing ledger obligations targeted by removed code.
+
+| Ledger work | Evidence required from the module owner |
+|---|---|
+| HF-981, HF-822, HF-65 | An ordinary build completes through the Rust owner without Python parsing or binding for each admitted module. Exercise target syntax and scope rules against each supported pinned CPython, independently of the host interpreter. |
+| HF-254, HF-266, HF-516, HF-793 | A compiler change that leaves the selected producer invariant keeps its records. The record retains typed declaration facts and never decodes admitted operation rows through Python. A normal edit carries no Rust-owned bodies back through the client, and a deliberately unencodable fact produces a source-located diagnostic. Maintain incremental and fresh artifact equality. |
+| HF-203, HF-803, HF-804, HF-805 | Differential traces cover rebinding before and during class construction, replacement of builtins, qualified decorators, live class mapping calls, and bound parameters whose default values came from a runtime lookup. Inspect the generated reloads and builtin lookup path for the last row. |
+| HF-847, HF-964, HF-202 | A typed declaration used across a module boundary agrees between cached and fresh lowering. Exercise changed type and binding origins with identical signature shape. Count the Python-shaped operand and class summary producers removed. |
+| HF-871, HF-905, V1-15 | Check definition code-object reuse separately from frame-object identity. Exercise repeated closures, traceback observers and changed source behind the same loader name. Run the independent activation and loader criteria in their owning ledger rows. |
+| HF-732, HF-940 | Project typed elaboration and specialization refusals into ordinary CLI diagnostics, retaining the site and missing fact a user can act on. Preserve the broader optimization remarks criteria in the ledger. |
+| HF-250, HF-865, HF-938, HF-908, HF-458 | Retain the separate no-op, source-store retention, discovery and backend-edit acceptance. Measure frontend and backend together before qualifying incremental wall time and use the resulting compiler profile to decide the PGO and allocator experiments. |
 
 ## Building for the far road
 

@@ -4,6 +4,8 @@ from dataclasses import fields
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
 import struct
 from typing import Any
 
@@ -367,6 +369,64 @@ def test_debug_seed_verification_reencodes_once_and_refuses_stale_body(
         FunctionDigests(seeds)
 
 
+def test_debug_wire_seed_verifies_values_without_requiring_python_field_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MOLT_VERIFY_FUNCTION_DIGESTS", "1")
+    function = _function()
+    encoded = msgspec.msgpack.encode(
+        {key: function[key] for key in sorted(function, reverse=True)}
+    )
+    assert encoded != records.encode_function_body(function)
+    digest = records.function_body_digest(encoded)
+    seed = records.FunctionWireSeed(function, digest, encoded=encoded)
+    assert FunctionDigests([seed]).encoded_body(function) == encoded
+    function["ops"] = [{"kind": "const", "value": 7}]
+    with pytest.raises(ValueError, match="verification failed"):
+        FunctionDigests([seed])
+
+
+@pytest.mark.parametrize(
+    ("field", "wire_value", "live_value", "has_same_bits"),
+    [
+        ("f_value", 0.0, -0.0, False),
+        ("value", 1, True, False),
+        (
+            "f_value",
+            struct.unpack(">d", bytes.fromhex("7ff8000000000001"))[0],
+            struct.unpack(">d", bytes.fromhex("7ff8000000000001"))[0],
+            True,
+        ),
+        (
+            "f_value",
+            struct.unpack(">d", bytes.fromhex("7ff8000000000001"))[0],
+            struct.unpack(">d", bytes.fromhex("7ff8000000000002"))[0],
+            False,
+        ),
+    ],
+)
+def test_debug_wire_seed_preserves_scalar_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    wire_value: float | int | bool,
+    live_value: float | int | bool,
+    has_same_bits: bool,
+) -> None:
+    monkeypatch.setenv("MOLT_VERIFY_FUNCTION_DIGESTS", "1")
+    function = _function()
+    function["ops"] = [{"kind": "const", field: wire_value}]
+    encoded = records.encode_function_body(function)
+    function["ops"][0][field] = live_value
+    seed = records.FunctionWireSeed(
+        function, records.function_body_digest(encoded), encoded=encoded
+    )
+    if has_same_bits:
+        assert FunctionDigests([seed]).encoded_body(function) == encoded
+    else:
+        with pytest.raises(ValueError, match="verification failed"):
+            FunctionDigests([seed])
+
+
 def test_body_control_facts_travel_with_the_record_and_bind_to_their_body() -> None:
     from molt.cli.chain_control import body_function_controls, chain_control
 
@@ -483,4 +543,151 @@ def test_published_source_record_rejects_reassigned_assembly_observations() -> N
         records.decode_function_records(
             records.decode_lowering_record(msgspec.msgpack.encode(poisoned)),
             wire_owners={"f"},
+        )
+
+
+def test_rust_initializer_receipt_owns_exact_revision_and_execution(
+    tmp_path: Path,
+) -> None:
+    from molt.backend_protocol_generated import (
+        ProgramInitializer,
+        ProgramInitializerContext,
+        ProgramInitializerReceipt,
+        ProgramInitializerResult,
+        SyntaxFactsSource,
+    )
+    from molt.cli.closed_world_bindings import (
+        ModuleNamespaceFacts,
+        summarize_module_initializer,
+    )
+    from molt.cli.static_module_cells import StaticCellPlan, prove_resolved_calls
+    from molt.cli.module_source import _ModuleSourceLease
+    from molt.source_callable_bodies import (
+        SourceInitializerAssembly,
+        SourceInitializerFacts,
+        SourceInitializerStore,
+        PublishedSourceFunction,
+    )
+    from molt.cli.source_body_publication import (
+        SourceBodyPublicationError,
+        read_module_initializer,
+    )
+
+    path = tmp_path / "fixture.py"
+    path.write_text("value = 7\n", encoding="utf-8")
+    old_source_key = hashlib.sha256(path.read_bytes()).hexdigest()
+    context = ProgramInitializerContext(
+        module="fixture",
+        symbol="pyinit.fixture",
+        filename="fixture.py",
+        mode="imported",
+        package_directory=None,
+        global_layout=("value",),
+    )
+    request = ProgramInitializer(
+        source=SyntaxFactsSource(
+            key=old_source_key,
+            path=str(path),
+            text=None,
+            package=None,
+            support_roots=(),
+        ),
+        context=context,
+    )
+    producer = {"kind": "const", "value": 7, "out": "v2"}
+    operations = [
+        {"kind": "const_str", "s_value": "fixture", "out": "v0"},
+        {"kind": "module_new", "args": ["v0"], "out": "v1"},
+        producer,
+        {"kind": "const_str", "s_value": "value", "out": "v3"},
+        {"kind": "module_set_attr", "args": ["v1", "v3", "v2"]},
+        {"kind": "call_func", "args": ["v1"], "out": "unused"},
+        {"kind": "ret_void"},
+    ]
+    function = _function() | {
+        "module": "fixture",
+        "source_file": "fixture.py",
+        "ops": operations,
+    }
+    body = records.encode_function_body(function)
+    body_digest = records.function_body_digest(body).hex()
+    receipt = ProgramInitializerReceipt(
+        source_key=old_source_key,
+        context=context,
+        target_minor=15,
+        target_sys_platform="darwin",
+        digest=body_digest,
+        size=len(body),
+    )
+    facts = SourceInitializerFacts(
+        0,
+        len(operations),
+        tuple(op["kind"] for op in operations),
+        ((0, "const_str", None, "fixture"), (3, "const_str", None, "value")),
+        SourceInitializerAssembly(
+            module_object_index=1,
+            stores=(SourceInitializerStore(4, "value", "v2", None, True, producer),),
+        ),
+    )
+    encoded_receipt = msgspec.msgpack.encode((receipt, facts))
+    receipt_digest = hashlib.sha256(encoded_receipt).hexdigest()
+    for family, digest, content in (
+        ("module-bodies", body_digest, body),
+        ("module-initializers", receipt_digest, encoded_receipt),
+    ):
+        directory = tmp_path / family / digest[:2]
+        directory.mkdir(parents=True)
+        (directory / f"{digest}.msgpack").write_bytes(content)
+    result = ProgramInitializerResult(
+        module="fixture",
+        source_key=old_source_key,
+        receipt=receipt_digest,
+        source_parsed=False,
+    )
+    source = _ModuleSourceLease.path_backed(path)
+    admitted = read_module_initializer(
+        tmp_path, request, result, source, target_minor=15, platform="darwin"
+    )
+    (published,) = admitted["functions"]
+    assert isinstance(published, PublishedSourceFunction) and published.opaque
+    initializer = summarize_module_initializer("fixture", [published])
+    (assignment,) = initializer.stores["value"]
+    assert initializer.unconditional(assignment)
+    assert initializer.producers["pyinit.fixture", "v2"] == producer
+    functions = [published]
+    assert not prove_resolved_calls(
+        functions,
+        {"fixture": functions.copy()},
+        StaticCellPlan(),
+        namespaces={"fixture": ModuleNamespaceFacts(frozenset(), None)},
+    )
+    assert functions[0] is published
+    assert published.opaque and published.decode_ns == 0
+    assert admitted["function_digest_seeds"][0].encoded == body
+    with pytest.raises(
+        SourceBodyPublicationError, match="different source or execution"
+    ):
+        read_module_initializer(
+            tmp_path, request, result, source, target_minor=12, platform="darwin"
+        )
+    before = path.stat()
+    path.write_text("value = 8\n", encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    edited = path.stat()
+    assert (edited.st_size, edited.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    new_key = hashlib.sha256(path.read_bytes()).hexdigest()
+    new_request = msgspec.structs.replace(
+        request, source=msgspec.structs.replace(request.source, key=new_key)
+    )
+    mislabeled_prior_result = msgspec.structs.replace(result, source_key=new_key)
+    with pytest.raises(
+        SourceBodyPublicationError, match="different source or execution"
+    ):
+        read_module_initializer(
+            tmp_path,
+            new_request,
+            mislabeled_prior_result,
+            _ModuleSourceLease.path_backed(path),
+            target_minor=15,
+            platform="darwin",
         )

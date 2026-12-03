@@ -435,7 +435,7 @@ pub struct AttributeWrite {
     pub names: Option<Vec<Box<str>>>,
 }
 
-fn is_compiler_intrinsics_module(module: &str) -> bool {
+pub fn is_compiler_intrinsics_module(module: &str) -> bool {
     module == "_intrinsics" || module.ends_with("._intrinsics")
 }
 

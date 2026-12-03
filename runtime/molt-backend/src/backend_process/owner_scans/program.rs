@@ -127,33 +127,11 @@ impl OwnerSession {
         {
             return Err("invalid complete source revision".into());
         }
-        let slot = (SourceSlot::from(input), target);
-        let inline = (SourceSlot::Inline(input.key.clone()), target);
-        let mut slot = if self
+        let (revision, _) = self
             .revisions
-            .get(&slot)
-            .is_some_and(|s| s.digest == input.key)
-        {
-            slot
-        } else if self.revisions.contains_key(&inline) {
-            inline
-        } else {
-            slot
-        };
-        if self
-            .revisions
-            .get(&slot)
-            .is_none_or(|s| s.digest != input.key)
-        {
-            let text = source_text(input)
-                .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
-            let source = ProgramSource::parse(&text, target)
-                .map_err(|e| format!("source admission for {}: {e:?}", row.name))?;
-            let summary = namespace_summary(source.tree(), input.package.as_deref(), target);
-            self.admit(target, input, PreparedSource::new(source, &summary));
-            slot = (SourceSlot::from(input), target);
-        }
-        let revision = self.revisions.get_mut(&slot).expect("admitted generation");
+            .acquire(target, input)
+            .map_err(|e| format!("source admission for {}: {e:?}", row.name))?
+            .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
         let namespace = revision
             .namespaces
             .entry(input.package.clone())
@@ -280,6 +258,11 @@ impl OwnerSession {
                 projection_hits,
                 layout_hits,
                 splices: splices::admit(request, target),
+                initializers: self.publish_initializers(
+                    target,
+                    request.target_sys_platform.as_deref(),
+                    request.initializers.as_ref(),
+                )?,
                 entries: request
                     .entries
                     .iter()
@@ -378,6 +361,11 @@ impl OwnerSession {
             projection_hits,
             layout_hits,
             splices: splices::admit(request, target),
+            initializers: self.publish_initializers(
+                target,
+                request.target_sys_platform.as_deref(),
+                request.initializers.as_ref(),
+            )?,
             entries: request
                 .entries
                 .iter()

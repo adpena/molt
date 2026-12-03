@@ -1,0 +1,1186 @@
+//! Ordered source effects of a module activation, including its code and
+//! namespace publication. Program-level registry bindings are resolved later.
+
+use super::publication::FrameLocations;
+use super::{BodyRefusal, Emitter, Lowered, Operand, SourceOp, StatementExit};
+use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
+use molt_ir::addressed_program::AddressedProgram;
+use molt_ir::ir::{BackendIrDocument, CodeTemperature, GlobalSlotRef, SimpleIR};
+use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_kinds_generated::{
+    ExceptionEdgeKind, simpleir_runtime_attribute_requirements,
+};
+use molt_ir::{ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind};
+use std::collections::BTreeMap;
+
+mod declaration;
+mod imports;
+pub(super) use imports::ImportDependency;
+pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
+
+#[derive(Clone, Copy)]
+pub enum ModuleInvocation<'a> {
+    Script,
+    Named {
+        spec_name: &'a str,
+        package_directory: Option<&'a str>,
+        entry: NamedEntry,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NamedEntry {
+    Imported,
+    Main,
+    MainUnlessSpawning,
+}
+
+pub struct ModuleInitializerInput<'a> {
+    pub module: &'a str,
+    pub symbol: &'a str,
+    pub filename: &'a str,
+    pub invocation: ModuleInvocation<'a>,
+    /// Exact symbols reserved by the declaration query for this source revision.
+    pub function_symbols: &'a BTreeMap<SourceKey, &'a str>,
+    pub imports: ModuleImportPolicy<'a>,
+    /// Canonical sorted layout of this module's registry namespace.
+    pub global_layout: &'a [String],
+    /// The whole program admits a writer of PEP 667 frame locals, or the
+    /// namespace premise could not establish its absence.
+    pub frame_locals_may_be_written: bool,
+}
+
+pub struct ModuleInitializer {
+    function: FunctionIR,
+    declared_functions: Vec<FunctionIR>,
+    used_imports: Vec<ImportDependency>,
+    used_global_slots: BTreeMap<String, Option<u32>>,
+    used_frame_locals_writer: Option<bool>,
+    /// Native providers publish after the initializer has installed its live
+    /// frame locals. Retain the exact location and failure continuation.
+    pub namespace: String,
+    pub publication_index: usize,
+    pub failure_label: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ModulePublicationRefusal {
+    ImportDependencyChanged(SourceKey),
+    InvalidGlobalLayout,
+    GlobalSlotChanged(String),
+    FrameLocalsWriterChanged,
+    FunctionContract(String),
+}
+
+impl ModuleInitializer {
+    /// A retained source body may enter the current ordered program only
+    /// when the registry decisions and global slots it used still agree.
+    pub fn into_fragment(
+        self,
+        current_imports: ModuleImportPolicy<'_>,
+        current_global_layout: &[String],
+        current_frame_locals_writer: bool,
+    ) -> Result<AddressedProgram, ModulePublicationRefusal> {
+        AddressedProgram::from_compiler_document(self.into_document(
+            current_imports,
+            current_global_layout,
+            current_frame_locals_writer,
+        )?)
+        .map_err(ModulePublicationRefusal::FunctionContract)
+    }
+
+    /// Transfer owned functions to the consumer after checking the exact
+    /// assumptions under which they were emitted.
+    pub fn into_document(
+        self,
+        current_imports: ModuleImportPolicy<'_>,
+        current_global_layout: &[String],
+        current_frame_locals_writer: bool,
+    ) -> Result<BackendIrDocument, ModulePublicationRefusal> {
+        self.check_import_dependencies(current_imports)?;
+        if !valid_global_layout(current_global_layout) {
+            return Err(ModulePublicationRefusal::InvalidGlobalLayout);
+        }
+        self.check_global_slots(current_global_layout)?;
+        if self
+            .used_frame_locals_writer
+            .is_some_and(|writer| writer != current_frame_locals_writer)
+        {
+            return Err(ModulePublicationRefusal::FrameLocalsWriterChanged);
+        }
+        let mut functions = Vec::with_capacity(self.declared_functions.len() + 1);
+        functions.push(self.function);
+        functions.extend(self.declared_functions);
+        Ok(BackendIrDocument {
+            ir: SimpleIR {
+                functions,
+                profile: None,
+            },
+            module_registry: None,
+            code_slots: Default::default(),
+        })
+    }
+
+    fn check_global_slots(
+        &self,
+        current_global_layout: &[String],
+    ) -> Result<(), ModulePublicationRefusal> {
+        for (name, used) in &self.used_global_slots {
+            if global_slot_index(current_global_layout, name) != *used {
+                return Err(ModulePublicationRefusal::GlobalSlotChanged(name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_import_dependencies(
+        &self,
+        current_imports: ModuleImportPolicy<'_>,
+    ) -> Result<(), ModulePublicationRefusal> {
+        for obligation in &self.used_imports {
+            if !obligation.holds_under(current_imports) {
+                return Err(ModulePublicationRefusal::ImportDependencyChanged(
+                    obligation.site,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModuleInitializerRefusal {
+    pub source: SourceKey,
+    pub reason: BodyRefusal,
+}
+
+const SOURCE_FAILURE: i64 = 1;
+const NO_FRAME_FAILURE: i64 = 2;
+
+pub fn lower_module_initializer(
+    source: &ProgramSource,
+    input: ModuleInitializerInput<'_>,
+) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+    let tree = source.tree();
+    let refused = |id, reason| ModuleInitializerRefusal {
+        source: tree.source_key(id),
+        reason,
+    };
+    if input.module.is_empty() || input.symbol.is_empty() || input.filename.is_empty() {
+        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+    }
+    if !valid_global_layout(input.global_layout) {
+        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+    }
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        return Err(refused(Tree::ROOT, BodyRefusal::Statement));
+    };
+    let layout = source
+        .code_name_layout(Tree::ROOT)
+        .ok_or_else(|| refused(Tree::ROOT, BodyRefusal::DeclarationLayout))?;
+    if !layout.variables.is_empty() {
+        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+    }
+    // A module code object starts at line one. Individual source operations
+    // keep their own locations, including after leading comments or blanks.
+    let first_line = 1;
+    let entry = match input.invocation {
+        ModuleInvocation::Script => NamedEntry::Main,
+        ModuleInvocation::Named { entry, .. } => entry,
+    };
+    let is_main = entry != NamedEntry::Imported;
+    let frame_locals_writer =
+        (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
+
+    let mut emit = Emitter::new(tree, Default::default());
+    emit.module_layout = Some((input.module, input.global_layout));
+    emit.exception_label = NO_FRAME_FAILURE;
+    let module_name = emit.string(input.module);
+    let module = emit.emit_value(OpKind::ModuleNew, [module_name.clone()], None);
+    emit.emit_effect(OpKind::ModuleCacheSet, [module_name, module.clone()], None);
+    if is_main && input.module != "__main__" {
+        if entry == NamedEntry::MainUnlessSpawning {
+            let spawning = emit.runtime_call(RuntimeFn::StartupMpSpawnEnabled, [], None);
+            let ordinary_entry = emit.emit_value(OpKind::Not, [spawning], None);
+            let mut gate = OpIR::new(OpKind::If);
+            gate.args = Some(vec![ordinary_entry]);
+            gate.type_hint = Some("bool".into());
+            emit.push(gate, None);
+        }
+        let main = emit.string("__main__");
+        emit.emit_effect(OpKind::ModuleCacheSet, [main.clone(), module.clone()], None);
+        emit.store_module_attribute(&module, "__name__", main, None);
+        if entry == NamedEntry::MainUnlessSpawning {
+            emit.push(OpIR::new(OpKind::EndIf), None);
+        }
+    }
+    let dict_name = emit.string("__dict__");
+    let globals = emit.emit_value(OpKind::ModuleGetAttr, [module.clone(), dict_name], None);
+    let file = emit.string(input.filename);
+    let name = emit.string("<module>");
+    let line = emit.int(first_line);
+    let empty = emit.emit_value(OpKind::TupleNew, [], None);
+    let names: Vec<_> = layout.names.iter().map(|name| emit.string(name)).collect();
+    let names = emit.emit_value(OpKind::TupleNew, names, None);
+    let count = emit.int(0);
+    let location_index = emit.ops.len();
+    let table = emit.value(OpIR::new(OpKind::ConstBytes), None).name;
+    let code = emit.emit_value(
+        OpKind::CodeNew,
+        [
+            file,
+            name,
+            line,
+            table,
+            empty,
+            names,
+            count.clone(),
+            count.clone(),
+            count,
+        ],
+        None,
+    );
+    let mut bind = OpIR::new(OpKind::CodeSlotSet);
+    bind.args = Some(vec![code, globals.clone()]);
+    bind.s_value = Some(input.symbol.to_owned());
+    emit.effect(bind, None);
+    emit.check(NO_FRAME_FAILURE);
+
+    let mut enter = OpIR::new(OpKind::TraceEnterSlot);
+    enter.s_value = Some(input.symbol.to_owned());
+    emit.exception_label = SOURCE_FAILURE;
+    emit.push(enter, None);
+    emit.check(SOURCE_FAILURE);
+    emit.module_metadata(&input, &module);
+
+    let publication_index = emit.ops.len();
+    emit.emit_effect(OpKind::FrameLocalsSet, [globals], None);
+    let (doc, statements) = body
+        .split_first()
+        .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
+        .unwrap_or((&Constant::None, body.as_slice()));
+    let doc = emit
+        .literal(doc, None)
+        .map_err(|reason| refused(Tree::ROOT, reason))?;
+    emit.store_module_attribute(&module, "__doc__", doc.name, None);
+    emit.module = Some(module.clone());
+    emit.module_imports = Some(input.imports);
+    let mut declared_functions = Vec::new();
+    for &statement in statements {
+        if matches!(tree.node(statement), Node::FunctionDef { .. }) {
+            emit.statement_line(statement)
+                .map_err(|reason| refused(statement, reason))?;
+            let function = emit
+                .emit_function_definition(
+                    source,
+                    &input,
+                    statement,
+                    frame_locals_writer.unwrap_or(false),
+                )
+                .map_err(|reason| refused(statement, reason))?;
+            declared_functions.push(function);
+            continue;
+        }
+        let exit = emit
+            .statement(statement)
+            .map_err(|reason| refused(statement, reason))?;
+        if exit != StatementExit::Normal {
+            return Err(refused(statement, BodyRefusal::Statement));
+        }
+    }
+
+    emit.check(SOURCE_FAILURE);
+    emit.current_line = None;
+    let complete = emit
+        .literal(&Constant::True, None)
+        .expect("bool is representable");
+    emit.store_module_attribute(&module, "__molt_module_complete__", complete.name, None);
+    emit.push(OpIR::new(OpKind::TraceExit), None);
+    emit.push(OpIR::new(OpKind::RetVoid), None);
+    emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
+    emit.module_failure(&input, NO_FRAME_FAILURE, false, is_main);
+
+    let mut locations = FrameLocations::from_body(&emit.ops);
+    emit.ops[location_index].op.bytes = Some(locations.code_table(first_line));
+    let ops = located_operations(emit.ops, &mut locations);
+    let used_frame_locals_writer = frame_locals_writer.filter(|_| !declared_functions.is_empty());
+    Ok(ModuleInitializer {
+        function: FunctionIR {
+            name: input.symbol.to_owned(),
+            module: Some(input.module.to_owned()),
+            source_file: Some(input.filename.to_owned()),
+            return_abi: FunctionReturnAbi::Void,
+            execution_context: ExecutionContextPolicy::Local,
+            code_temperature: CodeTemperature::Cold,
+            ops,
+            ..FunctionIR::default()
+        },
+        declared_functions,
+        used_imports: emit.used_module_imports,
+        used_global_slots: emit.used_global_slots,
+        used_frame_locals_writer,
+        namespace: module,
+        publication_index,
+        failure_label: SOURCE_FAILURE,
+    })
+}
+
+fn is_dunder_name(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+fn valid_global_layout(layout: &[String]) -> bool {
+    u32::try_from(layout.len()).is_ok()
+        && layout.windows(2).all(|pair| pair[0] < pair[1])
+        && layout
+            .iter()
+            .all(|name| !name.is_empty() && !is_dunder_name(name))
+}
+
+fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
+    layout
+        .binary_search_by(|entry| entry.as_str().cmp(name))
+        .ok()
+        .and_then(|index| u32::try_from(index).ok())
+}
+
+fn located_operations(source: Vec<SourceOp>, locations: &mut FrameLocations) -> Vec<OpIR> {
+    let mut ops = Vec::with_capacity(source.len());
+    for row in source {
+        if let Some(marker) = locations.marker(&row) {
+            ops.push(marker);
+        }
+        ops.push(row.op);
+    }
+    ops
+}
+
+impl Emitter<'_> {
+    fn string(&mut self, text: &str) -> String {
+        let mut op = OpIR::new(OpKind::ConstStr);
+        op.s_value = Some(text.to_owned());
+        self.value(op, None).name
+    }
+
+    fn int(&mut self, number: i64) -> String {
+        let mut op = OpIR::new(OpKind::Const);
+        op.value = Some(number);
+        self.value(op, None).name
+    }
+
+    fn bytes(&mut self, bytes: Vec<u8>) -> String {
+        let mut op = OpIR::new(OpKind::ConstBytes);
+        op.bytes = Some(bytes);
+        self.value(op, None).name
+    }
+
+    fn emit_value(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
+    fn emit_effect(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.effect(op, pos);
+    }
+
+    fn runtime_call(
+        &mut self,
+        runtime: RuntimeFn,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(OpKind::Call);
+        op.s_value = Some(runtime.symbol().to_owned());
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
+    pub(super) fn store_module_attribute(
+        &mut self,
+        module: &str,
+        name: &str,
+        value: String,
+        pos: Option<Position>,
+    ) {
+        let key = self.string(name);
+        let mut op = OpIR::new(OpKind::ModuleSetAttr);
+        op.args = Some(vec![module.to_owned(), key, value]);
+        if let Some(slot) = self.global_slot(name) {
+            op.cold_mut().global_slot = Some(slot);
+        }
+        self.effect(op, pos);
+    }
+
+    pub(super) fn load_module_global(
+        &mut self,
+        module: String,
+        name: &str,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        if !simpleir_runtime_attribute_requirements(name).is_empty() {
+            return Err(BodyRefusal::Expression);
+        }
+        let key = self.string(name);
+        let mut op = OpIR::new(OpKind::ModuleGetGlobal);
+        op.args = Some(vec![module, key]);
+        if let Some(slot) = self.global_slot(name) {
+            op.cold_mut().global_slot = Some(slot);
+        }
+        Ok(self.value(op, pos))
+    }
+
+    fn global_slot(&mut self, name: &str) -> Option<GlobalSlotRef> {
+        let (module, layout) = self.module_layout?;
+        if is_dunder_name(name) {
+            return None;
+        }
+        let index = if let Some(&index) = self.used_global_slots.get(name) {
+            index
+        } else {
+            let index = global_slot_index(layout, name);
+            self.used_global_slots.insert(name.to_owned(), index);
+            index
+        }?;
+        Some(GlobalSlotRef {
+            module: module.to_owned(),
+            index,
+            cell: false,
+            init_once: false,
+        })
+    }
+
+    pub(super) fn module_call(
+        &mut self,
+        func: NodeId,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        if !keywords.is_empty() {
+            return Err(BodyRefusal::CallBinding);
+        }
+        let mut values = Vec::with_capacity(args.len() + 1);
+        values.push(self.expression(func)?.name);
+        for &arg in args {
+            values.push(self.expression(arg)?.name);
+        }
+        let name = self.emit_value(OpKind::CallFunc, values, pos);
+        Ok(Operand { name, home: None })
+    }
+
+    fn module_metadata(&mut self, input: &ModuleInitializerInput<'_>, module: &str) {
+        let file = self.string(input.filename);
+        self.store_module_attribute(module, "__file__", file.clone(), None);
+        match input.invocation {
+            ModuleInvocation::Script => {
+                let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                self.store_module_attribute(module, "__package__", none.clone(), None);
+                self.store_module_attribute(module, "__spec__", none, None);
+            }
+            ModuleInvocation::Named {
+                spec_name,
+                package_directory,
+                ..
+            } => {
+                let is_package = package_directory.is_some();
+                let package = if is_package {
+                    spec_name
+                } else {
+                    spec_name.rsplit_once('.').map_or("", |(parent, _)| parent)
+                };
+                let package = self.string(package);
+                self.store_module_attribute(module, "__package__", package, None);
+                let path = package_directory.map(|directory| {
+                    let directory = self.string(directory);
+                    let path = self.emit_value(OpKind::ListNew, [directory], None);
+                    self.store_module_attribute(module, "__path__", path.clone(), None);
+                    path
+                });
+                let name = self.string(spec_name);
+                let loader = self.runtime_call(RuntimeFn::ImportlibCompiledLoader, [], None);
+                let class = self.runtime_call(RuntimeFn::ImportlibModuleSpecType, [], None);
+                let mut flag = OpIR::new(OpKind::ConstBool);
+                flag.value = Some(i64::from(is_package));
+                let flag = self.value(flag, None).name;
+                let spec =
+                    self.emit_value(OpKind::CallFunc, [class, name, loader, file, flag], None);
+                let yes = self
+                    .literal(&Constant::True, None)
+                    .expect("bool is representable");
+                self.set_attribute(&spec, "has_location", yes.name);
+                if let Some(path) = path {
+                    self.set_attribute(&spec, "submodule_search_locations", path);
+                }
+                self.runtime_call(
+                    RuntimeFn::ModuleInitializationSpec,
+                    [module.to_owned(), spec],
+                    None,
+                );
+            }
+        }
+    }
+
+    fn set_attribute(&mut self, operand: &str, name: &str, value: String) {
+        let mut op = OpIR::new(OpKind::SetAttrGenericObj);
+        op.s_value = Some(name.to_owned());
+        op.args = Some(vec![operand.to_owned(), value]);
+        self.effect(op, None);
+    }
+
+    fn module_failure(
+        &mut self,
+        input: &ModuleInitializerInput<'_>,
+        label: i64,
+        entered: bool,
+        is_main: bool,
+    ) {
+        let mut landing = OpIR::new(OpKind::Label);
+        landing.value = Some(label);
+        landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+        self.push(landing, None);
+        if !is_main {
+            let name = self.temp();
+            let mut constant = OpIR::new(OpKind::ConstStr);
+            constant.s_value = Some(input.module.to_owned());
+            constant.out = Some(name.clone());
+            constant.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+            self.push(constant, None);
+            let mut remove = OpIR::new(OpKind::ModuleCacheDel);
+            remove.args = Some(vec![name]);
+            remove.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+            self.push(remove, None);
+        }
+        if entered {
+            self.push(OpIR::new(OpKind::TraceExit), None);
+        }
+        let mut ret = OpIR::new(OpKind::RetVoid);
+        ret.unwind = true;
+        self.push(ret, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molt_discovery::TargetMinor;
+    use molt_ir::addressed_program::AddressedProgram;
+    use molt_ir::code_slots::CodeSlotBindings;
+    use molt_ir::ir::{BackendIrDocument, SimpleIR};
+
+    static NO_FIXED_ROWS: BTreeMap<&str, FixedImportRow> = BTreeMap::new();
+    const OPEN_IMPORTS: ModuleImportPolicy<'static> = ModuleImportPolicy {
+        fixed_rows: &NO_FIXED_ROWS,
+        hook: ImportHook::Canonical,
+    };
+
+    fn script(text: &str) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        lower_module_initializer(
+            &source,
+            ModuleInitializerInput {
+                module: "__main__",
+                symbol: "module_init",
+                filename: "application.py",
+                invocation: ModuleInvocation::Script,
+                function_symbols: &BTreeMap::new(),
+                imports: ModuleImportPolicy {
+                    hook: ImportHook::ObserveFrame,
+                    ..OPEN_IMPORTS
+                },
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+    }
+
+    #[test]
+    fn initializer_publishes_frame_then_ordered_imports_and_live_reads() {
+        let init = script(concat!(
+            "\n\n",
+            "import os, sys, json, re, collections\n",
+            "print(len(os.sep), sys.maxsize > 0, json.dumps([1]), ",
+            "re.sub('a', 'b', 'a'), collections.Counter('ab')['a'])\n",
+        ))
+        .unwrap();
+        let ModuleInitializer {
+            function,
+            publication_index,
+            failure_label,
+            ..
+        } = init;
+        let rows = &function.ops;
+        assert_eq!(rows[publication_index].kind, OpKind::FrameLocalsSet);
+        let code = rows.iter().find(|op| op.kind == OpKind::CodeNew).unwrap();
+        let first_line = &code.args.as_ref().unwrap()[2];
+        assert!(rows.iter().any(|op| {
+            op.kind == OpKind::Const && op.out.as_ref() == Some(first_line) && op.value == Some(1)
+        }));
+        let strings: BTreeMap<_, _> = rows
+            .iter()
+            .filter(|op| op.kind == OpKind::ConstStr)
+            .map(|op| (op.out.as_deref().unwrap(), op.s_value.as_deref().unwrap()))
+            .collect();
+        let imports: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                op.kind == OpKind::Call
+                    && op.s_value.as_deref() == Some(RuntimeFn::ImportlibImportStatement.symbol())
+            })
+            .map(|(index, op)| (index, strings[op.args.as_ref().unwrap()[0].as_str()]))
+            .collect();
+        assert_eq!(
+            imports.iter().map(|&(_, name)| name).collect::<Vec<_>>(),
+            ["os", "sys", "json", "re", "collections"]
+        );
+        assert!(imports[0].0 > publication_index);
+        assert_eq!(rows[imports[0].0].source_line, Some(3));
+        let fromlist = &rows[imports[0].0].args.as_ref().unwrap()[3];
+        assert!(
+            rows.iter()
+                .any(|op| op.kind == OpKind::ConstNone && op.out.as_ref() == Some(fromlist))
+        );
+        let read = rows
+            .iter()
+            .position(|op| op.kind == OpKind::ModuleGetGlobal)
+            .unwrap();
+        assert!(read > imports[4].0);
+        assert!(
+            rows[read..]
+                .iter()
+                .any(|op| op.kind == OpKind::FrameSetLocation)
+        );
+        assert_eq!(rows[imports[0].0 + 1].value, Some(failure_label));
+        let method = rows
+            .iter()
+            .position(|op| op.kind == OpKind::LoadMethod && op.s_value.as_deref() == Some("dumps"))
+            .unwrap();
+        let argument = rows
+            .iter()
+            .position(|op| op.kind == OpKind::ListNew)
+            .unwrap();
+        let call = rows
+            .iter()
+            .position(|op| op.kind == OpKind::CallLoadedMethod)
+            .unwrap();
+        assert!(method < argument && argument < call);
+
+        let document = BackendIrDocument {
+            ir: SimpleIR {
+                functions: vec![function],
+                profile: None,
+            },
+            code_slots: CodeSlotBindings::try_from(BTreeMap::from([("module_init".into(), 0)]))
+                .unwrap(),
+            module_registry: None,
+        };
+        let program = AddressedProgram::from_compiler_document(document).unwrap();
+        assert!(program.into_complete_document().is_ok());
+    }
+
+    #[test]
+    fn module_initializer_refuses_debug_binding_on_all_supported_targets() {
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse("\n__debug__ = 1\n", target);
+            if target.minor() >= 14 {
+                assert!(source.is_err());
+                continue;
+            }
+            let source = source.unwrap();
+            let error = lower_module_initializer(
+                &source,
+                ModuleInitializerInput {
+                    module: "__main__",
+                    symbol: "module_init",
+                    filename: "application.py",
+                    invocation: ModuleInvocation::Script,
+                    function_symbols: &BTreeMap::new(),
+                    imports: OPEN_IMPORTS,
+                    global_layout: &[],
+                    frame_locals_may_be_written: false,
+                },
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.reason, BodyRefusal::ReservedNameWrite);
+            assert_eq!(error.source.line, 2);
+        }
+    }
+
+    #[test]
+    fn module_docstring_precedes_spelled_names_and_deduplicates_explicit_write() {
+        for minor in [12, 15] {
+            let target = TargetMinor::from_minor(minor).unwrap();
+            let source = ProgramSource::parse(
+                concat!(
+                    "'doc'\n",
+                    "value = 7\n",
+                    "items = {[]: 2}\n",
+                    "__doc__ = 'later'\n",
+                ),
+                target,
+            )
+            .unwrap();
+            let names = source.code_name_layout(Tree::ROOT).unwrap();
+            assert_eq!(names.names, ["__doc__", "value", "items"]);
+
+            let source = ProgramSource::parse("value = 7\n__doc__ = 'later'\n", target).unwrap();
+            let names = source.code_name_layout(Tree::ROOT).unwrap();
+            assert_eq!(names.names, ["value", "__doc__"]);
+        }
+    }
+
+    #[test]
+    fn imported_initializer_keeps_live_list_and_owns_only_its_entered_frame() {
+        let source = ProgramSource::parse(
+            concat!(
+                "uses_netloc = ['', 'http']\n",
+                "previous = uses_netloc\n",
+                "previous.append('custom')\n",
+            ),
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let init = lower_module_initializer(
+            &source,
+            ModuleInitializerInput {
+                module: "url_helpers",
+                symbol: "module_init_url_helpers",
+                filename: "url_helpers.py",
+                invocation: ModuleInvocation::Named {
+                    spec_name: "url_helpers",
+                    package_directory: None,
+                    entry: NamedEntry::Imported,
+                },
+                function_symbols: &BTreeMap::new(),
+                imports: OPEN_IMPORTS,
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+        .unwrap();
+        let rows = &init.function.ops;
+        let list = rows
+            .iter()
+            .position(|op| op.kind == OpKind::ListNew)
+            .unwrap();
+        let read = rows
+            .iter()
+            .position(|op| op.kind == OpKind::ModuleGetGlobal)
+            .unwrap();
+        let unwinds: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.kind == OpKind::RetVoid && op.unwind)
+            .map(|(index, _)| rows[index - 1].kind)
+            .collect();
+        assert!(init.publication_index < list && list < read);
+        assert_eq!(unwinds, [OpKind::TraceExit, OpKind::ModuleCacheDel]);
+    }
+
+    #[test]
+    fn module_publishes_the_declared_code_and_body_together() {
+        let source = ProgramSource::parse(
+            "def identity(item):\n    return item\nsaved = identity(42)\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let symbol = "py.__main__.identity";
+        let declarations = BTreeMap::from([(source.callable_owners()[0].0, symbol)]);
+        let init = lower_module_initializer(
+            &source,
+            ModuleInitializerInput {
+                module: "__main__",
+                symbol: "module_init",
+                filename: "application.py",
+                invocation: ModuleInvocation::Script,
+                function_symbols: &declarations,
+                imports: OPEN_IMPORTS,
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+        .unwrap();
+        let mut functions = vec![init.function];
+        assert_eq!(init.declared_functions.len(), 1);
+        functions.extend(init.declared_functions);
+        let init = &functions[0];
+        let code = init
+            .ops
+            .iter()
+            .position(|op| op.kind == OpKind::FunctionInitCompiled)
+            .unwrap();
+        let entry = init
+            .ops
+            .iter()
+            .position(|op| op.kind == OpKind::FuncNew)
+            .unwrap();
+        let call = init
+            .ops
+            .iter()
+            .position(|op| op.kind == OpKind::CallFunc)
+            .unwrap();
+        assert!(entry < code && code < call);
+        assert_eq!(init.ops[code].s_value.as_deref(), Some(symbol));
+        assert!(
+            functions[1]
+                .ops
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeLoad)
+        );
+        let slots = CodeSlotBindings::try_from(BTreeMap::from([
+            ("module_init".into(), 0),
+            (symbol.into(), 1),
+        ]))
+        .unwrap();
+        let program = AddressedProgram::from_compiler_document(BackendIrDocument {
+            ir: SimpleIR {
+                functions,
+                profile: None,
+            },
+            code_slots: slots,
+            module_registry: None,
+        })
+        .unwrap();
+        assert!(program.into_complete_document().is_ok());
+    }
+
+    #[test]
+    fn retained_declaration_rechecks_frame_locals_writer_on_proxy_targets() {
+        let compile = |minor, frame_locals_may_be_written| {
+            let source = ProgramSource::parse(
+                "def identity(item):\n    return item\n",
+                TargetMinor::from_minor(minor).unwrap(),
+            )
+            .unwrap();
+            let symbols = BTreeMap::from([(source.callable_owners()[0].0, "py.main.identity")]);
+            lower_module_initializer(
+                &source,
+                ModuleInitializerInput {
+                    module: "main",
+                    symbol: "pyinit.main",
+                    filename: "application.py",
+                    invocation: ModuleInvocation::Script,
+                    function_symbols: &symbols,
+                    imports: OPEN_IMPORTS,
+                    global_layout: &[],
+                    frame_locals_may_be_written,
+                },
+            )
+            .unwrap()
+        };
+        let read_home = |module: &ModuleInitializer| {
+            module.declared_functions[0]
+                .ops
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeLoad)
+        };
+        let read_only = compile(15, false);
+        let writable = compile(15, true);
+        assert!(!read_home(&read_only));
+        assert!(read_home(&writable));
+        assert_eq!(
+            read_only.into_fragment(OPEN_IMPORTS, &[], true).err(),
+            Some(ModulePublicationRefusal::FrameLocalsWriterChanged)
+        );
+        assert!(writable.into_fragment(OPEN_IMPORTS, &[], true).is_ok());
+        let snapshot_locals = compile(12, true);
+        assert!(!read_home(&snapshot_locals));
+        assert!(
+            snapshot_locals
+                .into_fragment(OPEN_IMPORTS, &[], false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn unsupported_initializer_does_not_export_a_partial_body() {
+        let error = script("a = 1\nclass Unsupported:\n    pass\n")
+            .err()
+            .unwrap();
+        assert_eq!(error.reason, BodyRefusal::Statement);
+        assert_eq!(error.source.kind, "ClassDef");
+        assert_eq!(error.source.line, 2);
+    }
+
+    #[test]
+    fn fixed_imports_bind_the_parent_and_prepare_fromlists_before_the_first_read() {
+        let source = ProgramSource::parse(
+            "import package.leaf as aliased, other\nfrom package import first, second\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let fixed_rows = BTreeMap::from([
+            ("package.leaf", FixedImportRow::NoPath),
+            ("package", FixedImportRow::MayExposePath),
+            ("other", FixedImportRow::NoPath),
+        ]);
+        let init = lower_module_initializer(
+            &source,
+            ModuleInitializerInput {
+                module: "__main__",
+                symbol: "module_init",
+                filename: "application.py",
+                invocation: ModuleInvocation::Script,
+                function_symbols: &BTreeMap::new(),
+                imports: ModuleImportPolicy {
+                    fixed_rows: &fixed_rows,
+                    hook: ImportHook::Canonical,
+                },
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+        .unwrap();
+        let rows = &init.function.ops;
+        let slots: Vec<_> = rows
+            .iter()
+            .filter(|op| op.kind == OpKind::ModuleSlot)
+            .map(|op| op.s_value.as_deref().unwrap())
+            .collect();
+        assert_eq!(slots, ["package.leaf", "package", "other", "package"]);
+        let prepare = rows
+            .iter()
+            .position(|op| {
+                op.kind == OpKind::Call
+                    && op.s_value.as_deref() == Some(RuntimeFn::ImportlibPrepareFromlist.symbol())
+            })
+            .unwrap();
+        let reads: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.kind == OpKind::ModuleImportFrom)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(reads.len(), 3);
+        assert!(reads[0] < prepare && prepare < reads[1] && reads[1] < reads[2]);
+        assert!(
+            !rows
+                .iter()
+                .any(|op| op.s_value.as_deref()
+                    == Some(RuntimeFn::ImportlibImportStatement.symbol()))
+        );
+        let tree = source.tree();
+        let statement = tree.children(Tree::ROOT)[0];
+        let other = tree.source_key(tree.children(statement)[1]);
+        let mut without_other = fixed_rows;
+        without_other.remove("other");
+        assert_eq!(
+            init.check_import_dependencies(ModuleImportPolicy {
+                fixed_rows: &without_other,
+                hook: ImportHook::Canonical,
+            }),
+            Err(ModulePublicationRefusal::ImportDependencyChanged(other))
+        );
+    }
+
+    #[test]
+    fn retained_initializer_rechecks_only_the_import_decisions_it_used() {
+        let source = ProgramSource::parse(
+            "from package import item\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let mut fixed = BTreeMap::from([("package", FixedImportRow::NoPath)]);
+        let init = lower_module_initializer(
+            &source,
+            ModuleInitializerInput {
+                module: "__main__",
+                symbol: "module_init",
+                filename: "application.py",
+                invocation: ModuleInvocation::Script,
+                function_symbols: &BTreeMap::new(),
+                imports: ModuleImportPolicy {
+                    fixed_rows: &fixed,
+                    hook: ImportHook::Canonical,
+                },
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+        .unwrap();
+        let site = source
+            .tree()
+            .source_key(source.tree().children(Tree::ROOT)[0]);
+        let stale = Err(ModulePublicationRefusal::ImportDependencyChanged(site));
+
+        let open = ModuleImportPolicy {
+            fixed_rows: &fixed,
+            hook: ImportHook::ObserveFrame,
+        };
+        assert_eq!(init.check_import_dependencies(open), stale);
+        fixed.insert("package", FixedImportRow::MayExposePath);
+        let with_path = ModuleImportPolicy {
+            fixed_rows: &fixed,
+            hook: ImportHook::Canonical,
+        };
+        assert_eq!(init.check_import_dependencies(with_path), stale);
+        fixed.remove("package");
+        assert_eq!(init.check_import_dependencies(OPEN_IMPORTS), stale);
+
+        let expected = AddressedProgram::from_compiler_document(BackendIrDocument {
+            ir: SimpleIR {
+                functions: vec![init.function.clone()],
+                profile: None,
+            },
+            module_registry: None,
+            code_slots: Default::default(),
+        })
+        .unwrap();
+        fixed.insert("package", FixedImportRow::NoPath);
+        fixed.insert("unrelated", FixedImportRow::MayExposePath);
+        let unrelated_edit = ModuleImportPolicy {
+            fixed_rows: &fixed,
+            hook: ImportHook::Canonical,
+        };
+        let admitted = init.into_fragment(unrelated_edit, &[], true).unwrap();
+        assert_eq!(admitted.digests(), expected.digests());
+    }
+
+    #[test]
+    fn retained_initializer_rechecks_observed_global_slots_and_misses() {
+        let source = ProgramSource::parse(
+            "value = 1\noutput = value\nmissing\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let symbols = BTreeMap::new();
+        let layout = ["output".to_owned(), "value".to_owned()];
+        let compile = || {
+            lower_module_initializer(
+                &source,
+                ModuleInitializerInput {
+                    module: "__main__",
+                    symbol: "module_init",
+                    filename: "application.py",
+                    invocation: ModuleInvocation::Script,
+                    function_symbols: &symbols,
+                    imports: OPEN_IMPORTS,
+                    global_layout: &layout,
+                    frame_locals_may_be_written: true,
+                },
+            )
+            .unwrap()
+        };
+        let init = compile();
+        let sites: Vec<_> = init
+            .function
+            .ops
+            .iter()
+            .filter_map(|op| op.cold().global_slot.as_ref().map(|slot| (op.kind, slot)))
+            .collect();
+        assert_eq!(
+            sites
+                .iter()
+                .map(|(kind, slot)| {
+                    assert_eq!(slot.module, "__main__");
+                    assert!(!slot.cell && !slot.init_once);
+                    (*kind, slot.index)
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                (OpKind::ModuleSetAttr, 1),
+                (OpKind::ModuleGetGlobal, 1),
+                (OpKind::ModuleSetAttr, 0),
+            ]
+        );
+        assert_eq!(
+            init.check_global_slots(&["also".into(), "output".into(), "value".into()]),
+            Err(ModulePublicationRefusal::GlobalSlotChanged("output".into()))
+        );
+        assert_eq!(
+            init.check_global_slots(&["missing".into(), "output".into(), "value".into()]),
+            Err(ModulePublicationRefusal::GlobalSlotChanged(
+                "missing".into()
+            ))
+        );
+        let original = compile()
+            .into_fragment(OPEN_IMPORTS, &layout, true)
+            .unwrap();
+        let mut unrelated = layout.to_vec();
+        unrelated.push("zz".into());
+        let admitted = init.into_fragment(OPEN_IMPORTS, &unrelated, true).unwrap();
+        assert_eq!(admitted.digests(), original.digests());
+    }
+
+    #[test]
+    fn named_entry_publishes_the_main_alias_only_outside_spawn() {
+        let source = ProgramSource::parse("pass\n", TargetMinor::from_minor(15).unwrap()).unwrap();
+        let compile = |entry| {
+            lower_module_initializer(
+                &source,
+                ModuleInitializerInput {
+                    module: "application.cli",
+                    symbol: "pyinit.application.cli",
+                    filename: "application/cli.py",
+                    invocation: ModuleInvocation::Named {
+                        spec_name: "application.cli",
+                        package_directory: None,
+                        entry,
+                    },
+                    function_symbols: &BTreeMap::new(),
+                    imports: OPEN_IMPORTS,
+                    global_layout: &[],
+                    frame_locals_may_be_written: true,
+                },
+            )
+            .unwrap()
+            .function
+            .ops
+        };
+        let main = compile(NamedEntry::Main);
+        let imported = compile(NamedEntry::Imported);
+        let guarded = compile(NamedEntry::MainUnlessSpawning);
+        let registrations = |ops: &[OpIR]| {
+            ops.iter()
+                .filter(|op| op.kind == OpKind::ModuleCacheSet)
+                .count()
+        };
+        assert_eq!(registrations(&main), 2);
+        assert_eq!(registrations(&imported), 1);
+        let flag = guarded
+            .iter()
+            .position(|op| op.s_value.as_deref() == Some(RuntimeFn::StartupMpSpawnEnabled.symbol()))
+            .unwrap();
+        let negate = guarded
+            .iter()
+            .position(|op| op.kind == OpKind::Not)
+            .unwrap();
+        let branch = guarded.iter().position(|op| op.kind == OpKind::If).unwrap();
+        let join = guarded
+            .iter()
+            .position(|op| op.kind == OpKind::EndIf)
+            .unwrap();
+        assert_eq!(
+            guarded[negate].args.as_ref().unwrap().first(),
+            guarded[flag].out.as_ref()
+        );
+        assert_eq!(
+            guarded[branch].args.as_ref().unwrap().first(),
+            guarded[negate].out.as_ref()
+        );
+        assert!(flag < negate && negate < branch && branch < join);
+        assert_eq!(registrations(&guarded[..branch]), 1);
+        assert_eq!(registrations(&guarded[branch..join]), 1);
+        assert_eq!(registrations(&guarded[join..]), 0);
+        assert!(
+            guarded[join..]
+                .iter()
+                .any(|op| op.kind == OpKind::TraceEnterSlot)
+        );
+    }
+}

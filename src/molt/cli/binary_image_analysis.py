@@ -11,7 +11,10 @@ from typing import Any, NamedTuple, TYPE_CHECKING
 from molt.compiler_analysis.hashing import stable_payload_hash as _stable_payload_hash
 
 if TYPE_CHECKING:
+    from molt.cli.frontend_pipeline import _PreparedFrontendAnalysis
+    from molt.cli.models import _ImportPlan
     from molt.frontend import ClassId, ClassModel
+    from molt.target_python import TargetPythonVersion
 
 
 class _ModuleSourceProjection(NamedTuple):
@@ -51,60 +54,35 @@ def _dependency_edge_count(module_deps: Mapping[str, set[str]]) -> int:
     return sum(len(deps) for deps in module_deps.values())
 
 
-def _source_text_for_module(
-    *,
-    import_plan: Any,
-    frontend_analysis: Any,
-    module_name: str,
-) -> tuple[str | None, Path | None]:
-    source = frontend_analysis.module_sources.get(module_name)
-    module_path = import_plan.module_graph.get(module_name)
-    if source is not None or module_path is None:
-        return source, module_path
-    try:
-        source = frontend_analysis.module_source_catalog.read_source(
-            module_name,
-            module_path,
-        )
-    except (OSError, UnicodeDecodeError):
-        source = None
-    return source, module_path
-
-
 def _module_source_projection(
     *,
-    import_plan: Any,
-    frontend_analysis: Any,
+    import_plan: _ImportPlan,
+    frontend_analysis: _PreparedFrontendAnalysis,
     module_name: str,
     target_python_tag: str,
     native_module_names: frozenset[str],
 ) -> _ModuleSourceProjection:
-    # Capture one module through its existing lease, project both consumers,
-    # then release the source/AST on return. Do not populate frontend retention
-    # maps or a process cache just to produce diagnostics.
-    tree = frontend_analysis.module_trees.get(module_name)
-    source, module_path = _source_text_for_module(
-        import_plan=import_plan,
-        frontend_analysis=frontend_analysis,
-        module_name=module_name,
-    )
-    if tree is None and source is not None:
-        try:
-            tree = ast.parse(
-                source, filename=os.fspath(module_path or f"<{module_name}>")
-            )
-        except SyntaxError:
-            tree = None
-    encoded_source = (source or "").encode("utf-8")
-    if source is not None:
-        source_bytes = len(encoded_source)
-    elif module_path is None:
-        # Absent from the source graph (an external native module): no source.
-        source_bytes = 0
-    else:
-        source_bytes = frontend_analysis.module_source_catalog.source_size(
+    # Full diagnostics project each existing source lease once and release its
+    # source text and AST before reading the following module.
+    module_path = import_plan.module_graph.get(module_name)
+    tree: ast.AST | None = None
+    encoded_source = b""
+    source_bytes = 0
+    if module_path is not None:
+        lease = frontend_analysis.module_source_catalog.lease_for(
             module_name, module_path
         )
+        try:
+            source = lease.read()
+        except (OSError, UnicodeDecodeError):
+            source_bytes = lease.source_size
+        else:
+            encoded_source = source.encode("utf-8")
+            source_bytes = len(encoded_source)
+            try:
+                tree = ast.parse(source, filename=os.fspath(module_path))
+            except SyntaxError:
+                pass
     metrics, identity = _source_site_module_projection(
         module_name=module_name,
         logical_path=_logical_source_path_for_module(
@@ -233,7 +211,7 @@ def _source_site_module_projection(
 
 
 def _module_roles(
-    import_plan: Any, module_name: str, native_module_names: frozenset[str]
+    import_plan: _ImportPlan, module_name: str, native_module_names: frozenset[str]
 ) -> list[str]:
     role_sets = (
         ("declared_root", import_plan.declared_root_modules),
@@ -253,7 +231,7 @@ def _module_roles(
 
 
 def _logical_source_path_for_module(
-    import_plan: Any, module_name: str, native_module_names: frozenset[str]
+    import_plan: _ImportPlan, module_name: str, native_module_names: frozenset[str]
 ) -> str:
     logical_path = import_plan.module_graph_metadata.logical_source_path_by_module.get(
         module_name
@@ -272,7 +250,7 @@ def _logical_source_path_for_module(
 
 def _source_site_identity_payload(
     *,
-    import_plan: Any,
+    import_plan: _ImportPlan,
     modules: Sequence[dict[str, Any]],
     target_python_tag: str,
 ) -> dict[str, Any]:
@@ -317,8 +295,8 @@ def _source_site_identity_payload(
 
 def _frontend_binary_image_analysis_payload(
     *,
-    import_plan: Any,
-    frontend_analysis: Any,
+    import_plan: _ImportPlan,
+    frontend_analysis: _PreparedFrontendAnalysis,
     frontend_module_costs: Mapping[str, float],
     known_classes: Mapping[ClassId, ClassModel],
     enable_phi: bool,
@@ -327,12 +305,12 @@ def _frontend_binary_image_analysis_payload(
     type_facts_present: bool,
     compile_module_order: Sequence[str],
     compile_module_layers: Sequence[Sequence[str]],
-    target_python: Any,
+    target_python: TargetPythonVersion,
     include_source_details: bool = True,
 ) -> dict[str, Any]:
     known_modules = set(import_plan.known_modules)
     compile_modules = set(import_plan.direct_call_modules)
-    target_python_tag = getattr(target_python, "tag", str(target_python))
+    target_python_tag = target_python.tag
     module_order = list(frontend_analysis.module_order)
     compile_order = list(compile_module_order)
     module_layers = [list(layer) for layer in frontend_analysis.module_layers]

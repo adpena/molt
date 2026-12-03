@@ -338,3 +338,36 @@ fn captured_one_shot_observes_exact_frame_and_refuses_suffix() {
     let missing = InputFile::new(&missing);
     assert!(read_captured_msgpack(Some(missing.path())).is_err());
 }
+
+#[cfg(feature = "native-backend")]
+#[test]
+fn captured_mixed_input_binds_the_received_lease_and_the_held_functions() {
+    use molt_ir::addressed_program::{AddressedProgram, encode_lease};
+    use molt_ir::ir::{BackendIrDocument, FunctionIR, SimpleIR};
+    use molt_ir::{FunctionReturnAbi, OpIR, OpKind};
+
+    let source = BackendIrDocument {
+        ir: SimpleIR {
+            functions: vec![FunctionIR {
+                name: "module_init".to_owned(),
+                return_abi: FunctionReturnAbi::Void,
+                ops: vec![OpIR::new(OpKind::RetVoid)],
+                ..FunctionIR::default()
+            }],
+            profile: None,
+        },
+        module_registry: None,
+        code_slots: Default::default(),
+    };
+    let encoded = encode_lease(&source, |_| false).unwrap();
+    let file = InputFile::new(&encoded);
+    assert!(read_captured_msgpack(Some(file.path())).is_err());
+
+    let fragment = AddressedProgram::from_compiler_document(source).unwrap();
+    let digest = fragment.digests()[0].to_string();
+    let (output, identity) =
+        msgpack::read_captured_mixed_msgpack(Some(file.path()), [fragment]).unwrap();
+    assert_eq!(identity.lease, ContentIdentity::of_bytes(&encoded));
+    assert_eq!(identity.function_digests, digest);
+    assert_eq!(output.ir.functions[0].name, "module_init");
+}

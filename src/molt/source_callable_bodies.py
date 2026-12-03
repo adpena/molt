@@ -100,6 +100,22 @@ class SourceFrameTemplate(msgspec.Struct, frozen=True, array_like=True):
         )
 
 
+class SourceInitializerStore(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    index: int
+    name: str
+    value: str
+    source_line: int | None
+    unconditional: bool
+    producer: Mapping[str, object] | None
+
+
+class SourceInitializerAssembly(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True
+):
+    module_object_index: int
+    stores: tuple[SourceInitializerStore, ...]
+
+
 class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):
     """Program facts over the exact bound operation array."""
 
@@ -107,6 +123,10 @@ class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):
     op_count: int
     kinds: tuple[str, ...]
     string_operands: tuple[tuple[int, str, int | None, str], ...]
+
+
+class SourceInitializerFacts(SourceAssemblyFacts, frozen=True):
+    initializer: SourceInitializerAssembly
 
 
 class PublishedSourceFunction(dict[str, Any]):
@@ -151,6 +171,13 @@ def published_facts(function: Mapping[str, Any]) -> SourceAssemblyFacts | None:
     if isinstance(function, PublishedSourceFunction) and function.opaque:
         return function.facts
     return None
+
+
+def published_initializer_facts(
+    function: Mapping[str, Any],
+) -> SourceInitializerAssembly | None:
+    facts = published_facts(function)
+    return facts.initializer if isinstance(facts, SourceInitializerFacts) else None
 
 
 def may_contain_operations(

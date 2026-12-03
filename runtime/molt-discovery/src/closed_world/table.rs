@@ -7,7 +7,7 @@
 //! addressed by `NodeId`, with every name read resolved to an SSA value
 //! here. A separate row encoding would copy the tree.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg, Names};
@@ -36,7 +36,7 @@ impl ScopeTable {
 
 /// The syntax-only facts of one module.
 pub struct ModuleTable {
-    pub scopes: ScopeTree,
+    pub scopes: Arc<ScopeTree>,
     /// One entry per scope, indexed by `ScopeId`.
     pub graphs: Vec<ScopeTable>,
     pub names: Names,
@@ -103,7 +103,14 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
 /// [`ScopeTable`] per scope of the module, in `ScopeId` order; pure in
 /// (`tree`, `target`).
 pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
-    let scopes = ScopeTree::build(tree, lexical::module_annotation_execution(tree, target));
+    module_table_with_scopes(tree, Arc::new(source_scopes(tree, target)))
+}
+
+pub(super) fn source_scopes(tree: &Tree, target: TargetMinor) -> ScopeTree {
+    ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
+}
+
+pub(super) fn module_table_with_scopes(tree: &Tree, scopes: Arc<ScopeTree>) -> ModuleTable {
     let mut names = Names::default();
     // The loader, export and namespace queries read implicit module slots even
     // when the tree never spells them. Their IDs must survive premise revisions.

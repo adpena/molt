@@ -807,7 +807,7 @@ def _prepare_binary_ir(
     gc_ops: list[dict] | None = None,
     builtins_ops: list[dict] | None = None,
     dispatch_roots: set[str] | None = None,
-    lower_frontend: Callable[[], None] | None = None,
+    lower_frontend: Callable[[ModuleRegistry | None], None] | None = None,
 ):
     from molt.cli import backend_ir as BACKEND_IR
 
@@ -892,13 +892,18 @@ def test_program_registry_is_planned_once_before_frontend_lowering(
     build_registry = Mock(wraps=backend_ir._build_module_registry)
     monkeypatch.setattr(backend_ir, "_build_module_registry", build_registry)
 
-    def lower_frontend() -> None:
+    observed: list[ModuleRegistry] = []
+
+    def lower_frontend(registry: ModuleRegistry | None) -> None:
         build_registry.assert_called_once()
+        assert registry is not None
+        assert registry.ensure_lane_id("gc") is not None
+        observed.append(registry)
 
     prepared = _prepare_binary_ir(tmp_path, lower_frontend=lower_frontend)
     build_registry.assert_called_once()
-    assert prepared.module_registry is not None
-    assert prepared.module_registry.ensure_lane_id("gc") is not None
+    (registry,) = observed
+    assert prepared.module_registry is registry
 
 
 def _ensure_call_module_name(ops: list, ensure_call: dict) -> str | None:

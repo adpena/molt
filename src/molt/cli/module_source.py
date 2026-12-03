@@ -22,6 +22,7 @@ from molt.file_hashing import _sha256_file as _unobserved_sha256_file
 
 
 if TYPE_CHECKING:
+    from molt.backend_protocol_generated import SyntaxFactsSource
     from molt.cli.source_body_publication import SourceBodyPublication
     from molt.cli.python_import_topology import PythonImportTopology
     from molt.compiler_analysis.python_namespace_graph import (
@@ -319,6 +320,7 @@ class _ModuleSourceCatalog:
     source_body_publications: Mapping[str, SourceBodyPublication] = field(
         default_factory=dict
     )
+    initializer_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
 
     def binding_namespace_view(
         self, module_name: str, premise: PythonNamespacePremise | None

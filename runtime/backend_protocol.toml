@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 14
+version = 15
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -123,6 +123,7 @@ fields = [
   { name = "universe", type = "[str]", doc = "Sorted names the module's own code can reach in its namespace by spelling." },
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
   { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
+  { name = "literal_initializer", type = "bool", doc = "The complete source has only literal namespace writes and inert statements." },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
   { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
   { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },
@@ -543,6 +544,61 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramInitializer"
+doc = "One admitted source offered for whole initializer lowering against the program layout."
+fields = [
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "context", type = "ProgramInitializerContext" },
+]
+
+[[struct]]
+name = "ProgramInitializerContext"
+doc = "The logical owner and execution inputs of one initializer."
+fields = [
+  { name = "module", type = "str" },
+  { name = "symbol", type = "str" },
+  { name = "filename", type = "str" },
+  { name = "mode", type = "ProgramInitializerMode" },
+  { name = "package_directory", type = "str?" },
+  { name = "global_layout", type = "[str]" },
+]
+
+[[enum]]
+name = "ProgramInitializerMode"
+doc = "How the admitted module enters the program."
+variants = ["script", "imported", "main", "main_unless_spawning"]
+
+[[struct]]
+name = "ProgramInitializers"
+doc = "Batch of complete initializer requests, sharing one compiler generation."
+fields = [
+  { name = "store", type = "str" },
+  { name = "modules", type = "[ProgramInitializer]" },
+]
+
+[[struct]]
+name = "ProgramInitializerResult"
+doc = "Address of the issuer's verified initializer receipt."
+fields = [
+  { name = "module", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "receipt", type = "str" },
+  { name = "source_parsed", type = "bool", doc = "The initializer request parsed a source revision that the connection had not retained." },
+]
+
+[[struct]]
+name = "ProgramInitializerReceipt"
+doc = "Exact revision and execution context consumed by a separately addressed function body."
+fields = [
+  { name = "source_key", type = "str" },
+  { name = "context", type = "ProgramInitializerContext" },
+  { name = "target_minor", type = "u8" },
+  { name = "target_sys_platform", type = "str?" },
+  { name = "digest", type = "str" },
+  { name = "size", type = "u64" },
+]
+
+[[struct]]
 name = "ProgramRevisionRequest"
 doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
 fields = [
@@ -556,6 +612,7 @@ fields = [
   { name = "entries", type = "[ProgramEntryRequest]" },
   { name = "projections", type = "ProgramProjections?" },
   { name = "splices", type = "ProgramSpliceInputs?" },
+  { name = "initializers", type = "ProgramInitializers?" },
 ]
 
 [[struct]]
@@ -589,6 +646,7 @@ fields = [
   { name = "projection_hits", type = "[ProgramProjectionHit]" },
   { name = "layout_hits", type = "[ProgramLayoutHit]" },
   { name = "splices", type = "[ProgramSplice]" },
+  { name = "initializers", type = "[ProgramInitializerResult]" },
 ]
 
 [[struct]]

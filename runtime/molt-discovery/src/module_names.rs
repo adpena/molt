@@ -49,6 +49,8 @@ pub struct ModuleNames {
     pub initializer_bindings: BTreeSet<Box<str>>,
     /// A star import can write bindings absent from the lexical symbols.
     pub has_star_import: bool,
+    /// A self-contained literal initializer reads no binding premise.
+    pub literal_initializer: bool,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub isolate_spawn_line: Option<u32>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
@@ -137,9 +139,50 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         universe,
         initializer_bindings,
         has_star_import,
+        literal_initializer: literal_initializer(tree),
         isolate_spawn_line,
         callable_candidates: flat_callable_declarations(tree),
     }
+}
+
+/// The first module-lowering family needs only the lexical layout and literal
+/// evaluation. Every initializer in this family owns its complete source.
+pub fn literal_initializer(tree: &Tree) -> bool {
+    fn literal(tree: &Tree, node: NodeId) -> bool {
+        match tree.node(node) {
+            Node::Constant { .. } => true,
+            Node::Tuple { elts, .. } => {
+                // A recursively immutable tuple can live in the code object's
+                // constant pool. This emitter constructs tuples per evaluation.
+                // A contained mutable display rules out that shared constant.
+                elts.iter().all(|&item| literal(tree, item))
+                    && elts
+                        .iter()
+                        .any(|&item| !matches!(tree.node(item), Node::Constant { .. }))
+            }
+            Node::List { elts, .. } | Node::Set { elts } => {
+                elts.iter().all(|&item| literal(tree, item))
+            }
+            Node::Dict { keys, values } => {
+                keys.iter()
+                    .all(|key| key.is_some_and(|id| literal(tree, id)))
+                    && values.iter().all(|&id| literal(tree, id))
+            }
+            _ => false,
+        }
+    }
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        return false;
+    };
+    body.iter().all(|&statement| match tree.node(statement) {
+        Node::Pass => true,
+        Node::Expr { value } => matches!(tree.node(*value), Node::Constant { .. }),
+        Node::Assign { targets, value, .. } => match targets.as_slice() {
+            [target] => matches!(tree.node(*target), Node::Name { .. }) && literal(tree, *value),
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// `re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)`.

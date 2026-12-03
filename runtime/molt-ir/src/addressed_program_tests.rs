@@ -101,6 +101,36 @@ fn malformed_body_is_rejected_before_reading_the_rest_of_the_lease() {
 }
 
 #[test]
+fn correctly_addressed_body_refuses_invalid_operation_and_function_fields() {
+    let prefix = b"\x84\xa4name\xa1f\xaareturn_abi\xa4void\xa6params\x90\xa3ops\x91";
+    let valid = [prefix.as_slice(), b"\x81\xa4kind\xa8ret_void"].concat();
+    let null_operation = [prefix.as_slice(), b"\xc0"].concat();
+    let duplicate_operations =
+        [&[0x85], &valid[1..], b"\xa3ops\x91\x81\xa4kind\xa8ret_void"].concat();
+    let unknown_function_field = [&[0x85], &valid[1..], b"\xa6rogue!\xc0"].concat();
+    let lease = |body: &[u8]| {
+        let digest = FunctionDigest::of_body(body);
+        rmp_serde::to_vec_named(&LeaseWireRef {
+            code_slots: &CodeSlotBindings::default(),
+            function_bodies: vec![WireBytesRef(body)],
+            function_digests: WireBytesRef(digest.as_bytes()),
+            module_registry: &None,
+            profile: &None,
+        })
+        .unwrap()
+    };
+    assert!(decode(&lease(&valid)).is_ok());
+    for malformed in [
+        &null_operation,
+        &duplicate_operations,
+        &unknown_function_field,
+    ] {
+        let error = decode(&lease(malformed)).err().unwrap();
+        assert!(error.contains("function body"), "{error}");
+    }
+}
+
+#[test]
 fn digest_domain_matches_the_cli_producer() {
     // Independent oracle: hashlib.sha256(b"molt.function-body.msgpack.v1\0" +
     // body).hexdigest() in CPython, for the empty body and the empty map.
@@ -144,6 +174,88 @@ fn a_complete_lease_reproduces_the_program_in_order() {
     assert_eq!(
         contracts(&document.ir.functions),
         contracts(&source.ir.functions)
+    );
+}
+
+#[test]
+fn compiler_bodies_keep_their_addresses_and_owned_operations() {
+    let source = three_functions();
+    let wire = decode(&encode_complete_lease(&source).unwrap()).unwrap();
+    let expected = contracts(&source.ir.functions);
+    let operations = source.ir.functions[1].ops.as_ptr();
+
+    let program = AddressedProgram::from_compiler_document(source).unwrap();
+    assert_eq!(program.digests(), wire.digests());
+    assert!(program.shipped_wire().next().is_none());
+    let assembled = program.into_complete_document().unwrap();
+    assert_eq!(assembled.ir.functions[1].ops.as_ptr(), operations);
+    assert_eq!(contracts(&assembled.ir.functions), expected);
+}
+
+#[test]
+fn mixed_assembly_takes_only_listed_compiler_bodies_and_keeps_final_order() {
+    let mut source = three_functions();
+    let frame = encode_lease(&source, |position| position == 1).unwrap();
+    let expected = contracts(&source.ir.functions);
+    let mut mixed = decode(&frame).unwrap();
+    let last = source.ir.functions.pop().unwrap();
+    let ops = last.ops.as_ptr();
+    let first = source.ir.functions.remove(0);
+
+    let bad = AddressedProgram::from_compiler_document(document(vec![
+        first.clone(),
+        function("unlisted", vec![op(crate::OpKind::RetVoid)]),
+    ]))
+    .unwrap();
+    assert!(mixed.supply_fragments([bad]).is_err());
+
+    let first = AddressedProgram::from_compiler_document(document(vec![first])).unwrap();
+    let last = AddressedProgram::from_compiler_document(document(vec![last])).unwrap();
+    mixed.supply_fragments([last, first]).unwrap();
+    let assembled = mixed.into_complete_document().unwrap();
+    assert_eq!(assembled.ir.functions[2].ops.as_ptr(), ops);
+    assert_eq!(contracts(&assembled.ir.functions), expected);
+}
+
+#[test]
+fn compiler_fragments_are_symbolic_until_the_destination_chooses_order() {
+    let mut call = op(crate::OpKind::CallInternal);
+    call.callee = Some(crate::FunctionId(1));
+    let resolved = document(vec![function(
+        "caller",
+        vec![call, op(crate::OpKind::RetVoid)],
+    )]);
+    let error = AddressedProgram::from_compiler_document(resolved)
+        .err()
+        .unwrap();
+    assert!(error.contains("a document-local function id"), "{error}");
+
+    let source = three_functions();
+    let encoded = encode_complete_lease(&source).unwrap();
+    let fragment = decode(&encoded).unwrap();
+    let mut mixed = decode(&encode_lease(&source, |_| false).unwrap()).unwrap();
+    let error = mixed.supply_fragments([fragment]).unwrap_err();
+    assert!(error.contains("compiler-owned symbolic bodies"), "{error}");
+}
+
+#[test]
+fn mixed_program_refuses_distinct_bodies_claiming_the_same_symbol() {
+    let first = function("shared", vec![op(crate::OpKind::RetVoid)]);
+    let second = function(
+        "shared",
+        vec![op(crate::OpKind::Nop), op(crate::OpKind::RetVoid)],
+    );
+    let wire = encode_lease(&document(vec![first, second.clone()]), |position| {
+        position == 0
+    })
+    .unwrap();
+    let mut mixed = decode(&wire).unwrap();
+    let fragment = AddressedProgram::from_compiler_document(document(vec![second])).unwrap();
+    mixed.supply_fragments([fragment]).unwrap();
+    let error = mixed.into_complete_document().err().unwrap();
+    assert!(
+        error.contains("compiled function symbol `shared` has multiple owners"),
+        "{error}"
     );
 }
 

@@ -44,6 +44,9 @@ from molt.backend_protocol_generated import (
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
     ProgramProjectionGroup,
+    ProgramInitializer,
+    ProgramInitializerResult,
+    ProgramInitializers,
     ProgramSourceLayout,
     ProgramProjections,
     LinkPrepareRequest,
@@ -516,6 +519,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
+        names.literal_initializer,
     )
 
 
@@ -877,6 +881,7 @@ class SyntaxFactsTable:
         *,
         projections: ProgramProjections | None = None,
         splices: ProgramSpliceInputs | None = None,
+        initializers: ProgramInitializers | None = None,
     ) -> ProgramRevisionResponse:
         if self._resolved is None:
             self._resolved = self._producer()
@@ -902,12 +907,59 @@ class SyntaxFactsTable:
                 entries=(),
                 projections=projections,
                 splices=splices,
+                initializers=initializers,
             )
             response, sent, received = host.program(request)
         self.stats.program_waves += 1
         self.stats.program_request_bytes += sent
         self.stats.program_response_bytes += received
         return response
+
+    def initializer_source(
+        self,
+        text: str,
+        path: Path,
+        *,
+        utf8_file: bool,
+        package: str | None,
+    ) -> SyntaxFactsSource:
+        """An already admitted snapshot, by the syntax owner's text key."""
+        return SyntaxFactsSource(
+            key=self._key(text),
+            path=str(path) if utf8_file else None,
+            text=None if utf8_file else text,
+            package=package,
+            support_roots=(),
+        )
+
+    def publish_initializers(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        modules: tuple[ProgramInitializer, ...],
+    ) -> tuple[Path, tuple[ProgramInitializerResult, ...]] | None:
+        if not modules:
+            return None
+        if self._resolved is None:
+            self._resolved = self._producer()
+        store = self._resolved.store
+        if store is None:
+            return None
+        store = store.resolve()
+        published = self._program_step(
+            target,
+            platform,
+            initializers=ProgramInitializers(store=str(store), modules=modules),
+        ).initializers
+        requested = {module.context.module: module.source.key for module in modules}
+        seen: set[str] = set()
+        for row in published:
+            if requested.get(row.module) != row.source_key or row.module in seen:
+                raise SyntaxFactsError(
+                    "the compiler published an unrelated initializer"
+                )
+            seen.add(row.module)
+        return store, published
 
     def source_splices(
         self,

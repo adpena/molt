@@ -315,6 +315,7 @@ class SourceModuleNames:
     isolate_spawn_line: int | None
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
     has_star_import: bool
+    literal_initializer: bool
 
 
 def python_namespace_binding_policy[P: PythonBindingFlowPolicy](

@@ -63,8 +63,6 @@ def _inputs(
         image_scope=_ImageScope(),
     )
     analysis = SimpleNamespace(
-        module_sources={},
-        module_trees={},
         module_source_catalog=_ModuleSourceCatalog(
             {name: _ModuleSourceLease.path_backed(path) for name, path in paths.items()}
         ),
@@ -150,7 +148,6 @@ def test_full_projection_reads_parses_and_releases_each_module_once(
     assert payload["source_ast"]["known"]["ast_nodes"] == 10
     assert payload["source_identity"]["site_count"] == 6
     assert plan.native_artifact_plan.name_queries == 1
-    assert analysis.module_sources == {} and analysis.module_trees == {}
     assert plan.module_resolution_cache.source_cache == {}
     assert plan.module_resolution_cache.ast_cache == {}
     # A new diagnostics operation must recapture; no source/AST memo escapes.
@@ -158,25 +155,23 @@ def test_full_projection_reads_parses_and_releases_each_module_once(
     assert counts == {"reads": 4, "parses": 4}
 
 
-@pytest.mark.parametrize("retain_source", [False, True])
-@pytest.mark.parametrize("retain_tree", [False, True])
-def test_projection_reuses_existing_source_and_tree_independently(
-    retain_source: bool,
-    retain_tree: bool,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_projection_reads_inline_source_from_its_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = "x = 1\n"
-    plan, analysis = _inputs(tmp_path, {"app": source})
-    if retain_source:
-        analysis.module_sources["app"] = source
-    if retain_tree:
-        analysis.module_trees["app"] = ast.parse(source)
+    plan, analysis = _inputs(tmp_path, {"app": "disk = 2\n"})
+    path = plan.module_graph["app"]
+    analysis.module_source_catalog = _ModuleSourceCatalog(
+        {"app": _ModuleSourceLease.inline(path, source)}
+    )
     counts = _count_capture(monkeypatch)
     payload = _payload(plan, analysis)
-    assert counts == {"reads": int(not retain_source), "parses": int(not retain_tree)}
+    assert counts == {"reads": 1, "parses": 1}
     assert payload["source_ast"]["known"]["ast_nodes"] == 5
     assert payload["source_identity"]["site_count"] == 3
+    assert payload["source_identity"]["modules"][0]["source_sha256"] == (
+        hashlib.sha256(source.encode("utf-8")).hexdigest()
+    )
 
 
 def test_omitted_details_never_read_parse_or_project_source(

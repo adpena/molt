@@ -410,12 +410,10 @@ impl<'a> Builder<'a> {
     /// `__debug__` stores are a symbol-table error from 3.14 (the compiler
     /// refused them before).
     fn check_name(&self, name: &str, ctx: Ctx, line: u32) -> Result<()> {
-        if self.minor >= 14 && name == "__debug__" {
-            match ctx {
-                Ctx::Store => return error("cannot assign to __debug__", line),
-                Ctx::Del => return error("cannot delete __debug__", line),
-                Ctx::Load => {}
-            }
+        if self.minor >= 14
+            && let Some(message) = crate::lexical::reserved_name_write(name, ctx)
+        {
+            return error(message, line);
         }
         Ok(())
     }

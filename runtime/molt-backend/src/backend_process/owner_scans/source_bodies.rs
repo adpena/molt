@@ -56,15 +56,14 @@ pub(in crate::backend_process) fn store_body_record(
     path: &Path,
     source_key: &str,
     prepared: &PreparedSource,
-    target: TargetMinor,
 ) -> io::Result<Option<wire::StoredSourceBody>> {
-    let answer = lower_callable_bodies(prepared.program.tree(), target);
+    let answer = lower_callable_bodies(&prepared.program);
     if answer.admitted.is_empty() {
         return Ok(None);
     }
     let record = Record {
         source_key,
-        target_minor: target.minor(),
+        target_minor: prepared.program.target().minor(),
         bodies: answer
             .admitted
             .iter()

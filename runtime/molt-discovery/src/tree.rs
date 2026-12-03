@@ -882,6 +882,19 @@ impl Tree {
         &self.nodes[id.index()]
     }
 
+    /// A first statement contributes a docstring only if it is a string literal.
+    pub fn statement_docstring(&self, statement: NodeId) -> Option<&Constant> {
+        let Node::Expr { value } = self.node(statement) else {
+            return None;
+        };
+        match self.node(*value) {
+            Node::Constant {
+                value: doc @ Constant::Str(_),
+            } => Some(doc),
+            _ => None,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }

@@ -8,6 +8,7 @@ import ast
 import hashlib
 import json
 import os
+import msgspec
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, TextIO
 
@@ -342,11 +343,18 @@ class FunctionDigests:
                 wire_bodies[identity] = seed.encoded
             admitted[identity] = (seed.function, seed.digest)
         if os.environ.get("MOLT_VERIFY_FUNCTION_DIGESTS") == "1":
-            for function, digest in admitted.values():
-                actual = function_records.function_body_digest(
-                    function_records.encode_function_body(function)
-                )
-                if actual != digest:
+            for identity, (function, digest) in admitted.items():
+                actual = function_records.encode_function_body(function)
+                wire = wire_bodies.get(identity)
+                if wire is None:
+                    matches = function_records.function_body_digest(actual) == digest
+                else:
+                    # Canonicalize field order without equating distinct wire
+                    # scalar tags or discarding floating-point payload bits.
+                    matches = actual == function_records.encode_function_body(
+                        msgspec.msgpack.decode(wire, type=dict[str, Any])
+                    )
+                if not matches:
                     raise ValueError("function digest seed verification failed")
         # Publish only after every seed and optional verification has succeeded.
         self._by_identity = admitted

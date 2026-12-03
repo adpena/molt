@@ -8,8 +8,7 @@ use super::{ProgramModule, ProgramSource};
 use crate::TargetMinor;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
-use crate::closed_world::scope::ScopeKind;
-use crate::closed_world::table::ModuleTable;
+use crate::closed_world::scope::{ScopeKind, ScopeTree};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy};
 use crate::closed_world::transfer::{SolvedModule, UnitPolicyInputs};
 use crate::lexical::parameter_nodes;
@@ -23,9 +22,9 @@ struct OwnerEntry {
 pub(super) struct OwnerIndex(HashMap<SourceKey, Option<OwnerEntry>>);
 
 impl OwnerIndex {
-    pub(super) fn new(tree: &Tree, table: &ModuleTable) -> Self {
+    pub(super) fn new(tree: &Tree, scopes: &ScopeTree) -> Self {
         let mut owners = HashMap::new();
-        for scope in &table.scopes.scopes {
+        for scope in &scopes.scopes {
             if scope.kind == ScopeKind::Function
                 || (scope.kind == ScopeKind::Comprehension
                     && matches!(tree.node(scope.node), Node::GeneratorExp { .. }))
@@ -47,6 +46,20 @@ impl OwnerIndex {
 }
 
 impl ProgramSource {
+    /// Function and lambda declaration sites of this source revision.
+    /// An ambiguous coordinate keeps its key but cannot authorize lowering.
+    pub fn callable_owners(&self) -> Vec<(SourceKey, Option<NodeId>)> {
+        let mut entries: Vec<_> = self
+            .owner_index()
+            .0
+            .iter()
+            .filter(|(key, _)| matches!(key.kind, "FunctionDef" | "AsyncFunctionDef" | "Lambda"))
+            .map(|(&key, entry)| (key, entry.as_ref().map(|entry| entry.node)))
+            .collect();
+        entries.sort_unstable_by_key(|&(key, _)| key);
+        entries
+    }
+
     /// A coordinate uniquely names one executable deferred body in this revision.
     pub fn has_owner(&self, key: SourceKey) -> bool {
         self.owner_index().0.get(&key).is_some_and(Option::is_some)

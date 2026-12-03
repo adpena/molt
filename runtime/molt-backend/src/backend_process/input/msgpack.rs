@@ -1,5 +1,8 @@
 use std::io;
 
+#[cfg(feature = "native-backend")]
+use molt_ir::addressed_program::AddressedProgram;
+
 use super::source::{invalid_ir, open_ir_file};
 use crate::backend_process::io_limits::{RequestBoundedRead, stdin_request_limit_bytes};
 
@@ -34,16 +37,33 @@ pub(crate) fn read_captured_msgpack(
     molt_backend::BackendIrDocument,
     super::content::AddressedInputIdentity,
 )> {
+    read_captured_mixed_msgpack(ir_file_path, [])
+}
+
+/// Admit one addressed input with held compiler bodies. The lease observation
+/// retains the actual received bytes, and the body digest sequence binds the
+/// full input to code generation after the held bodies have been admitted.
+#[cfg(feature = "native-backend")]
+pub(crate) fn read_captured_mixed_msgpack(
+    ir_file_path: Option<&str>,
+    fragments: impl IntoIterator<Item = AddressedProgram>,
+) -> io::Result<(
+    molt_backend::BackendIrDocument,
+    super::content::AddressedInputIdentity,
+)> {
     fn observed(
         reader: impl io::Read,
+        fragments: impl IntoIterator<Item = AddressedProgram>,
     ) -> io::Result<(
         molt_backend::BackendIrDocument,
         super::content::AddressedInputIdentity,
     )> {
         let mut reader = super::content::ContentReader::new(reader);
-        let program =
-            molt_ir::addressed_program::AddressedProgram::from_msgpack_reader(&mut reader)
-                .map_err(|error| invalid_ir("msgpack IR", error))?;
+        let mut program = AddressedProgram::from_msgpack_reader(&mut reader)
+            .map_err(|error| invalid_ir("msgpack IR", error))?;
+        program
+            .supply_fragments(fragments)
+            .map_err(|error| invalid_ir("msgpack IR", error))?;
         let function_digests = program.digests().iter().map(ToString::to_string).collect();
         let document = program
             .into_complete_document()
@@ -54,7 +74,10 @@ pub(crate) fn read_captured_msgpack(
         ))
     }
     if let Some(path) = ir_file_path {
-        return observed(io::BufReader::with_capacity(8192, open_ir_file(path)?));
+        return observed(
+            io::BufReader::with_capacity(8192, open_ir_file(path)?),
+            fragments,
+        );
     }
     let stdin = io::stdin();
     let bounded = RequestBoundedRead::new(
@@ -62,5 +85,5 @@ pub(crate) fn read_captured_msgpack(
         stdin_request_limit_bytes(),
         "backend stdin request",
     );
-    observed(io::BufReader::with_capacity(1 << 20, bounded))
+    observed(io::BufReader::with_capacity(1 << 20, bounded), fragments)
 }

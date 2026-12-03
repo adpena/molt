@@ -269,7 +269,9 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
     };
     let (facts, program) = compute(source, &text, target);
     let body = match (store, &program) {
-        (Some(store), Some(program)) => store_body_record(store, &source.key, program, target),
+        (Some(store), Some(program)) if program.may_publish_callables => {
+            store_body_record(store, &source.key, program)
+        }
         _ => Ok(None),
     };
     // A failed companion write can be retried on the next source-record miss.
@@ -350,14 +352,18 @@ fn compute(
             Some(String::from("the symbol table refuses the module")),
         )
     };
+    let may_publish_callables = names
+        .as_ref()
+        .is_some_and(|names| !names.transfer_owners.is_empty());
     let retain = source.support_roots.is_empty()
-        && names
-            .as_ref()
-            .is_some_and(|n| !n.transfer_owners.is_empty());
+        && (may_publish_callables
+            || names
+                .as_ref()
+                .is_some_and(|names| names.literal_initializer));
     let mut tree = match syntax.into_program() {
         Ok(program) if retain => {
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
-            let prepared = PreparedSource::new(program, &summary);
+            let prepared = PreparedSource::new(program, &summary, may_publish_callables);
             return (
                 record(
                     outcome,
@@ -468,6 +474,7 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
             .map(String::from)
             .collect(),
         has_star_import: names.has_star_import,
+        literal_initializer: names.literal_initializer,
         isolate_spawn_line: names.isolate_spawn_line,
         callable_candidates: names
             .callable_candidates

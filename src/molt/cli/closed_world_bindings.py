@@ -36,7 +36,10 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
-from molt.source_callable_bodies import may_contain_operations
+from molt.source_callable_bodies import (
+    may_contain_operations,
+    published_initializer_facts,
+)
 from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
 from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
@@ -321,13 +324,17 @@ class ModuleInitializerFacts:
     # ``import p.m as m`` both read ``p.m`` -> ``"p.m"``. A candidate only;
     # ``ClosedWorldBinder._submodule_reason`` decides whether it holds.
     submodule_imports: dict[tuple[str, str], str] = field(default_factory=dict)
+    unconditional_stores: frozenset[tuple[str, int]] | None = None
 
     @cached_property
     def chain(self) -> InitChain:
         return InitChain(self.module, self.body, self.controls)
 
     def unconditional(self, store: _BodyStore) -> bool:
-        return self.chain.unconditional((store.function, store.index))
+        point = store.function, store.index
+        if self.unconditional_stores is not None:
+            return point in self.unconditional_stores
+        return self.chain.unconditional(point)
 
     def class_definition(self, store: _BodyStore) -> str | None:
         # A later stamp supersedes an earlier one only if its maker and
@@ -385,8 +392,33 @@ def summarize_module_initializer(
     funcs: Sequence[Mapping[str, Any]],
     controls: Mapping[int, ChainControl] | None = None,
 ) -> ModuleInitializerFacts:
-    """Analyze the always-materialized initializer and its run-once chunks."""
+    """Consume source-owned writes or analyze editable initializer bodies."""
+    body = tuple(module_body_functions(module, funcs))
     stores: dict[str, list[_BodyStore]] = {}
+    if len(body) == 1 and (source := published_initializer_facts(body[0])) is not None:
+        symbol = body[0]["name"]
+        literal_producers: dict[tuple[str, str], Mapping[str, object]] = {}
+        unconditional: set[tuple[str, int]] = set()
+        for store in source.stores:
+            stores.setdefault(store.name, []).append(
+                _BodyStore(store.value, symbol, store.source_line, store.index, ())
+            )
+            if store.producer is not None:
+                literal_producers[symbol, store.value] = store.producer
+            if store.unconditional:
+                unconditional.add((symbol, store.index))
+        return ModuleInitializerFacts(
+            stores,
+            set(),
+            False,
+            {},
+            {},
+            literal_producers,
+            {},
+            module,
+            body,
+            unconditional_stores=frozenset(unconditional),
+        )
     deletes: set[str] = set()
     star = False
     builtins: dict[tuple[str, str], str] = {}
@@ -394,7 +426,6 @@ def summarize_module_initializer(
     submodules: dict[tuple[str, str], str] = {}
     producers: dict[tuple[str, str], Mapping[str, Any]] = {}
     callable_publications: dict[str, list[CallablePublication]] = {}
-    body = tuple(module_body_functions(module, funcs))
     for func in body:
         constants: dict[str, str] = {}
         class_makers: dict[str, int] = {}
@@ -648,6 +679,9 @@ class ClosedWorldBinder:
     def bind(self, user: str, func: dict[str, Any]) -> dict[str, Any] | None:
         """The function with its proven sites rewritten, or None if unchanged.
         Every op loses the frontend's module guess."""
+        if published_initializer_facts(func) is not None:
+            # Literal source can only read the prologue's own module dictionary.
+            return None
         # A Rust source record carries no module guess. Both inferred foreign
         # attributes and intrinsic candidates require a live module-global read.
         if not may_contain_operations(func, {"module_get_global", "module_get_attr"}):

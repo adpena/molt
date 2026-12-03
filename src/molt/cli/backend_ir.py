@@ -3,6 +3,7 @@ from molt import compiled_symbols
 
 from molt.source_callable_bodies import (
     PublishedSourceFunction,
+    SourceInitializerFacts,
     may_contain_operations,
     published_facts,
 )
@@ -733,6 +734,12 @@ def _rewrite_native_import_lanes(
     )
     for function_index, func in enumerate(functions):
         if not may_contain_operations(func, {"call"}):
+            continue
+        facts = published_facts(func)
+        if facts is not None and not any(
+            kind == "call" and symbol in init_symbols
+            for _, kind, _, symbol in facts.string_operands
+        ):
             continue
         ops = func.get("ops")
         if not isinstance(ops, list) or not _has_import_lane_site(ops, init_symbols):
@@ -2176,12 +2183,22 @@ def _finalize_gpu_descriptors(
     tiers preserve these optional facts under source+compilation-context keys.
     Foreign IR/native ABI authors remain trusted compiler inputs.
     """
-    from molt.frontend.lowering.gpu_kernel_descriptor import descriptor_publications
+    from molt.frontend.lowering.gpu_kernel_descriptor import (
+        DESCRIPTOR_PUBLICATION_SYMBOL,
+        descriptor_publications,
+    )
 
     publications = [
         (index, constants)
         for index, function in enumerate(functions)
         if may_contain_operations(function, {"call"})
+        and (
+            (facts := published_facts(function)) is None
+            or any(
+                kind == "call" and symbol == DESCRIPTOR_PUBLICATION_SYMBOL
+                for _, kind, _, symbol in facts.string_operands
+            )
+        )
         and (constants := descriptor_publications(function["ops"]))
     ]
     if not publications:
@@ -2275,7 +2292,7 @@ def _seal_frontend_body_plan(
         authority = authorities.get(module)
         premise = authority.namespace_premise if authority is not None else None
         premises[module] = _namespace_premise_cache_identity(premise)
-        names = frontend.namespace_declarations.get(module)
+        names = frontend.module_source_catalog.namespace_declarations.get(module)
         if (
             mode != "demanded"
             or names is None
@@ -2435,6 +2452,12 @@ def _run_tir_materialization(
     from time import perf_counter
 
     from molt.cli.frontend_execution import _run_frontend_pipeline
+    from molt.cli.models import _FrontendModuleResultTimings
+    from molt.cli.source_body_publication import (
+        SourceBodyPublicationError,
+        publish_literal_module_initializers,
+    )
+    from molt.cli.syntax_facts import SyntaxFactsError, close_producer_host
 
     ticket = frontend.prepared_frontend_run_ticket
     stages = ticket.frontend_parallel_details.setdefault("pipeline_stage_ms", {})
@@ -2450,10 +2473,60 @@ def _run_tir_materialization(
     sealing_s = perf_counter() - started
     frontend_s = 0.0
 
-    def lower_frontend() -> _CliFailure | None:
+    def lower_frontend(registry: ModuleRegistry | None) -> _CliFailure | None:
         nonlocal frontend_s
         lowering_start = perf_counter()
-        issue = _run_frontend_pipeline(prepared_frontend_run_ticket=ticket)
+        try:
+            initializers = publish_literal_module_initializers(
+                frontend, registry, entry_module, target_python
+            )
+        except (SyntaxFactsError, SourceBodyPublicationError) as error:
+            return fail(str(error), json_output, command="build")
+        finally:
+            if frontend.module_source_catalog.initializer_sources:
+                if frontend.syntax_facts is not None:
+                    ticket.frontend_parallel_details["syntax_facts"] = (
+                        frontend.syntax_facts.stats.payload()
+                    )
+                close_producer_host()
+        stages["rust_module_initializers"] = round(
+            (perf_counter() - lowering_start) * 1000.0, 6
+        )
+        ticket.frontend_parallel_details["rust_module_initializer_owners"] = list(
+            initializers
+        )
+        ticket.frontend_parallel_details["rust_module_initializer_digests"] = {
+            module: initializer["function_digest_seeds"][0].digest.hex()
+            for module, initializer in initializers.items()
+        }
+        run_ticket = ticket
+        if initializers:
+            hooks = ticket.frontend_layer_runtime_hooks
+
+            def lower_module(
+                module: str, path: Path
+            ) -> tuple[
+                dict[str, Any] | None,
+                _FrontendModuleResultTimings | None,
+                _CliFailure | None,
+            ]:
+                if (initializer := initializers.get(module)) is not None:
+                    return (
+                        initializer,
+                        _FrontendModuleResultTimings(0.0, 0.0, 0.0),
+                        None,
+                    )
+                return hooks.run_serial_frontend_lower(module, path)
+
+            run_ticket = replace(
+                ticket,
+                frontend_layer_runtime_hooks=replace(
+                    hooks,
+                    run_serial_frontend_lower=lower_module,
+                    rust_owned_modules=frozenset(initializers),
+                ),
+            )
+        issue = _run_frontend_pipeline(prepared_frontend_run_ticket=run_ticket)
         frontend_s = perf_counter() - lowering_start
         stages["run_frontend_pipeline"] = round((sealing_s + frontend_s) * 1000.0, 6)
         return issue
@@ -2519,7 +2592,7 @@ def _prepare_backend_ir(
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
     defer_link_policy: bool = False,
-    lower_frontend: Callable[[], _CliFailure | None] | None = None,
+    lower_frontend: Callable[[ModuleRegistry | None], _CliFailure | None] | None = None,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     catalog_lane = _module_registry_target_enabled(target)
     module_table_lane = catalog_lane
@@ -2547,7 +2620,7 @@ def _prepare_backend_ir(
         except ValueError as exc:
             registry_failure = exc
     if lower_frontend is not None:
-        if (issue := lower_frontend()) is not None:
+        if (issue := lower_frontend(module_registry)) is not None:
             return None, issue
     native_callable_conflicts = (
         native_artifact_plan.native_callable_contract_conflicts()
@@ -2914,6 +2987,9 @@ def _prepare_backend_ir(
         decode_ns=0,
         final_wire_bodies=0,
         final_wire_ops=0,
+        initializer_bodies=0,
+        initializer_opened_ops=0,
+        initializer_final_wire_ops=0,
     )
     for seed in integration_state.function_digest_seeds:
         function = seed.function
@@ -2921,6 +2997,12 @@ def _prepare_backend_ir(
         if survives:
             surviving_seeds.append(seed)
         if isinstance(function, PublishedSourceFunction):
+            if isinstance(function.facts, SourceInitializerFacts):
+                publication["initializer_bodies"] += 1
+                if function.decode_ns:
+                    publication["initializer_opened_ops"] += function.facts.op_count
+                if survives and function.opaque:
+                    publication["initializer_final_wire_ops"] += function.facts.op_count
             publication["source_bodies"] += 1
             if function.decode_ns:
                 publication["opened_bodies"] += 1

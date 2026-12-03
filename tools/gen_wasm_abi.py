@@ -98,11 +98,14 @@ from tools.wasm_abi_gen.paths import (  # noqa: E402
 )
 
 
-GENERATOR_CACHE_VERSION = "wasm-abi-render-v11"
+GENERATOR_CACHE_VERSION = "wasm-abi-render-v12"
 OUT_DECLARATION_PY = ROOT / "src/molt/_compiled_declaration_generated.py"
 OUT_DECLARATION_RS = (
     ROOT
     / "runtime/molt-runtime/src/builtins/functions/function_abi/declaration_wire_generated.rs"
+)
+OUT_COMPILER_DECLARATION_RS = (
+    ROOT / "runtime/molt-ir/src/compiled_declaration_generated.rs"
 )
 
 
@@ -143,6 +146,7 @@ OUTPUT_PATHS: tuple[Path, ...] = (
     OUT_ALLOWED_IMPORTS,
     OUT_DECLARATION_PY,
     OUT_DECLARATION_RS,
+    OUT_COMPILER_DECLARATION_RS,
 )
 
 
@@ -1739,6 +1743,10 @@ def render_outputs(data: dict) -> dict[Path, str]:
     )
     outputs[OUT_DECLARATION_RS] = rustfmt_source(
         compiled_declaration.render_rust(declaration), label=OUT_DECLARATION_RS.name
+    )
+    outputs[OUT_COMPILER_DECLARATION_RS] = rustfmt_source(
+        compiled_declaration.render_rust_producer(declaration),
+        label=OUT_COMPILER_DECLARATION_RS.name,
     )
     outputs[OUT_RUNTIME_CALLABLES_RS] = render_runtime_callables_rs(data)
     outputs[OUT_RUNTIME_CALLABLE_KEYS_RS] = render_runtime_callable_keys_rs(data)

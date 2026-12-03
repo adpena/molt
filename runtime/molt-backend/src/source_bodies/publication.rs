@@ -25,6 +25,23 @@ pub struct SourceFrameBody {
     pub end_lines: Vec<(usize, Option<u32>)>,
 }
 
+/// Sparse observations shared by encoded callable and initializer bodies.
+#[derive(Default)]
+pub struct SourceOperationFacts {
+    pub kinds: BTreeSet<OpKind>,
+    pub string_operands: Vec<(usize, OpKind, Option<i64>, String)>,
+}
+
+impl SourceOperationFacts {
+    pub fn observe(&mut self, index: usize, op: &OpIR) {
+        self.kinds.insert(op.kind);
+        if let Some(text) = &op.s_value {
+            self.string_operands
+                .push((index, op.kind, op.source_line, text.clone()));
+        }
+    }
+}
+
 fn position(row: &SourceOp) -> Option<Position> {
     let op = &row.op;
     let line = op.source_line?;
@@ -34,6 +51,101 @@ fn position(row: &SourceOp) -> Option<Position> {
         op.col_offset.unwrap_or(-1),
         op.end_col_offset.unwrap_or(-1),
     ])
+}
+
+/// One activation's source rows, indexed independently of emitted operation
+/// count. Row zero is reserved for the prestart site in the code object.
+pub(super) struct FrameLocations {
+    indices: BTreeMap<Position, i64>,
+    last: Option<i64>,
+    previous: OpKind,
+}
+
+impl FrameLocations {
+    pub(super) fn new(positions: impl IntoIterator<Item = Position>) -> Self {
+        let mut indices: BTreeMap<_, _> = positions.into_iter().map(|site| (site, 0)).collect();
+        for (index, cell) in (1_i64..).zip(indices.values_mut()) {
+            *cell = index;
+        }
+        Self {
+            indices,
+            last: None,
+            previous: OpKind::TraceEnterSlot,
+        }
+    }
+
+    pub(super) fn marker(&mut self, row: &SourceOp) -> Option<OpIR> {
+        let op = &row.op;
+        let kind = op.kind;
+        let restore = op.cold().exception_source == Some(ExceptionEdgeKind::Unwind)
+            && matches!(
+                kind,
+                OpKind::FrameHomeStore
+                    | OpKind::FrameHomeCell
+                    | OpKind::FrameHomePrivateCell
+                    | OpKind::Call
+            );
+        let exit =
+            matches!(kind, OpKind::Ret | OpKind::RetVoid) && self.previous == OpKind::TraceExit;
+        let mut marker = None;
+        if let Some(site) = position(row)
+            && !kind_omits_frame_location(kind)
+            && !restore
+            && !exit
+        {
+            let location = self.indices[&site];
+            if self.last != Some(location) {
+                let mut update = OpIR::new(OpKind::FrameSetLocation);
+                update.value = Some(location);
+                update.source_line = Some(site[0]);
+                update.col_offset = Some(site[2]);
+                update.end_col_offset = Some(site[3]);
+                marker = Some(update);
+                self.last = Some(location);
+            }
+        }
+        if kind_resets_frame_location(kind) {
+            self.last = None;
+        }
+        self.previous = kind;
+        marker
+    }
+
+    pub(super) fn from_body(ops: &[SourceOp]) -> Self {
+        Self::new(ops.iter().filter_map(position))
+    }
+
+    pub(super) fn code_table(&self, first_line: i64) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut previous = first_line;
+        for &[line, end_line, column, end_column] in
+            std::iter::once(&[first_line, first_line, -1, -1]).chain(self.indices.keys())
+        {
+            let delta = line - previous;
+            let signed_delta = 2 * delta.unsigned_abs() + u64::from(delta < 0);
+            let columns = column >= 0 && end_column >= 0;
+            output.push(if columns { 0xf0 } else { 0xe8 });
+            write_location_varint(&mut output, signed_delta);
+            if columns {
+                for field in [end_line - line, column + 1, end_column + 1] {
+                    write_location_varint(
+                        &mut output,
+                        u64::try_from(field).expect("canonical source position"),
+                    );
+                }
+            }
+            previous = line;
+        }
+        output
+    }
+}
+
+fn write_location_varint(output: &mut Vec<u8>, mut value: u64) {
+    while value >= 64 {
+        output.push((value & 63) as u8 | 64);
+        value >>= 6;
+    }
+    output.push(value as u8);
 }
 
 impl CallableBody {
@@ -63,19 +175,10 @@ impl CallableBody {
                 .skip(1)
                 .filter(|(i, _)| !removed.contains(i))
         };
-        let positions: Vec<_> = kept()
-            .filter_map(|(_, row)| position(row))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        // Row zero belongs to the activation's prestart site. Every source
-        // location resolves against the same sorted rows that the sibling publishes.
-        let indices: BTreeMap<_, _> = positions.iter().copied().zip(1_i64..).collect();
+        let mut locations = FrameLocations::new(kept().filter_map(|(_, row)| position(row)));
         let mut tail = Vec::with_capacity(self.ops.len());
-        let mut kinds = BTreeSet::from([OpKind::TraceEnterSlot]);
-        let mut string_operands = Vec::new();
-        let mut last = None;
-        let mut previous = OpKind::TraceEnterSlot;
+        let mut facts = SourceOperationFacts::default();
+        facts.observe(0, entry);
         let mut end_lines = Vec::new();
         for (source_index, source) in kept() {
             // SourceOp carries columns exactly on located operations. Preserve
@@ -90,7 +193,13 @@ impl CallableBody {
                 return None;
             }
             let mut row = source.clone();
-            let site = position(&row);
+            if let Some(marker) = locations.marker(source) {
+                facts.observe(tail.len() + 1, &marker);
+                tail.push(SourceOp {
+                    op: marker,
+                    end_line: None,
+                });
+            }
             row.end_line = None;
             let op = &mut row.op;
             if let Some(args) = &mut op.args {
@@ -100,52 +209,14 @@ impl CallableBody {
                     }
                 }
             }
-            let kind = op.kind;
-            let restore = op.cold().exception_source == Some(ExceptionEdgeKind::Unwind)
-                && matches!(
-                    kind,
-                    OpKind::FrameHomeStore
-                        | OpKind::FrameHomeCell
-                        | OpKind::FrameHomePrivateCell
-                        | OpKind::Call
-                );
-            let exit =
-                matches!(kind, OpKind::Ret | OpKind::RetVoid) && previous == OpKind::TraceExit;
-            if let Some(site) = site
-                && !kind_omits_frame_location(kind)
-                && !restore
-                && !exit
-            {
-                let location = indices[&site];
-                if last != Some(location) {
-                    let mut marker = OpIR::new(OpKind::FrameSetLocation);
-                    marker.value = Some(location);
-                    marker.source_line = Some(site[0]);
-                    marker.col_offset = Some(site[2]);
-                    marker.end_col_offset = Some(site[3]);
-                    tail.push(SourceOp {
-                        op: marker,
-                        end_line: None,
-                    });
-                    kinds.insert(OpKind::FrameSetLocation);
-                    last = Some(location);
-                }
-            }
-            if let Some(text) = &op.s_value {
-                string_operands.push((tail.len() + 1, kind, op.source_line, text.clone()));
-            }
-            if kind_resets_frame_location(kind) {
-                last = None;
-            }
-            previous = kind;
-            kinds.insert(kind);
+            facts.observe(tail.len() + 1, op);
             tail.push(row);
         }
         Some(SourceFrameBody {
             entry_value: entry.value?,
-            positions,
-            kinds,
-            string_operands,
+            positions: locations.indices.into_keys().collect(),
+            kinds: facts.kinds,
+            string_operands: facts.string_operands,
             aliases: original_aliases,
             end_lines,
             tail_len: tail.len(),

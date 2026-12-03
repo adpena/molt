@@ -134,6 +134,7 @@ class _FrontendLayerRuntimeHooks:
             _CliFailure | None,
         ],
     ]
+    rust_owned_modules: frozenset[str] = frozenset()
 
 
 @_source_tree_fingerprint_transaction()
@@ -679,14 +680,19 @@ def _consume_frontend_module_result(
             lower_s=timings.lower_s,
             total_s=timings.total_s,
         )
+    counts = Counter(
+        {"cached_modules": 1, "cached_bodies": len(result["functions"])}
+        if timings.cache_hit
+        else result.get("source_lowering_counts", {})
+    )
+    if not counts["rust_module_initializers"]:
+        counts["python_module_initializers"] += 1
+        if not timings.cache_hit:
+            counts["python_modules_visited"] += 1
     integration_error = integrate_module_frontend_result(
         module_name,
         ir_functions=cast(list[dict[str, Any]], result["functions"]),
-        source_lowering_counts=(
-            {"cached_modules": 1, "cached_bodies": len(result["functions"])}
-            if timings.cache_hit
-            else result.get("source_lowering_counts")
-        ),
+        source_lowering_counts=counts,
         function_metadata=result.get("function_metadata"),
         function_digest_seeds=result.get("function_digest_seeds", ()),
         lowering_inputs=result.get("lowering_context"),
@@ -763,7 +769,10 @@ def _consume_frontend_serial_layer_result(
     result_timings: _FrontendModuleResultTimings,
     serial_mode: str,
 ) -> _CliFailure | None:
-    timing_mode = "serial_cache_hit" if result_timings.cache_hit else serial_mode
+    if result.get("source_lowering_counts", {}).get("rust_module_initializers"):
+        timing_mode = "rust_module_initializer"
+    else:
+        timing_mode = "serial_cache_hit" if result_timings.cache_hit else serial_mode
     _frontend_parallel._record_serial_frontend_worker_timing(
         record_frontend_parallel_worker_timing=record_frontend_parallel_worker_timing,
         recorded_worker_timings=layer_state.recorded_worker_timings,
@@ -850,7 +859,9 @@ def _run_frontend_layer(
 ) -> tuple[_FrontendLayerRunResult | None, _CliFailure | None]:
     layer_state = _frontend_parallel._fresh_frontend_parallel_layer_state()
     layer_plan = _frontend_parallel._frontend_layer_plan(
-        layer,
+        tuple(
+            module for module in layer if module not in runtime_hooks.rust_owned_modules
+        ),
         syntax_error_modules=execution_context.syntax_error_modules,
         module_source_catalog=execution_context.module_source_catalog,
         module_graph=execution_context.module_graph,

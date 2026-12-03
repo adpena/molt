@@ -1,13 +1,15 @@
-//! Content-addressed backend IR transport (backend daemon protocol 4, HF-516).
+//! Content-addressed backend IR transport (HF-516).
 //!
 //! A lease names its program as an ordered list of function digests and ships
 //! the bodies its receiver lacks. A digest is SHA-256 over
-//! [`FUNCTION_DIGEST_DOMAIN`] and the exact MessagePack bytes of one body; the
-//! CLI's `molt.cli.function_records.function_body_digest` is the producer.
+//! [`FUNCTION_DIGEST_DOMAIN`] and the exact MessagePack encoding of one body.
+//! A compiler-held body computes this address directly from typed IR. The
+//! CLI's `molt.cli.function_records.function_body_digest` addresses wire bodies.
 //! The receiver hashes every shipped body, so a body can only fill the slot its
 //! own bytes name. One-shot receivers require every body; the backend daemon
 //! supplies the rest from its resident store and asks again for the bodies it
-//! no longer holds, as Bazel's `FindMissingBlobs` and `Execute` do.
+//! no longer holds. A compiler-held fragment fills listed positions from its
+//! owned symbolic bodies, and final assembly binds the shared symbol table.
 //!
 //! Validation splits along the same line: each admitted body passes
 //! [`validate_function_transport_contract`] once, and every assembled program
@@ -48,6 +50,16 @@ impl FunctionDigest {
         hasher.update(FUNCTION_DIGEST_DOMAIN);
         hasher.update(body);
         Self(hasher.finalize().into())
+    }
+
+    fn of_function(function: &FunctionIR) -> Result<Self, String> {
+        crate::content_digest::stream_digest(|writer| {
+            writer
+                .write_all(FUNCTION_DIGEST_DOMAIN)
+                .map_err(|error| error.to_string())?;
+            rmp_serde::encode::write_named(writer, function).map_err(|error| error.to_string())
+        })
+        .map(Self)
     }
 
     pub fn as_bytes(&self) -> &[u8; DIGEST_BYTES] {
@@ -329,9 +341,101 @@ pub struct AddressedProgram {
     profile: Option<PgoProfileIR>,
     module_registry: Option<ModuleRegistryIR>,
     code_slots: CodeSlotBindings,
+    compiler_owned: bool,
 }
 
 impl AddressedProgram {
+    /// Admit bodies already held by the compiler. The body address is the
+    /// same as a native lease, while assembly takes ownership of the original
+    /// typed value. Compilers that persist bodies use `encode_lease` separately.
+    pub fn from_compiler_document(document: BackendIrDocument) -> Result<Self, String> {
+        let BackendIrDocument {
+            ir: SimpleIR { functions, profile },
+            module_registry,
+            code_slots,
+        } = document;
+        let mut digests = Vec::with_capacity(functions.len());
+        let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
+        for function in functions {
+            if function.ops.iter().any(|op| op.callee.is_some()) {
+                return Err(format!(
+                    "compiler function `{}` already contains a document-local function id",
+                    function.name
+                ));
+            }
+            validate_function_transport_contract(&function)
+                .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
+            let digest = FunctionDigest::of_function(&function)?;
+            if shipped
+                .insert(
+                    digest,
+                    ShippedBody {
+                        function,
+                        wire: None,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!(
+                    "function digest {digest} appears twice in the program"
+                ));
+            }
+            digests.push(digest);
+        }
+        Ok(Self {
+            digests,
+            shipped,
+            profile,
+            module_registry,
+            code_slots,
+            compiler_owned: true,
+        })
+    }
+
+    /// Fill positions named by this program with already admitted local bodies.
+    /// The destination owns program order and all program-wide metadata.
+    /// Validate the batch against one index before publishing any of it.
+    pub fn supply_fragments(
+        &mut self,
+        fragments: impl IntoIterator<Item = Self>,
+    ) -> Result<(), String> {
+        let mut fragments = fragments.into_iter();
+        let Some(first) = fragments.next() else {
+            return Ok(());
+        };
+        let expected: HashSet<_> = self.digests.iter().copied().collect();
+        let mut additions = HashMap::default();
+        for mut fragment in std::iter::once(first).chain(fragments) {
+            if !fragment.compiler_owned {
+                return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
+            }
+            if fragment.profile.is_some()
+                || fragment.module_registry.is_some()
+                || !fragment.code_slots.is_empty()
+            {
+                return Err("an addressed fragment carries program-wide metadata".into());
+            }
+            for digest in fragment.digests {
+                let body = fragment
+                    .shipped
+                    .remove(&digest)
+                    .ok_or_else(|| format!("fragment is missing function body {digest}"))?;
+                if !expected.contains(&digest) {
+                    return Err(format!(
+                        "fragment function body {digest} is not in the program"
+                    ));
+                }
+                if self.ships(&digest) || additions.insert(digest, body).is_some() {
+                    return Err(format!(
+                        "function body {digest} already belongs to the program"
+                    ));
+                }
+            }
+        }
+        self.shipped.extend(additions);
+        Ok(())
+    }
+
     /// Decode one lease from a bounded reader and require EOF after it. Each
     /// shipped body's buffer is dropped once it is decoded.
     pub fn from_msgpack_reader(reader: &mut impl std::io::Read) -> Result<Self, String> {
@@ -393,6 +497,7 @@ impl AddressedProgram {
             profile,
             module_registry,
             code_slots,
+            compiler_owned: false,
         })
     }
 
@@ -428,6 +533,7 @@ impl AddressedProgram {
             profile,
             module_registry,
             code_slots,
+            ..
         } = self;
         let mut functions = Vec::with_capacity(digests.len());
         let mut missing = Vec::new();
@@ -516,11 +622,7 @@ pub fn lease_function_digests(document: &BackendIrDocument) -> Result<Vec<Functi
         .ir
         .functions
         .iter()
-        .map(|function| {
-            rmp_serde::to_vec_named(function)
-                .map(|body| FunctionDigest::of_body(&body))
-                .map_err(|error| error.to_string())
-        })
+        .map(FunctionDigest::of_function)
         .collect()
 }
 

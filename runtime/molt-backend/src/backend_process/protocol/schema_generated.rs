@@ -42,6 +42,16 @@ pub(crate) enum SyntaxFactsStoreRead {
     InvalidRecord,
 }
 
+/// How the admitted module enters the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramInitializerMode {
+    Script,
+    Imported,
+    Main,
+    MainUnlessSpawning,
+}
+
 /// One source to describe, identified by its content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +110,8 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) initializer_bindings: Vec<String>,
     /// An import can write names absent from the initializer's lexical symbols.
     pub(crate) has_star_import: bool,
+    /// The complete source has only literal namespace writes and inert statements.
+    pub(crate) literal_initializer: bool,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Sorted by source key, then name.
@@ -546,6 +558,57 @@ pub(crate) struct ProgramSplice {
     pub(crate) release_sites: Vec<SourceKey>,
 }
 
+/// One admitted source offered for whole initializer lowering against the program layout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializer {
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) context: ProgramInitializerContext,
+}
+
+/// The logical owner and execution inputs of one initializer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerContext {
+    pub(crate) module: String,
+    pub(crate) symbol: String,
+    pub(crate) filename: String,
+    pub(crate) mode: ProgramInitializerMode,
+    pub(crate) package_directory: Option<String>,
+    pub(crate) global_layout: Vec<String>,
+}
+
+/// Batch of complete initializer requests, sharing one compiler generation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializers {
+    pub(crate) store: String,
+    pub(crate) modules: Vec<ProgramInitializer>,
+}
+
+/// Address of the issuer's verified initializer receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerResult {
+    pub(crate) module: String,
+    pub(crate) source_key: String,
+    pub(crate) receipt: String,
+    /// The initializer request parsed a source revision that the connection had not retained.
+    pub(crate) source_parsed: bool,
+}
+
+/// Exact revision and execution context consumed by a separately addressed function body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerReceipt {
+    pub(crate) source_key: String,
+    pub(crate) context: ProgramInitializerContext,
+    pub(crate) target_minor: u8,
+    pub(crate) target_sys_platform: Option<String>,
+    pub(crate) digest: String,
+    pub(crate) size: u64,
+}
+
 /// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -560,6 +623,7 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) entries: Vec<ProgramEntryRequest>,
     pub(crate) projections: Option<ProgramProjections>,
     pub(crate) splices: Option<ProgramSpliceInputs>,
+    pub(crate) initializers: Option<ProgramInitializers>,
 }
 
 /// The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program.
@@ -593,6 +657,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) projection_hits: Vec<ProgramProjectionHit>,
     pub(crate) layout_hits: Vec<ProgramLayoutHit>,
     pub(crate) splices: Vec<ProgramSplice>,
+    pub(crate) initializers: Vec<ProgramInitializerResult>,
 }
 
 /// Admit the finalized program for pre-link policy and hold it for compilation.
