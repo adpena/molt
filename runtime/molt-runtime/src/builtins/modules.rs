@@ -1976,24 +1976,13 @@ pub(crate) fn ensure_interpreter_sys_module(py: &PyToken<'_>) -> Option<u64> {
     interpreter_sys_module(py)
 }
 
+/// Own the interpreter store without observing or repairing the public attribute.
 pub(crate) fn sys_modules_dict_bits(py: &PyToken<'_>, sys_bits: u64) -> Option<u64> {
     let sys_ptr = obj_from_bits(sys_bits).as_ptr()?;
     if unsafe { object_type_id(sys_ptr) } != TYPE_ID_MODULE {
         return None;
     }
     let bits = crate::builtins::module_table::module_dictionary(py)?;
-    let name = crate::NameId::Modules.bits(py);
-    if name == 0 {
-        return None;
-    }
-    let visible =
-        unsafe { crate::object::accessors::instance_attribute_lookup(py, sys_ptr, name, None) }
-            .ok()?;
-    if let Some(visible) = visible {
-        dec_ref_bits(py, visible);
-    } else if module_set_attr(py, sys_bits, name, bits).is_err() {
-        return None;
-    }
     inc_ref_bits(py, bits);
     Some(bits)
 }
@@ -2118,21 +2107,18 @@ pub(crate) fn module_cache_publish(
             eprintln!("module cache set: {name} bits=0x{module_bits:x}");
         }
         // Private publication returned above; imports update the sole dictionary.
-        let retired;
-        {
-            let Some(dictionary) = crate::builtins::module_table::module_dictionary(_py) else {
-                return MoltObject::none().bits();
-            };
-            retired = match sys_modules_set_canonical_name(
-                _py,
-                ptr_from_bits(dictionary),
-                &name,
-                module_bits,
-            ) {
-                Ok(displaced) => displaced,
-                Err(error) => return error,
-            };
-        }
+        let Some(dictionary) = crate::builtins::module_table::module_dictionary(_py) else {
+            return MoltObject::none().bits();
+        };
+        let retired = match sys_modules_set_canonical_name(
+            _py,
+            ptr_from_bits(dictionary),
+            &name,
+            module_bits,
+        ) {
+            Ok(displaced) => displaced,
+            Err(error) => return error,
+        };
         let previous_table = if publication == ModuleCachePublication::Extension {
             crate::builtins::module_table::publish_extension_result(_py, &name, module_bits)
         } else {
@@ -2142,11 +2128,13 @@ pub(crate) fn module_cache_publish(
         let _previous_table_owner = obj_from_bits(previous_table)
             .as_ptr()
             .map(|__ptr| crate::PtrDropGuard::new(_py, __ptr));
-        if initializing_sys {
-            let Some(dictionary) = sys_modules_dict_bits(_py, module_bits) else {
+        if initialize_sys_namespace {
+            let modules_name = crate::NameId::Modules.bits(_py);
+            if modules_name == 0
+                || module_set_attr(_py, module_bits, modules_name, dictionary).is_err()
+            {
                 return MoltObject::none().bits();
-            };
-            dec_ref_bits(_py, dictionary);
+            }
         }
         if exception_pending(_py) {
             return MoltObject::none().bits();
