@@ -34,7 +34,7 @@ impl CompiledDeclaration<'_> {
         output.extend(self.positional.to_le_bytes());
         output.extend(self.keyword_only.to_le_bytes());
         output.push(self.execution as u8);
-        output.push((u8::from(self.vararg) << 0) | (u8::from(self.varkw) << 1));
+        output.push(u8::from(self.vararg) | (u8::from(self.varkw) << 1));
         put_text(&mut output, Some(self.name))?;
         put_text(&mut output, Some(self.qualname))?;
         put_text(&mut output, Some(self.filename))?;

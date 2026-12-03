@@ -307,7 +307,8 @@ def render_rust_producer(schema: DeclarationSchema) -> str:
             for flag, _ in field.bits:
                 members.append(f"    pub {flag}: bool,\n")
             word = " | ".join(
-                f"(u8::from(self.{flag}) << {bit})" for flag, bit in field.bits
+                f"(u8::from(self.{flag}) << {bit})" if bit else f"u8::from(self.{flag})"
+                for flag, bit in field.bits
             )
             writes.append(f"        output.push({word});\n")
             continue
